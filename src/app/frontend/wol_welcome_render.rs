@@ -1021,6 +1021,9 @@ pub(crate) fn render_wol_page(
             ),
             effects: None,
             smooth_art: persistence.smooth_online_menus(frontend.native_shell_ui),
+            opaque_draws: &[],
+            demo_alpha: None,
+            demo_hole: None,
         },
     );
     platform.window.request_redraw();
