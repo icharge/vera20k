@@ -30,7 +30,12 @@ keeps the retail menus.
 * The world **advances at the normal pace**: the simulation, AI, triggers and
   animations run as in a match. The screen is the shell, so the match's input
   poll is not active: the mouse and keyboard belong to the menu and never reach
-  the battlefield.
+  the battlefield. The pointer never hovers or selects a unit.
+* The battlefield's own effects and voices play at **half** the profile's
+  `SoundVolume`/`VoiceVolume`, so the menu stays in front. The menu's music and
+  interface sounds keep their settings.
+* The demo draws no battlefield strings: no message list, objective lines,
+  chat or tooltip text over the map.
 * The world is painted as the bare battlefield: the sidebar layout floats, so
   the tactical view is the whole frame, and no sidebar art or surface is built.
   There is no in-game sidebar behind the menu.
@@ -54,8 +59,6 @@ keeps the retail menus.
   over the current page and battlefield, so the map stays behind it.
 * The battlefield is drawn every shell frame. A campaign's opening map has few
   objects, so this is cheap; a demo of a 20,000-unit battle would not be.
-* The mission's own in-game text (the objective line) is part of the simulated
-  HUD and still appears over the map.
 
 ## Debugging
 

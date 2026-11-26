@@ -345,6 +345,13 @@ impl App {
             f64::from(profile.voice_volume),
         );
         state.audio.mute_for_restore(restoring, sound, voice);
+        // VERA's menu demo plays a battle behind the menu: its effects and
+        // voices run at half the profile's settings, so the menu stays in
+        // front.
+        if !restoring && state.frontend.menu_demo.is_running() {
+            state.audio.set_sound_volume(sound * 0.5);
+            state.audio.set_voice_volume(voice * 0.5);
+        }
         let mut attempts = 0;
         loop {
             if catch_up_allowed {
