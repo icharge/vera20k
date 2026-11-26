@@ -161,6 +161,11 @@ pub(crate) fn answer_kept_questions(
     process_assets: &ProcessAssets,
     persistence: &PersistenceState,
 ) {
+    // VERA's menu demo has no battlefield pointer: the shell owns it. Keep no
+    // hover/action answer that a draw or a sound could pick up.
+    if frontend.menu_demo.is_running() {
+        return;
+    }
     let targets = CursorTargets::read(platform, frontend, match_state);
     current_cursor_feedback_kind(
         platform,
