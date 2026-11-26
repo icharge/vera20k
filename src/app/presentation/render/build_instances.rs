@@ -161,6 +161,45 @@ pub(super) struct SidebarInstances {
 }
 
 impl SidebarInstances {
+    /// A frame with no sidebar: VERA's main-menu demo
+    /// (`frontend::menu_demo`) shows the battlefield alone.
+    pub(super) fn empty() -> Self {
+        Self {
+            chrome: Vec::new(),
+            command_bar: Vec::new(),
+            smooth_chrome: false,
+            smooth_command_bar: false,
+            cameo: Vec::new(),
+            cameo_hover: Vec::new(),
+            unavailable: Vec::new(),
+            flash: Vec::new(),
+            gclock: Vec::new(),
+            cameo_overlay: Vec::new(),
+            queue_overlay: Vec::new(),
+            queue_text: Vec::new(),
+            label_overlay: Vec::new(),
+            label_text: Vec::new(),
+            text: Vec::new(),
+            #[cfg(feature = "phobos")]
+            sw_sidebar_chrome: Vec::new(),
+            #[cfg(feature = "phobos")]
+            sw_sidebar_cameo: Vec::new(),
+            #[cfg(feature = "phobos")]
+            sw_sidebar_gclock: Vec::new(),
+            #[cfg(feature = "phobos")]
+            sw_sidebar_hover: Vec::new(),
+            #[cfg(feature = "phobos")]
+            sw_sidebar_overlay: Vec::new(),
+            #[cfg(feature = "phobos")]
+            sw_sidebar_text: Vec::new(),
+            minimap: Vec::new(),
+            viewport_rect: Vec::new(),
+            content_boundary: Vec::new(),
+            radar_anim: Vec::new(),
+            view_revision: None,
+        }
+    }
+
     /// Observe the exact vectors that the upload and draw phases consume.
     pub(super) fn emitted_instance_counts(&self) -> super::GameRenderInstanceCounts {
         super::GameRenderInstanceCounts::from_lengths(

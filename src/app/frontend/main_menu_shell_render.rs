@@ -584,7 +584,9 @@ fn render_main_menu(
     sync_shell_menu_settings(renderer, &mut frontend.shell_message_box);
     let cover = MainMenuCover::of(frontend);
     let backdrop = cover != MainMenuCover::Live;
-    if !backdrop {
+    // VERA's demo battlefield replaces the RA2TS movie (`frontend::menu_demo`).
+    let demo = frontend.menu_demo.is_running();
+    if !backdrop && !demo && !frontend.menu_demo.is_loading() {
         ensure_movie_for_current_layout(
             renderer,
             frontend,
@@ -601,9 +603,13 @@ fn render_main_menu(
             &persistence.options_profile,
         )
     {
-        frontend
-            .main_menu_shell_error
-            .get_or_insert_with(|| crate::i18n::tr("VERA:MenuArtworkUnavailable"));
+        // Reading the demo mission behind the menu must not turn a transient
+        // missing atlas into a permanent menu error.
+        if !frontend.menu_demo.is_loading() {
+            frontend
+                .main_menu_shell_error
+                .get_or_insert_with(|| crate::i18n::tr("VERA:MenuArtworkUnavailable"));
+        }
         return Ok(false);
     }
 
@@ -612,7 +618,7 @@ fn render_main_menu(
     // parent background shows and the movie clock starts after the slide.
     let sliding = !matches!(slide, MainMenuSlide::Steady);
     let leaving = matches!(slide, MainMenuSlide::Exit(_));
-    let movie_shown = !sliding && !backdrop;
+    let movie_shown = !sliding && !backdrop && !demo;
     if !step_ra2ts_movie(platform, &renderer.gpu, frontend, movie_shown) {
         return Ok(false);
     }
@@ -660,7 +666,8 @@ fn render_main_menu(
         MAIN_MENU_PAGE.dialog,
         &tree,
     );
-    frame.backdrop = true;
+    frame.backdrop = !demo;
+    frame.battlefield_background = demo;
     frame
         .under
         .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown));

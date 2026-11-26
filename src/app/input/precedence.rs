@@ -113,6 +113,9 @@ struct Layers {
     in_game_menu: InGameMenuState,
     /// The active-game shell art for `in_game_menu` is loaded.
     in_game_shell: bool,
+    /// The main-menu demo is reading its campaign behind the menu: no page
+    /// takes input until the world is installed.
+    menu_demo_loading: bool,
     coop_score: bool,
     campaign_score: bool,
     score: bool,
@@ -159,6 +162,7 @@ impl Layers {
                 match_state,
                 persistence,
             ),
+            menu_demo_loading: frontend.menu_demo.is_loading(),
             coop_score: crate::app::input::coop_score::active(frontend),
             campaign_score: App::campaign_score_shell_active(frontend),
             score: App::score_shell_active(frontend),
@@ -235,7 +239,9 @@ impl Layers {
             InputLayer::Page(ModalPage::ShellError)
         } else if self.house_outcome_wait {
             InputLayer::HouseOutcomeWait
-        } else if self.shell_transition {
+        } else if self.shell_transition || self.menu_demo_loading {
+            // The main-menu demo reads its campaign behind the menu: nothing
+            // takes input until the world is installed.
             InputLayer::ShellTransition
         } else {
             self.page()

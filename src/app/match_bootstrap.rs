@@ -427,6 +427,14 @@ impl PreparedCampaignStartup {
         self.play_action_movie
     }
 
+    /// VERA's main-menu demo (`app::frontend::menu_demo`) loads the mission
+    /// behind the menu: neither the pre-read Intro/Brief nor the post-read
+    /// `[Basic] Action` clip belongs there.
+    pub(crate) fn for_demo_without_movies(mut self) -> Self {
+        self.play_action_movie = false;
+        self
+    }
+
     /// Start_Scenario for the same mission: the in-battle Restart
     /// (`0x006863E0`, call at `0x006864FC`) and the defeat retry (`0x00686296`)
     /// both pass Scenario+0x125C, DL 0 and the retained campaign index

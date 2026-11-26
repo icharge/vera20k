@@ -1018,7 +1018,23 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
             state.match_state.scenario_elapsed_clock.start(now_ms);
             // Main_Game 0x0048CE7E: State_Machine's admission latch.
             state.match_state.match_presentation.modal_latch = true;
-            state.frontend.screen = GameScreen::InGame;
+            // VERA's main-menu demo keeps its world installed but shows the
+            // menu over it (`frontend::menu_demo`); a real launch enters the
+            // match as ever.
+            let demo = state.frontend.menu_demo.installed();
+            state.frontend.screen = if demo {
+                GameScreen::MainMenu
+            } else {
+                GameScreen::InGame
+            };
+            if demo {
+                // A backdrop, not a match: show the whole battlefield rather
+                // than the shroud around the mission's opening view. The
+                // installation left the camera on the mission's opening view.
+                state.match_state.sandbox_full_visibility = true;
+                state.match_state.input.zoom_level = 1.0;
+                state.match_state.input.zoom_target = 1.0;
+            }
             // The skirmish shell's chrome atlas draws nothing in a match until
             // the in-game menu or a network dialog opens: the menu's opening
             // (`App::enter_in_game_menu_state`) and the frame loop build it
@@ -1047,11 +1063,18 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
         }
         Err(err) => {
             state.match_state.startup.clear();
-            state.frontend.screen = GameScreen::MissionResult {
-                title: crate::i18n::tr("VERA:StartupRejected"),
-                detail: err.clone(),
-            };
-            log::error!("Scenario installation rejected startup: {err}");
+            if state.frontend.menu_demo.is_loading() {
+                // The demo failing must not strand the player on a result card.
+                state.frontend.menu_demo.load_failed();
+                state.frontend.screen = GameScreen::MainMenu;
+                log::warn!("Menu demo scenario was rejected: {err}");
+            } else {
+                state.frontend.screen = GameScreen::MissionResult {
+                    title: crate::i18n::tr("VERA:StartupRejected"),
+                    detail: err.clone(),
+                };
+                log::error!("Scenario installation rejected startup: {err}");
+            }
         }
     }
     crate::app::presentation::sidebar_render::refresh_sidebar_projection(

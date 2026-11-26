@@ -337,6 +337,10 @@ pub(crate) struct RetailOptionsProfile {
     /// ([`crate::i18n`]); `None`, the default, follows the system's languages.
     /// Only the Language list changes it; Options' accept writes it out.
     pub(crate) language: Option<String>,
+    /// `[VERA] MenuDemoMap=`: the campaign whose first mission plays behind
+    /// the main menu (`app::frontend::menu_demo`, docs/menu-demo.md). Empty,
+    /// the default, draws the retail menu exactly as gamemd does.
+    pub(crate) menu_demo_map: String,
     /// `[VERA] SkipUpdate=`: the release the player chose to skip when the
     /// updater offered it; empty, the default, offers every newer release.
     /// Only the updater changes it ([`Self::commit_skipped_update`]).
@@ -488,6 +492,7 @@ impl Default for RetailOptionsProfile {
             hd_art_on: false,
             chat_translation: Default::default(),
             language: None,
+            menu_demo_map: String::new(),
             skipped_update: String::new(),
             online_name: String::new(),
             online_locale: 0,
@@ -847,6 +852,10 @@ impl RetailOptionsProfile {
             if let Some(value) = vera.read_name("Language", 16) {
                 self.language = Some(value).filter(|tag| !tag.is_empty()).map(str::to_owned);
             }
+            // A missing or empty value leaves the retail menu in place.
+            if let Some(value) = vera.read_name("MenuDemoMap", 16) {
+                self.menu_demo_map = value.to_owned();
+            }
             if let Some(value) = vera.read_name("SkipUpdate", 16) {
                 self.skipped_update = value.to_owned();
             }
@@ -1016,6 +1025,7 @@ impl RetailOptionsProfile {
                     format_bool(self.hd_map_previews).to_string(),
                 ),
                 ("Language", self.language.clone().unwrap_or_default()),
+                ("MenuDemoMap", self.menu_demo_map.clone()),
                 (
                     "DetailedEvaText",
                     format_bool(self.detailed_eva_text).to_string(),
@@ -2395,8 +2405,33 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         assert!(!load_snapshot(&startup, off).retained_profile.hd_art_on);
     }
 
-    /// The three `CustomEndGame*=` switches start off and are independent:
-    /// turning one on never touches the other two, so a player can take the
+    /// `MenuDemoMap=` starts empty (retail menu) and survives the profile
+    /// writer, the same way the other VERA presentation keys do.
+    #[test]
+    fn menu_demo_map_reads_and_round_trips() {
+        let startup = RetailStartupOptions::default();
+        assert!(
+            load_snapshot(&startup, b"")
+                .retained_profile
+                .menu_demo_map
+                .is_empty()
+        );
+        let input = b"[VERA]\nMenuDemoMap=Allied\nUnowned=keep\n";
+        let profile = load_snapshot(&startup, input).retained_profile;
+        assert_eq!(profile.menu_demo_map, "Allied");
+        let written = profile.transform_settings(input);
+        let text = String::from_utf8_lossy(&written).into_owned();
+        assert!(text.contains("MenuDemoMap=Allied"), "{text}");
+        assert!(text.contains("Unowned=keep"), "{text}");
+        assert_eq!(
+            load_snapshot(&startup, &written)
+                .retained_profile
+                .menu_demo_map,
+            "Allied"
+        );
+    }
+
+    /// The three `CustomEndGame*=` switches start off and are independent:    /// turning one on never touches the other two, so a player can take the
     /// score page's picture without the battlefield verdict, or both without
     /// waiting for the closing movie.
     #[test]
