@@ -1347,6 +1347,9 @@ impl App {
                 cursor,
                 effects: None,
                 smooth_art: false,
+                opaque_draws: &[],
+                demo_alpha: None,
+                demo_hole: None,
             },
         );
     }

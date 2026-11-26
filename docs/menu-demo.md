@@ -39,12 +39,14 @@ keeps the retail menus.
 * The world is painted as the bare battlefield: the sidebar layout floats, so
   the tactical view is the whole frame, and no sidebar art or surface is built.
   There is no in-game sidebar behind the menu.
-* Every shell page shares that battlefield as its backdrop. The world is
-  rendered once per shell frame, copied into the window, and the page's own
-  draws compose over it at 78% opacity (`shell_pass::MENU_DEMO_ALPHA`), so the
-  map reads through the panel, buttons and page backgrounds. Text and the
-  cursor stay opaque. A page's own movie or picture under its art is skipped
-  while the demo runs.
+* The main menu keeps its own art **opaque**: the right panel, buttons, lower
+  strip and the large movie frame stay, and only the video area inside that
+  frame is a hole onto the live battlefield. The movie itself is not drawn.
+* Every other shell page shares the battlefield as a **semi-transparent**
+  backdrop: the page's art and background compose over the map at 78% opacity
+  (`shell_pass::MENU_DEMO_ALPHA`), while the right panel, button column and
+  lower strip stay opaque. A page's own movie or picture under its art is
+  skipped while the demo runs.
 * The world is submitted before the page's pass: the demo renders the battle
   into its own submission, then copies it, then the page composes over it. The
   page's pass loads the copied frame, which a copy recorded in the same pass
