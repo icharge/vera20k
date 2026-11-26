@@ -345,14 +345,29 @@ pub(crate) fn render_game(
     );
     // What this picture draws of the world (`presentation::frame`).
     state.match_state.sim_runtime.ensure_frame();
+    // VERA's main-menu demo (`frontend::menu_demo`) paints the bare
+    // battlefield: the sidebar floats (so the tactical view is the whole
+    // frame) and its art and surface are not built or drawn.
+    let demo_battlefield = state.frontend.menu_demo.is_running();
+    if demo_battlefield {
+        state
+            .match_state
+            .match_presentation
+            .sidebar_layout_spec
+            .places
+            .side_floats = true;
+        state.renderer.sidebar_surface = None;
+    }
     // The sidebar chrome of the side the local player draws, built on the
     // frame that first needs it (`SidebarChromeSet::ensure_side`).
-    crate::app::presentation::sidebar_render::ensure_current_sidebar_chrome(
-        &state.renderer,
-        &state.frontend,
-        &mut state.match_state,
-        &state.process_assets,
-    );
+    if !demo_battlefield {
+        crate::app::presentation::sidebar_render::ensure_current_sidebar_chrome(
+            &state.renderer,
+            &state.frontend,
+            &mut state.match_state,
+            &state.process_assets,
+        );
+    }
     let after_snapshot = render_started.map(|_| Instant::now());
 
     // Trigger action 0x28 mutates scroll/radar authority inside the committed
@@ -663,14 +678,16 @@ pub(crate) fn render_game(
     }
 
     // Phase 4: Update minimap + build UI instances (selection, health, placement).
-    build_instances::update_minimap(
-        &state.platform,
-        &state.renderer,
-        &state.frontend,
-        &mut state.match_state,
-        &state.persistence,
-        &local_owner,
-    );
+    if !demo_battlefield {
+        build_instances::update_minimap(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &mut state.match_state,
+            &state.persistence,
+            &local_owner,
+        );
+    }
     let ui = build_instances::build_ui_instances(
         &state.platform,
         &state.renderer,
@@ -685,21 +702,25 @@ pub(crate) fn render_game(
 
     // Phase 5: Build sidebar instances, once the smooth sidebar's copies
     // follow this frame's draw scale.
-    crate::app::presentation::sidebar_render::prepare_smooth_sidebar(
-        &state.platform,
-        &state.renderer,
-        &state.frontend,
-        &mut state.match_state,
-        &state.persistence,
-    );
-    let sidebar = build_instances::build_sidebar_instances(
-        &state.platform,
-        &state.renderer,
-        &state.frontend,
-        &mut state.match_state,
-        &state.process_assets,
-        &state.persistence,
-    );
+    let sidebar = if demo_battlefield {
+        SidebarInstances::empty()
+    } else {
+        crate::app::presentation::sidebar_render::prepare_smooth_sidebar(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &mut state.match_state,
+            &state.persistence,
+        );
+        build_instances::build_sidebar_instances(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &mut state.match_state,
+            &state.process_assets,
+            &state.persistence,
+        )
+    };
     let after_sidebar = render_started.map(|_| Instant::now());
 
     // Phase 6: Upload all instances to GPU buffer pool.
@@ -746,30 +767,32 @@ pub(crate) fn render_game(
     let after_lights = render_started.map(|_| Instant::now());
     let composition_view = state.renderer.combat_light_renderer.composition_view();
     // The sidebar and its bar draw into their own surfaces at the Sidebar
-    // size.
-    let sidebar_frame = crate::app::state::sidebar_frame(
-        &state.platform,
-        &state.persistence,
-        &state.renderer,
-        &state.frontend.screen,
-        &state.match_state.match_presentation.sidebar_layout_spec,
-    );
-    let renderer = &mut state.renderer;
-    let gpu = &renderer.gpu;
-    if let Some(surface) = renderer.sidebar_surface.as_mut() {
-        surface.set_frame(&gpu.device, &gpu.queue, sidebar_frame);
+    // size. VERA's menu demo has neither.
+    if !demo_battlefield {
+        let sidebar_frame = crate::app::state::sidebar_frame(
+            &state.platform,
+            &state.persistence,
+            &state.renderer,
+            &state.frontend.screen,
+            &state.match_state.match_presentation.sidebar_layout_spec,
+        );
+        let renderer = &mut state.renderer;
+        let gpu = &renderer.gpu;
+        if let Some(surface) = renderer.sidebar_surface.as_mut() {
+            surface.set_frame(&gpu.device, &gpu.queue, sidebar_frame);
+        }
+        let surface = renderer.sidebar_surface.get_or_insert_with(|| {
+            crate::app::presentation::sidebar_surface::SidebarSurface::new(
+                &gpu.device,
+                &gpu.queue,
+                gpu.surface_format,
+                &renderer.batch_renderer,
+                sidebar_frame,
+            )
+        });
+        surface.write_cameras(&gpu.queue, renderer.batch_renderer.ui_camera_uniform());
+        surface.prepare_packed(&gpu.device, &renderer.terrain_draw_renderer);
     }
-    let surface = renderer.sidebar_surface.get_or_insert_with(|| {
-        crate::app::presentation::sidebar_surface::SidebarSurface::new(
-            &gpu.device,
-            &gpu.queue,
-            gpu.surface_format,
-            &renderer.batch_renderer,
-            sidebar_frame,
-        )
-    });
-    surface.write_cameras(&gpu.queue, renderer.batch_renderer.ui_camera_uniform());
-    surface.prepare_packed(&gpu.device, &renderer.terrain_draw_renderer);
     state.renderer.terrain_draw_renderer.prepare(
         &state.renderer.gpu.device,
         state.renderer.combat_light_renderer.composition_texture(),

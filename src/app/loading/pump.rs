@@ -1424,6 +1424,11 @@ fn play_startup_personal_rules(
 }
 
 pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
+    // VERA's main-menu demo marks its own request first; every other launch
+    // replaces the demo for the rest of the run (`frontend::menu_demo`).
+    state.frontend.menu_demo.launch_begins();
+    // A demo world leaves sandbox visibility on; any new load owns its own.
+    state.match_state.sandbox_full_visibility = false;
     // Retiring the Radar FIFO can record an outgoing scenario service.
     crate::app::match_runtime::sim_tick::finish_threaded_frame(state);
     state
@@ -3372,6 +3377,19 @@ pub(crate) fn after_loading_frame_presented(state: &mut AppState) -> anyhow::Res
     }
     loading_screen_presented(&mut state.frontend);
     advance_loading(state, true)
+}
+
+/// VERA's main-menu demo loads a campaign behind the menu: build the native
+/// loading atlas the pump expects, without painting the loading screen.
+pub(crate) fn prepare_background_loading(state: &mut AppState) -> anyhow::Result<()> {
+    ensure_native_loading_atlas(
+        &state.platform,
+        &state.renderer,
+        &mut state.frontend,
+        &mut state.match_state,
+        &mut state.process_assets,
+        &mut state.audio,
+    )
 }
 
 /// An admitted online loader still reads its map and serves peer progress

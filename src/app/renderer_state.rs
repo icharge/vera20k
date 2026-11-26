@@ -135,6 +135,7 @@ impl RendererState {
         )
     }
 
+    /// Copy the completed match frame into `destination`.
     pub(crate) fn copy_game_frame_to(
         &self,
         encoder: &mut wgpu::CommandEncoder,

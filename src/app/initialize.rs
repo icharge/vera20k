@@ -1397,6 +1397,7 @@ impl App {
                 main_menu_movie: None,
                 main_menu_movie_identity: None,
                 main_menu_movie_clock: Default::default(),
+                menu_demo: Default::default(),
                 main_menu_shell_error,
                 startup_files,
                 status_screen_drawn: false,
