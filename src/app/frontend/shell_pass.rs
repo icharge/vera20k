@@ -148,6 +148,7 @@ pub(crate) fn encode_shell_pass(
         label,
         composition,
         wgpu::LoadOp::Clear(crate::app::types::CLEAR_COLOR),
+        true,
     );
 }
 
@@ -167,6 +168,7 @@ pub(crate) fn encode_shell_pass_over_page(
         label,
         composition,
         wgpu::LoadOp::Load,
+        false,
     );
 }
 
@@ -177,6 +179,7 @@ fn encode_composition(
     label: &str,
     composition: ShellComposition<'_>,
     color_load: wgpu::LoadOp<wgpu::Color>,
+    copy_world: bool,
 ) {
     let ShellComposition {
         draws,
@@ -185,6 +188,19 @@ fn encode_composition(
         effects,
         smooth_art,
     } = composition;
+    if renderer.menu_demo_active {
+        encode_over_battlefield(
+            renderer,
+            encoder,
+            destination,
+            draws,
+            text,
+            cursor,
+            copy_world,
+            if copy_world { MENU_DEMO_ALPHA } else { 1.0 },
+        );
+        return;
+    }
     let gpu = &renderer.gpu;
     let batch = &renderer.batch_renderer;
     batch.update_camera(
@@ -340,6 +356,134 @@ pub(crate) fn encode_sprite_pass(
         if let Some((buffer, count)) = buffer {
             batch.draw_with_buffer_passthrough(&mut pass, draw.texture, buffer, *count);
         }
+    }
+}
+
+/// The shell art's opacity over VERA's demo battlefield
+/// (`frontend::menu_demo`): the live map reads through every menu page, while
+/// captions and buttons stay legible. The cursor, text and battlefield draw
+/// opaque.
+pub(crate) const MENU_DEMO_ALPHA: f32 = 0.78;
+
+/// VERA's main-menu demo: copy the completed battlefield into the window when
+/// `copy_world`, then paint the shell composition over it in one pass. Every
+/// menu page shares this, so the same map stays behind the whole front end.
+fn encode_over_battlefield(
+    renderer: &RendererState,
+    encoder: &mut wgpu::CommandEncoder,
+    destination: &wgpu::Texture,
+    draws: &[TexturedDraw<'_>],
+    text: &[ShellTextDraw],
+    cursor: Option<(&BatchTexture, SpriteInstance)>,
+    copy_world: bool,
+    alpha: f32,
+) {
+    if copy_world {
+        let source = renderer.combat_light_renderer.composition_texture();
+        if source.size() == destination.size() {
+            let mut copy =
+                renderer
+                    .gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Menu demo battlefield copy"),
+                    });
+            copy.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: source,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: destination,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                source.size(),
+            );
+            renderer.gpu.queue.submit([copy.finish()]);
+        }
+    }
+    let gpu = &renderer.gpu;
+    let batch = &renderer.batch_renderer;
+    batch.update_camera(
+        gpu,
+        gpu.config.width as f32,
+        gpu.config.height as f32,
+        0.0,
+        0.0,
+        1.0,
+        crate::render::batch::DepthAxis::NONE,
+    );
+    let scaled: Vec<Vec<SpriteInstance>> = draws
+        .iter()
+        .map(|draw| {
+            draw.instances
+                .iter()
+                .map(|instance| SpriteInstance {
+                    alpha: instance.alpha * alpha,
+                    ..*instance
+                })
+                .collect()
+        })
+        .collect();
+    let buffers: Vec<_> = draws
+        .iter()
+        .zip(&scaled)
+        .map(|(_, instances)| batch.create_instance_buffer(gpu, instances))
+        .collect();
+    let text_buffers: Vec<_> = text
+        .iter()
+        .map(|draw| batch.create_instance_buffer(gpu, &draw.instances))
+        .collect();
+    let cursor_buffer = cursor.as_ref().and_then(|(_, instance)| {
+        batch.create_instance_buffer(gpu, std::slice::from_ref(instance))
+    });
+    let color = destination.create_view(&Default::default());
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Shell over the menu battlefield"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &renderer.depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    for (draw, buffer) in draws.iter().zip(&buffers) {
+        if let Some((buffer, count)) = buffer.as_ref() {
+            batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+        }
+    }
+    for (draw, buffer) in text.iter().zip(&text_buffers) {
+        let Some((buffer, count)) = buffer.as_ref() else {
+            continue;
+        };
+        pass.set_scissor_rect(
+            draw.scissor.x,
+            draw.scissor.y,
+            draw.scissor.w,
+            draw.scissor.h,
+        );
+        batch.draw_with_buffer_passthrough(&mut pass, renderer.bit_font.atlas(), buffer, *count);
+    }
+    if let (Some((texture, _)), Some((buffer, count))) = (cursor, cursor_buffer.as_ref()) {
+        batch.draw_with_buffer_passthrough(&mut pass, texture, buffer, *count);
     }
 }
 

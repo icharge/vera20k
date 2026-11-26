@@ -1499,6 +1499,7 @@ impl App {
                 upscale_pass: None,
                 sidebar_surface: None,
                 in_game_shell_surface: None,
+                menu_demo_active: false,
                 status_screen_fill,
                 status_card_glow,
                 bit_font,

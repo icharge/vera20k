@@ -637,11 +637,6 @@ pub(crate) struct FamilyFrame<'a> {
     /// The family parent background ([`shell_parent_background_instances`])
     /// goes under everything.
     pub(crate) backdrop: bool,
-    /// VERA's main-menu demo (`frontend::menu_demo`): this frame's battlefield
-    /// fills the window under the page, and the page's art draws over it
-    /// translucent ([`MENU_DEMO_ALPHA`]). The caller leaves `backdrop` off so
-    /// the parent background does not cover the battlefield.
-    pub(crate) battlefield_background: bool,
     /// Family list boxes over that background, each its window and, when it
     /// shows one, its scrollbar ([`push_family_list_backing`]).
     pub(crate) list_boxes: Vec<(RectPx, Option<RectPx>)>,
@@ -675,7 +670,6 @@ impl<'a> FamilyFrame<'a> {
             ids: layout.buttons.iter().map(|button| button.id).collect(),
             style: GuiStyle::default(),
             backdrop: false,
-            battlefield_background: false,
             list_boxes: Vec::new(),
             under: Vec::new(),
             over_panel_art: Vec::new(),
@@ -734,7 +728,6 @@ pub(crate) fn encode_family_page(
         ids,
         style,
         backdrop,
-        battlefield_background,
         list_boxes,
         under,
         over_panel_art,
@@ -759,7 +752,11 @@ pub(crate) fn encode_family_page(
             instances: backings,
         });
     }
-    draws.extend(under);
+    // VERA's demo battlefield is the shared backdrop of every shell page;
+    // a page's own movie or picture under it would cover the map.
+    if !renderer.menu_demo_active {
+        draws.extend(under);
+    }
     let mut panel_sprites = shell_paint::paint_chrome(
         chrome,
         layout.right_panel,
@@ -838,34 +835,6 @@ pub(crate) fn encode_family_page(
         texture: &atlas.texture,
         instances: controls,
     });
-    if battlefield_background {
-        // The page's art over the live battlefield is translucent so the map
-        // shows through (`frontend::menu_demo`).
-        for draw in &mut draws {
-            for instance in &mut draw.instances {
-                instance.alpha *= MENU_DEMO_ALPHA;
-            }
-        }
-        // The completed battle frame goes straight to the window, and the
-        // page paints over it in the same pass: neither the frame nor the
-        // page is sampled through a second surface.
-        if renderer.combat_light_renderer.composition_texture().size() == destination.size() {
-            let cursor = if cursor {
-                software_cursor(
-                    platform,
-                    renderer,
-                    frontend,
-                    match_state,
-                    persistence,
-                    CURSOR_DEPTH,
-                )
-            } else {
-                None
-            };
-            encode_menu_demo_over_world(renderer, encoder, destination, &draws, &text, cursor);
-            return;
-        }
-    }
     let composition = ShellComposition {
         draws: &draws,
         text: &text,
@@ -885,121 +854,6 @@ pub(crate) fn encode_family_page(
         smooth_art: false,
     };
     encode_shell_pass(renderer, encoder, destination, label, composition);
-}
-
-/// The page art's opacity over VERA's demo battlefield: the live map reads
-/// through the menu as it does in Generals, while captions and buttons stay
-/// legible. The cursor, text and the battlefield itself draw opaque.
-const MENU_DEMO_ALPHA: f32 = 0.78;
-
-/// VERA's main-menu demo (`frontend::menu_demo`): the completed battle frame
-/// is copied into the window, then the page's art, text and cursor paint over
-/// it in one pass. Neither the frame nor the page passes through the shell
-/// presenter.
-fn encode_menu_demo_over_world(
-    renderer: &RendererState,
-    encoder: &mut wgpu::CommandEncoder,
-    destination: &wgpu::Texture,
-    draws: &[TexturedDraw<'_>],
-    text: &[crate::render::shell_text::ShellTextDraw],
-    cursor: Option<(&crate::render::batch::BatchTexture, SpriteInstance)>,
-) {
-    // The world was submitted before this frame's page: copy the finished
-    // battlefield into the window on its own submission, so the page's pass
-    // loads it. A copy recorded in the same pass as the load does not survive
-    // this backend's load.
-    let source = renderer.combat_light_renderer.composition_texture();
-    if source.size() == destination.size() {
-        let mut copy =
-            renderer
-                .gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Menu demo battlefield copy"),
-                });
-        copy.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: source,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: destination,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            source.size(),
-        );
-        renderer.gpu.queue.submit([copy.finish()]);
-    }
-    let gpu = &renderer.gpu;
-    let batch = &renderer.batch_renderer;
-    batch.update_camera(
-        gpu,
-        gpu.config.width as f32,
-        gpu.config.height as f32,
-        0.0,
-        0.0,
-        1.0,
-        crate::render::batch::DepthAxis::NONE,
-    );
-    let buffers: Vec<_> = draws
-        .iter()
-        .map(|draw| batch.create_instance_buffer(gpu, &draw.instances))
-        .collect();
-    let text_buffers: Vec<_> = text
-        .iter()
-        .map(|draw| batch.create_instance_buffer(gpu, &draw.instances))
-        .collect();
-    let cursor_buffer = cursor.as_ref().and_then(|(_, instance)| {
-        batch.create_instance_buffer(gpu, std::slice::from_ref(instance))
-    });
-    let color = destination.create_view(&Default::default());
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Menu demo over battlefield"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &color,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &renderer.depth_view,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Store,
-            }),
-            stencil_ops: None,
-        }),
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    for (draw, buffer) in draws.iter().zip(&buffers) {
-        if let Some((buffer, count)) = buffer.as_ref() {
-            batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
-        }
-    }
-    for (draw, buffer) in text.iter().zip(&text_buffers) {
-        let Some((buffer, count)) = buffer.as_ref() else {
-            continue;
-        };
-        pass.set_scissor_rect(
-            draw.scissor.x,
-            draw.scissor.y,
-            draw.scissor.w,
-            draw.scissor.h,
-        );
-        batch.draw_with_buffer_passthrough(&mut pass, renderer.bit_font.atlas(), buffer, *count);
-    }
-    if let (Some((texture, _)), Some((buffer, count))) = (cursor, cursor_buffer.as_ref()) {
-        batch.draw_with_buffer_passthrough(&mut pass, texture, buffer, *count);
-    }
 }
 
 #[cfg(all(test, tests_app_frontend))]

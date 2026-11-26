@@ -39,6 +39,9 @@ pub(crate) struct RendererState {
     /// The active-game shells' own surface, made by the first one painted and
     /// following the frame (`in_game_shell::render_shell_frame`).
     pub(crate) in_game_shell_surface: Option<crate::render::scaled_copy::ScaledSurface>,
+    /// VERA's main-menu demo is the screen behind every shell page
+    /// (`frontend::menu_demo`): shell compositions paint over its battlefield.
+    pub(crate) menu_demo_active: bool,
     /// Immutable one-pixel fill shared by the asset-independent status cards.
     pub(super) status_screen_fill: crate::render::batch::BatchTexture,
     /// The status cards' button glow: #CE0000 core fading to black.

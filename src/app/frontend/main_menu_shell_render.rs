@@ -667,7 +667,6 @@ fn render_main_menu(
         &tree,
     );
     frame.backdrop = !demo;
-    frame.battlefield_background = demo;
     frame
         .under
         .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown));
