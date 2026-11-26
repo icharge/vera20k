@@ -482,11 +482,17 @@ pub(crate) fn render_game(
     let phase1_started = render_started.map(|_| Instant::now());
     // The selection in order and the cursor's pick each walk every object;
     // the draw reads them once (TacticalPick 6DA380 runs once per frame).
-    let cursor_targets = crate::app::input::cursor::CursorTargets::read(
-        &state.platform,
-        &state.frontend,
-        &state.match_state,
-    );
+    // VERA's menu demo never hovers an object: its pointer belongs to the
+    // shell, not the battlefield.
+    let cursor_targets = if demo_battlefield {
+        crate::app::input::cursor::CursorTargets::default()
+    } else {
+        crate::app::input::cursor::CursorTargets::read(
+            &state.platform,
+            &state.frontend,
+            &state.match_state,
+        )
+    };
     // A selected building is in the selection, so only its few members are
     // asked, not every record of the frame.
     let selected_building = state.match_state.sim_runtime.frame().is_some_and(|frame| {
@@ -1297,22 +1303,30 @@ fn upload_to_gpu(
     if state.frontend.screen == crate::ui::game_screen::GameScreen::InGame {
         crate::app::input::messages::maybe_post_chat_hint(state);
     }
-    crate::app::input::messages::advance_messages(
-        &state.diag,
-        &state.frontend,
-        &mut state.match_state,
-        &state.process_assets,
-        &mut state.audio.sfx_player,
-    );
-    let mut message_hud = std::mem::take(&mut state.match_state.match_presentation.message_hud);
-    let (message_fill, message_text) = crate::app::input::messages::build_message_instances(
-        &state.platform.ime,
-        &state.renderer.bit_font,
-        &state.frontend.screen,
-        &state.match_state,
-        &mut message_hud,
-    );
-    state.match_state.match_presentation.message_hud = message_hud;
+    // VERA's menu demo draws no string messages: no objective lines, no chat,
+    // no tooltip text over the battlefield.
+    let (message_fill, message_text) =
+        if state.frontend.menu_demo.is_running() {
+        (Vec::new(), Vec::new())
+    } else {
+        crate::app::input::messages::advance_messages(
+            &state.diag,
+            &state.frontend,
+            &mut state.match_state,
+            &state.process_assets,
+            &mut state.audio.sfx_player,
+        );
+        let mut message_hud = std::mem::take(&mut state.match_state.match_presentation.message_hud);
+        let (message_fill, message_text) = crate::app::input::messages::build_message_instances(
+            &state.platform.ime,
+            &state.renderer.bit_font,
+            &state.frontend.screen,
+            &state.match_state,
+            &mut message_hud,
+        );
+        state.match_state.match_presentation.message_hud = message_hud;
+        (message_fill, message_text)
+    };
     let verdict = crate::app::presentation::outcome_banner::visible_verdict(&state.match_state);
     let mut banner_huds =
         std::mem::take(&mut state.match_state.match_presentation.outcome_banner_huds);
