@@ -636,6 +636,11 @@ pub(crate) struct FamilyFrame<'a> {
     /// The family parent background ([`shell_parent_background_instances`])
     /// goes under everything.
     pub(crate) backdrop: bool,
+    /// VERA's menu demo: the page art's opacity (`None` uses the shared
+    /// default) and a world hole to punch after it (the main menu's video
+    /// area).
+    pub(crate) demo_alpha: Option<f32>,
+    pub(crate) demo_hole: Option<RectPx>,
     /// Family list boxes over that background, each its window and, when it
     /// shows one, its scrollbar ([`push_family_list_backing`]).
     pub(crate) list_boxes: Vec<(RectPx, Option<RectPx>)>,
@@ -669,6 +674,8 @@ impl<'a> FamilyFrame<'a> {
             ids: layout.buttons.iter().map(|button| button.id).collect(),
             style: GuiStyle::default(),
             backdrop: false,
+            demo_alpha: None,
+            demo_hole: None,
             list_boxes: Vec::new(),
             under: Vec::new(),
             over_panel_art: Vec::new(),
@@ -727,6 +734,8 @@ pub(crate) fn encode_family_page(
         ids,
         style,
         backdrop,
+        demo_alpha: frame_demo_alpha,
+        demo_hole: frame_demo_hole,
         list_boxes,
         under,
         over_panel_art,
@@ -821,19 +830,38 @@ pub(crate) fn encode_family_page(
     let controls = joined(&mut widgets, &mut over, Material::Controls);
     text.append(&mut widgets.texts);
     text.append(&mut over.texts);
-    draws.push(TexturedDraw {
-        texture: &chrome.texture,
-        instances: panel_sprites,
-    });
-    draws.extend(over_panel_art);
-    draws.push(TexturedDraw {
-        texture: &chrome.texture,
-        instances: column,
-    });
-    draws.push(TexturedDraw {
-        texture: &atlas.texture,
-        instances: controls,
-    });
+    let mut opaque_draws = Vec::new();
+    if renderer.menu_demo_active {
+        // VERA's demo: the shell's right panel, button column and lower strip
+        // stay opaque; everything else composes over the battlefield.
+        opaque_draws.push(TexturedDraw {
+            texture: &chrome.texture,
+            instances: panel_sprites,
+        });
+        draws.extend(over_panel_art);
+        opaque_draws.push(TexturedDraw {
+            texture: &chrome.texture,
+            instances: column,
+        });
+        opaque_draws.push(TexturedDraw {
+            texture: &atlas.texture,
+            instances: controls,
+        });
+    } else {
+        draws.push(TexturedDraw {
+            texture: &chrome.texture,
+            instances: panel_sprites,
+        });
+        draws.extend(over_panel_art);
+        draws.push(TexturedDraw {
+            texture: &chrome.texture,
+            instances: column,
+        });
+        draws.push(TexturedDraw {
+            texture: &atlas.texture,
+            instances: controls,
+        });
+    }
     let composition = ShellComposition {
         draws: &draws,
         text: &text,
@@ -851,6 +879,9 @@ pub(crate) fn encode_family_page(
         },
         effects: None,
         smooth_art: false,
+        opaque_draws: &opaque_draws,
+        demo_alpha: frame_demo_alpha,
+        demo_hole: frame_demo_hole,
     };
     encode_shell_pass(renderer, encoder, destination, label, composition);
 }

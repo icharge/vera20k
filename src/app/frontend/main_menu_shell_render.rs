@@ -666,7 +666,22 @@ fn render_main_menu(
         MAIN_MENU_PAGE.dialog,
         &tree,
     );
-    frame.backdrop = !demo;
+    frame.backdrop = true;
+    if demo {
+        // The main menu keeps its art opaque; only the video area is a hole
+        // onto the battlefield, with the menu's frame around it.
+        frame.demo_alpha = Some(1.0);
+        // The movie rect includes the large beveled frame; keep that frame
+        // and punch only the video inside it.
+        let movie = layout.movie;
+        let inset = 28;
+        frame.demo_hole = Some(RectPx::new(
+            movie.x + inset,
+            movie.y + inset,
+            (movie.w - inset * 2).max(0),
+            (movie.h - inset * 2).max(0),
+        ));
+    }
     frame
         .under
         .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown));
@@ -786,6 +801,9 @@ pub(crate) fn render_shell_message_box_over_page(
             ),
             effects: None,
             smooth_art,
+            opaque_draws: &[],
+            demo_alpha: None,
+            demo_hole: None,
         },
     );
 }
