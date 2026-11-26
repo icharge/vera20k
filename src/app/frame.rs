@@ -882,6 +882,12 @@ impl App {
             // Route the retained request after all remaining frame callbacks.
             crate::app::match_runtime::sim_tick::drive_local_player_outcome_exit(state, now_ms);
             Self::drive_scenario_exit(state, now_ms);
+        } else if state.frontend.menu_demo.is_running() && simulation_allowed {
+            // VERA's main-menu demo is a live map, not a still: the installed
+            // world advances at the normal pace. The screen is the shell, so
+            // no input reaches the simulation.
+            let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+            main_tick_admitted = sim_tick::advance_in_game_runtime(state, now_ms, false);
         }
         #[cfg(feature = "telemetry-dashboard")]
         crate::app::telemetry_capture::publish_if_due(
@@ -1605,6 +1611,9 @@ impl App {
         {
             crate::app::frontend::preview_zoom::close(&state.platform.window, &mut state.frontend);
         }
+        // Only the demo's own MainMenu frames compose over its battlefield;
+        // every other screen resets the shared flag.
+        state.renderer.menu_demo_active = false;
         match &state.frontend.screen {
             _ if page == Some(ModalPage::ShellError) => {
                 Self::render_shell_error(
@@ -1726,9 +1735,15 @@ impl App {
                 };
                 let (encoder, texture) = (&mut encoder, &output.texture);
                 // VERA's demo battlefield (`frontend::menu_demo`): draw this
-                // frame's world into the frame texture the menu copies under
-                // itself. The menu, not the match, owns the screen.
-                if state.frontend.menu_demo.is_running() && screen_page == ScreenPage::MainMenu {
+                // frame's world into the frame texture every shell page copies
+                // under itself. The menu, not the match, owns the screen.
+                let demo_screen = state.frontend.menu_demo.is_running()
+                    && !matches!(
+                        screen_page,
+                        ScreenPage::FullscreenMovie | ScreenPage::CreditsRoll
+                    );
+                state.renderer.menu_demo_active = demo_screen;
+                if demo_screen {
                     let saved_screen =
                         std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);
                     let times = crate::app::presentation::render::GameRenderTimes {
