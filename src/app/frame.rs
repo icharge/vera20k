@@ -289,6 +289,14 @@ impl App {
         if state.persistence.pending_load.is_some() {
             return RuntimeServiceResult::default();
         }
+        // VERA's main-menu demo (`frontend::menu_demo`) starts once the real
+        // menu is up. Taking the state out keeps the whole app available to
+        // the load it starts.
+        if state.frontend.menu_demo.is_idle() {
+            let mut demo = std::mem::take(&mut state.frontend.menu_demo);
+            demo.maybe_start(state);
+            state.frontend.menu_demo = demo;
+        }
         // No pass waits for a tick still on the simulation thread
         // (docs/sim-thread.md). This one admits no frame and takes nothing
         // from the world: the camera and the presentation services run as in
@@ -1717,6 +1725,41 @@ impl App {
                     skirmish_shell_render as skirmish, wol_welcome_render,
                 };
                 let (encoder, texture) = (&mut encoder, &output.texture);
+                // VERA's demo battlefield (`frontend::menu_demo`): draw this
+                // frame's world into the frame texture the menu copies under
+                // itself. The menu, not the match, owns the screen.
+                if state.frontend.menu_demo.is_running() && screen_page == ScreenPage::MainMenu {
+                    let saved_screen =
+                        std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);
+                    let times = crate::app::presentation::render::GameRenderTimes {
+                        radar_ms: 0,
+                        tooltip_ms: 0,
+                        message_ms: None,
+                    };
+                    let cadence =
+                        crate::app::presentation::tactical_composite::CompositeCadence::PerDraw;
+                    let mut world_encoder = state.renderer.gpu.device.create_command_encoder(
+                        &wgpu::CommandEncoderDescriptor {
+                            label: Some("Menu demo battlefield"),
+                        },
+                    );
+                    let drawn = crate::app::presentation::render::render_game(
+                        state,
+                        &mut world_encoder,
+                        times,
+                        cadence,
+                    );
+                    state.frontend.screen = saved_screen;
+                    match drawn {
+                        Ok(_) => {
+                            state.renderer.gpu.queue.submit([world_encoder.finish()]);
+                        }
+                        Err(error) => {
+                            log::warn!("Menu demo battlefield could not draw: {error:#}");
+                            state.frontend.menu_demo.load_failed();
+                        }
+                    }
+                }
                 // The page that painted, or `None` for the error card.
                 let shown = match screen_page {
                     ScreenPage::MovieList => movies_credits_render::render_movie_list(
@@ -1898,31 +1941,59 @@ impl App {
                 }
             }
             GameScreen::Loading => {
-                match crate::app::loading::pump::render_loading_screen(
-                    state,
-                    &mut encoder,
-                    &output.texture,
-                ) {
-                    crate::app::loading::pump::LoadingRenderResult::NativeRendered => {}
-                    crate::app::loading::pump::LoadingRenderResult::GenericFallback => {
-                        let map_name_display =
-                            crate::app::loading::pump::loading_map_name(&state.frontend)
-                                .unwrap_or("auto")
-                                .to_string();
-                        crate::app::frontend::status_screen::render(
+                // VERA's main-menu demo loads its campaign behind the menu:
+                // the retail main menu stays on screen, no loading screen
+                // (`frontend::menu_demo`). The loading pipeline still advances
+                // after this frame is presented.
+                if state.frontend.menu_demo.is_loading() {
+                    if let Err(error) = crate::app::loading::pump::prepare_background_loading(state)
+                    {
+                        log::warn!("Menu demo boot frame could not prepare loading: {error:#}");
+                    }
+                    if let Err(error) =
+                        crate::app::frontend::main_menu_shell_render::render_main_menu_shell(
+                            &mut state.platform,
                             &state.renderer,
                             &mut state.frontend,
-                            &state.match_state.input,
+                            &mut state.match_state,
                             &state.process_assets,
+                            &state.persistence,
                             &mut encoder,
-                            &view,
-                            &crate::i18n::tr("VERA:Loading"),
-                            &crate::i18n::tr_fill("VERA:LoadingMap", &[("map", &map_name_display)]),
-                            crate::app::frontend::status_screen::Buttons::NONE,
-                        );
+                            &output.texture,
+                        )
+                    {
+                        log::warn!("Menu demo boot frame could not draw: {error:#}");
                     }
-                    crate::app::loading::pump::LoadingRenderResult::Failed => {
-                        transitions::clear_screen(&mut encoder, &view);
+                } else {
+                    match crate::app::loading::pump::render_loading_screen(
+                        state,
+                        &mut encoder,
+                        &output.texture,
+                    ) {
+                        crate::app::loading::pump::LoadingRenderResult::NativeRendered => {}
+                        crate::app::loading::pump::LoadingRenderResult::GenericFallback => {
+                            let map_name_display =
+                                crate::app::loading::pump::loading_map_name(&state.frontend)
+                                    .unwrap_or("auto")
+                                    .to_string();
+                            crate::app::frontend::status_screen::render(
+                                &state.renderer,
+                                &mut state.frontend,
+                                &state.match_state.input,
+                                &state.process_assets,
+                                &mut encoder,
+                                &view,
+                                &crate::i18n::tr("VERA:Loading"),
+                                &crate::i18n::tr_fill(
+                                    "VERA:LoadingMap",
+                                    &[("map", &map_name_display)],
+                                ),
+                                crate::app::frontend::status_screen::Buttons::NONE,
+                            );
+                        }
+                        crate::app::loading::pump::LoadingRenderResult::Failed => {
+                            transitions::clear_screen(&mut encoder, &view);
+                        }
                     }
                 }
             }
