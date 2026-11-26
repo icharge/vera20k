@@ -3376,7 +3376,8 @@ pub(crate) fn after_loading_frame_presented(state: &mut AppState) -> anyhow::Res
         return Ok(());
     }
     loading_screen_presented(&mut state.frontend);
-    advance_loading(state, true)
+    // VERA's main-menu demo must not paint progress frames over its menu.
+    advance_loading(state, !state.frontend.menu_demo.is_loading())
 }
 
 /// VERA's main-menu demo loads a campaign behind the menu: build the native
