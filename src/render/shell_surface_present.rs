@@ -147,6 +147,12 @@ impl ShellSurfacePresenter {
         self.source_render_view.clone()
     }
 
+    /// The completed shell surface, for a page presented over the demo
+    /// battlefield.
+    pub(crate) fn source_texture(&self) -> &wgpu::Texture {
+        &self.source_texture
+    }
+
     /// Retain a completed shell composition at the same pre-cursor boundary as
     /// tactical rendering. The app's ordinary present commit publishes it.
     /// `frame` is the composed top-left corner: a zoomed match frame's source
