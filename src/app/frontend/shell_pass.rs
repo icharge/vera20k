@@ -392,6 +392,92 @@ pub(crate) fn encode_sprite_pass(
 /// opaque.
 pub(crate) const MENU_DEMO_ALPHA: f32 = 0.78;
 
+/// VERA's menu demo: present a completed shell surface over the current
+/// battlefield at `alpha`. Direct shell pages (Skirmish, Options, LAN) draw
+/// into the shell surface rather than a [`ShellComposition`]; this gives them
+/// the same shared background. Returns `false` when the world and window sizes
+/// differ, so the caller can fall back to its ordinary presentation.
+pub(crate) fn present_shell_over_battlefield(
+    renderer: &RendererState,
+    encoder: &mut wgpu::CommandEncoder,
+    destination: &wgpu::Texture,
+    alpha: f32,
+) -> bool {
+    let world = renderer.combat_light_renderer.composition_texture();
+    if world.size() != destination.size() {
+        return false;
+    }
+    let mut copy = renderer
+        .gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Menu demo battlefield copy"),
+        });
+    copy.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: world,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: destination,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        world.size(),
+    );
+    renderer.gpu.queue.submit([copy.finish()]);
+
+    let gpu = &renderer.gpu;
+    let batch = &renderer.batch_renderer;
+    let page = batch.existing_texture_page(
+        &gpu.device,
+        renderer.shell_surface_presenter.source_texture(),
+    );
+    let (width, height) = (gpu.config.width as f32, gpu.config.height as f32);
+    let instance = SpriteInstance {
+        position: [0.0, 0.0],
+        size: [width, height],
+        uv_origin: [0.0, 0.0],
+        uv_size: [1.0, 1.0],
+        depth: 0.0,
+        tint: [1.0, 1.0, 1.0],
+        alpha,
+        ..Default::default()
+    };
+    let buffer = batch.create_instance_buffer(gpu, std::slice::from_ref(&instance));
+    let color = destination.create_view(&Default::default());
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Shell page over the menu battlefield"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &renderer.depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    if let Some((buffer, count)) = buffer.as_ref() {
+        batch.draw_chrome(&mut pass, &page, buffer, *count, false);
+    }
+    true
+}
+
 /// VERA's main-menu demo: copy the completed battlefield into the window when
 /// `copy_world`, then paint the shell composition over it. Every menu page
 /// shares this, so the same map stays behind the whole front end. `hole` is a

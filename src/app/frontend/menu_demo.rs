@@ -109,6 +109,31 @@ impl MenuDemo {
         {
             return;
         }
+        self.phase = MenuDemoPhase::Loading;
+        self.side = Some(side);
+        self.begin_mission(state, side);
+    }
+
+    /// The demo mission failed: load it again behind the same menu. The caller
+    /// has already taken this state out of `frontend`.
+    pub(crate) fn restart(&mut self, state: &mut AppState) {
+        if !self.is_running() {
+            return;
+        }
+        let side = self
+            .side
+            .or_else(|| configured_campaign(&state.persistence.options_profile.menu_demo_map));
+        let Some(side) = side else {
+            self.phase = MenuDemoPhase::Failed;
+            return;
+        };
+        log::info!("Menu demo battlefield ended in defeat; restarting it");
+        self.phase = MenuDemoPhase::Loading;
+        self.side = Some(side);
+        self.begin_mission(state, side);
+    }
+
+    fn begin_mission(&mut self, state: &mut AppState, side: CampaignSide) {
         state.process_assets.refresh_empty_campaigns_if_available();
         let Some(campaigns) = state.process_assets.campaigns() else {
             return;
@@ -138,8 +163,6 @@ impl MenuDemo {
             startup.selected_map_file(),
             side.campaign_name()
         );
-        self.phase = MenuDemoPhase::Loading;
-        self.side = Some(side);
         crate::app::loading::pump::begin_loading(
             state,
             crate::app::loading::pump::LoadingRequest::campaign(startup.for_demo_without_movies()),

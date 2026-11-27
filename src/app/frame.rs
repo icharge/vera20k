@@ -895,6 +895,20 @@ impl App {
             // no input reaches the simulation.
             let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
             main_tick_admitted = sim_tick::advance_in_game_runtime(state, now_ms, false);
+            // A lost demo mission reloads itself behind the menu; a won one
+            // stays on its final frame.
+            if state
+                .match_state
+                .scenario_outcome
+                .as_ref()
+                .is_some_and(|outcome| {
+                    outcome.kind() == crate::sim::house_state::HouseOutcomeKind::Defeat
+                })
+            {
+                let mut demo = std::mem::take(&mut state.frontend.menu_demo);
+                demo.restart(state);
+                state.frontend.menu_demo = demo;
+            }
         }
         #[cfg(feature = "telemetry-dashboard")]
         crate::app::telemetry_capture::publish_if_due(
