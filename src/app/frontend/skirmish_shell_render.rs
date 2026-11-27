@@ -368,10 +368,19 @@ pub(crate) fn render_skirmish_shell(
             depth: &depth,
         },
     )?;
-    state
-        .renderer
-        .shell_surface_presenter
-        .encode_present(encoder, destination);
+    if !state.renderer.menu_demo_active
+        || !crate::app::frontend::shell_pass::present_shell_over_battlefield(
+            &state.renderer,
+            encoder,
+            destination,
+            crate::app::frontend::shell_pass::MENU_DEMO_ALPHA,
+        )
+    {
+        state
+            .renderer
+            .shell_surface_presenter
+            .encode_present(encoder, destination);
+    }
     Ok(action)
 }
 

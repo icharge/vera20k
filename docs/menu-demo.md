@@ -46,7 +46,10 @@ keeps the retail menus.
   backdrop: the page's art and background compose over the map at 78% opacity
   (`shell_pass::MENU_DEMO_ALPHA`), while the right panel, button column and
   lower strip stay opaque. A page's own movie or picture under its art is
-  skipped while the demo runs.
+  skipped while the demo runs. This covers the family pages and the
+  directly-painted shells (Skirmish, Options, LAN, network setup).
+* A demo mission that is **lost** reloads itself behind the menu; a won
+  mission stays on its last frame.
 * The world is submitted before the page's pass: the demo renders the battle
   into its own submission, then copies it, then the page composes over it. The
   page's pass loads the copied frame, which a copy recorded in the same pass

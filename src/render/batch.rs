@@ -1827,6 +1827,23 @@ impl BatchRenderer {
         self.batch_texture(device, &texture, source_indices, width, height)
     }
 
+    /// A batch page for a texture the renderer already owns (VERA's demo
+    /// presents a completed shell over its battlefield).
+    pub(crate) fn existing_texture_page(
+        &self,
+        device: &wgpu::Device,
+        texture: &wgpu::Texture,
+    ) -> BatchTexture {
+        let size = texture.size();
+        self.batch_texture(
+            device,
+            texture,
+            &self.default_source_indices,
+            size.width,
+            size.height,
+        )
+    }
+
     /// A page shaders read as encoded colour, the palette bytes as they are,
     /// so no pixel pays to decode them and encode them back. Only for pages
     /// their blitters know to be encoded: the tile atlas's terrain draw.

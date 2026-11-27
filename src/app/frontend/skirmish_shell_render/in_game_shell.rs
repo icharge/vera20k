@@ -890,6 +890,16 @@ pub(super) fn render_shell_frame(
             presenter.encode_present(encoder, zoom.color_texture());
             zoom.draw(encoder, &destination.create_view(&Default::default()));
         }
+        None if renderer.menu_demo_active => {
+            if !crate::app::frontend::shell_pass::present_shell_over_battlefield(
+                renderer,
+                encoder,
+                destination,
+                crate::app::frontend::shell_pass::MENU_DEMO_ALPHA,
+            ) {
+                presenter.encode_present(encoder, destination);
+            }
+        }
         None => presenter.encode_present(encoder, destination),
     }
     if let Some(raster) = window_raster {
