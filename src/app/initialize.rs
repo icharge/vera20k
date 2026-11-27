@@ -601,6 +601,10 @@ impl App {
         if show_when_placed {
             black_window_background(&window, true);
             window.set_visible(true);
+            // A fresh launch takes the foreground: the player started this
+            // process, so its menu should not open behind the console or the
+            // editor that did.
+            window.focus_window();
         }
         #[cfg(target_os = "macos")]
         {
