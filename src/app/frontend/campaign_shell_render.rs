@@ -37,12 +37,43 @@ pub(crate) fn emblem_frame_counts(campaign_art: &Option<CampaignShellArt>) -> [u
     })
 }
 
+/// Sprite inputs only; the campaign atlas's GPU texture stays with its draw.
+#[derive(Clone, Copy)]
+struct CampaignSpriteArt<'a> {
+    background: Option<crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry>,
+    background_dark: Option<crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry>,
+    allied: &'a [crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry],
+    soviet: &'a [crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry],
+    bootcamp: &'a [crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry],
+    slider_thumb: Option<crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry>,
+    slider_frame: Option<crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry>,
+}
+
+impl<'a> From<&'a CampaignShellArt> for CampaignSpriteArt<'a> {
+    fn from(art: &'a CampaignShellArt) -> Self {
+        Self {
+            background: art.background,
+            background_dark: art.background_dark,
+            allied: &art.allied,
+            soviet: &art.soviet,
+            bootcamp: &art.bootcamp,
+            slider_thumb: art.slider_thumb,
+            slider_frame: art.slider_frame,
+        }
+    }
+}
+
+struct CampaignSprites {
+    background: Vec<SpriteInstance>,
+    controls: Vec<SpriteInstance>,
+}
+
 /// The difficulty trackbar (`0x0061D950` paint): the area it saved under
 /// itself, one unit darker, over (w+1)x(h+1); the TRAKGRIP thumb; then the
 /// two bevel boxes (`0x0061E204`, `0x0061E269`) over both.
 fn push_slider(
     out: &mut Vec<SpriteInstance>,
-    art: &CampaignShellArt,
+    art: CampaignSpriteArt<'_>,
     layout: &CampaignLayout,
     background_origin: (i32, i32),
     position: i32,
@@ -83,11 +114,12 @@ fn push_slider(
 /// The dialog's own paint and the children it shows.
 fn campaign_sprites(
     campaign: &Option<CampaignShellState>,
-    art: &CampaignShellArt,
+    art: CampaignSpriteArt<'_>,
     layout: &CampaignLayout,
     children: bool,
-) -> Vec<SpriteInstance> {
-    let mut out = Vec::new();
+) -> CampaignSprites {
+    let mut background_sprites = Vec::new();
+    let mut controls = Vec::new();
     let scale = layout.scale;
     // Background_Overlay (`0x0072E730`) at `[0x00B0FC1C]`: centred only from
     // 1024x768 up (`0x0072EC70`). A scaled dialog starts at the authored
@@ -99,7 +131,7 @@ fn campaign_sprites(
     };
     if let Some(background) = art.background {
         push_entry_scaled(
-            &mut out,
+            &mut background_sprites,
             background,
             background_origin.0,
             background_origin.1,
@@ -108,10 +140,13 @@ fn campaign_sprites(
         );
     }
     let Some(campaign) = campaign.as_ref().filter(|_| children) else {
-        return out;
+        return CampaignSprites {
+            background: background_sprites,
+            controls,
+        };
     };
     push_slider(
-        &mut out,
+        &mut controls,
         art,
         layout,
         background_origin,
@@ -119,18 +154,21 @@ fn campaign_sprites(
     );
     for &side in CampaignSide::active() {
         let frames = match side {
-            CampaignSide::Allied => &art.allied,
-            CampaignSide::Soviet => &art.soviet,
-            CampaignSide::BootCamp => &art.bootcamp,
+            CampaignSide::Allied => art.allied,
+            CampaignSide::Soviet => art.soviet,
+            CampaignSide::BootCamp => art.bootcamp,
         };
         let Some(entry) = frames.get(campaign.emblem(side).shown_frame()).copied() else {
             continue;
         };
         let (w, h) = entry.native_size();
         let (x, y) = centred_in_window(scale.base_rect(layout.emblem(side)), w, h);
-        push_entry_scaled(&mut out, entry, x, y, scale, STATIC_IMAGE_DEPTH);
+        push_entry_scaled(&mut controls, entry, x, y, scale, STATIC_IMAGE_DEPTH);
     }
-    out
+    CampaignSprites {
+        background: background_sprites,
+        controls,
+    }
 }
 
 fn campaign_labels<'a>(
@@ -229,9 +267,21 @@ pub(crate) fn render_campaign_page(
         page.dialog(),
         &tree,
     );
+    let sprites = campaign_sprites(
+        &frontend.campaign,
+        CampaignSpriteArt::from(art),
+        &layout,
+        children,
+    );
     frame.under.push(TexturedDraw {
         texture: &art.texture,
-        instances: campaign_sprites(&frontend.campaign, art, &layout, children),
+        instances: sprites.background,
+    });
+    // The demo hides only the full-screen campaign picture. Faction emblems
+    // and difficulty control are interactive art and must remain above it.
+    frame.over_panel_art.push(TexturedDraw {
+        texture: &art.texture,
+        instances: sprites.controls,
     });
     frame.labels = campaign_labels(
         &frontend.campaign,
@@ -408,6 +458,7 @@ fn render_catalog(
 mod tests {
     use super::*;
     use crate::assets::asset_manager::MediaArchiveMode;
+    use crate::render::chrome_atlas::ChromeAtlasEntry;
 
     #[test]
     fn campaign_labels_follow_the_launch_mode() {
@@ -433,6 +484,34 @@ mod tests {
                 layout.difficulty_label,
                 layout.difficulty_value,
             ]
+        );
+    }
+
+    #[test]
+    fn campaign_emblems_and_slider_survive_a_demo_backdrop() {
+        let emblem = ChromeAtlasEntry {
+            uv_origin: [0.0, 0.0],
+            uv_size: [1.0, 1.0],
+            pixel_size: [80.0, 40.0],
+        };
+        let allied = [emblem];
+        let soviet = [emblem];
+        let art = CampaignSpriteArt {
+            background: Some(emblem),
+            background_dark: None,
+            allied: &allied,
+            soviet: &soviet,
+            bootcamp: &[],
+            slider_thumb: Some(emblem),
+            slider_frame: None,
+        };
+        let layout = crate::ui::campaign_shell::compute_layout(1024, 768);
+        let sprites = campaign_sprites(&Some(CampaignShellState::open(1)), art, &layout, true);
+        assert_eq!(sprites.background.len(), 1);
+        assert_eq!(
+            sprites.controls.len(),
+            3,
+            "two emblems and the slider stay above the map"
         );
     }
 }

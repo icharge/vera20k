@@ -47,10 +47,12 @@ keeps the retail menus.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:
   their page surface composes over the map at 78% opacity
   (`shell_pass::MENU_DEMO_ALPHA`). Page movies and pictures without the family
-  video frame are skipped while the demo runs. This covers Skirmish, Options,
-  LAN and network setup.
+  video frame are skipped while the demo runs. Campaign selection keeps its
+  faction emblems and difficulty control. This covers Skirmish, Options,
+  Keyboard Options, LAN and network setup.
 * A demo mission that is **lost** reloads itself behind the menu; a won
-  mission stays on its last frame.
+  mission stays on its last frame. The restart follows the house's published
+  defeat, before any mission-failed banner can cover the menu.
 * The world is submitted before the page's pass: the demo renders the battle
   into its own submission, then copies it, then the page composes over it. The
   page's pass loads the copied frame, which a copy recorded in the same pass

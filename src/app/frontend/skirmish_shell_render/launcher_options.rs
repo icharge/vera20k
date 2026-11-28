@@ -156,9 +156,22 @@ pub(super) fn launcher_background_instances(
     height: u32,
     scale: ShellScale,
 ) -> Vec<SpriteInstance> {
+    launcher_background_instances_with_parent(atlas, width, height, scale, true)
+}
+
+pub(super) fn launcher_background_instances_with_parent(
+    atlas: &SkirmishShellChromeAtlas,
+    width: u32,
+    height: u32,
+    scale: ShellScale,
+    show_parent: bool,
+) -> Vec<SpriteInstance> {
     let common = crate::ui::skirmish_shell::compute_layout_on(scale, width, height);
     let mut out = Vec::new();
-    if let Some(background) = super::modals::generic_shell_background_entry(atlas, &common) {
+    if let Some(background) = show_parent
+        .then(|| super::modals::generic_shell_background_entry(atlas, &common))
+        .flatten()
+    {
         if scale.is_unscaled() {
             push_entry_native(&mut out, background, 0, 0, SHELL_PARENT_BACKGROUND_DEPTH);
         } else {

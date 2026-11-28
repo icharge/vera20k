@@ -295,7 +295,7 @@ fn router_verdict(scenario_exit: &Option<ScenarioExitCascade>) -> Option<HouseOu
 /// Nothing is withheld while the losing commander's clip plays: the card is
 /// the verdict from the kill frame on, exactly as the native text is, and it
 /// stays on screen through the clip until the score page takes the picture.
-fn local_outcome(match_state: &MatchState) -> Option<HouseOutcomeKind> {
+pub(crate) fn local_outcome(match_state: &MatchState) -> Option<HouseOutcomeKind> {
     router_verdict(&match_state.scenario_exit)
         .or_else(|| sim_outcome(&match_state.sim_runtime.presentation()?.simulation))
 }
