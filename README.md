@@ -209,3 +209,7 @@ This product includes software developed by the [Kratos Authors](docs/en/kratos.
 - [Developer tools](tools/README.md): builds, tests and asset inspection.
 - [Map testing](tools/map_observation.md): scripted scenarios, screenshots and match observations.
 - [Native comparisons](tools/native_oracle.md): comparing behavior with the original game.
+
+## YuriNET
+
+This fork's YuriNET changes and branches: [YURINET.md](YURINET.md).
