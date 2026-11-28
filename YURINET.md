@@ -40,6 +40,10 @@ Keep YuriNET-only changes small and in their own files where possible, so mergin
 
 ## YuriNET features
 
+Add a row here each time a VERA change for YuriNET lands. Features served by the YuriNET server
+(YuriBOT and its commands, rank badges, Quick Match pairing and the rest) need no change here; they are
+listed in `FEATURES.md` in the YuriNET repository.
+
 | Feature | What it does | Setting | Branch / commits |
 | --- | --- | --- | --- |
 | Lobby operator icon | VERA's online lobby list draws only rank badges beside names. A chat-lobby operator without a badge (YuriNET's lobby bot, YuriBOT, and the Quick Match matchbot) now shows the retail list's operator icon, `woloper.pcx` (a lightning bolt), in the badge's place. | None: it shows for any operator the lobby marks (member flags bit 0). | `yurinet/operator-icon`, e09217379 |
@@ -50,3 +54,14 @@ The game reads its lobby from `VERA20K_LOBBY_URL` (an https origin). The YuriNET
 launcher sets it to the YuriNET server it signs in to when it starts VERA. The lobby, relay
 grants, rankings, clans, friends, YuriBOT and its chat commands are all served by YuriNET
 through the standard protocol, so they need no changes here.
+
+## Playing web against desktop
+
+A browser (wasm) game and a desktop game play together only when both are built from the same commit
+with the same features (docs/Networking.md, "Build check"); otherwise the lobby keeps them apart. Build
+the desktop game with the browser package's features:
+
+```sh
+cargo build --release --bin vera20k -p vera20k --no-default-features --features wasm-net
+python tools/wasm/build.py --network
+```
