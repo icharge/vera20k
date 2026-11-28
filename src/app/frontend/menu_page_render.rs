@@ -584,12 +584,24 @@ pub(crate) fn render_menu_page(
     );
     let title = page.spec().title_key;
     let mut frame = FamilyFrame::new("Menu Page Shell", &layout, panel, title);
-    // Menu pages have no parent background under the movie; while a slide
-    // runs the RA2TS area shows the shell background instead.
-    frame.backdrop = sliding;
-    frame
-        .under
-        .extend(movie::movie_draw(&frontend.main_menu_movie, layout.movie).filter(|_| !sliding));
+    // Retail pages have no parent background under the movie. The demo keeps
+    // its frame over the live map; a slide still shows the shell background.
+    let demo = renderer.menu_demo_active;
+    frame.backdrop = sliding || demo;
+    if demo {
+        frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
+        let window = movie::demo_movie_window(layout.movie);
+        frame.demo_hole = Some(window);
+        if !sliding {
+            frame
+                .under
+                .extend(movie::demo_movie_draw(&frontend.main_menu_movie, window));
+        }
+    } else {
+        frame.under.extend(
+            movie::movie_draw(&frontend.main_menu_movie, layout.movie).filter(|_| !sliding),
+        );
+    }
     let frame = frame.on(&frontend.shell_controller, page.dialog(), &tree);
     encode_family_page(
         platform,
@@ -761,9 +773,14 @@ pub(crate) fn encode_family_page(
             instances: backings,
         });
     }
-    // VERA's demo battlefield is the shared backdrop of every shell page;
-    // a page's own movie or picture under it would cover the map.
-    if !renderer.menu_demo_active {
+    // Only a page with a demo video window may place its movie over the
+    // battlefield. Other pages' under-art remains hidden during the demo.
+    let mut demo_under = Vec::new();
+    if renderer.menu_demo_active {
+        if frame_demo_hole.is_some() {
+            demo_under = under;
+        }
+    } else {
         draws.extend(under);
     }
     let mut panel_sprites = shell_paint::paint_chrome(
@@ -833,8 +850,10 @@ pub(crate) fn encode_family_page(
     text.append(&mut over.texts);
     let mut opaque_draws = Vec::new();
     if renderer.menu_demo_active {
-        // VERA's demo: the shell's right panel, button column and lower strip
-        // stay opaque; everything else composes over the battlefield.
+        // The movie is drawn after the hole's battlefield copy. The blue panel
+        // is translucent; button art, labels and cursor remain opaque.
+        opaque_draws.extend(demo_under);
+        tint_demo_panel(&mut panel_sprites);
         opaque_draws.push(TexturedDraw {
             texture: &chrome.texture,
             instances: panel_sprites,
@@ -887,10 +906,30 @@ pub(crate) fn encode_family_page(
     encode_shell_pass(renderer, encoder, destination, label, composition);
 }
 
+fn tint_demo_panel(sprites: &mut [SpriteInstance]) {
+    for sprite in sprites {
+        sprite.alpha *= 0.76;
+        sprite.tint[0] *= 0.70;
+        sprite.tint[1] *= 0.84;
+    }
+}
+
 #[cfg(all(test, tests_app_frontend))]
 mod tests {
     use super::*;
     use crate::ui::single_player_shell::SINGLE_PLAYER_PAGE;
+
+    #[test]
+    fn demo_panel_is_blue_and_translucent() {
+        let mut panel = [SpriteInstance {
+            alpha: 0.8,
+            tint: [1.0, 1.0, 1.0],
+            ..Default::default()
+        }];
+        tint_demo_panel(&mut panel);
+        assert!(panel[0].alpha < 0.8);
+        assert!(panel[0].tint[2] > panel[0].tint[0]);
+    }
 
     #[test]
     fn the_wol_login_heading_comes_from_the_drawn_page() {

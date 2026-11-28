@@ -5,7 +5,7 @@
 //! its RA2TS movie exactly as gamemd does. A campaign value (`Allied`,
 //! `Soviet` or `BootCamp`) loads that campaign's first mission in the
 //! background once the real menu is at rest, keeps its world installed, and
-//! the menu draws over the live battlefield instead of the movie.
+//! the menu draws over the live battlefield with its movie translucent.
 //!
 //! The demo is presentation only: it reads the same loading pipeline a
 //! campaign start uses, so the map is the authored mission, and it never
@@ -89,8 +89,8 @@ impl MenuDemo {
         }
     }
 
-    /// Start the configured mission once, after the splash, with the menu at
-    /// rest and no other page or load owning the screen.
+    /// Start the configured mission on the first usable boot-menu pass, after
+    /// startup movies and splash, before another page or load owns the screen.
     pub(crate) fn maybe_start(&mut self, state: &mut AppState) {
         if self.phase != MenuDemoPhase::Idle {
             return;
