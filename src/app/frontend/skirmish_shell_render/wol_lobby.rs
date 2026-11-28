@@ -347,6 +347,10 @@ fn player_cells(ui: &WolLobbyState) -> Vec<CellRow> {
                     .find(|(_, x)| *x == PLAYER_BADGE_X);
                 if let Some((file, _)) = badge {
                     row.icons.push((2, *file));
+                } else if let Some((file, _)) = player.icon {
+                    // An operator of the chat lobby (a lobby's bot) has no badge; it shows
+                    // the retail list's operator icon in the badge's place instead.
+                    row.icons.push((2, file));
                 }
                 return row;
             }
