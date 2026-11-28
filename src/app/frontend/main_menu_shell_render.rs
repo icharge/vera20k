@@ -50,6 +50,22 @@ use crate::ui::shell::static_reveal::Kind1RevealWindow;
 /// the 640-wide loop, ships only here, so both looks play it.
 const RA2_MOVIE_ARCHIVE: &str = "language.mix";
 
+/// VERA's Generals-inspired menu demo leaves the battle visible through the
+/// shell art and the old RA2TS movie. The movie is only a faint moving layer
+/// inside the retained bevel, never the backdrop's owner.
+pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.50;
+pub(crate) const MENU_DEMO_MOVIE_ALPHA: f32 = 0.28;
+
+pub(crate) fn demo_movie_window(frame: RectPx) -> RectPx {
+    let inset = 28;
+    RectPx::new(
+        frame.x + inset,
+        frame.y + inset,
+        (frame.w - inset * 2).max(0),
+        (frame.h - inset * 2).max(0),
+    )
+}
+
 pub(crate) enum MainMenuShellRenderResult {
     Rendered,
     Fallback,
@@ -348,6 +364,17 @@ pub(crate) fn movie_draw(
     })
 }
 
+pub(crate) fn demo_movie_draw(
+    main_menu_movie: &Option<BinkMovieSurface>,
+    window: RectPx,
+) -> Option<TexturedDraw<'_>> {
+    let mut draw = movie_draw(main_menu_movie, window)?;
+    for instance in &mut draw.instances {
+        instance.alpha *= MENU_DEMO_MOVIE_ALPHA;
+    }
+    Some(draw)
+}
+
 pub(crate) fn ensure_movie_for_current_layout(
     renderer: &RendererState,
     frontend: &mut FrontendState,
@@ -584,9 +611,9 @@ fn render_main_menu(
     sync_shell_menu_settings(renderer, &mut frontend.shell_message_box);
     let cover = MainMenuCover::of(frontend);
     let backdrop = cover != MainMenuCover::Live;
-    // VERA's demo battlefield replaces the RA2TS movie (`frontend::menu_demo`).
+    // VERA's demo battlefield sits behind a translucent RA2TS movie.
     let demo = frontend.menu_demo.is_running();
-    if !backdrop && !demo && !frontend.menu_demo.is_loading() {
+    if !backdrop && !frontend.menu_demo.is_loading() {
         ensure_movie_for_current_layout(
             renderer,
             frontend,
@@ -618,7 +645,7 @@ fn render_main_menu(
     // parent background shows and the movie clock starts after the slide.
     let sliding = !matches!(slide, MainMenuSlide::Steady);
     let leaving = matches!(slide, MainMenuSlide::Exit(_));
-    let movie_shown = !sliding && !backdrop && !demo;
+    let movie_shown = !sliding && !backdrop && !frontend.menu_demo.is_loading();
     if !step_ra2ts_movie(platform, &renderer.gpu, frontend, movie_shown) {
         return Ok(false);
     }
@@ -668,23 +695,19 @@ fn render_main_menu(
     );
     frame.backdrop = true;
     if demo {
-        // The main menu keeps its art opaque; only the video area is a hole
-        // onto the battlefield, with the menu's frame around it.
-        frame.demo_alpha = Some(1.0);
-        // The movie rect includes the large beveled frame; keep that frame
-        // and punch only the video inside it.
-        let movie = layout.movie;
-        let inset = 28;
-        frame.demo_hole = Some(RectPx::new(
-            movie.x + inset,
-            movie.y + inset,
-            (movie.w - inset * 2).max(0),
-            (movie.h - inset * 2).max(0),
-        ));
+        frame.demo_alpha = Some(MENU_DEMO_BACKGROUND_ALPHA);
+        // Keep the bevel, reveal the battle within it, then play the original
+        // movie faintly over that window in the pass after the world copy.
+        let window = demo_movie_window(layout.movie);
+        frame.demo_hole = Some(window);
+        frame
+            .under
+            .extend(demo_movie_draw(&frontend.main_menu_movie, window));
+    } else {
+        frame
+            .under
+            .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown));
     }
-    frame
-        .under
-        .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown));
     if !backdrop && !leaving {
         frame.labels = version_labels(&frontend.mods, &layout);
     }
@@ -1067,6 +1090,15 @@ mod tests {
     use super::*;
     use crate::assets::asset_manager::MediaArchiveMode;
     use crate::assets::asset_manager::test_support::{TestDirectory, audio_test_install};
+
+    #[test]
+    fn demo_movie_keeps_the_frame_and_lets_the_battlefield_show_through() {
+        let frame = RectPx::new(10, 20, 632, 570);
+        let overlay = demo_movie_window(frame);
+        assert_eq!(overlay, RectPx::new(38, 48, 576, 514));
+        assert!(MENU_DEMO_MOVIE_ALPHA > 0.0 && MENU_DEMO_MOVIE_ALPHA < 0.5);
+        assert!(MENU_DEMO_BACKGROUND_ALPHA < MENU_DEMO_MOVIE_ALPHA + 0.5);
+    }
 
     fn bink_header(width: u32, height: u32) -> [u8; 44] {
         let mut header = [0; 44];

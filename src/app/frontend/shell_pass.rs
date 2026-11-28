@@ -130,14 +130,14 @@ pub(crate) struct ShellComposition<'a> {
     /// `draws` go through VERA's online client's smoothing
     /// ([`crate::render::batch::BatchRenderer::draw_chrome`]).
     pub(crate) smooth_art: bool,
-    /// VERA's menu demo: draws over the battlefield that stay opaque (the
-    /// shell's right panel, buttons and lower strip).
+    /// VERA's menu demo: draws after the video-window battlefield copy, from
+    /// translucent movie and panel art to opaque button controls.
     pub(crate) opaque_draws: &'a [TexturedDraw<'a>],
     /// VERA's menu demo: the page art's opacity. `None` uses
-    /// [`MENU_DEMO_ALPHA`]; the main menu's frame is opaque.
+    /// [`MENU_DEMO_ALPHA`]; family pages choose a more open background.
     pub(crate) demo_alpha: Option<f32>,
-    /// VERA's menu demo: a world hole punched through the page art after it
-    /// draws (the main menu's video area), replaced by the battlefield.
+    /// VERA's menu demo: a world hole punched through the page art before
+    /// the translucent movie and panel draw (the family video area).
     pub(crate) demo_hole: Option<RectPx>,
 }
 

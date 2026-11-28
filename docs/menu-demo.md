@@ -1,7 +1,8 @@
 # Menu demo battlefield
 
-VERA can play a campaign's first mission behind the front end, so every menu
-page shows the same live battlefield instead of its own movie or backdrop.
+VERA can play a campaign's first mission behind the front end, giving the menu
+a Generals-inspired live battlefield with a translucent blue shell. The
+original RA2TS menu video remains as a faint moving layer in its frame.
 This is VERA's own presentation feature; gamemd has no such backdrop and stock
 play is unchanged.
 
@@ -16,7 +17,7 @@ keeps the retail menus.
 
 ## What happens
 
-* Once the splash and any startup movie are over and the main menu is at rest
+* On the first usable boot-menu pass, after the splash and any startup movie,
   with no other page or load owning the screen, the game reads the selected
   campaign's first mission through the ordinary campaign loading pipeline.
   Loading is not a separate demo map format: it is the authored mission.
@@ -39,15 +40,15 @@ keeps the retail menus.
 * The world is painted as the bare battlefield: the sidebar layout floats, so
   the tactical view is the whole frame, and no sidebar art or surface is built.
   There is no in-game sidebar behind the menu.
-* The main menu keeps its own art **opaque**: the right panel, buttons, lower
-  strip and the large movie frame stay, and only the video area inside that
-  frame is a hole onto the live battlefield. The movie itself is not drawn.
-* Every other shell page shares the battlefield as a **semi-transparent**
-  backdrop: the page's art and background compose over the map at 78% opacity
-  (`shell_pass::MENU_DEMO_ALPHA`), while the right panel, button column and
-  lower strip stay opaque. A page's own movie or picture under its art is
-  skipped while the demo runs. This covers the family pages and the
-  directly-painted shells (Skirmish, Options, LAN, network setup).
+* The main menu and its family pages keep the movie frame, but the area inside
+  it reveals the battlefield. RA2TS plays there at 28% opacity. Their parent
+  art blends over the map at 50%, while the blue-tinted panel and lower strip
+  blend at 76%; controls, captions and cursor remain opaque.
+* Other shell pages share the battlefield as a **semi-transparent** backdrop:
+  their page surface composes over the map at 78% opacity
+  (`shell_pass::MENU_DEMO_ALPHA`). Page movies and pictures without the family
+  video frame are skipped while the demo runs. This covers Skirmish, Options,
+  LAN and network setup.
 * A demo mission that is **lost** reloads itself behind the menu; a won
   mission stays on its last frame.
 * The world is submitted before the page's pass: the demo renders the battle
