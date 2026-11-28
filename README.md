@@ -198,3 +198,7 @@ This product includes software developed by the [Kratos Authors](docs/en/kratos.
 - [Map testing](tools/map_observation.md): scripted scenarios, screenshots and match observations.
 - [Native comparisons](tools/native_oracle.md): comparing behavior with the original game.
 - [Ghidra workflow](docs/en/ghidra-workflow.md): inspecting the original engine.
+
+## YuriNET
+
+This fork's YuriNET changes and branches: [YURINET.md](YURINET.md).
