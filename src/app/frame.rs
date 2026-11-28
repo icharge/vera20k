@@ -897,14 +897,14 @@ impl App {
             main_tick_admitted = sim_tick::advance_in_game_runtime(state, now_ms, false);
             // A lost demo mission reloads itself behind the menu; a won one
             // stays on its final frame.
-            if state
-                .match_state
-                .scenario_outcome
-                .as_ref()
-                .is_some_and(|outcome| {
-                    outcome.kind() == crate::sim::house_state::HouseOutcomeKind::Defeat
-                })
-            {
+            if crate::app::frontend::menu_demo::restart_requested(
+                crate::app::presentation::outcome_banner::local_outcome(&state.match_state),
+                state
+                    .match_state
+                    .scenario_outcome
+                    .as_ref()
+                    .map(|outcome| outcome.kind()),
+            ) {
                 let mut demo = std::mem::take(&mut state.frontend.menu_demo);
                 demo.restart(state);
                 state.frontend.menu_demo = demo;
@@ -1632,9 +1632,48 @@ impl App {
         {
             crate::app::frontend::preview_zoom::close(&state.platform.window, &mut state.frontend);
         }
-        // Only the demo's own MainMenu frames compose over its battlefield;
-        // every other screen resets the shared flag.
-        state.renderer.menu_demo_active = false;
+        // The menu and its keyboard modal compose over the live battlefield.
+        // The world submission precedes the shell pass that copies it.
+        let demo_screen = crate::app::frontend::menu_demo::draws_behind(
+            state.frontend.menu_demo.is_running(),
+            &state.frontend.screen,
+            page,
+            screen_page,
+        );
+        state.renderer.menu_demo_active = demo_screen;
+        if demo_screen {
+            let saved_screen = std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);
+            let times = crate::app::presentation::render::GameRenderTimes {
+                radar_ms: 0,
+                tooltip_ms: 0,
+                message_ms: None,
+            };
+            let cadence = crate::app::presentation::tactical_composite::CompositeCadence::PerDraw;
+            let mut world_encoder =
+                state
+                    .renderer
+                    .gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Menu demo battlefield"),
+                    });
+            let drawn = crate::app::presentation::render::render_game(
+                state,
+                &mut world_encoder,
+                times,
+                cadence,
+            );
+            state.frontend.screen = saved_screen;
+            match drawn {
+                Ok(_) => {
+                    state.renderer.gpu.queue.submit([world_encoder.finish()]);
+                }
+                Err(error) => {
+                    log::warn!("Menu demo battlefield could not draw: {error:#}");
+                    state.frontend.menu_demo.load_failed();
+                }
+            }
+        }
         match &state.frontend.screen {
             _ if page == Some(ModalPage::ShellError) => {
                 Self::render_shell_error(
@@ -1755,47 +1794,6 @@ impl App {
                     skirmish_shell_render as skirmish, wol_welcome_render,
                 };
                 let (encoder, texture) = (&mut encoder, &output.texture);
-                // VERA's demo battlefield (`frontend::menu_demo`): draw this
-                // frame's world into the frame texture every shell page copies
-                // under itself. The menu, not the match, owns the screen.
-                let demo_screen = state.frontend.menu_demo.is_running()
-                    && !matches!(
-                        screen_page,
-                        ScreenPage::FullscreenMovie | ScreenPage::CreditsRoll
-                    );
-                state.renderer.menu_demo_active = demo_screen;
-                if demo_screen {
-                    let saved_screen =
-                        std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);
-                    let times = crate::app::presentation::render::GameRenderTimes {
-                        radar_ms: 0,
-                        tooltip_ms: 0,
-                        message_ms: None,
-                    };
-                    let cadence =
-                        crate::app::presentation::tactical_composite::CompositeCadence::PerDraw;
-                    let mut world_encoder = state.renderer.gpu.device.create_command_encoder(
-                        &wgpu::CommandEncoderDescriptor {
-                            label: Some("Menu demo battlefield"),
-                        },
-                    );
-                    let drawn = crate::app::presentation::render::render_game(
-                        state,
-                        &mut world_encoder,
-                        times,
-                        cadence,
-                    );
-                    state.frontend.screen = saved_screen;
-                    match drawn {
-                        Ok(_) => {
-                            state.renderer.gpu.queue.submit([world_encoder.finish()]);
-                        }
-                        Err(error) => {
-                            log::warn!("Menu demo battlefield could not draw: {error:#}");
-                            state.frontend.menu_demo.load_failed();
-                        }
-                    }
-                }
                 // The page that painted, or `None` for the error card.
                 let shown = match screen_page {
                     ScreenPage::MovieList => movies_credits_render::render_movie_list(

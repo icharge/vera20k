@@ -144,11 +144,12 @@ pub(crate) fn render_keyboard_shell(
         });
         in_game_shell::background_instances(sidebar, shell.layout, width, height)
     } else {
-        super::launcher_options::launcher_background_instances(
+        super::launcher_options::launcher_background_instances_with_parent(
             atlas,
             width as u32,
             height as u32,
             layout.scale,
+            !renderer.menu_demo_active,
         )
     };
     if let Some(wave) = wave.as_ref() {

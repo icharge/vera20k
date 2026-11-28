@@ -13,6 +13,8 @@
 //! process as soon as a real match starts.
 
 use crate::app::AppState;
+use crate::app::input::precedence::{ModalPage, ScreenPage};
+use crate::sim::house_state::HouseOutcomeKind;
 use crate::ui::campaign_shell::CampaignSide;
 use crate::ui::game_screen::GameScreen;
 
@@ -181,10 +183,37 @@ pub(crate) fn configured_campaign(value: &str) -> Option<CampaignSide> {
     }
 }
 
+/// The House publishes its verdict before the app's voice wait/result route.
+/// The demo has no in-game exit router, so either published result must end a
+/// lost background mission before its end-game card can cover the shell.
+pub(crate) fn restart_requested(
+    published: Option<HouseOutcomeKind>,
+    app_voice_wait: Option<HouseOutcomeKind>,
+) -> bool {
+    published == Some(HouseOutcomeKind::Defeat) || app_voice_wait == Some(HouseOutcomeKind::Defeat)
+}
+
+/// Only menu-owned screens and the launcher's keyboard modal may copy the
+/// running battlefield into their shell frame.
+pub(crate) fn draws_behind(
+    running: bool,
+    screen: &GameScreen,
+    modal: Option<ModalPage>,
+    page: ScreenPage,
+) -> bool {
+    running
+        && *screen == GameScreen::MainMenu
+        && matches!(modal, None | Some(ModalPage::Keyboard))
+        && !matches!(page, ScreenPage::FullscreenMovie | ScreenPage::CreditsRoll)
+}
+
 #[cfg(all(test, tests_app_frontend))]
 mod tests {
-    use super::{MenuDemo, MenuDemoPhase, configured_campaign};
+    use super::{MenuDemo, MenuDemoPhase, configured_campaign, draws_behind, restart_requested};
+    use crate::app::input::precedence::{ModalPage, ScreenPage};
+    use crate::sim::house_state::HouseOutcomeKind;
     use crate::ui::campaign_shell::CampaignSide;
+    use crate::ui::game_screen::GameScreen;
 
     #[test]
     fn the_setting_names_a_campaign_or_leaves_the_retail_menu() {
@@ -217,5 +246,40 @@ mod tests {
         demo.load_failed();
         assert_eq!(demo.phase(), MenuDemoPhase::Failed);
         assert!(!demo.installed());
+    }
+
+    #[test]
+    fn published_defeat_restarts_before_an_app_voice_wait_exists() {
+        assert!(restart_requested(Some(HouseOutcomeKind::Defeat), None));
+        assert!(!restart_requested(Some(HouseOutcomeKind::Victory), None));
+        assert!(!restart_requested(None, None));
+    }
+
+    #[test]
+    fn keyboard_modal_keeps_the_demo_behind_its_controls() {
+        assert!(draws_behind(
+            true,
+            &GameScreen::MainMenu,
+            Some(ModalPage::Keyboard),
+            ScreenPage::LauncherOptions,
+        ));
+        assert!(!draws_behind(
+            true,
+            &GameScreen::MainMenu,
+            Some(ModalPage::ShellError),
+            ScreenPage::MainMenu,
+        ));
+        assert!(!draws_behind(
+            true,
+            &GameScreen::MainMenu,
+            None,
+            ScreenPage::FullscreenMovie,
+        ));
+        assert!(!draws_behind(
+            false,
+            &GameScreen::MainMenu,
+            Some(ModalPage::Keyboard),
+            ScreenPage::LauncherOptions,
+        ));
     }
 }
