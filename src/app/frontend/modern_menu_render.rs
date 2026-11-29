@@ -54,7 +54,11 @@ pub(crate) fn render_modern_main_menu(
     destination: &wgpu::Texture,
 ) -> Result<bool> {
     let demo = frontend.menu_demo.is_running();
-    if !demo && !frontend.menu_demo.is_loading() {
+    // Modern shows the battle, never the movie: while one is on its way the
+    // menu waits on a dark backdrop. Only a battle that cannot play (none
+    // could load, or a real match replaced it) leaves the movie behind it.
+    let waiting = !demo && frontend.menu_demo.coming();
+    if !demo && !waiting {
         ensure_movie_for_current_layout(
             renderer,
             frontend,
@@ -78,7 +82,7 @@ pub(crate) fn render_modern_main_menu(
         }
         return Ok(false);
     }
-    if !step_ra2ts_movie(platform, &renderer.gpu, frontend, !demo) {
+    if !step_ra2ts_movie(platform, &renderer.gpu, frontend, !demo && !waiting) {
         return Ok(false);
     }
     // The page's button tree, on the Modern rects: hover and press read it.
@@ -104,10 +108,10 @@ pub(crate) fn render_modern_main_menu(
         return Ok(false);
     };
     let mut draws = Vec::new();
-    if !demo {
+    if !demo && !waiting {
         draws.extend(movie_draw(&frontend.main_menu_movie, cover(rects.screen)));
     }
-    let panels = panel_quads(&rects, atlas.white_pixel, demo, pointed, pressed);
+    let panels = panel_quads(&rects, atlas.white_pixel, demo, waiting, pointed, pressed);
     draws.push(TexturedDraw {
         texture: &atlas.texture,
         instances: panels,
@@ -182,6 +186,7 @@ fn panel_quads(
     rects: &ModernMenuRects,
     white: Option<crate::render::skirmish_shell_chrome::SkirmishShellChromeEntry>,
     demo: bool,
+    waiting: bool,
     pointed: Option<MainMenuControlId>,
     pressed: Option<MainMenuControlId>,
 ) -> Vec<SpriteInstance> {
@@ -203,7 +208,9 @@ fn panel_quads(
     };
     let u = |value: f32| (value * rects.unit).round() as i32;
     let back = shell_paint::DIALOG_BACKGROUND_DEPTH;
-    if !demo {
+    if waiting {
+        fill(rects.screen, [0.02, 0.02, 0.03], 1.0, back + 0.00001);
+    } else if !demo {
         // The movie is busy: hold it back behind the captions.
         fill(rects.screen, [0.0; 3], 0.55, back + 0.00001);
     }

@@ -74,6 +74,13 @@ impl MenuDemo {
         self.phase == MenuDemoPhase::Idle
     }
 
+    /// Whether a battle is on its way behind the menu: not yet considered,
+    /// loading, or asked for again by Options. A menu that shows the battle
+    /// in place of its movie (Modern) waits on a dark backdrop meanwhile.
+    pub(crate) fn coming(&self) -> bool {
+        matches!(self.phase, MenuDemoPhase::Idle | MenuDemoPhase::Loading) || self.reconfigured
+    }
+
     pub(crate) fn is_loading(&self) -> bool {
         self.phase == MenuDemoPhase::Loading
     }
@@ -152,8 +159,7 @@ impl MenuDemo {
         if !self.wants_start() {
             return;
         }
-        let configured =
-            MenuBackground::from_ini_value(&state.persistence.options_profile.menu_demo_map);
+        let configured = configured_background(&state.persistence.options_profile);
         if configured == MenuBackground::Off {
             // A battle already on screen plays on until the next start: the
             // shell has no way back to the retail movie under a live world.
@@ -184,8 +190,7 @@ impl MenuDemo {
         if !self.is_running() {
             return;
         }
-        let configured =
-            MenuBackground::from_ini_value(&state.persistence.options_profile.menu_demo_map);
+        let configured = configured_background(&state.persistence.options_profile);
         let source = match configured {
             MenuBackground::Off => self.source.clone(),
             configured => Some(configured),
@@ -213,6 +218,25 @@ impl MenuDemo {
         }
     }
 }
+
+/// What plays behind the menus: the setting, and for the Modern menu style,
+/// which is drawn over a battle rather than the menu movie, the Allied
+/// campaign's first mission when the setting is off.
+pub(crate) fn configured_background(
+    profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
+) -> MenuBackground {
+    match MenuBackground::from_ini_value(&profile.menu_demo_map) {
+        MenuBackground::Off
+            if profile.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern =>
+        {
+            MenuBackground::Mission(MODERN_DEFAULT_MISSION.to_owned())
+        }
+        background => background,
+    }
+}
+
+/// The battle Modern plays when the player picked none.
+const MODERN_DEFAULT_MISSION: &str = "ALL1";
 
 /// Load the campaign record `id` behind the menu; false when the campaign
 /// list lacks it or it has no mission.
@@ -404,6 +428,24 @@ mod tests {
         demo.source = Some(MenuBackground::Mission("ALL1".to_owned()));
         assert!(!demo.restart_due(Some(HouseOutcomeKind::Victory), None, u64::MAX));
         assert!(demo.restart_due(Some(HouseOutcomeKind::Defeat), None, 1_000));
+    }
+
+    #[test]
+    fn modern_plays_a_battle_when_none_is_picked() {
+        use crate::app::persistence::options_profile::RetailOptionsProfile;
+        use crate::ui::main_menu_shell::MenuStyle;
+        let mut profile = RetailOptionsProfile::default();
+        assert_eq!(super::configured_background(&profile), MenuBackground::Off);
+        profile.menu_style = MenuStyle::Modern;
+        assert_eq!(
+            super::configured_background(&profile),
+            MenuBackground::Mission("ALL1".to_owned())
+        );
+        profile.menu_demo_map = "Random".to_owned();
+        assert_eq!(
+            super::configured_background(&profile),
+            MenuBackground::Random
+        );
     }
 
     #[test]

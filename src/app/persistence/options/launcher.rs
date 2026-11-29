@@ -183,7 +183,12 @@ pub(crate) fn dispatch_launcher_preview_event(
         // The frame reads the switch every frame.
         E::HdLookSelected(look) => profile.hd_art_on = look.is_on(),
         // The menus read the style every frame.
-        E::MenuStyleSelected(style) => profile.menu_style = style,
+        // Modern plays a battle behind it even with the background off: the
+        // demo looks again at the main menu's next rest.
+        E::MenuStyleSelected(style) => {
+            profile.menu_style = style;
+            frontend.menu_demo.reconfigure();
+        }
         // The demo takes it up the next time the main menu is at rest.
         E::MenuBackgroundSelected(background) => {
             profile.menu_demo_map = background.ini_value();
