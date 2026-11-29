@@ -114,13 +114,15 @@ pub fn quad(
 
 /// VERA's Classic widescreen: quads drawing the texture part `uv` (origin,
 /// size) over `rect`, which may be wider than `native_w`, the width the part
-/// keeps its shape at. Its outer fifths and its centre keep that shape; the
-/// two gaps between take the one column where each outer fifth meets the
-/// centre, stretched. So a movie frame's corners and its picture's middle
-/// stay as drawn. No wider than `native_w`, it is one stretched quad.
+/// keeps its shape at. Its outer edges (`edge`, a share of the part's width at
+/// each side) and its centre keep that shape; the two gaps between take the
+/// one column where each edge meets the centre, stretched. So a frame's
+/// rounded corners stay as drawn while its straight top and bottom run on.
+/// No wider than `native_w`, it is one stretched quad.
 pub fn spread_quads(
     rect: RectPx,
     native_w: i32,
+    edge: f32,
     (uv_origin, uv_size): ([f32; 2], [f32; 2]),
     tint: [f32; 3],
     alpha: f32,
@@ -142,18 +144,20 @@ pub fn spread_quads(
         return vec![quad_at(rect.x as f32, width, uv_origin[0], uv_size[0])];
     }
     let (u, uw) = (uv_origin[0], uv_size[0]);
-    let edge = native * 0.2;
+    let share = edge.clamp(0.0, 0.5);
+    let edge = native * share;
     let centre = native - 2.0 * edge;
     let gap = (width - native) / 2.0;
     // One source texel wide: the column stretched over each gap.
     let column = uw / native;
     let x = rect.x as f32;
+    let (left, right) = (u + uw * share, u + uw * (1.0 - share));
     vec![
-        quad_at(x, edge, u, uw * 0.2),
-        quad_at(x + edge, gap, u + uw * 0.2 - column, column),
-        quad_at(x + edge + gap, centre, u + uw * 0.2, uw * 0.6),
-        quad_at(x + edge + gap + centre, gap, u + uw * 0.8, column),
-        quad_at(x + edge + 2.0 * gap + centre, edge, u + uw * 0.8, uw * 0.2),
+        quad_at(x, edge, u, uw * share),
+        quad_at(x + edge, gap, left - column, column),
+        quad_at(x + edge + gap, centre, left, right - left),
+        quad_at(x + edge + gap + centre, gap, right, column),
+        quad_at(x + edge + 2.0 * gap + centre, edge, right, uw * share),
     ]
 }
 

@@ -343,34 +343,56 @@ pub(crate) fn push_family_list_backing(
     }
 }
 
-/// The RA2TS movie filling `rect`, once its session is loaded. A rect wider
-/// than the movie's shape (Classic widescreen's spread frame) keeps the
-/// frame's corners and the picture's middle as drawn
-/// ([`shell_paint::spread_quads`]).
+/// The RA2TS movie filling `rect`, once its session is loaded. The movie
+/// draws its own television frame, so in a rect wider than the movie's
+/// shape (Classic widescreen's spread area, `MenuStyle::Widescreen`) it
+/// keeps that shape, centred, with the shell background spread around it
+/// ([`spread_parent_background_instances`]).
 pub(crate) fn movie_draw(
     main_menu_movie: &Option<BinkMovieSurface>,
     rect: RectPx,
 ) -> Option<TexturedDraw<'_>> {
     let movie = main_menu_movie.as_ref()?;
     let shape = crate::ui::main_menu_shell::RA2TS_BASE_MOVIE;
-    let native_w = (rect.h as f32 * shape.w as f32 / shape.h as f32).round() as i32;
+    let native_w = rect.h as f32 * shape.w as f32 / shape.h as f32;
+    let instance = |position: [f32; 2], size: [f32; 2], uv: ([f32; 2], [f32; 2])| SpriteInstance {
+        position,
+        size,
+        uv_origin: uv.0,
+        uv_size: uv.1,
+        depth: MOVIE_DEPTH,
+        tint: [1.0, 1.0, 1.0],
+        alpha: 1.0,
+        ..Default::default()
+    };
+    let draw = if rect.w as f32 <= native_w * 1.02 {
+        instance(
+            [rect.x as f32, rect.y as f32],
+            [rect.w as f32, rect.h as f32],
+            ([0.0, 0.0], [1.0, 1.0]),
+        )
+    } else {
+        instance(
+            [rect.x as f32 + (rect.w as f32 - native_w) / 2.0, rect.y as f32],
+            [native_w, rect.h as f32],
+            ([0.0, 0.0], [1.0, 1.0]),
+        )
+    };
     Some(TexturedDraw {
         texture: movie.batch_texture(),
-        instances: shell_paint::spread_quads(
-            rect,
-            native_w,
-            ([0.0, 0.0], [1.0, 1.0]),
-            [1.0, 1.0, 1.0],
-            1.0,
-            MOVIE_DEPTH,
-        ),
+        instances: vec![draw],
     })
 }
+
+/// The share of the spread background's width at each side that keeps its
+/// shape ([`shell_paint::spread_quads`]).
+const SPREAD_FRAME_EDGE: f32 = 0.25;
 
 /// [`shell_parent_background_instances`] for Classic widescreen's spread
 /// page (`MenuStyle::Widescreen`): the canvas's movie-frame columns, left
 /// of the right panel, spread from the window's left edge to `movie`'s
-/// right ([`shell_paint::spread_quads`]); the rest at its scaled place.
+/// right, the frame's rounded corners kept and its straight top and bottom
+/// run on ([`shell_paint::spread_quads`]); the rest at its scaled place.
 pub(crate) fn spread_parent_background_instances(
     atlas: &MainMenuShellChromeAtlas,
     scale: crate::ui::shell::geom::ShellScale,
@@ -389,6 +411,7 @@ pub(crate) fn spread_parent_background_instances(
     let mut out = shell_paint::spread_quads(
         frame,
         frame_right - dialog.x,
+        SPREAD_FRAME_EDGE,
         ([u, v], [uw * share, vh]),
         [1.0; 3],
         1.0,

@@ -592,7 +592,10 @@ pub(crate) fn render_menu_page(
     // Retail pages have no parent background under the movie. The demo keeps
     // its frame over the live map; a slide still shows the shell background.
     let demo = renderer.menu_demo_active;
-    frame.backdrop = sliding || demo;
+    // Classic widescreen's spread area shows the shell background around the
+    // movie, which keeps its shape (`spread_parent_background_instances`).
+    let spread = layout.movie.x < layout.scale.dialog_rect().x;
+    frame.backdrop = sliding || demo || spread;
     if demo {
         frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
         let window = movie::demo_movie_window(layout.movie);

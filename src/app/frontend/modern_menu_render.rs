@@ -83,6 +83,11 @@ pub(crate) fn render_modern_main_menu(
     }
     // The page's button tree, on the Modern rects: hover and press read it.
     let _ = FamilyPage::MainMenu.tree(&renderer.gpu, frontend);
+    // Modern shows no heading, but the dialog's heading reveal still runs
+    // to its end, as it would on the retail page.
+    let _ = frontend
+        .shell_page_title
+        .paint(crate::util::time::Instant::now());
     let boxed = frontend.shell_message_box.is_some();
     let (pointed, pressed) = if boxed {
         (None, None)
@@ -200,7 +205,7 @@ fn panel_quads(
     let back = shell_paint::DIALOG_BACKGROUND_DEPTH;
     if !demo {
         // The movie is busy: hold it back behind the captions.
-        fill(rects.screen, [0.0; 3], 0.35, back + 0.00001);
+        fill(rects.screen, [0.0; 3], 0.55, back + 0.00001);
     }
     let shade = rects.shade;
     fill(shade, [0.0; 3], 0.62, back);
