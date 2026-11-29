@@ -70,6 +70,51 @@ pub(crate) fn demo_movie_window(frame: RectPx) -> RectPx {
     )
 }
 
+fn menu_demo_logo_rect(window: RectPx, native: (i32, i32)) -> Option<RectPx> {
+    if window.w <= 0 || window.h <= 0 || native.0 <= 0 || native.1 <= 0 {
+        return None;
+    }
+    let width = (window.w.saturating_mul(2) / 3)
+        .min((window.h.saturating_mul(2) / 5).saturating_mul(native.0) / native.1);
+    let height = width.saturating_mul(native.1) / native.0;
+    (width > 0 && height > 0).then(|| {
+        RectPx::new(
+            window.x + (window.w - width) / 2,
+            window.y + window.h / 10,
+            width,
+            height,
+        )
+    })
+}
+
+fn menu_demo_logo_draw(
+    chrome: &MainMenuShellChromeAtlas,
+    window: RectPx,
+) -> Option<TexturedDraw<'_>> {
+    let logo = chrome.menu_demo_logo?;
+    let rect = menu_demo_logo_rect(window, logo.native_size())?;
+    Some(TexturedDraw {
+        texture: &chrome.texture,
+        instances: vec![menu_demo_logo_instance(logo, rect)],
+    })
+}
+
+fn menu_demo_logo_instance(
+    logo: crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry,
+    rect: RectPx,
+) -> SpriteInstance {
+    SpriteInstance {
+        position: [rect.x as f32, rect.y as f32],
+        size: [rect.w as f32, rect.h as f32],
+        uv_origin: logo.uv_origin,
+        uv_size: logo.uv_size,
+        depth: MOVIE_DEPTH,
+        tint: [1.0, 1.0, 1.0],
+        alpha: 1.0,
+        ..Default::default()
+    }
+}
+
 pub(crate) enum MainMenuShellRenderResult {
     Rendered,
     Fallback,
@@ -704,6 +749,12 @@ fn render_main_menu(
         // Keep the bevel and reveal the battle inside it without the movie.
         let window = demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
+        frame.under.extend(
+            frontend
+                .main_menu_shell_chrome
+                .as_ref()
+                .and_then(|chrome| menu_demo_logo_draw(chrome, window)),
+        );
     } else {
         frame
             .under
@@ -1096,6 +1147,28 @@ mod tests {
     fn main_menu_demo_hides_movie_but_retail_menu_still_shows_it() {
         assert!(!main_menu_movie_visible(true, false, false, false));
         assert!(main_menu_movie_visible(false, false, false, false));
+    }
+
+    #[test]
+    fn menu_demo_logo_sits_in_the_upper_half_of_the_battlefield_frame() {
+        let window = RectPx::new(28, 59, 754, 672);
+        let logo = menu_demo_logo_rect(window, (411, 163)).expect("logo fits the frame");
+        assert!((logo.x + logo.w / 2 - (window.x + window.w / 2)).abs() <= 1);
+        assert!(logo.w >= window.w / 2 && logo.w < window.w * 3 / 4);
+        assert!(logo.y >= window.y && logo.y + logo.h < window.y + window.h / 2);
+    }
+
+    #[test]
+    fn menu_demo_logo_sprite_keeps_the_png_colors() {
+        let logo = crate::render::chrome_atlas::ChromeAtlasEntry {
+            uv_origin: [0.25, 0.5],
+            uv_size: [0.1, 0.2],
+            pixel_size: [411.0, 163.0],
+        };
+        let sprite = menu_demo_logo_instance(logo, RectPx::new(100, 120, 411, 163));
+        assert_eq!(sprite.tint, [1.0, 1.0, 1.0]);
+        assert_eq!(sprite.alpha, 1.0);
+        assert_eq!(sprite.uv_origin, logo.uv_origin);
     }
 
     #[test]

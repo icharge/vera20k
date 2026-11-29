@@ -2,8 +2,8 @@
 
 VERA can play a campaign's first mission behind the front end, giving the menu
 a Generals-inspired live battlefield with a translucent blue shell. The
-main menu leaves the movie frame clear for the battlefield; family pages keep
-the original RA2TS video as a faint moving layer in that frame.
+main menu shows a static game logo over the battlefield; family pages keep the
+original RA2TS video as a faint moving layer in that frame.
 This is VERA's own presentation feature; gamemd has no such backdrop and stock
 play is unchanged.
 
@@ -42,10 +42,12 @@ keeps the retail menus.
   the tactical view is the whole frame, and no sidebar art or surface is built.
   There is no in-game sidebar behind the menu.
 * The main menu and its family pages keep the movie frame, but the area inside
-  it reveals the battlefield. The main menu hides the movie; family pages play
-  RA2TS there at 28% opacity. Their parent art blends over the map at 72%,
-  while the blue-tinted panel and lower strip use 120% of their authored
-  opacity, capped at opaque; controls, captions and cursor remain opaque.
+  it reveals the battlefield. The main menu hides the movie and shows the
+  transparent `Resources/yrlogo.png` from the player's game install when
+  available; family pages play RA2TS at 28% opacity. Their parent art blends
+  over the map at 72%, while the blue-tinted panel and lower strip use 120% of
+  their authored opacity, capped at opaque; controls, captions and cursor
+  remain opaque.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:
   their page surface composes over the map at 90% opacity
   (`shell_pass::MENU_DEMO_ALPHA`). Page movies and pictures without the family
