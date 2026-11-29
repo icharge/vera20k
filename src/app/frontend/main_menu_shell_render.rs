@@ -51,10 +51,14 @@ use crate::ui::shell::static_reveal::Kind1RevealWindow;
 const RA2_MOVIE_ARCHIVE: &str = "language.mix";
 
 /// VERA's Generals-inspired menu demo leaves the battle visible through the
-/// shell art and the old RA2TS movie. The movie is only a faint moving layer
-/// inside the retained bevel, never the backdrop's owner.
+/// shell art. Family pages play the old RA2TS movie faintly inside the bevel;
+/// the main menu leaves that window clear.
 pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.72;
 pub(crate) const MENU_DEMO_MOVIE_ALPHA: f32 = 0.28;
+
+fn main_menu_movie_visible(demo: bool, sliding: bool, backdrop: bool, loading: bool) -> bool {
+    !demo && !sliding && !backdrop && !loading
+}
 
 pub(crate) fn demo_movie_window(frame: RectPx) -> RectPx {
     let inset = 28;
@@ -611,9 +615,9 @@ fn render_main_menu(
     sync_shell_menu_settings(renderer, &mut frontend.shell_message_box);
     let cover = MainMenuCover::of(frontend);
     let backdrop = cover != MainMenuCover::Live;
-    // VERA's demo battlefield sits behind a translucent RA2TS movie.
+    // VERA's demo battlefield replaces the RA2TS movie on the main menu.
     let demo = frontend.menu_demo.is_running();
-    if !backdrop && !frontend.menu_demo.is_loading() {
+    if !demo && !backdrop && !frontend.menu_demo.is_loading() {
         ensure_movie_for_current_layout(
             renderer,
             frontend,
@@ -645,7 +649,8 @@ fn render_main_menu(
     // parent background shows and the movie clock starts after the slide.
     let sliding = !matches!(slide, MainMenuSlide::Steady);
     let leaving = matches!(slide, MainMenuSlide::Exit(_));
-    let movie_shown = !sliding && !backdrop && !frontend.menu_demo.is_loading();
+    let movie_shown =
+        main_menu_movie_visible(demo, sliding, backdrop, frontend.menu_demo.is_loading());
     if !step_ra2ts_movie(platform, &renderer.gpu, frontend, movie_shown) {
         return Ok(false);
     }
@@ -696,13 +701,9 @@ fn render_main_menu(
     frame.backdrop = true;
     if demo {
         frame.demo_alpha = Some(MENU_DEMO_BACKGROUND_ALPHA);
-        // Keep the bevel, reveal the battle within it, then play the original
-        // movie faintly over that window in the pass after the world copy.
+        // Keep the bevel and reveal the battle inside it without the movie.
         let window = demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
-        frame
-            .under
-            .extend(demo_movie_draw(&frontend.main_menu_movie, window));
     } else {
         frame
             .under
@@ -1092,7 +1093,13 @@ mod tests {
     use crate::assets::asset_manager::test_support::{TestDirectory, audio_test_install};
 
     #[test]
-    fn demo_movie_keeps_the_frame_and_lets_the_battlefield_show_through() {
+    fn main_menu_demo_hides_movie_but_retail_menu_still_shows_it() {
+        assert!(!main_menu_movie_visible(true, false, false, false));
+        assert!(main_menu_movie_visible(false, false, false, false));
+    }
+
+    #[test]
+    fn family_demo_movie_keeps_the_frame_and_lets_the_battlefield_show_through() {
         let frame = RectPx::new(10, 20, 632, 570);
         let overlay = demo_movie_window(frame);
         assert_eq!(overlay, RectPx::new(38, 48, 576, 514));
