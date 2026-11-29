@@ -387,10 +387,81 @@ pub(crate) fn encode_sprite_pass(
 }
 
 /// The shell art's opacity over VERA's demo battlefield
-/// (`frontend::menu_demo`): the live map reads through every menu page, while
-/// captions and buttons stay legible. The cursor, text and battlefield draw
-/// opaque.
+/// (`frontend::menu_demo`): the live map reads through the left content area.
+/// The right sidebar, cursor, text and buttons stay opaque.
 pub(crate) const MENU_DEMO_ALPHA: f32 = 0.90;
+
+fn demo_world_copy_width(window_width: u32, sidebar_x: i32) -> u32 {
+    u32::try_from(sidebar_x).unwrap_or(0).min(window_width)
+}
+
+/// Clear the shell window, then put the live battlefield only to the left of
+/// the sidebar. The right column starts on an opaque black base even where
+/// its authored sprites have transparent pixels.
+fn copy_demo_world_left_of_sidebar(
+    renderer: &RendererState,
+    destination: &wgpu::Texture,
+) -> Option<u32> {
+    let world = renderer.combat_light_renderer.composition_texture();
+    if world.size() != destination.size() {
+        return None;
+    }
+    let gpu = &renderer.gpu;
+    let sidebar_x = demo_world_copy_width(
+        destination.width(),
+        crate::app::frontend::shell_layout::main_menu_layout(gpu)
+            .right_panel
+            .top
+            .x,
+    );
+    let mut copy = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Menu demo battlefield copy"),
+        });
+    {
+        let color = destination.create_view(&Default::default());
+        let _clear = copy.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Opaque menu sidebar base"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(crate::app::types::CLEAR_COLOR),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+    if sidebar_x > 0 {
+        copy.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: world,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: destination,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width: sidebar_x,
+                height: destination.height(),
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    gpu.queue.submit([copy.finish()]);
+    Some(sidebar_x)
+}
 
 /// VERA's menu demo: present a completed shell surface over the current
 /// battlefield at `alpha`. Direct shell pages (Skirmish, Options, LAN) draw
@@ -403,32 +474,9 @@ pub(crate) fn present_shell_over_battlefield(
     destination: &wgpu::Texture,
     alpha: f32,
 ) -> bool {
-    let world = renderer.combat_light_renderer.composition_texture();
-    if world.size() != destination.size() {
+    let Some(sidebar_x) = copy_demo_world_left_of_sidebar(renderer, destination) else {
         return false;
-    }
-    let mut copy = renderer
-        .gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Menu demo battlefield copy"),
-        });
-    copy.copy_texture_to_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: world,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyTextureInfo {
-            texture: destination,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        world.size(),
-    );
-    renderer.gpu.queue.submit([copy.finish()]);
+    };
 
     let gpu = &renderer.gpu;
     let batch = &renderer.batch_renderer;
@@ -448,6 +496,11 @@ pub(crate) fn present_shell_over_battlefield(
         ..Default::default()
     };
     let buffer = batch.create_instance_buffer(gpu, std::slice::from_ref(&instance));
+    let opaque_panel = SpriteInstance {
+        alpha: 1.0,
+        ..instance
+    };
+    let panel_buffer = batch.create_instance_buffer(gpu, std::slice::from_ref(&opaque_panel));
     let color = destination.create_view(&Default::default());
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Shell page over the menu battlefield"),
@@ -475,6 +528,17 @@ pub(crate) fn present_shell_over_battlefield(
     if let Some((buffer, count)) = buffer.as_ref() {
         batch.draw_chrome(&mut pass, &page, buffer, *count, false);
     }
+    if sidebar_x < gpu.config.width
+        && let Some((buffer, count)) = panel_buffer.as_ref()
+    {
+        pass.set_scissor_rect(
+            sidebar_x,
+            0,
+            gpu.config.width - sidebar_x,
+            gpu.config.height,
+        );
+        batch.draw_chrome(&mut pass, &page, buffer, *count, false);
+    }
     true
 }
 
@@ -495,34 +559,9 @@ fn encode_over_battlefield(
     alpha: f32,
     hole: Option<RectPx>,
 ) {
-    if copy_world {
-        let source = renderer.combat_light_renderer.composition_texture();
-        if source.size() == destination.size() {
-            let mut copy =
-                renderer
-                    .gpu
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Menu demo battlefield copy"),
-                    });
-            copy.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: source,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: destination,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                source.size(),
-            );
-            renderer.gpu.queue.submit([copy.finish()]);
-        }
-    }
+    let sidebar_x = copy_world
+        .then(|| copy_demo_world_left_of_sidebar(renderer, destination))
+        .flatten();
     let gpu = &renderer.gpu;
     let batch = &renderer.batch_renderer;
     batch.update_camera(
@@ -551,6 +590,14 @@ fn encode_over_battlefield(
         .zip(&scaled)
         .map(|(_, instances)| batch.create_instance_buffer(gpu, instances))
         .collect();
+    let panel_buffers: Vec<_> = if sidebar_x.is_some() {
+        draws
+            .iter()
+            .map(|draw| batch.create_instance_buffer(gpu, &draw.instances))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let opaque_buffers: Vec<_> = opaque_draws
         .iter()
         .map(|draw| batch.create_instance_buffer(gpu, &draw.instances))
@@ -588,9 +635,33 @@ fn encode_over_battlefield(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            for (draw, buffer) in draws.iter().zip(&buffers) {
-                if let Some((buffer, count)) = buffer.as_ref() {
-                    batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+            if let Some(sidebar_x) = sidebar_x {
+                if sidebar_x > 0 {
+                    pass.set_scissor_rect(0, 0, sidebar_x, destination.height());
+                    for (draw, buffer) in draws.iter().zip(&buffers) {
+                        if let Some((buffer, count)) = buffer.as_ref() {
+                            batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+                        }
+                    }
+                }
+                if sidebar_x < destination.width() {
+                    pass.set_scissor_rect(
+                        sidebar_x,
+                        0,
+                        destination.width() - sidebar_x,
+                        destination.height(),
+                    );
+                    for (draw, buffer) in draws.iter().zip(&panel_buffers) {
+                        if let Some((buffer, count)) = buffer.as_ref() {
+                            batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+                        }
+                    }
+                }
+            } else {
+                for (draw, buffer) in draws.iter().zip(&buffers) {
+                    if let Some((buffer, count)) = buffer.as_ref() {
+                        batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+                    }
                 }
             }
         }
@@ -599,7 +670,9 @@ fn encode_over_battlefield(
         let (width, height) = (destination.width(), destination.height());
         let x = hole.x.max(0) as u32;
         let y = hole.y.max(0) as u32;
-        let w = (hole.w.max(0) as u32).min(width.saturating_sub(x));
+        let w = (hole.w.max(0) as u32)
+            .min(width.saturating_sub(x))
+            .min(sidebar_x.unwrap_or(width).saturating_sub(x));
         let h = (hole.h.max(0) as u32).min(height.saturating_sub(y));
         if source.size() == destination.size() && w > 0 && h > 0 {
             encoder.copy_texture_to_texture(
@@ -694,9 +767,34 @@ fn encode_over_battlefield(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        for (draw, buffer) in draws.iter().zip(&buffers) {
-            if let Some((buffer, count)) = buffer.as_ref() {
-                batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+        if let Some(sidebar_x) = sidebar_x {
+            if sidebar_x > 0 {
+                pass.set_scissor_rect(0, 0, sidebar_x, destination.height());
+                for (draw, buffer) in draws.iter().zip(&buffers) {
+                    if let Some((buffer, count)) = buffer.as_ref() {
+                        batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+                    }
+                }
+            }
+            if sidebar_x < destination.width() {
+                pass.set_scissor_rect(
+                    sidebar_x,
+                    0,
+                    destination.width() - sidebar_x,
+                    destination.height(),
+                );
+                for (draw, buffer) in draws.iter().zip(&panel_buffers) {
+                    if let Some((buffer, count)) = buffer.as_ref() {
+                        batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+                    }
+                }
+            }
+            pass.set_scissor_rect(0, 0, destination.width(), destination.height());
+        } else {
+            for (draw, buffer) in draws.iter().zip(&buffers) {
+                if let Some((buffer, count)) = buffer.as_ref() {
+                    batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+                }
             }
         }
         for (draw, buffer) in opaque_draws.iter().zip(&opaque_buffers) {
@@ -730,6 +828,13 @@ fn encode_over_battlefield(
 #[cfg(all(test, tests_app_frontend))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_world_copy_stops_at_the_sidebar_edge() {
+        assert_eq!(demo_world_copy_width(1024, 807), 807);
+        assert_eq!(demo_world_copy_width(640, -8), 0);
+        assert_eq!(demo_world_copy_width(640, 900), 640);
+    }
 
     #[test]
     fn owner_draw_label_clip_matches_native_up_and_pressed_rects() {

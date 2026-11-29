@@ -45,15 +45,16 @@ keeps the retail menus.
   it reveals the battlefield. Main Menu and Single Player hide the movie and
   show the transparent `Resources/yrlogo.png` from the player's game install
   when available; Movies & Credits plays RA2TS at 28% opacity. Their parent
-  art blends over the map at 72%, while the blue-tinted panel and lower strip
-  use 120% of their authored opacity, capped at opaque; controls, captions and
-  cursor remain opaque.
+  art blends over the map at 72%. The battlefield stops at the right sidebar;
+  that column has an opaque base and its art draws at full page opacity. The
+  blue-tinted panel and lower strip use 120% of their authored opacity, capped
+  at opaque; controls, captions and cursor remain opaque.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:
   their page surface composes over the map at 90% opacity
-  (`shell_pass::MENU_DEMO_ALPHA`). Page movies and pictures without the family
-  video frame are skipped while the demo runs. Campaign selection keeps its
-  faction emblems and difficulty control. This covers Skirmish, Options,
-  Keyboard Options, LAN and network setup.
+  (`shell_pass::MENU_DEMO_ALPHA`) to the left of the opaque right sidebar. Page
+  movies and pictures without the family video frame are skipped while the demo
+  runs. Campaign selection keeps its faction emblems and difficulty control.
+  This covers Skirmish, Options, Keyboard Options, LAN and network setup.
 * A demo mission that is **lost** reloads itself behind the menu; a won
   mission stays on its last frame. The restart follows the house's published
   defeat, before any mission-failed banner can cover the menu.
