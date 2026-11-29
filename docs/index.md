@@ -76,7 +76,8 @@ simulation, session and network command owners.
 - [Level high-bridge decks](level-bridge-decks.md): a high bridge keeps one deck height, so a map can run it over a valley or a slope.
 - [Minimap beacons](minimap-beacons.md): tick it in Options, press B and click the minimap to place a beacon far away.
 - [Menu reference](menu-reference.md): every page and menu a player can open, in or out of a match, with where each setting is saved.
-- [Menu demo battlefield](menu-demo.md): `[VERA] MenuDemoMap=` plays a campaign's first mission behind the main menu, with no loading screen or in-game sidebar.
+- [Menu demo battlefield](menu-demo.md): `[VERA] MenuDemoMap=` plays a campaign mission or a random battle between computer armies behind the main menu, with no loading screen or in-game sidebar.
+- [Menu styles](menu-styles.md): `[VERA] MenuStyle=` draws the menus as the retail shell, the retail shell spread over a wide window, or VERA's Modern main menu.
 - [Map format](map-format.md): bigger maps and maps for up to 30 players, for people who write map editors and tools.
 - [Primary rotation](primary-rotation.md): select several factories and press I to have them take turns being the primary.
 - [Random map Extras](random-map-extras.md): share codes, presets and choices that add to a generated map, and `RMGMD.INI [Extras]` for a mod's own.

@@ -292,7 +292,8 @@ impl App {
         // VERA's main-menu demo (`frontend::menu_demo`) starts once the real
         // menu is up. Taking the state out keeps the whole app available to
         // the load it starts.
-        if state.frontend.menu_demo.is_idle() {
+        state.frontend.menu_style = state.persistence.options_profile.menu_style;
+        if state.frontend.menu_demo.wants_start() {
             let mut demo = std::mem::take(&mut state.frontend.menu_demo);
             demo.maybe_start(state);
             state.frontend.menu_demo = demo;
@@ -896,14 +897,16 @@ impl App {
             let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
             main_tick_admitted = sim_tick::advance_in_game_runtime(state, now_ms, false);
             // A lost demo mission reloads itself behind the menu; a won one
-            // stays on its final frame.
-            if crate::app::frontend::menu_demo::restart_requested(
+            // stays on its final frame. A random battle gives way to another
+            // when it ends or has played long enough.
+            if state.frontend.menu_demo.restart_due(
                 crate::app::presentation::outcome_banner::local_outcome(&state.match_state),
                 state
                     .match_state
                     .scenario_outcome
                     .as_ref()
                     .map(|outcome| outcome.kind()),
+                now_ms,
             ) {
                 let mut demo = std::mem::take(&mut state.frontend.menu_demo);
                 demo.restart(state);

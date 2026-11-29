@@ -343,25 +343,66 @@ pub(crate) fn push_family_list_backing(
     }
 }
 
-/// The RA2TS movie filling `rect`, once its session is loaded.
+/// The RA2TS movie filling `rect`, once its session is loaded. A rect wider
+/// than the movie's shape (Classic widescreen's spread frame) keeps the
+/// frame's corners and the picture's middle as drawn
+/// ([`shell_paint::spread_quads`]).
 pub(crate) fn movie_draw(
     main_menu_movie: &Option<BinkMovieSurface>,
     rect: RectPx,
 ) -> Option<TexturedDraw<'_>> {
     let movie = main_menu_movie.as_ref()?;
+    let shape = crate::ui::main_menu_shell::RA2TS_BASE_MOVIE;
+    let native_w = (rect.h as f32 * shape.w as f32 / shape.h as f32).round() as i32;
     Some(TexturedDraw {
         texture: movie.batch_texture(),
-        instances: vec![SpriteInstance {
-            position: [rect.x as f32, rect.y as f32],
-            size: [rect.w as f32, rect.h as f32],
-            uv_origin: [0.0, 0.0],
-            uv_size: [1.0, 1.0],
-            depth: MOVIE_DEPTH,
-            tint: [1.0, 1.0, 1.0],
-            alpha: 1.0,
-            ..Default::default()
-        }],
+        instances: shell_paint::spread_quads(
+            rect,
+            native_w,
+            ([0.0, 0.0], [1.0, 1.0]),
+            [1.0, 1.0, 1.0],
+            1.0,
+            MOVIE_DEPTH,
+        ),
     })
+}
+
+/// [`shell_parent_background_instances`] for Classic widescreen's spread
+/// page (`MenuStyle::Widescreen`): the canvas's movie-frame columns, left
+/// of the right panel, spread from the window's left edge to `movie`'s
+/// right ([`shell_paint::spread_quads`]); the rest at its scaled place.
+pub(crate) fn spread_parent_background_instances(
+    atlas: &MainMenuShellChromeAtlas,
+    scale: crate::ui::shell::geom::ShellScale,
+    movie: RectPx,
+) -> Vec<SpriteInstance> {
+    let Some(entry) = atlas.parent_background_large_mnscrnl else {
+        return Vec::new();
+    };
+    let dialog = scale.dialog_rect();
+    let frame_right = movie.x + movie.w;
+    let share = ((frame_right - dialog.x) as f32 / dialog.w.max(1) as f32).clamp(0.0, 1.0);
+    let depth = shell_paint::PARENT_BACKGROUND_DEPTH;
+    let [u, v] = entry.uv_origin;
+    let [uw, vh] = entry.uv_size;
+    let frame = RectPx::new(0, dialog.y, frame_right.max(0), dialog.h);
+    let mut out = shell_paint::spread_quads(
+        frame,
+        frame_right - dialog.x,
+        ([u, v], [uw * share, vh]),
+        [1.0; 3],
+        1.0,
+        depth,
+    );
+    out.push(shell_paint::quad(
+        [frame_right as f32, dialog.y as f32],
+        [(dialog.x + dialog.w - frame_right) as f32, dialog.h as f32],
+        ([u + uw * share, v], [uw * (1.0 - share), vh]),
+        [1.0; 3],
+        1.0,
+        depth,
+    ));
+    out
 }
 
 pub(crate) fn demo_movie_draw(
@@ -382,7 +423,7 @@ pub(crate) fn ensure_movie_for_current_layout(
     options_profile: &RetailOptionsProfile,
     requested_owner: Ra2tsDialogOwner,
 ) -> Result<()> {
-    let layout = shell_layout::main_menu_layout(&renderer.gpu);
+    let layout = shell_layout::main_menu_layout(&renderer.gpu, frontend.menu_style);
     let yr_original_style = options_profile.plays_yr_original_style();
     let requested_identity =
         Ra2tsMovieSessionIdentity::new(requested_owner, layout.movie_base, yr_original_style);
@@ -553,6 +594,25 @@ pub(crate) fn render_main_menu_shell(
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
 ) -> Result<MainMenuShellRenderResult> {
+    // VERA's Modern menu style paints its own main menu (no slides: its
+    // captions stand still while the retail column would slide).
+    if frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern {
+        let rendered = super::modern_menu_render::render_modern_main_menu(
+            platform,
+            renderer,
+            frontend,
+            match_state,
+            process_assets,
+            persistence,
+            encoder,
+            destination,
+        )?;
+        return Ok(if rendered {
+            MainMenuShellRenderResult::Rendered
+        } else {
+            MainMenuShellRenderResult::Fallback
+        });
+    }
     let slide = match crate::app::frontend::shell_transition::shell_exit_wave(
         &frontend.shell_exit,
         crate::app::frontend::shell_transition::ShellSlideKind::MainMenu,
@@ -650,7 +710,7 @@ fn render_main_menu(
         return Ok(false);
     }
 
-    let layout = shell_layout::main_menu_layout(&renderer.gpu);
+    let layout = shell_layout::main_menu_layout(&renderer.gpu, frontend.menu_style);
     let page = layout.page();
     // The teardown slide starts with a full dialog repaint (`0x00622C4F`)
     // that covers the children, and the engine pumps no messages until it

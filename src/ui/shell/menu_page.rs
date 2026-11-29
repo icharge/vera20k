@@ -316,6 +316,20 @@ pub fn compute_layout_for(
     }
 }
 
+/// VERA's Classic widescreen page (`MenuStyle::Widescreen`): the verified
+/// 800x600 page at the window's right edge, its movie frame and lower strip
+/// spreading over the width it leaves at the left
+/// ([`super::geom::spread_to_left_edge`]).
+pub fn compute_widescreen_layout(spec: &MenuPageSpec, screen_w: u32, screen_h: u32) -> MenuPageLayout {
+    let scale = super::geom::widescreen_shell_scale(screen_w as i32, screen_h as i32);
+    let spare = scale.dialog_rect().x.max(0);
+    let mut page = compute_layout_on(spec, scale);
+    page.movie = super::geom::spread_to_left_edge(page.movie, scale);
+    page.lower_strip = super::geom::spread_to_left_edge(page.lower_strip, scale);
+    page.status_help.x -= spare;
+    page
+}
+
 /// The verified 800x600 page on `scale`'s mapping into its window: VERA's
 /// game room's shell at the window's right edge
 /// ([`ShellScale::anchored_right`]).

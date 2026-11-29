@@ -16,7 +16,7 @@ use crate::app::shell_wol::WolPage;
 use crate::app::state::PlatformState;
 use crate::render::gpu::GpuContext;
 use crate::ui::game_screen::GameScreen;
-use crate::ui::main_menu_shell::{MainMenuShellLayout, compute_layout};
+use crate::ui::main_menu_shell::{MainMenuShellLayout, MenuStyle, compute_layout};
 use crate::ui::movies_credits_shell;
 use crate::ui::shell::geom::{ScaledRects, ShellScale, fit_window};
 use crate::ui::shell::menu_page::{self, MenuPageLayout, MenuPageSpec};
@@ -141,12 +141,35 @@ pub(crate) fn on<L>(gpu: &GpuContext, layout: impl FnOnce(i32, i32, ShellScale) 
     layout(size.0 as i32, size.1 as i32, shell_scale_for_screen(size))
 }
 
-/// Main menu dialog `0xE2`.
-pub(crate) fn main_menu_layout(gpu: &GpuContext) -> MainMenuShellLayout {
+/// Main menu dialog `0xE2` in the player's menu style
+/// ([`crate::ui::main_menu_shell::MenuStyle`]): retail, spread over a wide
+/// window, or VERA's own Modern main menu.
+pub(crate) fn main_menu_layout(gpu: &GpuContext, style: MenuStyle) -> MainMenuShellLayout {
     let (w, h) = shell_screen_size(gpu);
     let fitted =
         fills_window(gpu) || !crate::ui::main_menu_shell::retail_column_fits(w as i32, h as i32);
-    pick_at(fitted, (w, h), compute_layout)
+    match style {
+        MenuStyle::Modern => crate::ui::main_menu_shell::compute_modern_layout(w, h),
+        MenuStyle::Widescreen if fitted => {
+            crate::ui::main_menu_shell::compute_widescreen_layout(w, h)
+        }
+        _ => pick_at(fitted, (w, h), compute_layout),
+    }
+}
+
+/// A movie-frame page (Single Player `0x100`, Movies & Credits `0x101`) in
+/// the player's menu style: Modern draws these as Classic widescreen.
+pub(crate) fn movie_page_layout(
+    gpu: &GpuContext,
+    spec: &MenuPageSpec,
+    style: MenuStyle,
+) -> MenuPageLayout {
+    if style.spreads() && fills_window(gpu) {
+        let (w, h) = shell_screen_size(gpu);
+        menu_page::compute_widescreen_layout(spec, w, h)
+    } else {
+        menu_page_layout(gpu, spec)
+    }
 }
 
 /// A front-end box's rects on the window's mapping.

@@ -230,6 +230,22 @@ pub fn compute_layout(screen_w: u32, screen_h: u32) -> MainMenuShellLayout {
     }
 }
 
+/// VERA's Classic widescreen `0xE2` (`MenuStyle::Widescreen`): the verified
+/// 800x600 dialog at the window's right edge, scaled to its height, with the
+/// movie frame and the lower strip spreading over the width it leaves at the
+/// left and the status line keeping its place from the window's left edge.
+/// The retail dialog where the window has no width to spare.
+pub fn compute_widescreen_layout(screen_w: u32, screen_h: u32) -> MainMenuShellLayout {
+    use crate::ui::shell::geom::{ScaledRects, spread_to_left_edge, widescreen_shell_scale};
+    let scale = widescreen_shell_scale(screen_w as i32, screen_h as i32);
+    let mut layout = compute_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32).scaled_rects(scale);
+    let spare = scale.dialog_rect().x.max(0);
+    layout.movie = spread_to_left_edge(layout.movie, scale);
+    layout.lower_strip = spread_to_left_edge(layout.lower_strip, scale);
+    layout.tooltip_line.x -= spare;
+    layout
+}
+
 /// The RA2TS source rect inside the 800x600 logical shell: the large loop's
 /// native 632x570 canvas, flush to the panel/strip inner edges (verified by the
 /// 800x600 pixel guard in `compute_layout`).

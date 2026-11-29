@@ -1,0 +1,186 @@
+//! VERA's menu styles (`[VERA] MenuStyle=`) and the battle behind the menus
+//! (`[VERA] MenuDemoMap=`), as the Options page lists them
+//! (docs/menu-styles.md).
+//!
+//! Presentation only: neither setting reaches the simulation or the rules
+//! digest. Classic, the default, is the retail shell gamemd draws.
+
+/// How the front end's menus look outside a match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum MenuStyle {
+    /// The retail 800x600 shell, scaled to fit the window at its own shape.
+    #[default]
+    Classic,
+    /// The retail shell with its right-hand column at the window's right
+    /// edge and the movie frame spread over the rest of a wide window.
+    Widescreen,
+    /// VERA's own main menu: large captions over the battle behind the
+    /// menu. Pages it has not redrawn show as [`Self::Widescreen`].
+    Modern,
+}
+
+impl MenuStyle {
+    const ALL: [Self; 3] = [Self::Classic, Self::Widescreen, Self::Modern];
+
+    /// The Options list's rows, top to bottom; the first is the default.
+    pub(crate) fn choices() -> Vec<Self> {
+        Self::ALL.to_vec()
+    }
+
+    pub(crate) fn label(self) -> String {
+        crate::i18n::tr(match self {
+            Self::Classic => "VERA:MenuStyleClassic",
+            Self::Widescreen => "VERA:MenuStyleWidescreen",
+            Self::Modern => "VERA:MenuStyleModern",
+        })
+    }
+
+    /// The `[VERA] MenuStyle=` value.
+    pub(crate) const fn ini_value(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Widescreen => "Widescreen",
+            Self::Modern => "Modern",
+        }
+    }
+
+    /// A value this build does not know reads as Classic, so a hand-edited
+    /// INI never hides the retail menu.
+    pub(crate) fn from_ini_value(value: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|style| style.ini_value().eq_ignore_ascii_case(value.trim()))
+            .unwrap_or_default()
+    }
+
+    /// Whether the movie-frame pages (main menu, Single Player, Movies &
+    /// Credits) spread over a wide window: Widescreen, and Modern for the
+    /// pages it draws as Widescreen.
+    pub(crate) const fn spreads(self) -> bool {
+        !matches!(self, Self::Classic)
+    }
+}
+
+/// What plays behind the menus: nothing (the retail movie), an authored
+/// campaign mission, or a random battle the computer fights.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum MenuBackground {
+    #[default]
+    Off,
+    /// Computer armies of random sides on a random map, the player watching.
+    Random,
+    /// A campaign record of `[Battles]` (`ALL1`, `SOV5`, `TUT1`), by its id.
+    Mission(String),
+}
+
+impl MenuBackground {
+    /// The `[VERA] MenuDemoMap=` value. `Allied`, `Soviet` and `BootCamp`, the
+    /// first missions, read back as their records.
+    pub(crate) fn ini_value(&self) -> String {
+        match self {
+            Self::Off => String::new(),
+            Self::Random => "Random".to_owned(),
+            Self::Mission(id) => id.clone(),
+        }
+    }
+
+    /// An empty value or `Off` keeps the retail menu; the campaign names
+    /// stand for their first missions; anything else names a record, which
+    /// the demo refuses at start when the campaign list lacks it.
+    pub(crate) fn from_ini_value(value: &str) -> Self {
+        let value = value.trim();
+        match value.to_ascii_lowercase().as_str() {
+            "" | "off" | "no" | "0" | "none" => Self::Off,
+            "random" => Self::Random,
+            "allied" | "alliance" => Self::Mission("ALL1".to_owned()),
+            "soviet" => Self::Mission("SOV1".to_owned()),
+            "bootcamp" | "boot" => Self::Mission("TUT1".to_owned()),
+            _ => Self::Mission(value.to_ascii_uppercase()),
+        }
+    }
+
+    /// The Options list's rows: Off, Random, then each campaign record in
+    /// `missions` (`[Battles]` order). A saved record the list lacks stays
+    /// on the face as its own row, so opening Options never changes it.
+    pub(crate) fn choices(missions: &[String], saved: &Self) -> Vec<Self> {
+        let mut rows = vec![Self::Off, Self::Random];
+        rows.extend(missions.iter().map(|id| Self::Mission(id.clone())));
+        if !rows.contains(saved) {
+            rows.push(saved.clone());
+        }
+        rows
+    }
+
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Off => crate::i18n::tr("VERA:MenuBackgroundOff"),
+            Self::Random => crate::i18n::tr("VERA:MenuBackgroundRandom"),
+            Self::Mission(id) => mission_label(id),
+        }
+    }
+}
+
+/// "Allied mission 3" for `ALL3`, "Soviet mission 7" for `SOV7`, "Boot camp"
+/// for `TUT1`; a record named otherwise shows its id.
+fn mission_label(id: &str) -> String {
+    let upper = id.to_ascii_uppercase();
+    let numbered = |prefix: &str, key: &str| {
+        let number = upper.strip_prefix(prefix)?;
+        (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| crate::i18n::tr_fill(key, &[("number", &number)]))
+    };
+    numbered("ALL", "VERA:MenuBackgroundAllied")
+        .or_else(|| numbered("SOV", "VERA:MenuBackgroundSoviet"))
+        .or_else(|| {
+            upper
+                .starts_with("TUT")
+                .then(|| crate::i18n::tr("VERA:MenuBackgroundBootCamp"))
+        })
+        .unwrap_or_else(|| id.to_owned())
+}
+
+#[cfg(all(test, tests_ui))]
+mod tests {
+    use super::{MenuBackground, MenuStyle};
+
+    #[test]
+    fn an_unknown_style_reads_as_the_retail_menu() {
+        assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Modern);
+        assert_eq!(
+            MenuStyle::from_ini_value(" Widescreen "),
+            MenuStyle::Widescreen
+        );
+        assert_eq!(MenuStyle::from_ini_value(""), MenuStyle::Classic);
+        assert_eq!(MenuStyle::from_ini_value("Fancy"), MenuStyle::Classic);
+        for style in MenuStyle::choices() {
+            assert_eq!(MenuStyle::from_ini_value(style.ini_value()), style);
+        }
+    }
+
+    #[test]
+    fn campaign_names_stand_for_their_first_missions() {
+        let mission = |id: &str| MenuBackground::Mission(id.to_owned());
+        assert_eq!(MenuBackground::from_ini_value("Allied"), mission("ALL1"));
+        assert_eq!(MenuBackground::from_ini_value("soviet"), mission("SOV1"));
+        assert_eq!(MenuBackground::from_ini_value("BootCamp"), mission("TUT1"));
+        assert_eq!(MenuBackground::from_ini_value("all5"), mission("ALL5"));
+        assert_eq!(
+            MenuBackground::from_ini_value("Random"),
+            MenuBackground::Random
+        );
+        for off in ["", "  ", "Off", "no"] {
+            assert_eq!(MenuBackground::from_ini_value(off), MenuBackground::Off);
+        }
+    }
+
+    #[test]
+    fn a_saved_mission_the_list_lacks_keeps_its_row() {
+        let missions = vec!["ALL1".to_owned(), "SOV1".to_owned()];
+        let saved = MenuBackground::Mission("XYZ9".to_owned());
+        let rows = MenuBackground::choices(&missions, &saved);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.last(), Some(&saved));
+        let rows = MenuBackground::choices(&missions, &MenuBackground::Random);
+        assert_eq!(rows.len(), 4);
+    }
+}

@@ -85,6 +85,7 @@ pub(crate) fn launcher_values_from_profile(
             profile.hd_art_on && crate::render::hd_art::pack_available(),
         ),
         hd_look_available: crate::render::hd_art::pack_available(),
+        menu_style: profile.menu_style,
         ..Default::default()
     };
     let mut stored = profile.clone();
@@ -125,14 +126,20 @@ pub(crate) fn launcher_dialog_from_profile(
     let mut values = launcher_values_from_profile(profile);
     values[C::FullScreen] = full_screen;
     values[C::PerformanceStats] = performance_stats;
-    OptionsDialogState::new(
+    let mut dialog = OptionsDialogState::new(
         labels,
         values,
         profile.zoom,
         launcher_audio_available,
         displays,
         profile.display.clone(),
-    )
+    );
+    // The main menu's opener lists the campaign's missions as well.
+    dialog.set_menu_backgrounds(
+        Vec::new(),
+        crate::ui::main_menu_shell::MenuBackground::from_ini_value(&profile.menu_demo_map),
+    );
+    dialog
 }
 
 /// Dispatch one already-ordered UI event without an INI write. The three audio
@@ -175,6 +182,13 @@ pub(crate) fn dispatch_launcher_preview_event(
         E::ColorVisionModeSelected(mode) => profile.color_vision = mode,
         // The frame reads the switch every frame.
         E::HdLookSelected(look) => profile.hd_art_on = look.is_on(),
+        // The menus read the style every frame.
+        E::MenuStyleSelected(style) => profile.menu_style = style,
+        // The demo takes it up the next time the main menu is at rest.
+        E::MenuBackgroundSelected(background) => {
+            profile.menu_demo_map = background.ini_value();
+            frontend.menu_demo.reconfigure();
+        }
         // Applied at once, like Full Screen: the window moves to the picked
         // screen (or back to the system's choice) before the page is accepted.
         E::DisplaySelected(display) => {

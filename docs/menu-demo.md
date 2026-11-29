@@ -11,9 +11,22 @@ play is unchanged.
 MenuDemoMap=Allied
 ```
 
-Values are `Allied`, `Soviet` or `BootCamp` (case-insensitive; `all1`, `sov1`
-and `tut1` also name the campaign). An empty value, `Off` or any unknown value
-keeps the retail menus.
+Values (case-insensitive):
+
+* `Allied`, `Soviet` or `BootCamp`: that campaign's first mission.
+* A campaign record of `[Battles]`, such as `ALL5` or `SOV3`: that mission.
+* `Random`: a battle between computer armies. Up to four armies of random sides
+  and colours, Hard, take random starts on a random Battle map the player has,
+  and the player watches (an observer). When the battle ends, or after 20
+  minutes, another random battle takes its place.
+* Empty or `Off`: the retail menus.
+
+A record the campaign list lacks logs the refusal and keeps the retail menu.
+Options shows the setting as **Battle Behind Menus** (Off, Random battle, then
+every mission of the campaign list). A pick there starts the next time the main
+menu is at rest; a battle already on screen plays on when the pick is Off, and
+the retail menu returns at the next start. How the menus around the battle look
+is the menu style's (docs/menu-styles.md).
 
 ## What happens
 

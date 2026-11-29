@@ -341,6 +341,9 @@ pub(crate) struct RetailOptionsProfile {
     /// the main menu (`app::frontend::menu_demo`, docs/menu-demo.md). Empty,
     /// the default, draws the retail menu exactly as gamemd does.
     pub(crate) menu_demo_map: String,
+    /// `[VERA] MenuStyle=`: how the front end's menus look
+    /// (docs/menu-styles.md). Classic, the default, is the retail shell.
+    pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
     /// `[VERA] SkipUpdate=`: the release the player chose to skip when the
     /// updater offered it; empty, the default, offers every newer release.
     /// Only the updater changes it ([`Self::commit_skipped_update`]).
@@ -493,6 +496,7 @@ impl Default for RetailOptionsProfile {
             chat_translation: Default::default(),
             language: None,
             menu_demo_map: String::new(),
+            menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
             skipped_update: String::new(),
             online_name: String::new(),
             online_locale: 0,
@@ -519,7 +523,7 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    pub(crate) vera: [(&'static str, String); 52],
+    pub(crate) vera: [(&'static str, String); 53],
 }
 
 impl RetailOptionsLoad {
@@ -856,6 +860,9 @@ impl RetailOptionsProfile {
             if let Some(value) = vera.read_name("MenuDemoMap", 16) {
                 self.menu_demo_map = value.to_owned();
             }
+            if let Some(value) = vera.read_name("MenuStyle", 16) {
+                self.menu_style = crate::ui::main_menu_shell::MenuStyle::from_ini_value(value);
+            }
             if let Some(value) = vera.read_name("SkipUpdate", 16) {
                 self.skipped_update = value.to_owned();
             }
@@ -1026,6 +1033,7 @@ impl RetailOptionsProfile {
                 ),
                 ("Language", self.language.clone().unwrap_or_default()),
                 ("MenuDemoMap", self.menu_demo_map.clone()),
+                ("MenuStyle", self.menu_style.ini_value().to_owned()),
                 (
                     "DetailedEvaText",
                     format_bool(self.detailed_eva_text).to_string(),
@@ -2403,6 +2411,23 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         );
         let off = b"[VERA]\nHdArt=no\n";
         assert!(!load_snapshot(&startup, off).retained_profile.hd_art_on);
+    }
+
+    /// `MenuStyle=` starts Classic, reads a known style and writes it back.
+    #[test]
+    fn menu_style_reads_and_round_trips() {
+        use crate::ui::main_menu_shell::MenuStyle;
+        let startup = RetailStartupOptions::default();
+        assert_eq!(
+            load_snapshot(&startup, b"").retained_profile.menu_style,
+            MenuStyle::Classic
+        );
+        let input = b"[VERA]\nMenuStyle=modern\n";
+        let profile = load_snapshot(&startup, input).retained_profile;
+        assert_eq!(profile.menu_style, MenuStyle::Modern);
+        let written = profile.transform_settings(input);
+        let text = String::from_utf8_lossy(&written).into_owned();
+        assert!(text.contains("MenuStyle=Modern"), "{text}");
     }
 
     /// `MenuDemoMap=` starts empty (retail menu) and survives the profile

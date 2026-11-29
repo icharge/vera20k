@@ -43,6 +43,7 @@ use crate::ui::shell::geom::ShellAlign;
 use crate::ui::shell::menu_page::{self, MenuPageLayout, MenuPageSpec};
 use crate::ui::shell::static_reveal::Kind1RevealWindow;
 use crate::ui::shell::static_reveal::PresentedKind1Static;
+use crate::ui::main_menu_shell::MenuStyle;
 use crate::ui::single_player_shell::SinglePlayerShellState;
 
 pub(crate) enum MenuPageRenderResult {
@@ -115,11 +116,15 @@ impl FamilyPage {
         }
     }
 
-    pub(crate) fn layout(self, gpu: &GpuContext) -> MenuPageLayout {
+    /// The page's rects in the menu style `style`: the movie-frame pages
+    /// spread over a wide window in Classic widescreen and Modern.
+    pub(crate) fn layout(self, gpu: &GpuContext, style: MenuStyle) -> MenuPageLayout {
         match self {
-            Self::MainMenu => shell_layout::main_menu_layout(gpu).page(),
+            Self::MainMenu => shell_layout::main_menu_layout(gpu, style).page(),
             Self::Campaign => shell_layout::campaign_layout(gpu).page,
-            _ => shell_layout::menu_page_layout(gpu, self.spec()),
+            Self::SinglePlayer | Self::MoviesAndCredits => {
+                shell_layout::movie_page_layout(gpu, self.spec(), style)
+            }
         }
     }
 
@@ -156,7 +161,7 @@ impl FamilyPage {
         gpu: &GpuContext,
         frontend: &mut FrontendState,
     ) -> Option<(Gui, NodeId)> {
-        let layout = self.layout(gpu);
+        let layout = self.layout(gpu, frontend.menu_style);
         let campaign = (self == Self::Campaign).then(|| shell_layout::campaign_layout(gpu));
         let rect_of = |id| match &campaign {
             Some(campaign) => campaign.control_rect(id),
@@ -573,7 +578,7 @@ pub(crate) fn render_menu_page(
         return Ok(MenuPageRenderResult::Fallback);
     }
     let tree = page.tree(&renderer.gpu, frontend);
-    let layout = page.layout(&renderer.gpu);
+    let layout = page.layout(&renderer.gpu, frontend.menu_style);
     let panel = page_panel_state(
         frontend,
         process_assets,
@@ -759,9 +764,20 @@ pub(crate) fn encode_family_page(
     let (screen, scale) = (layout.screen, layout.scale);
     let mut draws = Vec::new();
     if backdrop {
+        // Classic widescreen's page spreads its movie frame to the window's
+        // left edge, past the scaled dialog; the backdrop spreads with it.
+        let spread = !scale.is_unscaled() && layout.movie.x < scale.dialog_rect().x;
         draws.push(TexturedDraw {
             texture: &chrome.texture,
-            instances: shell_parent_background_instances(chrome, screen.w, screen.h, scale),
+            instances: if spread {
+                super::main_menu_shell_render::spread_parent_background_instances(
+                    chrome,
+                    scale,
+                    layout.movie,
+                )
+            } else {
+                shell_parent_background_instances(chrome, screen.w, screen.h, scale)
+            },
         });
         let mut backings = Vec::new();
         for (window, bar) in list_boxes {

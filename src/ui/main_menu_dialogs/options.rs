@@ -816,6 +816,11 @@ pub(crate) enum LauncherComboId {
     /// The `[VERA] GraphicsAPI=` list: the renderer, from the next start;
     /// on the page where it chooses anything ([`HAS_GRAPHICS_API`]).
     GraphicsApi,
+    /// How the menus look (`[VERA] MenuStyle=`), applied at once.
+    MenuStyle,
+    /// What plays behind the menus (`[VERA] MenuDemoMap=`): Off, a random
+    /// battle or a campaign mission, from the next time the main menu rests.
+    MenuBackground,
 }
 
 /// The retail captions of [`LAUNCHER_LABEL_SPECS`], read from the string table
@@ -1228,6 +1233,8 @@ pub(crate) const ROWS: &[Row] = {
         row!(General, Checkbox(HdMapPreviews), "HdMapPreviews"),
         row!(General, Checkbox(VeraIcon), "VeraIcon"),
         row!(General, Checkbox(SkipIntro), "SkipIntro"),
+        row!(General, List(MenuStyle), "MenuStyle"),
+        row!(General, List(MenuBackground), "MenuBackground"),
         row!(General, Checkbox(ShowStringKeys), "ShowStringKeys"),
         // The caption is the in-game menu's own; the help retail's for the Game
         // Options speed slider.
@@ -1356,6 +1363,10 @@ pub(crate) enum LauncherOptionsEvent {
     ColorVisionModeSelected(ColorVisionMode),
     /// The HD art list's pick, applied to the next frame.
     HdLookSelected(HdLook),
+    /// The Menu Style list's pick, applied to the next frame.
+    MenuStyleSelected(crate::ui::main_menu_shell::MenuStyle),
+    /// The Menu Background list's pick.
+    MenuBackgroundSelected(crate::ui::main_menu_shell::MenuBackground),
     DisplaySelected(DisplayTarget),
     /// A language tag.
     LanguageSelected(String),
@@ -1425,6 +1436,7 @@ pub(crate) struct LauncherOptionsValues {
     /// Whether the running mod brings an HD art pack: without one the list
     /// offers only Off and its help names what it needs.
     pub(crate) hd_look_available: bool,
+    pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
 }
 
 impl Default for LauncherOptionsValues {
@@ -1454,6 +1466,7 @@ impl Default for LauncherOptionsValues {
             color_vision: ColorVisionMode::default(),
             hd_look: HdLook::default(),
             hd_look_available: false,
+            menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
         }
     }
 }
@@ -1531,6 +1544,10 @@ pub(crate) struct OptionsDialogState {
     /// use. Set by [`Self::set_languages`]; empty until then.
     languages: Vec<crate::i18n::LanguageChoice>,
     language: String,
+    /// The campaign records the Menu Background list offers, and its pick.
+    /// Set by [`Self::set_menu_backgrounds`]; empty and Off until then.
+    menu_missions: Vec<String>,
+    menu_background: crate::ui::main_menu_shell::MenuBackground,
     /// The size this launch opened the window at, which the Esc menu's Set
     /// Window Size button names.
     launch_window_size: (u32, u32),
@@ -1605,6 +1622,8 @@ impl OptionsDialogState {
             display,
             languages: Vec::new(),
             language: String::new(),
+            menu_missions: Vec::new(),
+            menu_background: Default::default(),
             launch_window_size: (0, 0),
             game_speed_caption: String::new(),
             game_speed_names: Vec::new(),
@@ -1628,6 +1647,31 @@ impl OptionsDialogState {
     ) {
         self.languages = languages;
         self.language = language;
+    }
+
+    /// The campaign records the Menu Background list offers, and the
+    /// background the profile names.
+    pub(crate) fn set_menu_backgrounds(
+        &mut self,
+        missions: Vec<String>,
+        saved: crate::ui::main_menu_shell::MenuBackground,
+    ) {
+        self.menu_missions = missions;
+        self.menu_background = saved;
+    }
+
+    /// The Menu Background list's rows and its pick.
+    pub(crate) fn menu_background_choices(
+        &self,
+    ) -> (
+        Vec<crate::ui::main_menu_shell::MenuBackground>,
+        &crate::ui::main_menu_shell::MenuBackground,
+    ) {
+        let rows = crate::ui::main_menu_shell::MenuBackground::choices(
+            &self.menu_missions,
+            &self.menu_background,
+        );
+        (rows, &self.menu_background)
     }
 
     /// The size this launch opened the window at, width then height.
@@ -1803,6 +1847,11 @@ impl OptionsDialogState {
             E::GraphicsApiSelected(api) => v.graphics_api = *api,
             E::ColorVisionModeSelected(mode) => v.color_vision = *mode,
             E::HdLookSelected(look) => v.hd_look = *look,
+            E::MenuStyleSelected(style) => v.menu_style = *style,
+            E::MenuBackgroundSelected(background) if *background == self.menu_background => {
+                return;
+            }
+            E::MenuBackgroundSelected(background) => self.menu_background = background.clone(),
             E::DisplaySelected(display) if *display == self.display => return,
             E::DisplaySelected(display) => self.display = display.clone(),
             E::LanguageSelected(tag) if *tag == self.language => return,
@@ -2597,8 +2646,8 @@ mod tests {
         );
         assert_eq!(
             count(|s| matches!(s, Setting::List(_))),
-            // HD art's list included.
-            10 + usize::from(HAS_GRAPHICS_API)
+            // HD art's list included, and the menu style's and background's.
+            12 + usize::from(HAS_GRAPHICS_API)
         );
         for (index, setting) in placed.iter().enumerate() {
             assert!(!placed[index + 1..].contains(setting), "{setting:?}");

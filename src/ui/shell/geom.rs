@@ -27,6 +27,21 @@ pub const fn shell_scale(screen_w: i32, screen_h: i32) -> ShellScale {
     ShellScale::fit(SHELL_BASE_W, SHELL_BASE_H, screen_w, screen_h)
 }
 
+/// VERA's Classic widescreen (`MenuStyle::Widescreen`): the 800x600 shell
+/// scaled to the window's height at its right edge, the spare width all at
+/// its left ([`ShellScale::anchored_right`]).
+pub fn widescreen_shell_scale(screen_w: i32, screen_h: i32) -> ShellScale {
+    shell_scale(screen_w, screen_h).anchored_right()
+}
+
+/// `rect`, scaled on a [`widescreen_shell_scale`] mapping, grown to the
+/// window's left edge: the width the scaled dialog leaves at its left joins
+/// it. A movie frame or lower strip spreads this way.
+pub fn spread_to_left_edge(rect: RectPx, scale: ShellScale) -> RectPx {
+    let spare = scale.dialog_rect().x.max(0);
+    RectPx::new(rect.x - spare, rect.y, rect.w + spare, rect.h)
+}
+
 /// The mapping the front-end shell takes in a window. Only the two sizes
 /// gamemd's shell runs at keep the retail layout: 800x600, and 640x480 with
 /// its own 640-wide art (`AllowModeToggle`). Any other window gets the

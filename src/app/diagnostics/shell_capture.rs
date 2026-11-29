@@ -2182,7 +2182,7 @@ impl MainMenuCaptureSnapshot {
                 .is_some_and(|identity| identity.base() == MainMenuMovieBase::Ra2tsL),
             movie_base_matches_layout: movie_identity.is_some_and(|identity| {
                 identity.base()
-                    == crate::app::frontend::shell_layout::main_menu_layout(&renderer.gpu)
+                    == crate::app::frontend::shell_layout::main_menu_layout(&renderer.gpu, frontend.menu_style)
                         .movie_base
             }),
             chrome_loaded: frontend.main_menu_shell_chrome.is_some(),

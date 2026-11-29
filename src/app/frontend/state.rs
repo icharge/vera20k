@@ -75,6 +75,10 @@ pub(crate) struct FrontendState {
     pub(crate) main_menu_movie_clock: super::main_menu_shell_render::MenuMovieClock,
     /// VERA's demo battlefield behind the main menu (`[VERA] MenuDemoMap=`).
     pub(crate) menu_demo: super::menu_demo::MenuDemo,
+    /// The menu style (`[VERA] MenuStyle=`) the pages lay out and paint in:
+    /// a copy of the profile's, taken at the start of each frame, so layout
+    /// and input read one value for the whole frame.
+    pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
     /// Terminal menu failure; retained for the error screen and input gate.
     pub(crate) main_menu_shell_error: Option<String>,
     /// The config and settings files the error screen names (`initialize`).

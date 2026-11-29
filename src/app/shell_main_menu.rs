@@ -964,6 +964,23 @@ impl App {
             displays,
         );
         dialog.set_languages(crate::i18n::choices(), crate::i18n::selected_language());
+        // The Menu Background list offers every campaign mission there is.
+        let missions = process_assets
+            .campaigns()
+            .map(|campaigns| {
+                campaigns
+                    .iter()
+                    .filter(|campaign| campaign.enabled() && !campaign.scenario().is_empty())
+                    .map(|campaign| campaign.id().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        dialog.set_menu_backgrounds(
+            missions,
+            crate::ui::main_menu_shell::MenuBackground::from_ini_value(
+                &options_profile.menu_demo_map,
+            ),
+        );
         let launch = platform.launch_window_size;
         dialog.set_launch_window_size((launch.width, launch.height));
         dialog
@@ -1323,7 +1340,7 @@ impl App {
         page: FamilyPage,
         down: Option<bool>,
     ) -> Option<u16> {
-        let layout = page.layout(gpu);
+        let layout = page.layout(gpu, frontend.menu_style);
         let enabled = page.enabled(&frontend.single_player_shell_state);
         Self::screen_page_pointer(
             frontend,

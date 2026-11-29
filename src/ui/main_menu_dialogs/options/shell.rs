@@ -983,6 +983,21 @@ impl OptionsDialogState {
                 |s| super::npatch_label(*s),
                 E::NpatchSelected,
             ),
+            LauncherComboId::MenuStyle => LauncherList::new(
+                crate::ui::main_menu_shell::MenuStyle::choices(),
+                &v.menu_style,
+                |style| style.label(),
+                E::MenuStyleSelected,
+            ),
+            LauncherComboId::MenuBackground => {
+                let (rows, shown) = self.menu_background_choices();
+                LauncherList::new(
+                    rows,
+                    shown,
+                    |background| background.label(),
+                    E::MenuBackgroundSelected,
+                )
+            }
             LauncherComboId::GraphicsApi => LauncherList::new(
                 super::GraphicsApi::choices(),
                 &v.graphics_api,

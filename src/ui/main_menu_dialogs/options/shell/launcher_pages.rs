@@ -163,6 +163,10 @@ pub(super) fn controls(
             {
                 check(&mut row, id, x, 209 + i as i32 * 24);
             }
+            // VERA's menu styles and the battle behind the menus.
+            heading(&mut row, "VERA:MenuHeading", 312);
+            combo(&mut row, Combo::MenuStyle, x, 336);
+            combo(&mut row, Combo::MenuBackground, right, 336);
         }
         _ => unreachable!(),
     }

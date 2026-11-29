@@ -112,6 +112,51 @@ pub fn quad(
     }
 }
 
+/// VERA's Classic widescreen: quads drawing the texture part `uv` (origin,
+/// size) over `rect`, which may be wider than `native_w`, the width the part
+/// keeps its shape at. Its outer fifths and its centre keep that shape; the
+/// two gaps between take the one column where each outer fifth meets the
+/// centre, stretched. So a movie frame's corners and its picture's middle
+/// stay as drawn. No wider than `native_w`, it is one stretched quad.
+pub fn spread_quads(
+    rect: RectPx,
+    native_w: i32,
+    (uv_origin, uv_size): ([f32; 2], [f32; 2]),
+    tint: [f32; 3],
+    alpha: f32,
+    depth: f32,
+) -> Vec<SpriteInstance> {
+    let quad_at = |x: f32, w: f32, u: f32, uw: f32| {
+        quad(
+            [x, rect.y as f32],
+            [w, rect.h as f32],
+            ([u, uv_origin[1]], [uw, uv_size[1]]),
+            tint,
+            alpha,
+            depth,
+        )
+    };
+    let native = native_w.max(1) as f32;
+    let width = rect.w as f32;
+    if width <= native + 1.0 {
+        return vec![quad_at(rect.x as f32, width, uv_origin[0], uv_size[0])];
+    }
+    let (u, uw) = (uv_origin[0], uv_size[0]);
+    let edge = native * 0.2;
+    let centre = native - 2.0 * edge;
+    let gap = (width - native) / 2.0;
+    // One source texel wide: the column stretched over each gap.
+    let column = uw / native;
+    let x = rect.x as f32;
+    vec![
+        quad_at(x, edge, u, uw * 0.2),
+        quad_at(x + edge, gap, u + uw * 0.2 - column, column),
+        quad_at(x + edge + gap, centre, u + uw * 0.2, uw * 0.6),
+        quad_at(x + edge + gap + centre, gap, u + uw * 0.8, column),
+        quad_at(x + edge + 2.0 * gap + centre, edge, u + uw * 0.8, uw * 0.2),
+    ]
+}
+
 /// One chrome atlas entry stretched to `size`, top-left at `(x, y)`.
 pub fn push_entry_sized(
     out: &mut Vec<SpriteInstance>,

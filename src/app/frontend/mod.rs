@@ -13,6 +13,7 @@ pub(crate) mod main_menu_shell_render;
 pub(crate) mod menu_demo;
 pub(crate) mod menu_page_render;
 pub(crate) mod mods_render;
+pub(crate) mod modern_menu_render;
 pub(crate) mod movies_credits_render;
 pub(crate) mod preview_zoom;
 pub(crate) mod quit_cascade;
