@@ -600,7 +600,8 @@ pub(crate) fn render_menu_page(
         frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
         let window = movie::demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
-        if !sliding {
+        // Classic widescreen and Modern show the battle without the movie.
+        if !sliding && !frontend.menu_style.plays_battle() {
             frame
                 .under
                 .extend(movie::demo_movie_draw(&frontend.main_menu_movie, window));

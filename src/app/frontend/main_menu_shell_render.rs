@@ -617,25 +617,6 @@ pub(crate) fn render_main_menu_shell(
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
 ) -> Result<MainMenuShellRenderResult> {
-    // VERA's Modern menu style paints its own main menu (no slides: its
-    // captions stand still while the retail column would slide).
-    if frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern {
-        let rendered = super::modern_menu_render::render_modern_main_menu(
-            platform,
-            renderer,
-            frontend,
-            match_state,
-            process_assets,
-            persistence,
-            encoder,
-            destination,
-        )?;
-        return Ok(if rendered {
-            MainMenuShellRenderResult::Rendered
-        } else {
-            MainMenuShellRenderResult::Fallback
-        });
-    }
     let slide = match crate::app::frontend::shell_transition::shell_exit_wave(
         &frontend.shell_exit,
         crate::app::frontend::shell_transition::ShellSlideKind::MainMenu,
@@ -694,8 +675,14 @@ fn render_main_menu(
     sync_shell_menu_settings(renderer, &mut frontend.shell_message_box);
     let cover = MainMenuCover::of(frontend);
     let backdrop = cover != MainMenuCover::Live;
-    // VERA's demo battlefield sits behind a translucent RA2TS movie.
+    // VERA's demo battlefield sits behind a translucent RA2TS movie. Classic
+    // widescreen and Modern show the battle without the movie, and show no
+    // movie either while their battle is on its way (`MenuStyle`).
     let demo = frontend.menu_demo.is_running();
+    let style = frontend.menu_style;
+    let battle_style = style.plays_battle();
+    let modern = style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let awaiting_battle = battle_style && !demo && frontend.menu_demo.coming();
     if !backdrop && !frontend.menu_demo.is_loading() {
         ensure_movie_for_current_layout(
             renderer,
@@ -728,7 +715,8 @@ fn render_main_menu(
     // parent background shows and the movie clock starts after the slide.
     let sliding = !matches!(slide, MainMenuSlide::Steady);
     let leaving = matches!(slide, MainMenuSlide::Exit(_));
-    let movie_shown = !sliding && !backdrop && !frontend.menu_demo.is_loading();
+    let movie_shown =
+        !sliding && !backdrop && !frontend.menu_demo.is_loading() && !awaiting_battle;
     if !step_ra2ts_movie(platform, &renderer.gpu, frontend, movie_shown) {
         return Ok(false);
     }
@@ -776,16 +764,23 @@ fn render_main_menu(
         MAIN_MENU_PAGE.dialog,
         &tree,
     );
-    frame.backdrop = true;
-    if demo {
+    // Modern has no movie frame: the battle (or, while it loads, nothing)
+    // fills the window beside the column.
+    frame.backdrop = !modern || !demo;
+    if demo && modern {
+        frame.demo_alpha = Some(1.0);
+        frame.demo_hole = Some(layout.movie);
+    } else if demo {
         frame.demo_alpha = Some(MENU_DEMO_BACKGROUND_ALPHA);
         // Keep the bevel, reveal the battle within it, then play the original
         // movie faintly over that window in the pass after the world copy.
         let window = demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
-        frame
-            .under
-            .extend(demo_movie_draw(&frontend.main_menu_movie, window));
+        if !battle_style {
+            frame
+                .under
+                .extend(demo_movie_draw(&frontend.main_menu_movie, window));
+        }
     } else {
         frame
             .under

@@ -12,10 +12,12 @@ pub(crate) enum MenuStyle {
     #[default]
     Classic,
     /// The retail shell with its right-hand column at the window's right
-    /// edge and the movie frame spread over the rest of a wide window.
+    /// edge, and a battle in the movie frame spread over the rest of a wide
+    /// window.
     Widescreen,
-    /// VERA's own main menu: large captions over the battle behind the
-    /// menu. Pages it has not redrawn show as [`Self::Widescreen`].
+    /// VERA's Generals-style main menu: the battle fills the window, with no
+    /// movie frame, and the retail button column stands at its right edge.
+    /// The other pages show as [`Self::Widescreen`].
     Modern,
 }
 
@@ -59,6 +61,12 @@ impl MenuStyle {
     pub(crate) const fn spreads(self) -> bool {
         !matches!(self, Self::Classic)
     }
+
+    /// Whether the menus are drawn over a battle (`frontend::menu_demo`)
+    /// instead of the RA2TS movie. Classic is the retail menu.
+    pub(crate) const fn plays_battle(self) -> bool {
+        !matches!(self, Self::Classic)
+    }
 }
 
 /// What plays behind the menus: nothing (the retail movie), an authored
@@ -99,11 +107,11 @@ impl MenuBackground {
         }
     }
 
-    /// The Options list's rows: Off, Random, then each campaign record in
+    /// The Options list's rows: Random, then each campaign record in
     /// `missions` (`[Battles]` order). A saved record the list lacks stays
     /// on the face as its own row, so opening Options never changes it.
     pub(crate) fn choices(missions: &[String], saved: &Self) -> Vec<Self> {
-        let mut rows = vec![Self::Off, Self::Random];
+        let mut rows = vec![Self::Random];
         rows.extend(missions.iter().map(|id| Self::Mission(id.clone())));
         if !rows.contains(saved) {
             rows.push(saved.clone());
@@ -178,9 +186,9 @@ mod tests {
         let missions = vec!["ALL1".to_owned(), "SOV1".to_owned()];
         let saved = MenuBackground::Mission("XYZ9".to_owned());
         let rows = MenuBackground::choices(&missions, &saved);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows.last(), Some(&saved));
         let rows = MenuBackground::choices(&missions, &MenuBackground::Random);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 3);
     }
 }

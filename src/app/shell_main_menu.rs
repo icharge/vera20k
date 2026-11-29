@@ -977,9 +977,7 @@ impl App {
             .unwrap_or_default();
         dialog.set_menu_backgrounds(
             missions,
-            crate::ui::main_menu_shell::MenuBackground::from_ini_value(
-                &options_profile.menu_demo_map,
-            ),
+            crate::app::persistence::options::launcher::shown_background(options_profile),
         );
         let launch = platform.launch_window_size;
         dialog.set_launch_window_size((launch.width, launch.height));

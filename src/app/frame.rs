@@ -1638,7 +1638,7 @@ impl App {
         // The menu and its keyboard modal compose over the live battlefield.
         // The world submission precedes the shell pass that copies it.
         let demo_screen = crate::app::frontend::menu_demo::draws_behind(
-            state.frontend.menu_demo.is_running(),
+            state.frontend.menu_demo.is_running() && state.frontend.menu_style.plays_battle(),
             &state.frontend.screen,
             page,
             screen_page,

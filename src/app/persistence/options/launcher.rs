@@ -61,6 +61,20 @@ fn stored_box(profile: &mut RetailOptionsProfile, id: C) -> Option<&mut bool> {
     })
 }
 
+/// The battle the Battle Behind Menus list shows: the setting's, or the
+/// mission the menus play when it names none.
+pub(crate) fn shown_background(
+    profile: &RetailOptionsProfile,
+) -> crate::ui::main_menu_shell::MenuBackground {
+    use crate::ui::main_menu_shell::MenuBackground;
+    match MenuBackground::from_ini_value(&profile.menu_demo_map) {
+        MenuBackground::Off => MenuBackground::Mission(
+            crate::app::frontend::menu_demo::DEFAULT_MISSION.to_owned(),
+        ),
+        background => background,
+    }
+}
+
 /// Project the retained signed profile into the fresh native-shaped controls.
 ///
 /// gamemd-derived: launcher primary-proc setup at
@@ -135,10 +149,7 @@ pub(crate) fn launcher_dialog_from_profile(
         profile.display.clone(),
     );
     // The main menu's opener lists the campaign's missions as well.
-    dialog.set_menu_backgrounds(
-        Vec::new(),
-        crate::ui::main_menu_shell::MenuBackground::from_ini_value(&profile.menu_demo_map),
-    );
+    dialog.set_menu_backgrounds(Vec::new(), shown_background(profile));
     dialog
 }
 
@@ -185,9 +196,15 @@ pub(crate) fn dispatch_launcher_preview_event(
         // The menus read the style every frame.
         // Modern plays a battle behind it even with the background off: the
         // demo looks again at the main menu's next rest.
+        // Classic stops the battle; the other styles start it at the main
+        // menu's next rest.
         E::MenuStyleSelected(style) => {
             profile.menu_style = style;
-            frontend.menu_demo.reconfigure();
+            if style.plays_battle() {
+                frontend.menu_demo.reconfigure();
+            } else {
+                frontend.menu_demo.stop();
+            }
         }
         // The demo takes it up the next time the main menu is at rest.
         E::MenuBackgroundSelected(background) => {

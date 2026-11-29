@@ -23,11 +23,12 @@ Values (case-insensitive):
 * Empty or `Off`: the retail menus.
 
 A record the campaign list lacks logs the refusal and keeps the retail menu.
-Options shows the setting as **Battle Behind Menus** (Off, Random battle, then
-every mission of the campaign list). A pick there starts the next time the main
-menu is at rest; a battle already on screen plays on when the pick is Off, and
-the retail menu returns at the next start. How the menus around the battle look
-is the menu style's (docs/menu-styles.md).
+Options shows the setting as **Battle Behind Menus** (Random battle, then every
+mission of the campaign list; an empty setting shows as Allied mission 1). A pick
+there starts the next time the main menu is at rest. Which menus show the battle is
+the menu style's (docs/menu-styles.md): Classic never plays one, and Classic
+widescreen and Modern play the Allied campaign's first mission when the setting is
+empty or `Off`.
 
 ## What happens
 

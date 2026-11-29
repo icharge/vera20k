@@ -93,11 +93,23 @@ impl MenuDemo {
         self.is_idle() || (self.reconfigured && self.phase != MenuDemoPhase::Loading)
     }
 
-    /// Options picked another background: it starts the next time the main
-    /// menu is at rest. A demo a real launch replaced stays away.
+    /// Options picked another background or menu style: it starts the next
+    /// time the main menu is at rest. A demo a real launch replaced stays
+    /// away.
     pub(crate) fn reconfigure(&mut self) {
         if self.phase != MenuDemoPhase::Abandoned {
             self.reconfigured = true;
+        }
+    }
+
+    /// Options picked Classic, the retail menu: the battle on screen stops
+    /// (its world stays loaded but no longer advances or draws), and another
+    /// style starts one again ([`Self::reconfigure`]).
+    pub(crate) fn stop(&mut self) {
+        if self.phase != MenuDemoPhase::Abandoned {
+            self.phase = MenuDemoPhase::Off;
+            self.source = None;
+            self.reconfigured = false;
         }
     }
 
@@ -161,12 +173,7 @@ impl MenuDemo {
         }
         let configured = configured_background(&state.persistence.options_profile);
         if configured == MenuBackground::Off {
-            // A battle already on screen plays on until the next start: the
-            // shell has no way back to the retail movie under a live world.
-            if self.phase != MenuDemoPhase::Running {
-                self.phase = MenuDemoPhase::Off;
-            }
-            self.reconfigured = false;
+            self.stop();
             return;
         }
         if state.frontend.screen != GameScreen::MainMenu
@@ -219,24 +226,23 @@ impl MenuDemo {
     }
 }
 
-/// What plays behind the menus: the setting, and for the Modern menu style,
-/// which is drawn over a battle rather than the menu movie, the Allied
-/// campaign's first mission when the setting is off.
+/// What plays behind the menus. Classic is the retail menu and plays none;
+/// Classic widescreen and Modern are drawn over a battle, the setting's, or
+/// the Allied campaign's first mission when it names none.
 pub(crate) fn configured_background(
     profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
 ) -> MenuBackground {
+    if !profile.menu_style.plays_battle() {
+        return MenuBackground::Off;
+    }
     match MenuBackground::from_ini_value(&profile.menu_demo_map) {
-        MenuBackground::Off
-            if profile.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern =>
-        {
-            MenuBackground::Mission(MODERN_DEFAULT_MISSION.to_owned())
-        }
+        MenuBackground::Off => MenuBackground::Mission(DEFAULT_MISSION.to_owned()),
         background => background,
     }
 }
 
-/// The battle Modern plays when the player picked none.
-const MODERN_DEFAULT_MISSION: &str = "ALL1";
+/// The battle the menus play when the player picked none.
+pub(crate) const DEFAULT_MISSION: &str = "ALL1";
 
 /// Load the campaign record `id` behind the menu; false when the campaign
 /// list lacks it or it has no mission.
@@ -432,20 +438,25 @@ mod tests {
     }
 
     #[test]
-    fn modern_plays_a_battle_when_none_is_picked() {
+    fn only_classic_keeps_the_retail_menu_without_a_battle() {
         use crate::app::persistence::options_profile::RetailOptionsProfile;
         use crate::ui::main_menu_shell::MenuStyle;
-        let mut profile = RetailOptionsProfile::default();
+        let mut profile = RetailOptionsProfile {
+            menu_demo_map: "Random".to_owned(),
+            ..RetailOptionsProfile::default()
+        };
         assert_eq!(super::configured_background(&profile), MenuBackground::Off);
-        profile.menu_style = MenuStyle::Modern;
+        for style in [MenuStyle::Widescreen, MenuStyle::Modern] {
+            profile.menu_style = style;
+            assert_eq!(
+                super::configured_background(&profile),
+                MenuBackground::Random
+            );
+        }
+        profile.menu_demo_map.clear();
         assert_eq!(
             super::configured_background(&profile),
             MenuBackground::Mission("ALL1".to_owned())
-        );
-        profile.menu_demo_map = "Random".to_owned();
-        assert_eq!(
-            super::configured_background(&profile),
-            MenuBackground::Random
         );
     }
 
