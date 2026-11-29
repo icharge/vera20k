@@ -608,6 +608,7 @@ fn test_output_scales(
     SfxOutputScales {
         sound_volume,
         voice_volume,
+        menu_demo_scale: 1.0,
         sound_master_linear,
         eva_master_linear: VOLUME_SCALE,
         focus_output_scale,
@@ -755,6 +756,37 @@ fn the_taunt_stream_takes_no_master_and_no_exit_fade() {
     assert_eq!(
         gain.effective(test_output_scales(1.0, 1.0, VOLUME_SCALE, 0.0)),
         0.0
+    );
+}
+
+#[test]
+fn menu_demo_halves_world_sound_and_eva_without_quieting_menu_cues() {
+    let profile = test_output_scales(0.8, 0.6, VOLUME_SCALE, 1.0);
+    let demo = SfxOutputScales {
+        menu_demo_scale: 0.5,
+        ..profile
+    };
+    let world = SfxOutputGain::new(VOLUME_SCALE, SfxChannel::Sound);
+    let menu = world.for_menu_interface();
+    let eva = SfxOutputGain::new(VOLUME_SCALE, SfxChannel::EvaStream);
+    assert_eq!(
+        world.combined_linear(demo),
+        world.combined_linear(SfxOutputScales {
+            sound_volume: 0.4,
+            ..profile
+        })
+    );
+    assert_eq!(
+        eva.combined_linear(demo),
+        eva.combined_linear(SfxOutputScales {
+            voice_volume: 0.3,
+            ..profile
+        })
+    );
+    assert_eq!(menu.combined_linear(demo), world.combined_linear(profile));
+    assert_eq!(
+        world.combined_linear(profile),
+        menu.combined_linear(profile)
     );
 }
 

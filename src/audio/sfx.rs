@@ -742,6 +742,8 @@ enum SfxChannel {
 struct SfxOutputScales {
     sound_volume: f32,
     voice_volume: f32,
+    /// VERA menu battlefield attenuation; player Options remain authoritative.
+    menu_demo_scale: f32,
     /// The effects master `[0x0087E758]` (`ch+0x9C` of every Voc channel):
     /// the movie holds and scenario exits write it.
     sound_master_linear: i32,
@@ -775,6 +777,7 @@ struct SfxOutputGain {
     /// stream's own volume interp (see `SfxPlayer::eva_stream_volume`).
     buffer_linear: i32,
     channel: SfxChannel,
+    menu_interface: bool,
 }
 
 impl SfxOutputGain {
@@ -783,7 +786,13 @@ impl SfxOutputGain {
             base_linear,
             buffer_linear: VOLUME_SCALE,
             channel,
+            menu_interface: false,
         }
+    }
+
+    fn for_menu_interface(mut self) -> Self {
+        self.menu_interface = true;
+        self
     }
 
     fn effective(self, scales: SfxOutputScales) -> f32 {
@@ -798,8 +807,13 @@ impl SfxOutputGain {
             SfxChannel::EvaStream => scales.voice_volume,
             SfxChannel::TauntStream => return combine_linear(self.buffer_linear, self.base_linear),
         };
+        let scale = if self.menu_interface {
+            1.0
+        } else {
+            scales.menu_demo_scale
+        };
         let user_linear = X87Chop53::ftol_f64_low_masked(
-            f64::from(user.clamp(0.0, 1.0)) * f64::from(VOLUME_SCALE),
+            f64::from((user * scale).clamp(0.0, 1.0)) * f64::from(VOLUME_SCALE),
         );
         if self.channel == SfxChannel::EvaStream {
             // VoxClass::Init: Voice `[0x0087E740]` at `+0x94` (`0x00752316`)
@@ -910,6 +924,7 @@ struct PendingPlayback {
     token: EventToken,
     key: String,
     channel: SfxChannel,
+    menu_interface: bool,
     shifts: Option<PlayShifts>,
     loaded: Option<LoadedPlayback>,
     prepared: Option<ResolvedPlayback>,
@@ -925,6 +940,7 @@ impl PendingPlayback {
             token,
             key,
             channel,
+            menu_interface: false,
             shifts: None,
             loaded: None,
             prepared: None,
@@ -1287,6 +1303,8 @@ pub struct SfxPlayer {
     sound_volume: f64,
     /// EVA announcement master volume (0.0 to 1.0).
     voice_volume: f64,
+    /// Optional presentation scale for the noninteractive menu battlefield.
+    menu_demo_scale: f32,
     /// Current `[0x0087E758]` / `[0x0087E750]` linears; see [`Self::set_master_groups`].
     sound_master_linear: i32,
     eva_master_linear: i32,
@@ -1435,6 +1453,7 @@ impl SfxPlayer {
             // @ 0x005FA350`'s 0.7; the profile is the persisted authority.
             sound_volume: 0.7,
             voice_volume: 0.7,
+            menu_demo_scale: 1.0,
             sound_master_linear: VOLUME_SCALE,
             eva_master_linear: VOLUME_SCALE,
             focus_output_scale: 1.0,
@@ -1452,6 +1471,7 @@ impl SfxPlayer {
         SfxOutputScales {
             sound_volume: self.sound_volume as f32,
             voice_volume: self.voice_volume as f32,
+            menu_demo_scale: self.menu_demo_scale,
             sound_master_linear: self.sound_master_linear,
             eva_master_linear: self.eva_master_linear,
             focus_output_scale: self.focus_output_scale,
@@ -1466,6 +1486,29 @@ impl SfxPlayer {
     /// lose a channel, hit Limit, or fail to load a sample before output starts.
     pub fn play_sound(&mut self, sound_id: &str, registry: &SoundRegistry) -> bool {
         self.play_sound_spatial(sound_id, SpatialGain::CENTRED_FULL, registry)
+    }
+
+    /// The shell's click and page cues keep the Options volume over a demo battle.
+    pub fn play_menu_interface_sound(&mut self, sound_id: &str, registry: &SoundRegistry) -> bool {
+        self.play_sound_spatial_inner(sound_id, SpatialGain::CENTRED_FULL, registry, true)
+    }
+
+    /// Options' preview beep has its own slider multiplier and stays a UI cue.
+    pub fn play_menu_interface_sound_with_volume(
+        &mut self,
+        sound_id: &str,
+        volume: f32,
+        registry: &SoundRegistry,
+    ) -> bool {
+        self.play_sound_spatial_inner(
+            sound_id,
+            SpatialGain {
+                volume,
+                pan: PAN_CENTRE,
+            },
+            registry,
+            true,
+        )
     }
 
     /// Play a sound with a plain volume multiplier and no pan — the launcher
@@ -1493,10 +1536,27 @@ impl SfxPlayer {
         gain: SpatialGain,
         registry: &SoundRegistry,
     ) -> bool {
+        self.play_sound_spatial_inner(sound_id, gain, registry, false)
+    }
+
+    fn play_sound_spatial_inner(
+        &mut self,
+        sound_id: &str,
+        gain: SpatialGain,
+        registry: &SoundRegistry,
+        menu_interface: bool,
+    ) -> bool {
         let facts = entry_facts(sound_id, registry);
         let base_linear = combine_linear(gain.volume_linear(), facts.entry_volume_linear);
-        self.submit_request(sound_id, facts, base_linear, gain.pan, SfxChannel::Sound)
-            .is_some()
+        self.submit_request(
+            sound_id,
+            facts,
+            base_linear,
+            gain.pan,
+            SfxChannel::Sound,
+            menu_interface,
+        )
+        .is_some()
     }
 
     /// Play only a named `sound(md).ini` event and never reinterpret its ID as
@@ -1515,8 +1575,15 @@ impl SfxPlayer {
         };
         let facts = EntryFacts::from(entry);
         let base_linear = combine_linear(gain.volume_linear(), facts.entry_volume_linear);
-        self.submit_request(sound_id, facts, base_linear, gain.pan, SfxChannel::Sound)
-            .is_some()
+        self.submit_request(
+            sound_id,
+            facts,
+            base_linear,
+            gain.pan,
+            SfxChannel::Sound,
+            false,
+        )
+        .is_some()
     }
 
     /// Queue the cue held by an owner's positional VocHandle.
@@ -1559,7 +1626,14 @@ impl SfxPlayer {
         let facts = EntryFacts::from(entry);
         let base_linear = combine_linear(gain.volume_linear(), facts.entry_volume_linear);
         let Some(event) = event.or_else(|| {
-            self.submit_request(sound_id, facts, base_linear, gain.pan, SfxChannel::Sound)
+            self.submit_request(
+                sound_id,
+                facts,
+                base_linear,
+                gain.pan,
+                SfxChannel::Sound,
+                false,
+            )
         }) else {
             // Original750AAE/4060F0 keeps the valid Voc even when both pool
             // allocations fail. An uncounted loop can retry on a later visit.
@@ -1962,6 +2036,7 @@ impl SfxPlayer {
                 entry.volume_linear,
                 PAN_CENTRE,
                 SfxChannel::Sound,
+                false,
             );
             self.arbiter
                 .set_loop_handle(handle, admitted, &registry_key(&entry.id));
@@ -2354,6 +2429,7 @@ impl SfxPlayer {
         base_linear: i32,
         pan: i32,
         channel: SfxChannel,
+        menu_interface: bool,
     ) -> Option<EventId> {
         if !self.voc_enabled {
             return None;
@@ -2375,8 +2451,9 @@ impl SfxPlayer {
         if let Some(observer) = &mut self.pcm_observer {
             observer.submitted(token, &key, None, 0, self.now_ms);
         }
-        self.pending
-            .insert(event, PendingPlayback::new(token, key, channel));
+        let mut pending = PendingPlayback::new(token, key, channel);
+        pending.menu_interface = menu_interface;
+        self.pending.insert(event, pending);
         Some(event)
     }
 
@@ -2551,11 +2628,11 @@ impl SfxPlayer {
             return;
         }
         let shifts = pending.shifts.expect("channel admission precedes playback");
-        let gain = SfxOutputGain {
-            base_linear: volume_linear,
-            buffer_linear: shifts.volume_linear(),
-            channel: pending.channel,
-        };
+        let mut gain = SfxOutputGain::new(volume_linear, pending.channel);
+        gain.buffer_linear = shifts.volume_linear();
+        if pending.menu_interface {
+            gain = gain.for_menu_interface();
+        }
         let player = if let Some(observer) = self
             .pcm_observer
             .as_mut()
@@ -2786,6 +2863,15 @@ impl SfxPlayer {
     pub fn set_voice_volume(&mut self, volume: f64) {
         self.voice_volume = volume.clamp(0.0, 1.0);
         self.apply_live_output_scales();
+    }
+
+    /// Attenuate the demo world only; menu cues and saved Options stay intact.
+    pub fn set_menu_demo_active(&mut self, active: bool) {
+        let scale = if active { 0.5 } else { 1.0 };
+        if self.menu_demo_scale != scale {
+            self.menu_demo_scale = scale;
+            self.apply_live_output_scales();
+        }
     }
 
     /// The process volume groups only lifecycle code writes: the effects

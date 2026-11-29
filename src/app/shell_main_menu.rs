@@ -2141,7 +2141,7 @@ impl App {
         ) else {
             return;
         };
-        sfx.play_sound(sound_id, catalog.sounds());
+        sfx.play_menu_interface_sound(sound_id, catalog.sounds());
     }
 
     /// `MainMenuDialog0xE2__Run` `0x00531CC0` reads the Keyboard queue while

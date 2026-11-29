@@ -5,15 +5,17 @@
 //! its RA2TS movie exactly as gamemd does. A campaign value (`Allied`,
 //! `Soviet` or `BootCamp`) loads that campaign's first mission in the
 //! background once the real menu is at rest, keeps its world installed, and
-//! the menu draws over the live battlefield with its movie translucent.
+//! Main Menu and Single Player show the game logo over the live battlefield;
+//! Movies & Credits keeps the translucent movie.
 //!
 //! The demo is presentation only: it reads the same loading pipeline a
 //! campaign start uses, so the map is the authored mission, and it never
 //! changes the simulation's rules. It is abandoned for the rest of the
 //! process as soon as a real match starts.
 
-use crate::app::AppState;
 use crate::app::input::precedence::{ModalPage, ScreenPage};
+use crate::app::persistence::options_profile::RetailOptionsProfile;
+use crate::app::process_assets::ProcessAssets;
 use crate::sim::house_state::HouseOutcomeKind;
 use crate::ui::campaign_shell::CampaignSide;
 use crate::ui::game_screen::GameScreen;
@@ -83,9 +85,9 @@ impl MenuDemo {
         }
     }
 
-    /// A load attributed to the demo failed: keep the main menu reachable.
+    /// A load or draw attributed to the demo failed: keep the menu reachable.
     pub(crate) fn load_failed(&mut self) {
-        if self.phase == MenuDemoPhase::Loading {
+        if matches!(self.phase, MenuDemoPhase::Loading | MenuDemoPhase::Running) {
             self.phase = MenuDemoPhase::Failed;
             self.side = None;
         }
@@ -93,83 +95,89 @@ impl MenuDemo {
 
     /// Start the configured mission on the first usable boot-menu pass, after
     /// startup movies and splash, before another page or load owns the screen.
-    pub(crate) fn maybe_start(&mut self, state: &mut AppState) {
+    pub(crate) fn maybe_start(
+        &mut self,
+        configured: &str,
+        menu_ready: bool,
+    ) -> Option<CampaignSide> {
         if self.phase != MenuDemoPhase::Idle {
-            return;
+            return None;
         }
-        let Some(side) = configured_campaign(&state.persistence.options_profile.menu_demo_map)
-        else {
+        let Some(side) = configured_campaign(configured) else {
             self.phase = MenuDemoPhase::Off;
-            return;
+            return None;
         };
-        if state.frontend.screen != GameScreen::MainMenu
-            || state.frontend.shell_route != crate::app::shell_route::ShellRoute::MainMenu
-            || state.frontend.startup_splash.is_some()
-            || state.frontend.fullscreen_movie.is_some()
-            || state.frontend.loading_session.is_some()
-            || state.process_assets.manager().is_none()
-        {
-            return;
+        if !menu_ready {
+            return None;
         }
         self.phase = MenuDemoPhase::Loading;
         self.side = Some(side);
-        self.begin_mission(state, side);
+        Some(side)
     }
 
     /// The demo mission failed: load it again behind the same menu. The caller
-    /// has already taken this state out of `frontend`.
-    pub(crate) fn restart(&mut self, state: &mut AppState) {
+    /// prepares a fresh campaign load after this owner marks it as loading.
+    pub(crate) fn restart(&mut self, configured: &str) -> Option<CampaignSide> {
         if !self.is_running() {
-            return;
+            return None;
         }
-        let side = self
-            .side
-            .or_else(|| configured_campaign(&state.persistence.options_profile.menu_demo_map));
+        let side = self.side.or_else(|| configured_campaign(configured));
         let Some(side) = side else {
             self.phase = MenuDemoPhase::Failed;
-            return;
+            return None;
         };
         log::info!("Menu demo battlefield ended in defeat; restarting it");
         self.phase = MenuDemoPhase::Loading;
         self.side = Some(side);
-        self.begin_mission(state, side);
+        Some(side)
     }
+}
 
-    fn begin_mission(&mut self, state: &mut AppState, side: CampaignSide) {
-        state.process_assets.refresh_empty_campaigns_if_available();
-        let Some(campaigns) = state.process_assets.campaigns() else {
-            return;
-        };
-        let mut clock = crate::app::match_bootstrap::OrdinaryMatchSeedClock;
-        let startup = crate::app::match_bootstrap::prepare_campaign_startup(
-            campaigns,
-            side.campaign_name(),
-            state.persistence.options_profile.difficulty,
-            None,
-            crate::app::match_bootstrap::CampaignLaunchOptions::for_speed_control(
-                state.frontend.campaign_speed_control,
-                state.persistence.options_profile.game_speed,
-            ),
-            &mut clock,
-        );
-        let Some(startup) = startup else {
-            log::warn!(
-                "Menu demo: campaign {} or its first mission is unavailable",
-                side.campaign_name()
-            );
-            self.phase = MenuDemoPhase::Failed;
-            return;
-        };
-        log::info!(
-            "Menu demo: loading {} ({}) behind the main menu",
-            startup.selected_map_file(),
+/// Prepare the campaign with the same registry and launch options as a real
+/// start. The app owns the subsequent screen and loading transition.
+pub(crate) fn prepare_mission(
+    assets: &mut ProcessAssets,
+    profile: &RetailOptionsProfile,
+    campaign_speed_control: bool,
+    side: CampaignSide,
+) -> Result<crate::app::match_bootstrap::PreparedCampaignStartup, String> {
+    assets.refresh_empty_campaigns_if_available();
+    let campaigns = assets
+        .campaigns()
+        .ok_or_else(|| format!("Campaign {} is unavailable", side.campaign_name()))?;
+    let mut clock = crate::app::match_bootstrap::OrdinaryMatchSeedClock;
+    let startup = crate::app::match_bootstrap::prepare_campaign_startup(
+        campaigns,
+        side.campaign_name(),
+        profile.difficulty,
+        None,
+        crate::app::match_bootstrap::CampaignLaunchOptions::for_speed_control(
+            campaign_speed_control,
+            profile.game_speed,
+        ),
+        &mut clock,
+    )
+    .ok_or_else(|| {
+        format!(
+            "Campaign {} or its first mission is unavailable",
             side.campaign_name()
-        );
-        crate::app::loading::pump::begin_loading(
-            state,
-            crate::app::loading::pump::LoadingRequest::campaign(startup.for_demo_without_movies()),
-        );
-    }
+        )
+    })?;
+    log::info!(
+        "Menu demo: loading {} ({}) behind the main menu",
+        startup.selected_map_file(),
+        side.campaign_name()
+    );
+    Ok(startup.for_demo_without_movies())
+}
+
+/// Tell the player how to recover from an optional menu battlefield failure.
+pub(crate) fn failure_notice(reason: &str) -> String {
+    let detail: String = reason.chars().take(200).collect();
+    format!(
+        "{}: menu battlefield unavailable.\n\n{detail}\n\nCheck the campaign files, or set [VERA] MenuDemoMap=Off in VERA.INI.",
+        crate::i18n::tr("VERA:LoadingFailed")
+    )
 }
 
 /// The campaign `[VERA] MenuDemoMap=` names, or `None` when it is off or
@@ -246,6 +254,16 @@ mod tests {
         demo.load_failed();
         assert_eq!(demo.phase(), MenuDemoPhase::Failed);
         assert!(!demo.installed());
+    }
+
+    #[test]
+    fn a_failed_running_demo_stops_rendering_its_battlefield() {
+        let mut demo = MenuDemo::default();
+        demo.phase = MenuDemoPhase::Loading;
+        assert!(demo.installed());
+        demo.load_failed();
+        assert_eq!(demo.phase(), MenuDemoPhase::Failed);
+        assert!(!demo.is_running());
     }
 
     #[test]

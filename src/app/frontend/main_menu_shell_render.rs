@@ -51,7 +51,8 @@ use crate::ui::shell::static_reveal::Kind1RevealWindow;
 const RA2_MOVIE_ARCHIVE: &str = "language.mix";
 
 /// VERA's Generals-inspired menu demo leaves the battle visible through the
-/// shell art. Family pages play the old RA2TS movie faintly inside the bevel;
+/// shell art. Main Menu and Single Player show the game logo; family pages
+/// with a movie window play the old RA2TS movie faintly inside the bevel;
 /// the main menu leaves that window clear.
 pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.72;
 pub(crate) const MENU_DEMO_MOVIE_ALPHA: f32 = 0.28;

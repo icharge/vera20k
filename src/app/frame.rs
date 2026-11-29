@@ -279,6 +279,36 @@ impl App {
         result
     }
 
+    fn start_menu_demo_mission(
+        state: &mut AppState,
+        side: crate::ui::campaign_shell::CampaignSide,
+    ) {
+        let startup = crate::app::frontend::menu_demo::prepare_mission(
+            &mut state.process_assets,
+            &state.persistence.options_profile,
+            state.frontend.campaign_speed_control,
+            side,
+        );
+        match startup {
+            Ok(startup) => crate::app::loading::pump::begin_loading(
+                state,
+                crate::app::loading::pump::LoadingRequest::campaign(startup),
+            ),
+            Err(reason) => {
+                log::warn!("Menu demo: {reason}");
+                state.frontend.menu_demo.load_failed();
+                Self::open_shell_notice(
+                    &state.platform.window,
+                    &state.renderer,
+                    &mut state.frontend,
+                    &state.process_assets,
+                    &state.persistence.options_profile,
+                    crate::app::frontend::menu_demo::failure_notice(&reason),
+                );
+            }
+        }
+    }
+
     fn service_match_runtime_pass(
         state: &mut AppState,
         event_loop: &ActiveEventLoop,
@@ -289,13 +319,22 @@ impl App {
         if state.persistence.pending_load.is_some() {
             return RuntimeServiceResult::default();
         }
-        // VERA's main-menu demo (`frontend::menu_demo`) starts once the real
-        // menu is up. Taking the state out keeps the whole app available to
-        // the load it starts.
+        // VERA's main-menu demo starts once the real menu is up. Its phase
+        // owner decides whether to start; the app performs the load.
         if state.frontend.menu_demo.is_idle() {
-            let mut demo = std::mem::take(&mut state.frontend.menu_demo);
-            demo.maybe_start(state);
-            state.frontend.menu_demo = demo;
+            let menu_ready = state.frontend.screen == GameScreen::MainMenu
+                && state.frontend.shell_route == crate::app::shell_route::ShellRoute::MainMenu
+                && state.frontend.startup_splash.is_none()
+                && state.frontend.fullscreen_movie.is_none()
+                && state.frontend.loading_session.is_none()
+                && state.process_assets.manager().is_some();
+            if let Some(side) = state
+                .frontend
+                .menu_demo
+                .maybe_start(&state.persistence.options_profile.menu_demo_map, menu_ready)
+            {
+                Self::start_menu_demo_mission(state, side);
+            }
         }
         // No pass waits for a tick still on the simulation thread
         // (docs/sim-thread.md). This one admits no frame and takes nothing
@@ -345,12 +384,10 @@ impl App {
             f64::from(profile.voice_volume),
         );
         state.audio.mute_for_restore(restoring, sound, voice);
-        // VERA's menu demo plays a battle behind the menu: its effects and
-        // voices run at half the profile's settings, so the menu stays in
-        // front.
-        if !restoring && state.frontend.menu_demo.is_running() {
-            state.audio.set_sound_volume(sound * 0.5);
-            state.audio.set_voice_volume(voice * 0.5);
+        // The demo's world audio is half the profile volume. Shell cues keep
+        // the profile volume, and leaving the demo restores active outputs.
+        if let Some(sfx) = &mut state.audio.sfx_player {
+            sfx.set_menu_demo_active(!restoring && state.frontend.menu_demo.is_running());
         }
         let mut attempts = 0;
         loop {
@@ -905,9 +942,13 @@ impl App {
                     .as_ref()
                     .map(|outcome| outcome.kind()),
             ) {
-                let mut demo = std::mem::take(&mut state.frontend.menu_demo);
-                demo.restart(state);
-                state.frontend.menu_demo = demo;
+                if let Some(side) = state
+                    .frontend
+                    .menu_demo
+                    .restart(&state.persistence.options_profile.menu_demo_map)
+                {
+                    Self::start_menu_demo_mission(state, side);
+                }
             }
         }
         #[cfg(feature = "telemetry-dashboard")]
@@ -1671,6 +1712,15 @@ impl App {
                 Err(error) => {
                     log::warn!("Menu demo battlefield could not draw: {error:#}");
                     state.frontend.menu_demo.load_failed();
+                    state.renderer.menu_demo_active = false;
+                    Self::open_shell_notice(
+                        &state.platform.window,
+                        &state.renderer,
+                        &mut state.frontend,
+                        &state.process_assets,
+                        &state.persistence.options_profile,
+                        crate::app::frontend::menu_demo::failure_notice(&format!("{error:#}")),
+                    );
                 }
             }
         }

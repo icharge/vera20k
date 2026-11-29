@@ -81,6 +81,7 @@ Menu demo: loading ALL01T.MAP (all1) behind the main menu
 Menu demo battlefield is up: Allied
 ```
 
-An unavailable campaign or first mission logs the refusal and leaves the retail
-menu in place. The setting is presentation only: it is not part of the rules
-digest and never reaches the simulation.
+An unavailable campaign, failed map load or battlefield draw returns to the
+ordinary menu and opens a notice with the failure and a recovery step. The
+setting is presentation only: it is not part of the rules digest and never
+reaches the simulation.

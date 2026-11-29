@@ -787,7 +787,7 @@ pub(crate) fn encode_family_page(
             instances: backings,
         });
     }
-    // Only a page with a demo video window may place its movie over the
+    // Only a page with demo under-art may place its overlay over the
     // battlefield. Other pages' under-art remains hidden during the demo.
     let mut demo_under = Vec::new();
     if renderer.menu_demo_active {

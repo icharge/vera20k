@@ -2431,7 +2431,8 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         );
     }
 
-    /// The three `CustomEndGame*=` switches start off and are independent:    /// turning one on never touches the other two, so a player can take the
+    /// The three `CustomEndGame*=` switches start off and are independent:
+    /// turning one on never touches the other two, so a player can take the
     /// score page's picture without the battlefield verdict, or both without
     /// waiting for the closing movie.
     #[test]

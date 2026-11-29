@@ -1068,6 +1068,14 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
                 state.frontend.menu_demo.load_failed();
                 state.frontend.screen = GameScreen::MainMenu;
                 log::warn!("Menu demo scenario was rejected: {err}");
+                crate::app::App::open_shell_notice(
+                    &state.platform.window,
+                    &state.renderer,
+                    &mut state.frontend,
+                    &state.process_assets,
+                    &state.persistence.options_profile,
+                    crate::app::frontend::menu_demo::failure_notice(&err),
+                );
             } else {
                 state.frontend.screen = GameScreen::MissionResult {
                     title: crate::i18n::tr("VERA:StartupRejected"),
