@@ -59,6 +59,10 @@ pub(crate) enum FamilyPage {
     Campaign,
 }
 
+fn demo_uses_static_logo(page: FamilyPage, demo: bool) -> bool {
+    demo && page == FamilyPage::SinglePlayer
+}
+
 impl FamilyPage {
     /// Which RA2TS menu page owns the `MainMenu` screen, if any.
     pub(crate) fn menu_page(frontend: &FrontendState) -> Option<Self> {
@@ -526,8 +530,7 @@ pub(crate) fn render_active_menu_page(
     }
 }
 
-/// Single Player `0x100` or Movies & Credits `0x101`: the RA2TS movie under
-/// the shared family shell.
+/// Single Player `0x100` or Movies & Credits `0x101` under the shared family shell.
 pub(crate) fn render_menu_page(
     platform: &mut PlatformState,
     renderer: &RendererState,
@@ -540,13 +543,16 @@ pub(crate) fn render_menu_page(
     page: FamilyPage,
 ) -> Result<MenuPageRenderResult> {
     use crate::app::frontend::main_menu_shell_render as movie;
-    movie::ensure_movie_for_current_layout(
-        renderer,
-        frontend,
-        process_assets,
-        &persistence.options_profile,
-        page.movie_owner(),
-    )?;
+    let static_logo = demo_uses_static_logo(page, renderer.menu_demo_active);
+    if !static_logo {
+        movie::ensure_movie_for_current_layout(
+            renderer,
+            frontend,
+            process_assets,
+            &persistence.options_profile,
+            page.movie_owner(),
+        )?;
+    }
     if frontend.main_menu_shell_error.is_some()
         || !family_art_ready(
             renderer,
@@ -561,15 +567,16 @@ pub(crate) fn render_menu_page(
         return Ok(MenuPageRenderResult::Fallback);
     }
     // While either slide runs the RA2TS static shows no movie and gets no
-    // timer (`0x006071E0`; the teardown also stops it with 0x4E2), so the
-    // shell background shows and the movie clock starts after the slide.
+    // timer (`0x006071E0`; the teardown also stops it with 0x4E2), so a
+    // movie page starts its clock only after the slide. The demo's Single
+    // Player page uses the static logo instead.
     let sliding = crate::app::frontend::shell_transition::shell_exit_wave(
         &frontend.shell_exit,
         page.slide_kind(),
     )
     .is_some()
         || frontend.shell_first_paint_slide.is_some();
-    if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding) {
+    if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding && !static_logo) {
         return Ok(MenuPageRenderResult::Fallback);
     }
     let tree = page.tree(&renderer.gpu, frontend);
@@ -592,7 +599,14 @@ pub(crate) fn render_menu_page(
         frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
         let window = movie::demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
-        if !sliding {
+        if static_logo {
+            frame.under.extend(
+                frontend
+                    .main_menu_shell_chrome
+                    .as_ref()
+                    .and_then(|chrome| movie::menu_demo_logo_draw(chrome, window)),
+            );
+        } else if !sliding {
             frame
                 .under
                 .extend(movie::demo_movie_draw(&frontend.main_menu_movie, window));
@@ -918,6 +932,13 @@ fn tint_demo_panel(sprites: &mut [SpriteInstance]) {
 mod tests {
     use super::*;
     use crate::ui::single_player_shell::SINGLE_PLAYER_PAGE;
+
+    #[test]
+    fn single_player_demo_uses_the_main_menu_logo_instead_of_the_movie() {
+        assert!(demo_uses_static_logo(FamilyPage::SinglePlayer, true));
+        assert!(!demo_uses_static_logo(FamilyPage::SinglePlayer, false));
+        assert!(!demo_uses_static_logo(FamilyPage::MoviesAndCredits, true));
+    }
 
     #[test]
     fn demo_panel_is_blue_and_translucent() {

@@ -87,7 +87,7 @@ fn menu_demo_logo_rect(window: RectPx, native: (i32, i32)) -> Option<RectPx> {
     })
 }
 
-fn menu_demo_logo_draw(
+pub(crate) fn menu_demo_logo_draw(
     chrome: &MainMenuShellChromeAtlas,
     window: RectPx,
 ) -> Option<TexturedDraw<'_>> {
