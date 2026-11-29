@@ -20,9 +20,11 @@ use crate::sim::house_state::HouseOutcomeKind;
 use crate::ui::game_screen::GameScreen;
 use crate::ui::main_menu_shell::MenuBackground;
 
-/// The longest a random battle plays before another takes its place, in
-/// milliseconds: computer armies can stall without ever ending the game.
-const RANDOM_BATTLE_MAX_MS: u64 = 20 * 60 * 1000;
+/// How long a random battle plays before another takes its place, in
+/// milliseconds. The player watches as an observer, whose house the game
+/// counts as beaten from the start, so no outcome tells when the computer
+/// armies have finished: the clock alone does.
+const RANDOM_BATTLE_MAX_MS: u64 = 12 * 60 * 1000;
 
 /// The computer armies a random battle seats, at most: fewer when the map
 /// has fewer starts.
@@ -100,7 +102,7 @@ impl MenuDemo {
     }
 
     /// Whether the battle on screen should give way to a new one: a lost
-    /// mission, or a random battle that ended or has played long enough.
+    /// mission, or a random battle that has played its time.
     pub(crate) fn restart_due(
         &self,
         published: Option<HouseOutcomeKind>,
@@ -109,9 +111,7 @@ impl MenuDemo {
     ) -> bool {
         match self.source {
             Some(MenuBackground::Random) => {
-                published.is_some()
-                    || app_voice_wait.is_some()
-                    || now_ms.saturating_sub(self.started_ms) >= RANDOM_BATTLE_MAX_MS
+                now_ms.saturating_sub(self.started_ms) >= RANDOM_BATTLE_MAX_MS
             }
             _ => restart_requested(published, app_voice_wait),
         }
@@ -418,13 +418,14 @@ mod tests {
     use crate::ui::main_menu_shell::MenuBackground;
 
     #[test]
-    fn a_random_battle_gives_way_when_it_ends_or_runs_long() {
+    fn a_random_battle_gives_way_only_when_its_time_is_up() {
         let mut demo = MenuDemo::default();
         demo.source = Some(MenuBackground::Random);
         demo.started_ms = 1_000;
         assert!(!demo.restart_due(None, None, 1_000 + RANDOM_BATTLE_MAX_MS - 1));
         assert!(demo.restart_due(None, None, 1_000 + RANDOM_BATTLE_MAX_MS));
-        assert!(demo.restart_due(Some(HouseOutcomeKind::Victory), None, 1_000));
+        // The watching player's house counts as beaten from the first frame.
+        assert!(!demo.restart_due(Some(HouseOutcomeKind::Defeat), None, 1_000));
         demo.source = Some(MenuBackground::Mission("ALL1".to_owned()));
         assert!(!demo.restart_due(Some(HouseOutcomeKind::Victory), None, u64::MAX));
         assert!(demo.restart_due(Some(HouseOutcomeKind::Defeat), None, 1_000));

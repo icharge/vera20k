@@ -17,8 +17,9 @@ Values (case-insensitive):
 * A campaign record of `[Battles]`, such as `ALL5` or `SOV3`: that mission.
 * `Random`: a battle between computer armies. Up to four armies of random sides
   and colours, Hard, take random starts on a random Battle map the player has,
-  and the player watches (an observer). When the battle ends, or after 20
-  minutes, another random battle takes its place.
+  and the player watches (an observer). After 12 minutes another random
+  battle takes its place. The observer's house counts as beaten from the start,
+  so no outcome marks the battle's end; the clock does.
 * Empty or `Off`: the retail menus.
 
 A record the campaign list lacks logs the refusal and keeps the retail menu.

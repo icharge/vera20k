@@ -1342,7 +1342,10 @@ fn upload_to_gpu(
         state.match_state.match_presentation.message_hud = message_hud;
         (message_fill, message_text)
     };
-    let verdict = crate::app::presentation::outcome_banner::visible_verdict(&state.match_state);
+    // Nor a result card: a random battle's watching player counts as beaten
+    // from the first frame, and a demo's outcome is never the player's.
+    let verdict = crate::app::presentation::outcome_banner::visible_verdict(&state.match_state)
+        .filter(|_| !state.frontend.menu_demo.is_running());
     let mut banner_huds =
         std::mem::take(&mut state.match_state.match_presentation.outcome_banner_huds);
     let (outcome_shape, outcome_text) = match verdict {
