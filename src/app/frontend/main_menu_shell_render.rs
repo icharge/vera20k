@@ -53,7 +53,7 @@ const RA2_MOVIE_ARCHIVE: &str = "language.mix";
 /// VERA's Generals-inspired menu demo leaves the battle visible through the
 /// shell art and the old RA2TS movie. The movie is only a faint moving layer
 /// inside the retained bevel, never the backdrop's owner.
-pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.50;
+pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.72;
 pub(crate) const MENU_DEMO_MOVIE_ALPHA: f32 = 0.28;
 
 pub(crate) fn demo_movie_window(frame: RectPx) -> RectPx {
@@ -1097,7 +1097,8 @@ mod tests {
         let overlay = demo_movie_window(frame);
         assert_eq!(overlay, RectPx::new(38, 48, 576, 514));
         assert!(MENU_DEMO_MOVIE_ALPHA > 0.0 && MENU_DEMO_MOVIE_ALPHA < 0.5);
-        assert!(MENU_DEMO_BACKGROUND_ALPHA < MENU_DEMO_MOVIE_ALPHA + 0.5);
+        assert!((0.68..0.78).contains(&MENU_DEMO_BACKGROUND_ALPHA));
+        assert!((0.88..1.0).contains(&crate::app::frontend::shell_pass::MENU_DEMO_ALPHA));
     }
 
     fn bink_header(width: u32, height: u32) -> [u8; 44] {

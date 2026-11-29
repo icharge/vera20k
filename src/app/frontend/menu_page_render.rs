@@ -908,7 +908,7 @@ pub(crate) fn encode_family_page(
 
 fn tint_demo_panel(sprites: &mut [SpriteInstance]) {
     for sprite in sprites {
-        sprite.alpha *= 0.76;
+        sprite.alpha = (sprite.alpha * 1.20).min(1.0);
         sprite.tint[0] *= 0.70;
         sprite.tint[1] *= 0.84;
     }
@@ -927,7 +927,7 @@ mod tests {
             ..Default::default()
         }];
         tint_demo_panel(&mut panel);
-        assert!(panel[0].alpha < 0.8);
+        assert!(panel[0].alpha > 0.9 && panel[0].alpha < 1.0);
         assert!(panel[0].tint[2] > panel[0].tint[0]);
     }
 

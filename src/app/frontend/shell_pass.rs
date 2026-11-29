@@ -390,7 +390,7 @@ pub(crate) fn encode_sprite_pass(
 /// (`frontend::menu_demo`): the live map reads through every menu page, while
 /// captions and buttons stay legible. The cursor, text and battlefield draw
 /// opaque.
-pub(crate) const MENU_DEMO_ALPHA: f32 = 0.78;
+pub(crate) const MENU_DEMO_ALPHA: f32 = 0.90;
 
 /// VERA's menu demo: present a completed shell surface over the current
 /// battlefield at `alpha`. Direct shell pages (Skirmish, Options, LAN) draw

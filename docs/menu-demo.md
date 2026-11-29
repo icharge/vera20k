@@ -42,10 +42,11 @@ keeps the retail menus.
   There is no in-game sidebar behind the menu.
 * The main menu and its family pages keep the movie frame, but the area inside
   it reveals the battlefield. RA2TS plays there at 28% opacity. Their parent
-  art blends over the map at 50%, while the blue-tinted panel and lower strip
-  blend at 76%; controls, captions and cursor remain opaque.
+  art blends over the map at 72%, while the blue-tinted panel and lower strip
+  use 120% of their authored opacity, capped at opaque; controls, captions and
+  cursor remain opaque.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:
-  their page surface composes over the map at 78% opacity
+  their page surface composes over the map at 90% opacity
   (`shell_pass::MENU_DEMO_ALPHA`). Page movies and pictures without the family
   video frame are skipped while the demo runs. Campaign selection keeps its
   faction emblems and difficulty control. This covers Skirmish, Options,
