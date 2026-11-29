@@ -20,7 +20,8 @@ Values (case-insensitive):
   and the player watches (an observer). After 12 minutes another random
   battle takes its place. The observer's house counts as beaten from the start,
   so no outcome marks the battle's end; the clock does.
-* Empty or `Off`: the retail menus.
+* Empty or `Off`: Allied mission 1 behind Classic widescreen and Modern;
+  Classic never plays a battle.
 
 A record the campaign list lacks logs the refusal and keeps the retail menu.
 Options shows the setting as **Battle Behind Menus** (Random battle, then every
