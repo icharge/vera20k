@@ -28,9 +28,18 @@ pub use cache::CacheLease;
 /// The built-in Ice Lake scenario is the last fallback after files and archives.
 pub(super) const ICE_LAKE: &str = "vera-ice-lake.map";
 
+/// VERA's menu battle (docs/menu-demo.md): loaded only behind the menus, by
+/// this name, so it is not in the Skirmish map list.
+pub const MENU_FRONTLINE: &str = "vera-menu-frontline.map";
+
 pub fn bundled_map_bytes(name: &str) -> Option<&'static [u8]> {
-    name.eq_ignore_ascii_case(ICE_LAKE)
-        .then_some(include_bytes!("bundled/vera-ice-lake.map").as_slice())
+    if name.eq_ignore_ascii_case(ICE_LAKE) {
+        Some(include_bytes!("bundled/vera-ice-lake.map").as_slice())
+    } else if name.eq_ignore_ascii_case(MENU_FRONTLINE) {
+        Some(include_bytes!("bundled/vera-menu-frontline.map").as_slice())
+    } else {
+        None
+    }
 }
 
 /// Exact source whose bytes were parsed into the active map.
@@ -1415,6 +1424,18 @@ pub mod test_support {
 #[cfg(all(test, tests_map))]
 mod tests {
     use super::test_support::{TestDirectory, make_new_format_mix_bytes};
+
+    #[test]
+    fn the_menu_battle_is_built_in_with_its_armies_camera_and_waves() {
+        let bytes = super::bundled_map_bytes("VERA-MENU-FRONTLINE.MAP").unwrap();
+        let map = crate::map::map_file::MapFile::from_bytes(bytes).unwrap();
+        assert_eq!(map.cells.len(), 5950, "every cell of the 60x50 map decodes");
+        for house in ["Americans", "Russians"] {
+            assert!(map.entities.iter().any(|entity| entity.owner == house));
+        }
+        assert!(map.waypoints.contains_key(&0), "the camera opens on HomeCell 0");
+        assert!(map.triggers.len() >= 10, "the waves and the reset are there");
+    }
 
     #[test]
     fn replay_finds_recorded_bytes_behind_a_mods_same_named_map() {

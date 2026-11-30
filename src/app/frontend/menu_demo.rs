@@ -2,9 +2,10 @@
 //! docs/menu-demo.md).
 //!
 //! Off by default: an empty (or `Off`) value draws the retail `0xE2` menu over
-//! its RA2TS movie exactly as gamemd does. A campaign mission (`ALL5`, or
-//! `Allied`, `Soviet` or `BootCamp` for a campaign's first) or `Random` (a
-//! battle between computer armies on a random map, the player watching) is
+//! its RA2TS movie exactly as gamemd does. VERA's own `Frontline` battle, a
+//! campaign mission (`ALL5`, or `Allied`, `Soviet` or `BootCamp` for a
+//! campaign's first) or `Random` (a battle between computer armies on a
+//! random map, the player watching) is
 //! loaded in the background once the real menu is at rest; its world stays
 //! installed and the menu draws over the live battlefield with its movie
 //! translucent.
@@ -210,7 +211,12 @@ impl MenuDemo {
         self.source = Some(source.clone());
         let started = match &source {
             MenuBackground::Off => Ok(()),
-            MenuBackground::Mission(id) => begin_mission(state, id),
+            MenuBackground::Frontline => begin_mission(
+                state,
+                DEFAULT_MISSION,
+                Some(crate::map::source::MENU_FRONTLINE),
+            ),
+            MenuBackground::Mission(id) => begin_mission(state, id, None),
             MenuBackground::Random => begin_random_battle(state),
         };
         if let Err(reason) = started {
@@ -244,7 +250,7 @@ pub(crate) fn failure_notice(reason: &str) -> String {
 
 /// What plays behind the menus. Classic is the retail menu and plays none;
 /// Classic widescreen and Modern are drawn over a battle, the setting's, or
-/// the Allied campaign's first mission when it names none.
+/// Frontline when it names none.
 pub(crate) fn configured_background(
     profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
 ) -> MenuBackground {
@@ -252,17 +258,22 @@ pub(crate) fn configured_background(
         return MenuBackground::Off;
     }
     match MenuBackground::from_ini_value(&profile.menu_demo_map) {
-        MenuBackground::Off => MenuBackground::Mission(DEFAULT_MISSION.to_owned()),
+        MenuBackground::Off => DEFAULT_BACKGROUND,
         background => background,
     }
 }
 
 /// The battle the menus play when the player picked none.
-pub(crate) const DEFAULT_MISSION: &str = "ALL1";
+pub(crate) const DEFAULT_BACKGROUND: MenuBackground = MenuBackground::Frontline;
 
-/// Load the campaign record `id` behind the menu; false when the campaign
-/// list lacks it or it has no mission.
-fn begin_mission(state: &mut AppState, id: &str) -> Result<(), String> {
+/// The campaign record Frontline starts under: the record lends its
+/// campaign identity (CD, continuation) only; the map is Frontline's own.
+const DEFAULT_MISSION: &str = "ALL1";
+
+/// Load the campaign record `id` behind the menu, or `scenario` under that
+/// record's identity; an error when the campaign list lacks the record or
+/// it has no mission.
+fn begin_mission(state: &mut AppState, id: &str, scenario: Option<&str>) -> Result<(), String> {
     state.process_assets.refresh_empty_campaigns_if_available();
     let Some(campaigns) = state.process_assets.campaigns() else {
         return Err(format!("Campaign mission {id} is unavailable"));
@@ -272,7 +283,7 @@ fn begin_mission(state: &mut AppState, id: &str) -> Result<(), String> {
         campaigns,
         id,
         state.persistence.options_profile.difficulty,
-        None,
+        scenario,
         crate::app::match_bootstrap::CampaignLaunchOptions::for_speed_control(
             state.frontend.campaign_speed_control,
             state.persistence.options_profile.game_speed,
@@ -469,7 +480,7 @@ mod tests {
         profile.menu_demo_map.clear();
         assert_eq!(
             super::configured_background(&profile),
-            MenuBackground::Mission("ALL1".to_owned())
+            MenuBackground::Frontline
         );
     }
 

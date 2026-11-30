@@ -71,12 +71,16 @@ impl MenuStyle {
     }
 }
 
-/// What plays behind the menus: nothing (the retail movie), an authored
-/// campaign mission, or a random battle the computer fights.
+/// What plays behind the menus: nothing (the retail movie), VERA's own
+/// Frontline battle, an authored campaign mission, or a random battle the
+/// computer fights.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum MenuBackground {
     #[default]
     Off,
+    /// VERA's Frontline map: two armies fighting over a crossing, made for
+    /// the menus (`vera-menu-frontline.map`, docs/menu-demo.md).
+    Frontline,
     /// Computer armies of random sides on a random map, the player watching.
     Random,
     /// A campaign record of `[Battles]` (`ALL1`, `SOV5`, `TUT1`), by its id.
@@ -89,6 +93,7 @@ impl MenuBackground {
     pub(crate) fn ini_value(&self) -> String {
         match self {
             Self::Off => String::new(),
+            Self::Frontline => "Frontline".to_owned(),
             Self::Random => "Random".to_owned(),
             Self::Mission(id) => id.clone(),
         }
@@ -101,6 +106,7 @@ impl MenuBackground {
         let value = value.trim();
         match value.to_ascii_lowercase().as_str() {
             "" | "off" | "no" | "0" | "none" => Self::Off,
+            "frontline" => Self::Frontline,
             "random" => Self::Random,
             "allied" | "alliance" => Self::Mission("ALL1".to_owned()),
             "soviet" => Self::Mission("SOV1".to_owned()),
@@ -109,11 +115,11 @@ impl MenuBackground {
         }
     }
 
-    /// The Options list's rows: Random, then each campaign record in
+    /// The Options list's rows: Frontline, Random, then each campaign record in
     /// `missions` (`[Battles]` order). A saved record the list lacks stays
     /// on the face as its own row, so opening Options never changes it.
     pub(crate) fn choices(missions: &[String], saved: &Self) -> Vec<Self> {
-        let mut rows = vec![Self::Random];
+        let mut rows = vec![Self::Frontline, Self::Random];
         rows.extend(missions.iter().map(|id| Self::Mission(id.clone())));
         if !rows.contains(saved) {
             rows.push(saved.clone());
@@ -124,6 +130,7 @@ impl MenuBackground {
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Off => crate::i18n::tr("VERA:MenuBackgroundOff"),
+            Self::Frontline => crate::i18n::tr("VERA:MenuBackgroundFrontline"),
             Self::Random => crate::i18n::tr("VERA:MenuBackgroundRandom"),
             Self::Mission(id) => mission_label(id),
         }
@@ -178,6 +185,10 @@ mod tests {
             MenuBackground::from_ini_value("Random"),
             MenuBackground::Random
         );
+        assert_eq!(
+            MenuBackground::from_ini_value(" frontline "),
+            MenuBackground::Frontline
+        );
         for off in ["", "  ", "Off", "no"] {
             assert_eq!(MenuBackground::from_ini_value(off), MenuBackground::Off);
         }
@@ -188,9 +199,10 @@ mod tests {
         let missions = vec!["ALL1".to_owned(), "SOV1".to_owned()];
         let saved = MenuBackground::Mission("XYZ9".to_owned());
         let rows = MenuBackground::choices(&missions, &saved);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows.last(), Some(&saved));
         let rows = MenuBackground::choices(&missions, &MenuBackground::Random);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.first(), Some(&MenuBackground::Frontline));
     }
 }

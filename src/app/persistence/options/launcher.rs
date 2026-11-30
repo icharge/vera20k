@@ -68,9 +68,7 @@ pub(crate) fn shown_background(
 ) -> crate::ui::main_menu_shell::MenuBackground {
     use crate::ui::main_menu_shell::MenuBackground;
     match MenuBackground::from_ini_value(&profile.menu_demo_map) {
-        MenuBackground::Off => MenuBackground::Mission(
-            crate::app::frontend::menu_demo::DEFAULT_MISSION.to_owned(),
-        ),
+        MenuBackground::Off => crate::app::frontend::menu_demo::DEFAULT_BACKGROUND,
         background => background,
     }
 }

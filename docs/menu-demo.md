@@ -1,6 +1,6 @@
 # Menu demo battlefield
 
-VERA can play a campaign's first mission behind the front end, giving the menu
+VERA can play a battle behind the front end, giving the menu
 a Generals-inspired live battlefield with a translucent blue shell. The
 main menu and Single Player show a static game logo over the battlefield;
 Movies & Credits keeps the original RA2TS video as a faint moving layer.
@@ -9,11 +9,12 @@ play is unchanged.
 
 ```ini
 [VERA]
-MenuDemoMap=Allied
+MenuDemoMap=Frontline
 ```
 
 Values (case-insensitive):
 
+* `Frontline`: VERA's own menu battle (below).
 * `Allied`, `Soviet` or `BootCamp`: that campaign's first mission.
 * A campaign record of `[Battles]`, such as `ALL5` or `SOV3`: that mission.
 * `Random`: a battle between computer armies. Up to four armies of random sides
@@ -21,16 +22,44 @@ Values (case-insensitive):
   and the player watches (an observer). After 12 minutes another random
   battle takes its place. The observer's house counts as beaten from the start,
   so no outcome marks the battle's end; the clock does.
-* Empty or `Off`: Allied mission 1 behind Classic widescreen and Battle TV;
+* Empty or `Off`: Frontline behind Classic widescreen and Battle TV;
   Classic never plays a battle.
 
 A record the campaign list lacks logs the refusal and keeps the retail menu.
-Options shows the setting as **Battle Behind Menus** (Random battle, then every
-mission of the campaign list; an empty setting shows as Allied mission 1). A pick
+Options shows the setting as **Battle Behind Menus** (Frontline, Random battle,
+then every mission of the campaign list; an empty setting shows as Frontline). A pick
 there starts the next time the main menu is at rest. Which menus show the battle is
 the menu style's (docs/menu-styles.md): Classic never plays one, and Classic
-widescreen and Battle TV play the Allied campaign's first mission when the setting is
-empty or `Off`.
+widescreen and Battle TV play Frontline when the setting is empty or `Off`.
+
+## Frontline
+
+Frontline is a small temperate mission built into the game
+(`src/map/bundled/vera-menu-frontline.map`, about 110 KB, so the browser build
+has it too). It is made only from retail tiles, structures and units, and it
+loads through the campaign pipeline under the Allied campaign's first record,
+which lends only its campaign identity; it is not in the Skirmish map list.
+
+* **Layout:** an Allied outpost on the left (Prism towers, pillboxes, war
+  factory, barracks) and a Soviet outpost on the right (Tesla coils, sentry
+  guns, war factory, barracks), with a village and a road between them. The
+  camera opens on the crossing a little right of centre, since the menu's
+  sidebar covers the right of the screen.
+* **Action at once:** tanks and infantry of both sides start in contact on
+  the crossing.
+* **Keeps going:** repeating triggers send equal waves from each side's edge
+  (armour and infantry every 40 game seconds, heavy units and aircraft less
+  often). Each wave holds the crossing for 75 seconds, then falls back off
+  screen and leaves, so a side's strength is its last few waves and neither
+  side snowballs; the fight swings between them.
+* **Watching:** the player's house owns nothing and is allied to both armies;
+  the battlefield is revealed on the first frame. A campaign has no automatic
+  defeat, so the house never loses.
+* **Starts again:** after 1200 game seconds (about ten minutes at the menu's
+  speed) the map announces the player's defeat, and the demo reloads it.
+
+`tools/menu_frontline_map.py` writes the map; change the layout, waves or
+timings there and regenerate it rather than editing the map.
 
 ## What happens
 
@@ -89,6 +118,8 @@ empty or `Off`.
 
 ## Residuals
 
+* Each Frontline load writes the campaign's opening save
+  (`saves\VERA-MENU-FRONTLINE.sav`), as a demo campaign mission does.
 * A message box opened over the demo (the Esc menu, the exit confirm) paints
   over the current page and battlefield, so the map stays behind it.
 * The battlefield is drawn every shell frame. A campaign's opening map has few
