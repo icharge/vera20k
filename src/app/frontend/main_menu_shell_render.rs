@@ -635,22 +635,15 @@ pub(crate) fn modern_tv<'a>(
     battle: bool,
 ) -> ModernTv<'a> {
     use crate::ui::main_menu_shell::{
-        OPENING_CENTRE, RA2TS_BASE_MOVIE, TV_EDGE, TvPicture, opening_bands, tv_x,
+        OPENING_CENTRE, RA2TS_BASE_MOVIE, TV_EDGE, TV_EDGE_V, TvPicture, opening_bands, tv_x,
     };
     // The television widened to the spread area: its rounded sides keep
     // their shape and its straight top and bottom run longer. An area
     // narrower than the television's own shape (a tall window, whose page
     // fills its height) keeps that shape instead, centred, rather than
     // squeezing it into an oval.
-    let tv = {
-        let fit_h = area.w * RA2TS_BASE_MOVIE.h / RA2TS_BASE_MOVIE.w.max(1);
-        if fit_h < area.h {
-            RectPx::new(area.x, area.y + (area.h - fit_h) / 2, area.w, fit_h)
-        } else {
-            area
-        }
-    };
-    let scale = tv.h as f32 / RA2TS_BASE_MOVIE.h as f32;
+    let tv = area;
+    let scale = crate::ui::main_menu_shell::tv_scale(tv);
     let native_w = (RA2TS_BASE_MOVIE.w as f32 * scale).round() as i32;
     let bands = opening_bands(tv, ((2.0 * scale).round() as i32).max(2));
     let mut out = ModernTv {
@@ -659,17 +652,43 @@ pub(crate) fn modern_tv<'a>(
         over_battle: Vec::new(),
     };
     if let Some(movie) = movie.as_ref() {
+        // A tall television grows the same way down its height: its top
+        // and bottom keep their shape and its straight sides run longer.
+        let native_h = RA2TS_BASE_MOVIE.h as f32 * scale;
+        let kept = (native_h * TV_EDGE_V).round() as i32;
+        let rows: Vec<(RectPx, f32, f32)> = if tv.h as f32 > native_h + 1.0 {
+            vec![
+                (RectPx::new(tv.x, tv.y, tv.w, kept), 0.0, TV_EDGE_V),
+                (
+                    RectPx::new(tv.x, tv.y + kept, tv.w, tv.h - 2 * kept),
+                    TV_EDGE_V,
+                    1.0 - 2.0 * TV_EDGE_V,
+                ),
+                (
+                    RectPx::new(tv.x, tv.y + tv.h - kept, tv.w, kept),
+                    1.0 - TV_EDGE_V,
+                    TV_EDGE_V,
+                ),
+            ]
+        } else {
+            vec![(tv, 0.0, 1.0)]
+        };
         out.frame.push(TexturedDraw {
             texture: movie.batch_texture(),
-            instances: shell_paint::three_slice_quads(
-                tv,
-                native_w,
-                TV_EDGE,
-                ([0.0, 0.0], [1.0, 1.0]),
-                [1.0; 3],
-                1.0,
-                MOVIE_DEPTH,
-            ),
+            instances: rows
+                .into_iter()
+                .flat_map(|(rect, v, vh)| {
+                    shell_paint::three_slice_quads(
+                        rect,
+                        native_w,
+                        TV_EDGE,
+                        ([0.0, v], [1.0, vh]),
+                        [1.0; 3],
+                        1.0,
+                        MOVIE_DEPTH,
+                    )
+                })
+                .collect(),
         });
     }
     let Some(atlas) = atlas else {
@@ -720,7 +739,7 @@ pub(crate) fn modern_tv<'a>(
         // A light radar grid: the cross through the opening's centre and
         // four rings, as the RA2TS radar draws them.
         let cx = tv_x(OPENING_CENTRE.0, tv);
-        let cy = tv.y as f32 + OPENING_CENTRE.1 * scale;
+        let cy = crate::ui::main_menu_shell::tv_y(OPENING_CENTRE.1, tv);
         let inside = |x: f32, y: f32| {
             bands.iter().any(|b| {
                 y >= b.y as f32
