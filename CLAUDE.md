@@ -21,6 +21,11 @@ fork's rules below differ. Those rules, the branch layout and the feature list a
 - **Don't switch the main checkout.** It is often on another task's branch. Work in a
   worktree (`git worktree add <dir> <branch>`); the YuriNET launcher's tests read
   `F:/build/vera20k-yurinet`.
+- **Two builds, linked not copied.** Keep only `fast` and `release`, built through
+  `tools.cargo_run` with `CARGO_TARGET_DIR` unset; delete `debug`, wasm target caches,
+  feature variants and `.exe` copies once their work is done. Where a second worktree or
+  test folder needs the same build or files, use a junction or hard link, never a copy
+  (YURINET.md, "Workflow"). This sharpens AGENTS.md's Cargo ownership rules.
 - **Log every feature in YURINET.md in the same commit:** what it does, its setting or
   flag, its branch and commits, whether it is merged into `yurinet/main`, and its upstream
   status. Update an existing row rather than adding a second list. Server, launcher and
