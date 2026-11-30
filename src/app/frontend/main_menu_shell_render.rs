@@ -638,8 +638,18 @@ pub(crate) fn modern_tv<'a>(
         OPENING_CENTRE, RA2TS_BASE_MOVIE, TV_EDGE, TvPicture, opening_bands, tv_x,
     };
     // The television widened to the spread area: its rounded sides keep
-    // their shape and its straight top and bottom run longer.
-    let tv = area;
+    // their shape and its straight top and bottom run longer. An area
+    // narrower than the television's own shape (a tall window, whose page
+    // fills its height) keeps that shape instead, centred, rather than
+    // squeezing it into an oval.
+    let tv = {
+        let fit_h = area.w * RA2TS_BASE_MOVIE.h / RA2TS_BASE_MOVIE.w.max(1);
+        if fit_h < area.h {
+            RectPx::new(area.x, area.y + (area.h - fit_h) / 2, area.w, fit_h)
+        } else {
+            area
+        }
+    };
     let scale = tv.h as f32 / RA2TS_BASE_MOVIE.h as f32;
     let native_w = (RA2TS_BASE_MOVIE.w as f32 * scale).round() as i32;
     let bands = opening_bands(tv, ((2.0 * scale).round() as i32).max(2));
