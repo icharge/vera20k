@@ -111,6 +111,9 @@ timings there and regenerate it rather than editing the map.
   into its own submission, then copies it, then the page composes over it. The
   page's pass loads the copied frame, which a copy recorded in the same pass
   did not preserve.
+* A demo writes no save: a campaign's opening save is for a mission the
+  player started, and the demo leaves that one-shot save to the next real
+  campaign start.
 * Starting any real match ends the demo: its world gives way to the match's
   (`begin_loading` calls `MenuDemo::launch_begins`). Back at the main menu, the
   demo loads again once the menu is at rest. A failed or rejected demo load
@@ -118,8 +121,6 @@ timings there and regenerate it rather than editing the map.
 
 ## Residuals
 
-* Each Frontline load writes the campaign's opening save
-  (`saves\VERA-MENU-FRONTLINE.sav`), as a demo campaign mission does.
 * A message box opened over the demo (the Esc menu, the exit confirm) paints
   over the current page and battlefield, so the map stays behind it.
 * The battlefield is drawn every shell frame. A campaign's opening map has few

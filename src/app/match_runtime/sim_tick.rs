@@ -2412,7 +2412,12 @@ fn advance_one_simulation_frame(
     let session_mode = state.match_state.session_mode();
     let other_local_pause = state.match_state.local_paused();
     let rules_owner = state.process_assets.native_rules();
-    let initial_save = if !resuming && tick_lane == TickLane::Ordinary {
+    // The menu's demo battle is no campaign the player started: it writes no
+    // opening save, and leaves the one-shot latch to the next real start.
+    let initial_save = if !resuming
+        && tick_lane == TickLane::Ordinary
+        && !state.frontend.menu_demo.is_running()
+    {
         crate::app::persistence::commands::prepare_initial_campaign_save(
             &state.platform,
             &state.renderer,
