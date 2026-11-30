@@ -10,7 +10,7 @@ from .common import MenuMap, WATCHER, wp_letter
 
 CLEAR, ROUGH, SAND, PAVE = 0, 418, 493, 534
 
-m = MenuMap(60, 50, 110, (3, 5, 54, 40), seed=20261130, base_tile=CLEAR)
+m = MenuMap(60, 50, 110, (2, 2, 56, 47), seed=20261130, base_tile=CLEAR)
 rng, tiles, cell, blob = m.rng, m.tiles, m.cell, m.blob
 building, unit, squad, occupied, smudges = m.building, m.unit, m.squad, m.occupied, m.smudges
 

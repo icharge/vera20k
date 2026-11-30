@@ -11,7 +11,7 @@ from .common import MenuMap, WATCHER, wp_letter
 
 GRASS, PAVE = 0, 534  # LAT grass and LAT pavement in URBAN
 
-m = MenuMap(60, 50, 110, (3, 5, 54, 40), seed=19451945, base_tile=PAVE)
+m = MenuMap(60, 50, 110, (2, 2, 56, 47), seed=19451945, base_tile=PAVE)
 rng, cell = m.rng, m.cell
 
 US, SU, N = 'Americans', 'Russians', 'Neutral'

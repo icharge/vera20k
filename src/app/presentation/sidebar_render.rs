@@ -268,6 +268,9 @@ pub(crate) fn sidebar_layout_spec(
     // mission pans as well as for the picture (`frontend::menu_demo`).
     if frontend.menu_demo.is_running() || frontend.menu_demo.is_loading() {
         spec.places.side_floats = true;
+        // Nor the strip under the battlefield: the battle reaches the
+        // window's foot.
+        spec.places.bar = None;
     }
     spec
 }

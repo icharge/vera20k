@@ -165,6 +165,11 @@ the map rather than editing it.
   than the menu's frame shows no battle below it.
 * The battle draws at the window's size and never through the match's
   Options zoom, whose frame can be a pixel narrower than the window.
+* Other shell pages (Skirmish, Options, LAN, the online pages) keep their
+  page at its fitted size, since their controls reach its edges; the battle
+  fills the whole window and shows in the bars around the page instead of
+  black. The sidebar spec drops the strip under the battlefield as well as
+  floating the sidebar, so the battle reaches the window's foot.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:
   their page surface composes over the map at 90% opacity
   (`shell_pass::MENU_DEMO_ALPHA`) to the left of the opaque right sidebar. Page

@@ -413,6 +413,7 @@ fn demo_world_copy_rect(window: (u32, u32), page: RectPx, sidebar_x: i32) -> [u3
 fn copy_demo_world_left_of_sidebar(
     renderer: &RendererState,
     destination: &wgpu::Texture,
+    whole_window: bool,
 ) -> Option<u32> {
     let world = renderer.combat_light_renderer.composition_texture();
     if world.size() != destination.size() {
@@ -434,7 +435,9 @@ fn copy_demo_world_left_of_sidebar(
     // battle fills the window before its menu comes in; as the menu comes
     // in, the battle's foot rises to the lower strip, so a window taller
     // than the menu's frame shows no battle below it.
-    let page = if renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern {
+    let page = if whole_window {
+        layout.scale.window()
+    } else if renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern {
         let window = layout.scale.window();
         let reveal = renderer.modern_reveal.unwrap_or(1.0).clamp(0.0, 1.0);
         let strip_foot = (layout.lower_strip.y + layout.lower_strip.h).min(window.h);
@@ -444,6 +447,11 @@ fn copy_demo_world_left_of_sidebar(
         let dialog = layout.scale.dialog_rect();
         let left = dialog.x.min(layout.movie.x).max(0);
         RectPx::new(left, dialog.y, dialog.x + dialog.w - left, dialog.h)
+    };
+    let column = if whole_window {
+        i32::try_from(destination.width()).unwrap_or(i32::MAX)
+    } else {
+        column
     };
     let [x, y, width, height] =
         demo_world_copy_rect((destination.width(), destination.height()), page, column);
@@ -501,17 +509,20 @@ fn copy_demo_world_left_of_sidebar(
 /// VERA's menu demo: present a completed shell surface over the current
 /// battlefield at `alpha`. Direct shell pages (Skirmish, Options, LAN) draw
 /// into the shell surface rather than a [`ShellComposition`]; this gives them
-/// the same shared background. Returns `false` when the world and window sizes
-/// differ, so the caller can fall back to its ordinary presentation.
+/// the same shared background. The page keeps its fitted rect (its controls
+/// reach its edges, so it is never cut); the battle fills the whole window
+/// and shows in the bars around the page instead of black. Returns `false`
+/// when the world and window sizes differ, so the caller can fall back to
+/// its ordinary presentation.
 pub(crate) fn present_shell_over_battlefield(
     renderer: &RendererState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
     alpha: f32,
 ) -> bool {
-    let Some(sidebar_x) = copy_demo_world_left_of_sidebar(renderer, destination) else {
+    if copy_demo_world_left_of_sidebar(renderer, destination, true).is_none() {
         return false;
-    };
+    }
 
     let gpu = &renderer.gpu;
     let batch = &renderer.batch_renderer;
@@ -520,11 +531,26 @@ pub(crate) fn present_shell_over_battlefield(
         renderer.shell_surface_presenter.source_texture(),
     );
     let (width, height) = (gpu.config.width as f32, gpu.config.height as f32);
+    // The page's fitted rect; its right column is opaque.
+    let scale = crate::app::frontend::shell_layout::shell_scale_for_screen((
+        gpu.config.width,
+        gpu.config.height,
+    ));
+    let dialog = scale.dialog_rect();
+    let [left, top, right, bottom] = [
+        dialog.x.max(0) as f32,
+        dialog.y.max(0) as f32,
+        ((dialog.x + dialog.w) as f32).min(width),
+        ((dialog.y + dialog.h) as f32).min(height),
+    ];
+    let sidebar_x = (right
+        - (crate::ui::shell::geom::RIGHT_PANEL_WIDTH as f32 * scale.factor()).round())
+    .max(left) as u32;
     let instance = SpriteInstance {
-        position: [0.0, 0.0],
-        size: [width, height],
-        uv_origin: [0.0, 0.0],
-        uv_size: [1.0, 1.0],
+        position: [left, top],
+        size: [right - left, bottom - top],
+        uv_origin: [left / width, top / height],
+        uv_size: [(right - left) / width, (bottom - top) / height],
         depth: 0.0,
         tint: [1.0, 1.0, 1.0],
         alpha,
@@ -563,14 +589,15 @@ pub(crate) fn present_shell_over_battlefield(
     if let Some((buffer, count)) = buffer.as_ref() {
         batch.draw_chrome(&mut pass, &page, buffer, *count, false);
     }
-    if sidebar_x < gpu.config.width
+    if (sidebar_x as f32) < right
+        && bottom > top
         && let Some((buffer, count)) = panel_buffer.as_ref()
     {
         pass.set_scissor_rect(
             sidebar_x,
-            0,
-            gpu.config.width - sidebar_x,
-            gpu.config.height,
+            top as u32,
+            right as u32 - sidebar_x,
+            (bottom - top) as u32,
         );
         batch.draw_chrome(&mut pass, &page, buffer, *count, false);
     }
@@ -597,7 +624,7 @@ fn encode_over_battlefield(
 ) {
     let holes: Vec<RectPx> = hole.into_iter().chain(window.iter().copied()).collect();
     let sidebar_x = copy_world
-        .then(|| copy_demo_world_left_of_sidebar(renderer, destination))
+        .then(|| copy_demo_world_left_of_sidebar(renderer, destination, false))
         .flatten();
     let gpu = &renderer.gpu;
     let batch = &renderer.batch_renderer;

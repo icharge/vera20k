@@ -32,7 +32,7 @@ InitTime=10000
 [Map]
 Theater=URBAN
 Size=0,0,60,50
-LocalSize=3,5,54,40
+LocalSize=2,2,56,47
 
 [Lighting]
 Ambient=0.860000
