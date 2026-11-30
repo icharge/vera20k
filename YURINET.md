@@ -3,7 +3,7 @@
 This fork carries a few changes for [YuriNET](https://github.com/icharge), the community
 service whose lobby server speaks VERA's [lobby protocol v4](docs/lobby-protocol.md). Everything
 here is layered on top of the official VERA20k; nothing changes how the game plays against
-the official lobby.
+the official lobby, and every YuriNET feature is off or invisible with retail settings.
 
 ## Branches
 
@@ -14,7 +14,9 @@ the official lobby.
 | `yurinet/<feature>` | One YuriNET feature, branched from `main` and merged into `yurinet/main`. |
 | `fix/<topic>`, `feature/<topic>` | A change meant for everyone, branched from `main` and offered upstream as a pull request. |
 
-Remotes: `upstream` is the official repository (YuriPlanet/vera20k), `origin` is the fork.
+Remotes: `upstream` (and its alias `github.com`) is the official repository (YuriPlanet/vera20k),
+`origin` is the fork (icharge/vera20k). The fork's `origin/main` is not kept current: branch from
+`main` after fast-forwarding it to `upstream/main`, never from `origin/main`.
 
 ### Workflow
 
@@ -38,22 +40,82 @@ git switch -c fix/my-fix main
 Keep YuriNET-only changes small and in their own files where possible, so merging
 `main` into `yurinet/main` stays painless, and keep this file as the list of them.
 
+Rules for anyone (person or agent) working on this fork:
+
+* **Commit locally, never push.** The maintainer reviews and pushes every branch and opens
+  every upstream pull request themselves.
+* **Pick the branch by who the change is for.** Only YuriNET needs it (talks to the YuriNET
+  server, YuriNET's look or behaviour): `yurinet/<feature>`. Every VERA player would want it:
+  `feature/<topic>` or `fix/<topic>` from `main`, written to the upstream contract in
+  [AGENTS.md](AGENTS.md) so it can go upstream as is. A generic change YuriNET needs before
+  upstream takes it can also be merged into `yurinet/main`.
+* **Use a worktree.** The main checkout is often on someone else's branch; don't switch it.
+  YuriNET work happens in its own worktree (`git worktree add <dir> yurinet/<feature>`); the
+  YuriNET launcher's online tests read the one at `F:/build/vera20k-yurinet`.
+* **Log every feature here**, in the same change: what it does, the setting or flag that
+  controls it, and its branch and commits. Mark it merged into `yurinet/main` or not, and its
+  upstream status. Server, launcher and admin-console features are logged in `FEATURES.md` in
+  the YuriNET repository instead.
+* **Test it for real.** Unit tests are not enough: a feature is done when it has run in the
+  game. Anything that touches online play also passes the YuriNET launcher's end-to-end suite
+  (`pnpm e2e:online` in the YuriNET repository: 10 cases, about 25 minutes, both engines,
+  native and browser builds against a real server and relay; `--only <ids>` for a subset,
+  `--storage sqlite|postgres|mysql` for the server's storage). Point it at your builds with
+  `VERA_DIR`, `VERA_EXE` and `VERA_RELAY_EXE`.
+* **Build web and desktop alike.** A browser game and a desktop game play together only when
+  both come from the same commit with the same features (see below).
+
 ## YuriNET features
 
-Add a row here each time a VERA change for YuriNET lands. Features served by the YuriNET server
-(YuriBOT and its commands, rank badges, Quick Match pairing and the rest) need no change here; they are
-listed in `FEATURES.md` in the YuriNET repository.
+Every change this fork carries or has carried, newest first within each group. "Upstream"
+compares it with the official VERA20k (`upstream/main`, checked 2026-11-30 at 69f2ed1be).
 
-| Feature | What it does | Setting | Branch / commits |
-| --- | --- | --- | --- |
-| Lobby operator icon | VERA's online lobby list draws only rank badges beside names. A chat-lobby operator without a badge (YuriNET's lobby bot, YuriBOT, and the Quick Match matchbot) now shows the retail list's operator icon, `woloper.pcx` (a lightning bolt), in the badge's place. | None: it shows for any operator the lobby marks (member flags bit 0). | `yurinet/operator-icon`, e09217379 |
+### In YuriNET builds (`yurinet/main`)
 
-## Pointing the game at a YuriNET lobby
+| Feature | What it does | Setting | Branch / commits | Upstream |
+| --- | --- | --- | --- | --- |
+| Lobby operator icon | VERA's online lobby list draws only rank badges beside names. A chat-lobby operator without a badge (YuriNET's lobby bot, YuriBOT, and the Quick Match matchbot) now shows the retail list's operator icon, `woloper.pcx` (a lightning bolt), in the badge's place. | None: it shows for any operator the lobby marks (member flags bit 0). | `yurinet/operator-icon` e09217379, merged b19ee1478 | Not there: an operator without a rank badge shows nothing. YuriNET-only for now; could be offered upstream. |
+| This file and the README link | Branch rules, feature list, how to point the game at YuriNET and build web and desktop alike. | None | `yurinet/main` e7a98cb49, 3b9cb13c3, b24535e8b | Fork-only. |
+
+### Built, not merged into `yurinet/main` yet
+
+| Feature | What it does | Setting | Branch / commits | Upstream |
+| --- | --- | --- | --- | --- |
+| Menu styles | Three looks for the front end. **Classic**: the retail 800x600 shell, no battle. **Classic widescreen**: the button column at the window's right edge and the movie frame spread over the rest of a wide window, with a battle in it. **Modern**: Classic widescreen's layout with the battle inside the RA2TS movie's television (the bezel's black border kept). Applies at once. See `docs/menu-styles.md`. | `[VERA] MenuStyle=Classic\|Widescreen\|Modern` (Options › Extensions › **Menu Style**, also on the in-game General page). Default Classic. | `yurinet/menu-styles` ac311f0b8, 86c933508, 29be20388, 02a4b806e, a2ccb0052, 448c119c6 | None: upstream draws only the retail shell. |
+| TV picture | What lies over the battle in Modern's television: the battle alone, faint scanlines, or scanlines and a light red radar grid. | `[VERA] ModernTvPicture=Clear\|Crt\|CrtGrid` (Options › Extensions › **TV Picture**). Default CrtGrid. | `yurinet/menu-styles` a2ccb0052, 448c119c6 | None. |
+| Battle behind the menus | A real mission (or a random battle between computer armies, replaced every 12 minutes) plays behind the menus: the world runs at normal pace, takes no input, draws no trigger text or timers, never scrolls, plays its sounds at half volume, reloads itself when lost, unloads when a real match starts and loads again back at the main menu. Other shell pages show it through a 78% page surface. See `docs/menu-demo.md`. | `[VERA] MenuDemoMap=Allied\|Soviet\|BootCamp\|<[Battles] record>\|Random\|Off` (Options › **Battle Behind Menus**). Empty or Off: Allied mission 1 behind Classic widescreen and Modern; Classic never plays one. | `yurinet/menu-styles` 98d61826d … 89d8186cd (rebased from `feature/main-menu-demo-map`) | None: upstream plays the RA2TS movie behind the menu, like gamemd. |
+| Menu demo and NPatch in saved settings | The settings list a profile saves includes the battle setting and NPatch. | None | `yurinet/menu-styles` 367734ce5 | Not there (the setting doesn't exist upstream). |
+| Focus the window on start | The game window is shown and focused when it opens, so a launch from the YuriNET launcher, a console or an editor comes to the front. | None | `yurinet/menu-styles` 4b604a520, 9a019b090 | Not there. Generic: a candidate for an upstream PR. |
+
+`feature/generals-menu` (8cb99c24e, worktree under `.codex`) is the same battle-behind-menus work
+kept as a generic branch from a newer `main`, with a few later fixes (an installed game's logo over
+the battle, a static logo on Single Player, isolated battlefield audio, recovery from a failed demo
+load, readable panels). It is the candidate for an upstream pull request; it has not been offered yet.
+`feature/main-menu-demo-map` is its first version and is superseded by both.
+
+### Offered upstream
+
+| Feature | What it does | Setting | Branch / commits | Upstream |
+| --- | --- | --- | --- | --- |
+| Thai language | Thai interface text (`vera20k.th.ini`) and Thai movie subtitles. | Options › Language | `i18n/th-lang` a64048ecb … a3d5955f8 | **Merged** as PR #4335 (2026-11-12). The branch is kept only as history. |
+| String Keys developer option | Options › Developer › **Show String Keys** shows every label as its string-table key; Ctrl+Alt+K swaps keys and texts in place; language files in the settings folder or `src/i18n` reload within a second while it is on. | `[VERA] ShowStringKeys=` | `feature/i18n-devtool` cd1fdbfbd, 256d691ab | **Merged** as PR #4090 (2026-11-08). |
+
+### Built, not offered or merged anywhere
+
+| Feature | What it does | Setting | Branch / commits | Upstream |
+| --- | --- | --- | --- | --- |
+| Replay upload after a lobby match | After a lobby match's finish is acknowledged, the game uploads the replay to `POST /v1/matches/{id}/replay` with its bearer (up to four attempts, at most 16 MiB). Only the online match's own replay can go up. The YuriNET server already accepts these uploads. | None | `feat/lobby-replay-upload` c31c1e799, befeb3716 (based on the Thai branch; 2,795 commits behind `main`) | Not in upstream's lobby protocol. A protocol addition: it needs a `docs/lobby-protocol.md` change if offered upstream, or a rebase onto `main` as `yurinet/replay-upload`. |
+| Random map Save As | Save a generated random map as a Yuri's Revenge map file from the random map dialog, keeping the generated data on reload. | None | `feature/random-map-save-as` 348e132ef … 2f09c73a9 (2,838 behind) | Upstream has since added its own **Save Map** button to the random map page; check it before reviving this branch. |
+| Random map WASM package | `vera20k-rmg-wasm` 0.2.0: VERA's random map generator as a TypeScript/WASM package (used by FA2Web), with the Lunar theater at index 5 and `VERA_URBAN_RULES` exported. | None | `feature/random-map-wasm-package` 98cc18540 … 049d3c1c3 (2,553 behind) | No package upstream, and upstream's generator has no Lunar theater. |
+
+## What YuriNET serves without a VERA change
 
 The game reads its lobby from `VERA20K_LOBBY_URL` (an https origin). The YuriNET desktop
-launcher sets it to the YuriNET server it signs in to when it starts VERA. The lobby, relay
-grants, rankings, clans, friends, YuriBOT and its chat commands are all served by YuriNET
-through the standard protocol, so they need no changes here.
+launcher sets it to the YuriNET server it signs in to when it starts VERA. Accounts and sign-in,
+relay grants, maps, the ladder and leaderboard, friends, clans and mutes shared with WOL players,
+YuriBOT and its `/` commands, rank badges, watching matches, Quick Match (paired only with the
+same build) and the match log are all served by YuriNET through the standard protocol, so the
+official game gets them too. They are listed in `FEATURES.md` in the YuriNET repository.
 
 ## Playing web against desktop
 
