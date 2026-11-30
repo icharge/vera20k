@@ -131,6 +131,9 @@ NodeCount=0
 8=17073
 9=85031
 10=31085
+11=64048
+12=50066
+13=50052
 
 [Structures]
 0=Americans,GAPOWR,256,27,69,0,None,0,0,1,0,0,None,None,None,0,0
@@ -159,57 +162,98 @@ NodeCount=0
 23=Neutral,CAWT01,256,66,64,0,None,0,0,1,0,0,None,None,None,0,0
 
 [Units]
-0=Americans,MTNK,256,48,57,32,Area Guard,None,0,-1,0,-1,0,0
-1=Russians,HTNK,256,57,48,160,Area Guard,None,0,-1,0,-1,0,0
-2=Americans,MTNK,256,49,60,32,Area Guard,None,0,-1,0,-1,0,0
-3=Russians,HTNK,256,60,49,160,Area Guard,None,0,-1,0,-1,0,0
-4=Americans,MTNK,256,53,62,32,Area Guard,None,0,-1,0,-1,0,0
-5=Russians,HTNK,256,62,53,160,Area Guard,None,0,-1,0,-1,0,0
-6=Americans,MTNK,256,54,65,32,Area Guard,None,0,-1,0,-1,0,0
-7=Russians,HTNK,256,65,54,160,Area Guard,None,0,-1,0,-1,0,0
-8=Americans,MTNK,256,58,67,32,Area Guard,None,0,-1,0,-1,0,0
-9=Russians,HTNK,256,67,58,160,Area Guard,None,0,-1,0,-1,0,0
-10=Americans,FV,256,49,62,32,Area Guard,None,0,-1,0,-1,0,0
-11=Americans,FV,256,54,67,32,Area Guard,None,0,-1,0,-1,0,0
-12=Americans,SREF,256,50,66,32,Area Guard,None,0,-1,0,-1,0,0
-13=Russians,HTK,256,62,49,160,Area Guard,None,0,-1,0,-1,0,0
-14=Russians,HTK,256,67,54,160,Area Guard,None,0,-1,0,-1,0,0
-15=Russians,TTNK,256,66,50,160,Area Guard,None,0,-1,0,-1,0,0
-16=Russians,HTNK,256,59,47,160,Area Guard,None,0,-1,0,-1,0,0
+0=Americans,MTNK,256,46,55,32,Area Guard,None,0,-1,0,-1,0,0
+1=Russians,HTNK,256,55,46,160,Area Guard,None,0,-1,0,-1,0,0
+2=Americans,MTNK,256,47,58,32,Area Guard,None,0,-1,0,-1,0,0
+3=Russians,HTNK,256,58,47,160,Area Guard,None,0,-1,0,-1,0,0
+4=Americans,MTNK,256,50,59,32,Area Guard,None,0,-1,0,-1,0,0
+5=Russians,HTNK,256,59,50,160,Area Guard,None,0,-1,0,-1,0,0
+6=Americans,MTNK,256,51,62,32,Area Guard,None,0,-1,0,-1,0,0
+7=Russians,HTNK,256,62,51,160,Area Guard,None,0,-1,0,-1,0,0
+8=Americans,MTNK,256,54,63,32,Area Guard,None,0,-1,0,-1,0,0
+9=Russians,HTNK,256,63,54,160,Area Guard,None,0,-1,0,-1,0,0
+10=Americans,MTNK,256,55,66,32,Area Guard,None,0,-1,0,-1,0,0
+11=Russians,HTNK,256,66,55,160,Area Guard,None,0,-1,0,-1,0,0
+12=Americans,MTNK,256,58,67,32,Area Guard,None,0,-1,0,-1,0,0
+13=Russians,HTNK,256,67,58,160,Area Guard,None,0,-1,0,-1,0,0
+14=Americans,MTNK,256,59,70,32,Area Guard,None,0,-1,0,-1,0,0
+15=Russians,HTNK,256,70,59,160,Area Guard,None,0,-1,0,-1,0,0
+16=Americans,FV,256,45,58,32,Area Guard,None,0,-1,0,-1,0,0
+17=Russians,HTK,256,58,45,160,Area Guard,None,0,-1,0,-1,0,0
+18=Americans,FV,256,49,62,32,Area Guard,None,0,-1,0,-1,0,0
+19=Russians,HTK,256,62,49,160,Area Guard,None,0,-1,0,-1,0,0
+20=Americans,FV,256,53,66,32,Area Guard,None,0,-1,0,-1,0,0
+21=Russians,HTK,256,66,53,160,Area Guard,None,0,-1,0,-1,0,0
+22=Americans,FV,256,57,70,32,Area Guard,None,0,-1,0,-1,0,0
+23=Russians,HTK,256,70,57,160,Area Guard,None,0,-1,0,-1,0,0
+24=Americans,MGTK,256,46,61,32,Area Guard,None,0,-1,0,-1,0,0
+25=Russians,TTNK,256,61,46,160,Area Guard,None,0,-1,0,-1,0,0
+26=Americans,MGTK,256,54,69,32,Area Guard,None,0,-1,0,-1,0,0
+27=Russians,TTNK,256,69,54,160,Area Guard,None,0,-1,0,-1,0,0
+28=Americans,SREF,256,46,64,32,Area Guard,None,0,-1,0,-1,0,0
+29=Russians,APOC,256,64,46,160,Area Guard,None,0,-1,0,-1,0,0
+30=Americans,SREF,256,50,68,32,Area Guard,None,0,-1,0,-1,0,0
+31=Russians,APOC,256,68,50,160,Area Guard,None,0,-1,0,-1,0,0
+32=Russians,HTNK,256,55,43,160,Area Guard,None,0,-1,0,-1,0,0
+33=Russians,HTNK,256,71,59,160,Area Guard,None,0,-1,0,-1,0,0
 
 [Infantry]
-0=Americans,E1,256,50,56,1,Area Guard,32,None,0,-1,0,0,0
-1=Americans,E1,256,50,56,2,Area Guard,32,None,0,-1,0,0,0
-2=Americans,E1,256,50,56,3,Area Guard,32,None,0,-1,0,0,0
-3=Americans,E1,256,50,56,4,Area Guard,32,None,0,-1,0,0,0
-4=Russians,E2,256,56,50,1,Area Guard,160,None,0,-1,0,0,0
-5=Russians,E2,256,56,50,2,Area Guard,160,None,0,-1,0,0,0
-6=Russians,SHK,256,56,50,3,Area Guard,160,None,0,-1,0,0,0
-7=Russians,SHK,256,56,50,4,Area Guard,160,None,0,-1,0,0,0
-8=Americans,E1,256,53,59,1,Area Guard,32,None,0,-1,0,0,0
-9=Americans,E1,256,53,59,2,Area Guard,32,None,0,-1,0,0,0
-10=Americans,E1,256,53,59,3,Area Guard,32,None,0,-1,0,0,0
-11=Americans,E1,256,53,59,4,Area Guard,32,None,0,-1,0,0,0
-12=Russians,E2,256,59,53,1,Area Guard,160,None,0,-1,0,0,0
-13=Russians,E2,256,59,53,2,Area Guard,160,None,0,-1,0,0,0
-14=Russians,SHK,256,59,53,3,Area Guard,160,None,0,-1,0,0,0
-15=Russians,SHK,256,59,53,4,Area Guard,160,None,0,-1,0,0,0
-16=Americans,E1,256,56,62,1,Area Guard,32,None,0,-1,0,0,0
-17=Americans,E1,256,56,62,2,Area Guard,32,None,0,-1,0,0,0
-18=Americans,E1,256,56,62,3,Area Guard,32,None,0,-1,0,0,0
-19=Americans,E1,256,56,62,4,Area Guard,32,None,0,-1,0,0,0
-20=Russians,E2,256,62,56,1,Area Guard,160,None,0,-1,0,0,0
-21=Russians,E2,256,62,56,2,Area Guard,160,None,0,-1,0,0,0
-22=Russians,SHK,256,62,56,3,Area Guard,160,None,0,-1,0,0,0
-23=Russians,SHK,256,62,56,4,Area Guard,160,None,0,-1,0,0,0
-24=Americans,E1,256,58,64,1,Area Guard,32,None,0,-1,0,0,0
-25=Americans,E1,256,58,64,2,Area Guard,32,None,0,-1,0,0,0
-26=Americans,E1,256,58,64,3,Area Guard,32,None,0,-1,0,0,0
-27=Americans,E1,256,58,64,4,Area Guard,32,None,0,-1,0,0,0
-28=Russians,E2,256,64,58,1,Area Guard,160,None,0,-1,0,0,0
-29=Russians,E2,256,64,58,2,Area Guard,160,None,0,-1,0,0,0
-30=Russians,SHK,256,64,58,3,Area Guard,160,None,0,-1,0,0,0
-31=Russians,SHK,256,64,58,4,Area Guard,160,None,0,-1,0,0,0
+0=Americans,E1,256,48,54,1,Area Guard,32,None,0,-1,0,0,0
+1=Americans,E1,256,48,54,2,Area Guard,32,None,0,-1,0,0,0
+2=Americans,E1,256,48,54,3,Area Guard,32,None,0,-1,0,0,0
+3=Americans,E1,256,48,54,4,Area Guard,32,None,0,-1,0,0,0
+4=Russians,E2,256,54,48,1,Area Guard,160,None,0,-1,0,0,0
+5=Russians,E2,256,54,48,2,Area Guard,160,None,0,-1,0,0,0
+6=Russians,SHK,256,54,48,3,Area Guard,160,None,0,-1,0,0,0
+7=Russians,SHK,256,54,48,4,Area Guard,160,None,0,-1,0,0,0
+8=Americans,E1,256,50,56,1,Area Guard,32,None,0,-1,0,0,0
+9=Americans,E1,256,50,56,2,Area Guard,32,None,0,-1,0,0,0
+10=Americans,E1,256,50,56,3,Area Guard,32,None,0,-1,0,0,0
+11=Americans,E1,256,50,56,4,Area Guard,32,None,0,-1,0,0,0
+12=Russians,E2,256,56,50,1,Area Guard,160,None,0,-1,0,0,0
+13=Russians,E2,256,56,50,2,Area Guard,160,None,0,-1,0,0,0
+14=Russians,SHK,256,56,50,3,Area Guard,160,None,0,-1,0,0,0
+15=Russians,SHK,256,56,50,4,Area Guard,160,None,0,-1,0,0,0
+16=Americans,E1,256,52,58,1,Area Guard,32,None,0,-1,0,0,0
+17=Americans,E1,256,52,58,2,Area Guard,32,None,0,-1,0,0,0
+18=Americans,E1,256,52,58,3,Area Guard,32,None,0,-1,0,0,0
+19=Americans,E1,256,52,58,4,Area Guard,32,None,0,-1,0,0,0
+20=Russians,E2,256,58,52,1,Area Guard,160,None,0,-1,0,0,0
+21=Russians,E2,256,58,52,2,Area Guard,160,None,0,-1,0,0,0
+22=Russians,SHK,256,58,52,3,Area Guard,160,None,0,-1,0,0,0
+23=Russians,SHK,256,58,52,4,Area Guard,160,None,0,-1,0,0,0
+24=Americans,E1,256,54,60,1,Area Guard,32,None,0,-1,0,0,0
+25=Americans,E1,256,54,60,2,Area Guard,32,None,0,-1,0,0,0
+26=Americans,E1,256,54,60,3,Area Guard,32,None,0,-1,0,0,0
+27=Americans,E1,256,54,60,4,Area Guard,32,None,0,-1,0,0,0
+28=Russians,E2,256,60,54,1,Area Guard,160,None,0,-1,0,0,0
+29=Russians,E2,256,60,54,2,Area Guard,160,None,0,-1,0,0,0
+30=Russians,SHK,256,60,54,3,Area Guard,160,None,0,-1,0,0,0
+31=Russians,SHK,256,60,54,4,Area Guard,160,None,0,-1,0,0,0
+32=Americans,E1,256,56,62,1,Area Guard,32,None,0,-1,0,0,0
+33=Americans,E1,256,56,62,2,Area Guard,32,None,0,-1,0,0,0
+34=Americans,E1,256,56,62,3,Area Guard,32,None,0,-1,0,0,0
+35=Americans,E1,256,56,62,4,Area Guard,32,None,0,-1,0,0,0
+36=Russians,E2,256,62,56,1,Area Guard,160,None,0,-1,0,0,0
+37=Russians,E2,256,62,56,2,Area Guard,160,None,0,-1,0,0,0
+38=Russians,SHK,256,62,56,3,Area Guard,160,None,0,-1,0,0,0
+39=Russians,SHK,256,62,56,4,Area Guard,160,None,0,-1,0,0,0
+40=Americans,E1,256,58,64,1,Area Guard,32,None,0,-1,0,0,0
+41=Americans,E1,256,58,64,2,Area Guard,32,None,0,-1,0,0,0
+42=Americans,E1,256,58,64,3,Area Guard,32,None,0,-1,0,0,0
+43=Americans,E1,256,58,64,4,Area Guard,32,None,0,-1,0,0,0
+44=Russians,E2,256,64,58,1,Area Guard,160,None,0,-1,0,0,0
+45=Russians,E2,256,64,58,2,Area Guard,160,None,0,-1,0,0,0
+46=Russians,SHK,256,64,58,3,Area Guard,160,None,0,-1,0,0,0
+47=Russians,SHK,256,64,58,4,Area Guard,160,None,0,-1,0,0,0
+48=Americans,E1,256,60,66,1,Area Guard,32,None,0,-1,0,0,0
+49=Americans,E1,256,60,66,2,Area Guard,32,None,0,-1,0,0,0
+50=Americans,E1,256,60,66,3,Area Guard,32,None,0,-1,0,0,0
+51=Americans,E1,256,60,66,4,Area Guard,32,None,0,-1,0,0,0
+52=Russians,E2,256,66,60,1,Area Guard,160,None,0,-1,0,0,0
+53=Russians,E2,256,66,60,2,Area Guard,160,None,0,-1,0,0,0
+54=Russians,SHK,256,66,60,3,Area Guard,160,None,0,-1,0,0,0
+55=Russians,SHK,256,66,60,4,Area Guard,160,None,0,-1,0,0,0
 
 [Smudge]
 0=CR2,55,63,0
@@ -547,54 +591,72 @@ NodeCount=0
 1=TFAINF
 2=TFAHVY
 3=TFAAIR
-4=TFSARM
-5=TFSINF
-6=TFSHVY
-7=TFSAIR
+4=TFAEGL
+5=TFSARM
+6=TFSINF
+7=TFSHVY
+8=TFSAIR
+9=TFSCHP
 
 [TFAARM]
 Name=Allied armour
-0=3,MTNK
+0=5,MTNK
+1=1,MGTK
 Group=-1
 
 [TFAINF]
 Name=Allied infantry
-0=4,E1
-1=1,GGI
+0=8,E1
+1=2,GGI
+2=1,SNIPE
 Group=-1
 
 [TFAHVY]
 Name=Allied heavy
-0=2,SREF
-1=1,TNKD
+0=3,SREF
+1=2,TNKD
+2=2,FV
 Group=-1
 
 [TFAAIR]
 Name=Allied air
-0=2,ORCA
+0=4,ORCA
+Group=-1
+
+[TFAEGL]
+Name=Allied eagles
+0=2,BEAG
 Group=-1
 
 [TFSARM]
 Name=Soviet armour
-0=4,HTNK
+0=5,HTNK
 1=1,HTK
 Group=-1
 
 [TFSINF]
 Name=Soviet infantry
-0=6,E2
+0=10,E2
 1=3,SHK
+2=1,FLAKT
 Group=-1
 
 [TFSHVY]
 Name=Soviet heavy
-0=1,APOC
-1=1,V3
+0=2,APOC
+1=2,V3
+2=1,TTNK
+3=1,DTRUCK
 Group=-1
 
 [TFSAIR]
 Name=Soviet air
 0=1,ZEP
+Group=-1
+
+[TFSCHP]
+Name=Soviet choppers
+0=2,SCHP
 Group=-1
 
 [ScriptTypes]
@@ -639,6 +701,8 @@ Name=Soviet airship
 5=TMSINF
 6=TMSHVY
 7=TMSAIR
+8=TMAEGL
+9=TMSCHP
 
 [TMAARM]
 Name=Allied armour
@@ -912,30 +976,112 @@ Waypoint=I
 Script=SCSAIR
 TaskForce=TFSAIR
 
+[TMAEGL]
+Name=Allied eagles
+VeteranLevel=1
+MindControlDecision=0
+Loadable=no
+Full=no
+Annoyance=no
+GuardSlower=no
+House=Americans
+Recruiter=no
+Autocreate=no
+Prebuild=no
+Reinforce=no
+Droppod=no
+UseTransportOrigin=no
+Whiner=no
+LooseRecruit=no
+Aggressive=yes
+Suicide=no
+Priority=5
+Max=20
+TechLevel=0
+Group=-1
+OnTransOnly=no
+AvoidThreats=no
+IonImmune=no
+TransportsReturnOnUnload=no
+AreTeamMembersRecruitable=no
+IsBaseDefense=no
+OnlyTargetHouseEnemy=no
+Waypoint=H
+Script=SCAAIR
+TaskForce=TFAEGL
+
+[TMSCHP]
+Name=Soviet choppers
+VeteranLevel=1
+MindControlDecision=0
+Loadable=no
+Full=no
+Annoyance=no
+GuardSlower=no
+House=Russians
+Recruiter=no
+Autocreate=no
+Prebuild=no
+Reinforce=no
+Droppod=no
+UseTransportOrigin=no
+Whiner=no
+LooseRecruit=no
+Aggressive=yes
+Suicide=no
+Priority=5
+Max=20
+TechLevel=0
+Group=-1
+OnTransOnly=no
+AvoidThreats=no
+IonImmune=no
+TransportsReturnOnUnload=no
+AreTeamMembersRecruitable=no
+IsBaseDefense=no
+OnlyTargetHouseEnemy=no
+Waypoint=I
+Script=SCSHOLD
+TaskForce=TFSCHP
+
 [Triggers]
 TRSTART=British,<none>,Reveal the battlefield,0,1,1,1,0
 TRAARM=Americans,<none>,Allied armour wave,0,1,1,1,0
 TRAINF=Americans,<none>,Allied infantry wave,0,1,1,1,0
 TRAHVY=Americans,<none>,Allied heavy wave,0,1,1,1,0
 TRAAIR=Americans,<none>,Allied air strike,0,1,1,1,0
+TRAEGL=Americans,<none>,Allied eagles,0,1,1,1,0
 TRSARM=Russians,<none>,Soviet armour wave,0,1,1,1,0
 TRSINF=Russians,<none>,Soviet infantry wave,0,1,1,1,0
 TRSHVY=Russians,<none>,Soviet heavy wave,0,1,1,1,0
 TRSAIR=Russians,<none>,Soviet airship,0,1,1,1,0
+TRSCHP=Russians,<none>,Soviet choppers,0,1,1,1,0
 TRFIRST=British,<none>,First waves,0,1,1,1,0
+TRCAM1=British,<none>,Camera tour 1,0,1,1,1,0
+TRCAM2=British,<none>,Camera tour 2,1,1,1,1,0
+TRCAM3=British,<none>,Camera tour 3,1,1,1,1,0
+TRCAM4=British,<none>,Camera tour 4,1,1,1,1,0
+TRCAM5=British,<none>,Camera tour 5,1,1,1,1,0
 TRRESET=British,<none>,Start again,0,1,1,1,0
 
 [Events]
 TRSTART=1,13,0,0
-TRAARM=1,13,0,40
-TRAINF=1,13,0,40
-TRAHVY=1,13,0,95
-TRAAIR=1,13,0,150
-TRSARM=1,13,0,40
-TRSINF=1,13,0,40
-TRSHVY=1,13,0,100
-TRSAIR=1,13,0,210
+TRAARM=1,13,0,35
+TRAINF=1,13,0,35
+TRAHVY=1,13,0,70
+TRAAIR=1,13,0,90
+TRAEGL=1,13,0,130
+TRSARM=1,13,0,35
+TRSINF=1,13,0,35
+TRSHVY=1,13,0,75
+TRSAIR=1,13,0,150
+TRSCHP=1,13,0,100
 TRFIRST=1,13,0,12
+TRCAM1=1,13,0,40
+TRCAM2=1,13,0,40
+TRCAM3=1,13,0,40
+TRCAM4=1,13,0,40
+TRCAM5=1,13,0,40
 TRRESET=1,13,0,1200
 
 [Actions]
@@ -944,11 +1090,18 @@ TRAARM=1,80,1,TMAARM,0,0,0,0,D
 TRAINF=1,80,1,TMAINF,0,0,0,0,E
 TRAHVY=1,80,1,TMAHVY,0,0,0,0,D
 TRAAIR=1,80,1,TMAAIR,0,0,0,0,H
+TRAEGL=1,80,1,TMAEGL,0,0,0,0,H
 TRSARM=1,80,1,TMSARM,0,0,0,0,F
 TRSINF=1,80,1,TMSINF,0,0,0,0,G
 TRSHVY=1,80,1,TMSHVY,0,0,0,0,F
 TRSAIR=1,80,1,TMSAIR,0,0,0,0,I
+TRSCHP=1,80,1,TMSCHP,0,0,0,0,I
 TRFIRST=2,80,1,TMAARM,0,0,0,0,D,80,1,TMSARM,0,0,0,0,F
+TRCAM1=3,48,0,0,0,0,0,0,L,53,2,TRCAM2,0,0,0,0,A,54,2,TRCAM1,0,0,0,0,A
+TRCAM2=3,48,0,0,0,0,0,0,A,53,2,TRCAM3,0,0,0,0,A,54,2,TRCAM2,0,0,0,0,A
+TRCAM3=3,48,0,0,0,0,0,0,M,53,2,TRCAM4,0,0,0,0,A,54,2,TRCAM3,0,0,0,0,A
+TRCAM4=3,48,0,0,0,0,0,0,N,53,2,TRCAM5,0,0,0,0,A,54,2,TRCAM4,0,0,0,0,A
+TRCAM5=3,48,0,0,0,0,0,0,A,53,2,TRCAM1,0,0,0,0,A,54,2,TRCAM5,0,0,0,0,A
 TRRESET=1,68,0,0,0,0,0,0,A
 
 [Tags]
@@ -957,11 +1110,18 @@ TGAARM=2,Allied armour wave,TRAARM
 TGAINF=2,Allied infantry wave,TRAINF
 TGAHVY=2,Allied heavy wave,TRAHVY
 TGAAIR=2,Allied air strike,TRAAIR
+TGAEGL=2,Allied eagles,TRAEGL
 TGSARM=2,Soviet armour wave,TRSARM
 TGSINF=2,Soviet infantry wave,TRSINF
 TGSHVY=2,Soviet heavy wave,TRSHVY
 TGSAIR=2,Soviet airship,TRSAIR
+TGSCHP=2,Soviet choppers,TRSCHP
 TGFIRST=0,First waves,TRFIRST
+TGCAM1=2,Camera tour 1,TRCAM1
+TGCAM2=2,Camera tour 2,TRCAM2
+TGCAM3=2,Camera tour 3,TRCAM3
+TGCAM4=2,Camera tour 4,TRCAM4
+TGCAM5=2,Camera tour 5,TRCAM5
 TGRESET=0,Start again,TRRESET
 
 [OverlayPack]

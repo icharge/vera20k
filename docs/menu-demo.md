@@ -44,12 +44,15 @@ which lends only its campaign identity; it is not in the Skirmish map list.
   factory, barracks) and a Soviet outpost on the right (Tesla coils, sentry
   guns, war factory, barracks), with a village and a road between them. The
   camera opens centred on the crossing: the map jumps the view there on its
-  first frame, at the window's size.
+  first frame, at the window's size. Then a chain of triggers, each enabling
+  the next, pans the view slowly (FocusOn's slowest rate) from the crossing
+  to the Allied line, back, to the Soviet line, to the village side and back,
+  every 40 game seconds.
 * **Action at once:** tanks and infantry of both sides start in contact on
   the crossing.
 * **Keeps going:** repeating triggers send equal waves from each side's edge
-  (armour and infantry every 40 game seconds, heavy units and aircraft less
-  often). Each wave holds the crossing for 75 seconds, then falls back off
+  (armour and infantry every 35 game seconds; heavy units, Harriers, Black
+  Eagles, Siege Choppers and Kirovs less often). Each wave holds the crossing for 75 seconds, then falls back off
   screen and leaves, so a side's strength is its last few waves and neither
   side snowballs; the fight swings between them.
 * **Watching:** the player's house owns nothing and is allied to both armies;

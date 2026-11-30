@@ -211,17 +211,21 @@ building(N, 'CAHSE05', 10, 24, (1, 2))
 building(N, 'CAWT01', 2, 20, (1, 1))
 
 # The armies, already in contact at the first frame.
-for i, sy in enumerate((-6, -1, 4, 9, 14)):
+for i, sy in enumerate((-10, -6, -2, 2, 6, 10, 14, 18)):
     unit(A, 'MTNK', -9 - (i % 2) * 2, sy, EAST)
     unit(S, 'HTNK', 9 + (i % 2) * 2, sy, WEST)
-unit(A, 'FV', -13, 0, EAST)
-unit(A, 'FV', -13, 10, EAST)
-unit(A, 'SREF', -16, 5, EAST)
-unit(S, 'HTK', 13, 0, WEST)
-unit(S, 'HTK', 13, 10, WEST)
-unit(S, 'TTNK', 16, 5, WEST)
-unit(S, 'HTNK', 12, -4, WEST)
-for sy in (-4, 2, 8, 12):
+for sy in (-8, 0, 8, 16):
+    unit(A, 'FV', -13, sy, EAST)
+    unit(S, 'HTK', 13, sy, WEST)
+for sy in (-4, 12):
+    unit(A, 'MGTK', -15, sy, EAST)
+    unit(S, 'TTNK', 15, sy, WEST)
+for sy in (0, 8):
+    unit(A, 'SREF', -18, sy, EAST)
+    unit(S, 'APOC', 18, sy, WEST)
+unit(S, 'HTNK', 12, -12, WEST)
+unit(S, 'HTNK', 12, 20, WEST)
+for sy in (-8, -4, 0, 4, 8, 12, 16):
     squad(A, ['E1', 'E1', 'E1', 'E1'], -6, sy, EAST)
     squad(S, ['E2', 'E2', 'SHK', 'SHK'], 6, sy, WEST)
 
@@ -256,6 +260,9 @@ waypoints = {
     8: cell(56, -20),    # Soviet air arrives
     9: cell(-54, 6),     # Allied rear, off screen
     10: cell(54, 6),     # Soviet rear, off screen
+    11: cell(-16, 2),    # camera tour: the Allied line
+    12: cell(16, 6),     # camera tour: the Soviet line
+    13: cell(2, -8),     # camera tour: the village side of the crossing
 }
 
 
@@ -270,14 +277,16 @@ def wp_letter(n):
 
 # ---------------------------------------------------------------- scripting
 task_forces = {
-    'TFAARM': ('Allied armour', [(3, 'MTNK')]),
-    'TFAINF': ('Allied infantry', [(4, 'E1'), (1, 'GGI')]),
-    'TFAHVY': ('Allied heavy', [(2, 'SREF'), (1, 'TNKD')]),
-    'TFAAIR': ('Allied air', [(2, 'ORCA')]),
-    'TFSARM': ('Soviet armour', [(4, 'HTNK'), (1, 'HTK')]),
-    'TFSINF': ('Soviet infantry', [(6, 'E2'), (3, 'SHK')]),
-    'TFSHVY': ('Soviet heavy', [(1, 'APOC'), (1, 'V3')]),
+    'TFAARM': ('Allied armour', [(5, 'MTNK'), (1, 'MGTK')]),
+    'TFAINF': ('Allied infantry', [(8, 'E1'), (2, 'GGI'), (1, 'SNIPE')]),
+    'TFAHVY': ('Allied heavy', [(3, 'SREF'), (2, 'TNKD'), (2, 'FV')]),
+    'TFAAIR': ('Allied air', [(4, 'ORCA')]),
+    'TFAEGL': ('Allied eagles', [(2, 'BEAG')]),
+    'TFSARM': ('Soviet armour', [(5, 'HTNK'), (1, 'HTK')]),
+    'TFSINF': ('Soviet infantry', [(10, 'E2'), (3, 'SHK'), (1, 'FLAKT')]),
+    'TFSHVY': ('Soviet heavy', [(2, 'APOC'), (2, 'V3'), (1, 'TTNK'), (1, 'DTRUCK')]),
     'TFSAIR': ('Soviet air', [(1, 'ZEP')]),
+    'TFSCHP': ('Soviet choppers', [(2, 'SCHP')]),
 }
 scripts = {
     # Hold the crossing for 75 seconds, then fall back off screen and
@@ -298,18 +307,33 @@ teams = {
     'TMSINF': ('Soviet infantry', S, 'TFSINF', 'SCSHOLD', 6),
     'TMSHVY': ('Soviet heavy', S, 'TFSHVY', 'SCSHOLD', 5),
     'TMSAIR': ('Soviet air', S, 'TFSAIR', 'SCSAIR', 8),
+    'TMAEGL': ('Allied eagles', A, 'TFAEGL', 'SCAAIR', 7),
+    'TMSCHP': ('Soviet choppers', S, 'TFSCHP', 'SCSHOLD', 8),
 }
 # (id, house, name, seconds, actions); every one repeats.
 waves = [
-    ('TRAARM', A, 'Allied armour wave', 40, [('TMAARM', 3)]),
-    ('TRAINF', A, 'Allied infantry wave', 40, [('TMAINF', 4)]),
-    ('TRAHVY', A, 'Allied heavy wave', 95, [('TMAHVY', 3)]),
-    ('TRAAIR', A, 'Allied air strike', 150, [('TMAAIR', 7)]),
-    ('TRSARM', S, 'Soviet armour wave', 40, [('TMSARM', 5)]),
-    ('TRSINF', S, 'Soviet infantry wave', 40, [('TMSINF', 6)]),
-    ('TRSHVY', S, 'Soviet heavy wave', 100, [('TMSHVY', 5)]),
-    ('TRSAIR', S, 'Soviet airship', 210, [('TMSAIR', 8)]),
+    ('TRAARM', A, 'Allied armour wave', 35, [('TMAARM', 3)]),
+    ('TRAINF', A, 'Allied infantry wave', 35, [('TMAINF', 4)]),
+    ('TRAHVY', A, 'Allied heavy wave', 70, [('TMAHVY', 3)]),
+    ('TRAAIR', A, 'Allied air strike', 90, [('TMAAIR', 7)]),
+    ('TRAEGL', A, 'Allied eagles', 130, [('TMAEGL', 7)]),
+    ('TRSARM', S, 'Soviet armour wave', 35, [('TMSARM', 5)]),
+    ('TRSINF', S, 'Soviet infantry wave', 35, [('TMSINF', 6)]),
+    ('TRSHVY', S, 'Soviet heavy wave', 75, [('TMSHVY', 5)]),
+    ('TRSAIR', S, 'Soviet airship', 150, [('TMSAIR', 8)]),
+    ('TRSCHP', S, 'Soviet choppers', 100, [('TMSCHP', 8)]),
 ]
+# A slow camera tour, a chain of triggers each enabled by the one before:
+# (id, waypoint, game seconds before it pans). Pan speed 0 is the slowest
+# of FocusOn's rates, about 20 seconds at the menu's game speed.
+camera_tour = [
+    ('TRCAM1', 11, 40),
+    ('TRCAM2', 0, 40),
+    ('TRCAM3', 12, 40),
+    ('TRCAM4', 13, 40),
+    ('TRCAM5', 0, 40),
+]
+CAMERA_PAN_SPEED = 0
 
 # ---------------------------------------------------------------- write
 L = []
@@ -460,6 +484,16 @@ triggers.append('TRFIRST=British,<none>,First waves,0,1,1,1,0')
 events.append('TRFIRST=1,13,0,12')
 actions.append('TRFIRST=2,80,1,TMAARM,0,0,0,0,D,80,1,TMSARM,0,0,0,0,F')
 tags.append('TGFIRST=0,First waves,TRFIRST')
+for i, (tid, wp, secs) in enumerate(camera_tour):
+    after = camera_tour[(i + 1) % len(camera_tour)][0]
+    disabled = 0 if i == 0 else 1
+    triggers.append(f'{tid}=British,<none>,Camera tour {i + 1},{disabled},1,1,1,0')
+    events.append(f'{tid}=1,13,0,{secs}')
+    actions.append(
+        f'{tid}=3,48,0,{CAMERA_PAN_SPEED},0,0,0,0,{wp_letter(wp)},'
+        f'53,2,{after},0,0,0,0,A,54,2,{tid},0,0,0,0,A'
+    )
+    tags.append(f'TGCAM{i + 1}=2,Camera tour {i + 1},{tid}')
 # Start the battle afresh now and then (1200 game seconds, about ten
 # minutes at the menu's game speed): the menu demo reloads a lost mission.
 triggers.append('TRRESET=British,<none>,Start again,0,1,1,1,0')
