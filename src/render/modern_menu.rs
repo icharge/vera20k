@@ -190,7 +190,12 @@ fn spans(source: f32, edges: (f32, f32), at: f32, len: f32, drawn: (f32, f32)) -
     let (a, b) = (drawn.0 * fit, drawn.1 * fit);
     [
         (0.0, start, at, a),
-        (start, (source - start - end).max(0.0), at + a, (len - a - b).max(0.0)),
+        (
+            start,
+            (source - start - end).max(0.0),
+            at + a,
+            (len - a - b).max(0.0),
+        ),
         (source - end, end, at + len - b, b),
     ]
 }

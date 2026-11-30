@@ -133,7 +133,11 @@ pub(crate) struct ModernPaint<'a> {
 
 /// The game logo where `reveal` has it: in the middle of the window at rest
 /// (0), in the panel's logo slot with the menu in (1), gliding between.
-pub(crate) fn logo_rect(layout: &ModernPanelLayout, native: (i32, i32), reveal: f32) -> Option<RectPx> {
+pub(crate) fn logo_rect(
+    layout: &ModernPanelLayout,
+    native: (i32, i32),
+    reveal: f32,
+) -> Option<RectPx> {
     if native.0 <= 0 || native.1 <= 0 || layout.screen.w <= 0 || layout.screen.h <= 0 {
         return None;
     }

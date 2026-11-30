@@ -101,16 +101,21 @@ fn px(v: f32) -> i32 {
 /// The Modern layout of a `screen_w` x `screen_h` window with `buttons`
 /// buttons. Any size gives a layout, a degenerate one at worst; nothing
 /// here divides by zero or indexes by the window.
-pub(crate) fn modern_panel_layout(screen_w: i32, screen_h: i32, buttons: usize) -> ModernPanelLayout {
+pub(crate) fn modern_panel_layout(
+    screen_w: i32,
+    screen_h: i32,
+    buttons: usize,
+) -> ModernPanelLayout {
     let (w, h) = (screen_w.max(1) as f32, screen_h.max(1) as f32);
     let screen = RectPx::new(0, 0, screen_w.max(0), screen_h.max(0));
-    let frame_scale = (w / FRAME_ART.size.0).min(h / FRAME_ART.size.1).clamp(0.15, 2.0);
+    let frame_scale = (w / FRAME_ART.size.0)
+        .min(h / FRAME_ART.size.1)
+        .clamp(0.15, 2.0);
     let band = FRAME_ART.band * frame_scale;
     // The panel's height in design pixels for `n` buttons.
     let head = PANEL_ART.top * PANEL_W / PANEL_ART.width;
     let foot = PANEL_ART.foot * PANEL_W / PANEL_ART.width;
-    let column_h =
-        |n: f32| head + PAD + n * (BUTTON_H + BUTTON_GAP) - BUTTON_GAP + PAD + foot;
+    let column_h = |n: f32| head + PAD + n * (BUTTON_H + BUTTON_GAP) - BUTTON_GAP + PAD + foot;
     // The unit fits the main menu's panel (the tallest), its margins and
     // some logo to the window's height, and leaves the battle at least half
     // a wide window; every page shares it, so their art and text match.
@@ -150,11 +155,16 @@ pub(crate) fn modern_panel_layout(screen_w: i32, screen_h: i32, buttons: usize) 
             )
         })
         .collect();
-    let version = RectPx::new(px(panel_x), px(panel_y + panel_h), px(panel_w), px(version_h));
+    let version = RectPx::new(
+        px(panel_x),
+        px(panel_y + panel_h),
+        px(panel_w),
+        px(version_h),
+    );
     // The logo over the panel, as wide as it and no taller than the room.
     let logo_h = panel_y - margin - u(6.0);
-    let logo = (logo_h >= u(30.0))
-        .then(|| RectPx::new(px(panel_x), px(margin), px(panel_w), px(logo_h)));
+    let logo =
+        (logo_h >= u(30.0)).then(|| RectPx::new(px(panel_x), px(margin), px(panel_w), px(logo_h)));
     // The radar tucks into the top left corner, left of the panel.
     let left_w = panel_x - 2.0 * margin;
     let radar_s = (w * 0.22).min(u(240.0)).min(left_w).min(h * 0.4);
@@ -231,19 +241,37 @@ mod tests {
 
     #[test]
     fn the_panel_and_its_buttons_stay_in_the_window_at_any_shape() {
-        let sizes = [(1280, 720), (1920, 1080), (656, 959), (2400, 900), (320, 240), (200, 900), (1600, 300)];
+        let sizes = [
+            (1280, 720),
+            (1920, 1080),
+            (656, 959),
+            (2400, 900),
+            (320, 240),
+            (200, 900),
+            (1600, 300),
+        ];
         for (w, h) in sizes {
             let layout = modern_panel_layout(w, h, 7);
-            assert!(inside(layout.screen, layout.panel), "{w}x{h}: {:?}", layout.panel);
+            assert!(
+                inside(layout.screen, layout.panel),
+                "{w}x{h}: {:?}",
+                layout.panel
+            );
             for (i, button) in layout.buttons.iter().enumerate() {
                 assert!(inside(layout.panel, *button), "{w}x{h}: button {i}");
             }
             for pair in layout.buttons.windows(2) {
-                assert!(pair[0].y + pair[0].h <= pair[1].y, "{w}x{h}: buttons overlap");
+                assert!(
+                    pair[0].y + pair[0].h <= pair[1].y,
+                    "{w}x{h}: buttons overlap"
+                );
             }
             assert!(inside(layout.screen, layout.version), "{w}x{h}: version");
             if let Some(radar) = layout.radar {
-                assert!(radar.x + radar.w <= layout.panel.x, "{w}x{h}: radar meets the panel");
+                assert!(
+                    radar.x + radar.w <= layout.panel.x,
+                    "{w}x{h}: radar meets the panel"
+                );
             }
         }
     }
