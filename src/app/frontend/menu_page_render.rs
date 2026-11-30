@@ -60,6 +60,10 @@ pub(crate) enum FamilyPage {
     Campaign,
 }
 
+fn demo_uses_static_logo(page: FamilyPage, demo: bool) -> bool {
+    demo && page == FamilyPage::SinglePlayer
+}
+
 impl FamilyPage {
     /// Which RA2TS menu page owns the `MainMenu` screen, if any.
     pub(crate) fn menu_page(frontend: &FrontendState) -> Option<Self> {
@@ -531,8 +535,7 @@ pub(crate) fn render_active_menu_page(
     }
 }
 
-/// Single Player `0x100` or Movies & Credits `0x101`: the RA2TS movie under
-/// the shared family shell.
+/// Single Player `0x100` or Movies & Credits `0x101` under the shared family shell.
 pub(crate) fn render_menu_page(
     platform: &mut PlatformState,
     renderer: &RendererState,
@@ -545,13 +548,18 @@ pub(crate) fn render_menu_page(
     page: FamilyPage,
 ) -> Result<MenuPageRenderResult> {
     use crate::app::frontend::main_menu_shell_render as movie;
-    movie::ensure_movie_for_current_layout(
-        renderer,
-        frontend,
-        process_assets,
-        &persistence.options_profile,
-        page.movie_owner(),
-    )?;
+    // Modern's television is the movie's frame: it keeps the movie.
+    let static_logo = demo_uses_static_logo(page, renderer.menu_demo_active)
+        && frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::BattleTv;
+    if !static_logo {
+        movie::ensure_movie_for_current_layout(
+            renderer,
+            frontend,
+            process_assets,
+            &persistence.options_profile,
+            page.movie_owner(),
+        )?;
+    }
     if frontend.main_menu_shell_error.is_some()
         || !family_art_ready(
             renderer,
@@ -566,15 +574,16 @@ pub(crate) fn render_menu_page(
         return Ok(MenuPageRenderResult::Fallback);
     }
     // While either slide runs the RA2TS static shows no movie and gets no
-    // timer (`0x006071E0`; the teardown also stops it with 0x4E2), so the
-    // shell background shows and the movie clock starts after the slide.
+    // timer (`0x006071E0`; the teardown also stops it with 0x4E2), so a
+    // movie page starts its clock only after the slide. The demo's Single
+    // Player page uses the static logo instead.
     let sliding = crate::app::frontend::shell_transition::shell_exit_wave(
         &frontend.shell_exit,
         page.slide_kind(),
     )
     .is_some()
         || frontend.shell_first_paint_slide.is_some();
-    if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding) {
+    if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding && !static_logo) {
         return Ok(MenuPageRenderResult::Fallback);
     }
     let tree = page.tree(&renderer.gpu, frontend);
@@ -596,7 +605,7 @@ pub(crate) fn render_menu_page(
     // movie, which keeps its shape (`spread_parent_background_instances`).
     let spread = layout.movie.x < layout.scale.dialog_rect().x;
     frame.backdrop = sliding || demo || spread;
-    let modern = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let modern = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::BattleTv;
     // Back from a match, the battle reloads once the main menu is at rest:
     // until then the styles that play one show no movie, as the main menu.
     let awaiting_battle =
@@ -626,8 +635,14 @@ pub(crate) fn render_menu_page(
         frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
         let window = movie::demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
-        // Classic widescreen and Modern show the battle without the movie.
-        if !sliding && !frontend.menu_style.plays_battle() {
+        if static_logo {
+            frame.under.extend(
+                frontend
+                    .main_menu_shell_chrome
+                    .as_ref()
+                    .and_then(|chrome| movie::menu_demo_logo_draw(chrome, window)),
+            );
+        } else if !sliding && !frontend.menu_style.plays_battle() {
             frame
                 .under
                 .extend(movie::demo_movie_draw(&frontend.main_menu_movie, window));
@@ -832,7 +847,7 @@ pub(crate) fn encode_family_page(
             instances: backings,
         });
     }
-    // Only a page with a demo video window may place its movie over the
+    // Only a page with demo under-art may place its overlay over the
     // battlefield. Other pages' under-art remains hidden during the demo.
     let mut demo_under = Vec::new();
     if renderer.menu_demo_active {
@@ -971,7 +986,7 @@ pub(crate) fn encode_family_page(
 
 fn tint_demo_panel(sprites: &mut [SpriteInstance]) {
     for sprite in sprites {
-        sprite.alpha *= 0.76;
+        sprite.alpha = (sprite.alpha * 1.20).min(1.0);
         sprite.tint[0] *= 0.70;
         sprite.tint[1] *= 0.84;
     }
@@ -983,6 +998,13 @@ mod tests {
     use crate::ui::single_player_shell::SINGLE_PLAYER_PAGE;
 
     #[test]
+    fn single_player_demo_uses_the_main_menu_logo_instead_of_the_movie() {
+        assert!(demo_uses_static_logo(FamilyPage::SinglePlayer, true));
+        assert!(!demo_uses_static_logo(FamilyPage::SinglePlayer, false));
+        assert!(!demo_uses_static_logo(FamilyPage::MoviesAndCredits, true));
+    }
+
+    #[test]
     fn demo_panel_is_blue_and_translucent() {
         let mut panel = [SpriteInstance {
             alpha: 0.8,
@@ -990,7 +1012,7 @@ mod tests {
             ..Default::default()
         }];
         tint_demo_panel(&mut panel);
-        assert!(panel[0].alpha < 0.8);
+        assert!(panel[0].alpha > 0.9 && panel[0].alpha < 1.0);
         assert!(panel[0].tint[2] > panel[0].tint[0]);
     }
 

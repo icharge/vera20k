@@ -344,7 +344,7 @@ pub(crate) struct RetailOptionsProfile {
     /// `[VERA] MenuStyle=`: how the front end's menus look
     /// (docs/menu-styles.md). Classic, the default, is the retail shell.
     pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
-    /// `[VERA] ModernTvPicture=`: what lies over the battle in it.
+    /// `[VERA] BattleTvPicture=`: what lies over the battle in it.
     pub(crate) modern_tv_picture: crate::ui::main_menu_shell::TvPicture,
     /// `[VERA] SkipUpdate=`: the release the player chose to skip when the
     /// updater offered it; empty, the default, offers every newer release.
@@ -866,7 +866,7 @@ impl RetailOptionsProfile {
             if let Some(value) = vera.read_name("MenuStyle", 16) {
                 self.menu_style = crate::ui::main_menu_shell::MenuStyle::from_ini_value(value);
             }
-            if let Some(value) = vera.read_name("ModernTvPicture", 16) {
+            if let Some(value) = vera.read_name("BattleTvPicture", 16) {
                 self.modern_tv_picture =
                     crate::ui::main_menu_shell::TvPicture::from_ini_value(value);
             }
@@ -1042,7 +1042,7 @@ impl RetailOptionsProfile {
                 ("MenuDemoMap", self.menu_demo_map.clone()),
                 ("MenuStyle", self.menu_style.ini_value().to_owned()),
                 (
-                    "ModernTvPicture",
+                    "BattleTvPicture",
                     self.modern_tv_picture.ini_value().to_owned(),
                 ),
                 (
@@ -2435,10 +2435,10 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         );
         let input = b"[VERA]\nMenuStyle=modern\n";
         let profile = load_snapshot(&startup, input).retained_profile;
-        assert_eq!(profile.menu_style, MenuStyle::Modern);
+        assert_eq!(profile.menu_style, MenuStyle::BattleTv);
         let written = profile.transform_settings(input);
         let text = String::from_utf8_lossy(&written).into_owned();
-        assert!(text.contains("MenuStyle=Modern"), "{text}");
+        assert!(text.contains("MenuStyle=BattleTv"), "{text}");
     }
 
     /// `MenuDemoMap=` starts empty (retail menu) and survives the profile
@@ -2467,7 +2467,8 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         );
     }
 
-    /// The three `CustomEndGame*=` switches start off and are independent:    /// turning one on never touches the other two, so a player can take the
+    /// The three `CustomEndGame*=` switches start off and are independent:
+    /// turning one on never touches the other two, so a player can take the
     /// score page's picture without the battlefield verdict, or both without
     /// waiting for the closing movie.
     #[test]

@@ -29,10 +29,41 @@ const SDBTNANM_WAVE_FRAMES: usize = 17;
 
 const ATLAS_NAME: &str = "Main-menu shell chrome";
 
+/// Optional client art supplied by the player's game install, kept outside
+/// VERA's binary and drawn only over its live main-menu battlefield.
+fn menu_demo_logo_piece(assets: &AssetManager) -> Option<ChromePiece> {
+    const MAX_PNG_BYTES: usize = 2 * 1024 * 1024;
+    let bytes = assets.read_install_file("Resources/yrlogo.png")?;
+    if bytes.len() > MAX_PNG_BYTES {
+        log::warn!("Resources/yrlogo.png exceeds the menu logo size limit");
+        return None;
+    }
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(512);
+    limits.max_alloc = Some(4 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|error| log::warn!("Could not decode Resources/yrlogo.png: {error}"))
+        .ok()?
+        .into_rgba8();
+    Some(ChromePiece {
+        label: "menu-demo:yrlogo".into(),
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    })
+}
+
 pub type MainMenuShellChromeEntry = ChromeAtlasEntry;
 
 pub struct MainMenuShellChromeAtlas {
     pub texture: BatchTexture,
+    /// Optional transparent Yuri's Revenge logo from the player's install.
+    pub menu_demo_logo: Option<MainMenuShellChromeEntry>,
     /// SDBTNANM.SHP frames 0..=16, indexed by frame number, for the first-paint
     /// slide ramp. Shared by the 0xE2 and 0x100 shell renderers (both reuse this
     /// atlas). `None` where the SHP lacks that frame.
@@ -163,6 +194,9 @@ pub fn build_main_menu_shell_chrome_atlas(
     } else {
         log::warn!("Missing SHELL2.PAL; skipping main-menu right-panel tile and monitor SHPs");
     }
+    if let Some(logo) = menu_demo_logo_piece(assets) {
+        art.push(logo);
+    }
 
     let (texture, labels) = art
         .pack(gpu, batch, ATLAS_NAME)
@@ -172,6 +206,7 @@ pub fn build_main_menu_shell_chrome_atlas(
     let first = |label: &str| labels.frame(label, 0);
     Ok(MainMenuShellChromeAtlas {
         texture,
+        menu_demo_logo: labels.get("menu-demo:yrlogo"),
         button_wave_frames,
         right_panel_top_sdtp: first("sdtp.shp"),
         top_panel: TopPanelArt {
@@ -561,6 +596,29 @@ pub fn build_wol_page_art(
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
+
+    use image::ImageEncoder;
+    use image::codecs::png::PngEncoder;
+
+    #[test]
+    fn menu_demo_logo_uses_the_install_image_and_keeps_its_transparency() {
+        use crate::assets::asset_manager::test_support::TestDirectory;
+
+        let install = TestDirectory::new("menu-demo-logo");
+        let resources = install.path().join("Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let pixels = [255, 20, 10, 255, 0, 0, 0, 0];
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&pixels, 2, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        std::fs::write(resources.join("yrlogo.png"), png).unwrap();
+
+        let assets = AssetManager::from_loose_root_for_test(install.path());
+        let logo = menu_demo_logo_piece(&assets).expect("installed logo should load");
+        assert_eq!((logo.width, logo.height), (2, 1));
+        assert_eq!(logo.rgba, pixels);
+    }
 
     #[test]
     fn mandatory_button_loader_preserves_failure_details_and_palette_fallback() {

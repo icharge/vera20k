@@ -149,7 +149,7 @@ pub(crate) fn main_menu_layout(gpu: &GpuContext, style: MenuStyle) -> MainMenuSh
     let fitted =
         fills_window(gpu) || !crate::ui::main_menu_shell::retail_column_fits(w as i32, h as i32);
     match style {
-        MenuStyle::Modern => crate::ui::main_menu_shell::compute_modern_layout(w, h),
+        MenuStyle::BattleTv => crate::ui::main_menu_shell::compute_modern_layout(w, h),
         MenuStyle::Widescreen if fitted => {
             crate::ui::main_menu_shell::compute_widescreen_layout(w, h)
         }

@@ -821,7 +821,7 @@ pub(crate) enum LauncherComboId {
     /// What plays behind the menus (`[VERA] MenuDemoMap=`): Off, a random
     /// battle or a campaign mission, from the next time the main menu rests.
     MenuBackground,
-    /// What lies over the battle in it (`[VERA] ModernTvPicture=`).
+    /// What lies over the battle in it (`[VERA] BattleTvPicture=`).
     ModernTvPicture,
 }
 

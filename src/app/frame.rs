@@ -346,12 +346,10 @@ impl App {
             f64::from(profile.voice_volume),
         );
         state.audio.mute_for_restore(restoring, sound, voice);
-        // VERA's menu demo plays a battle behind the menu: its effects and
-        // voices run at half the profile's settings, so the menu stays in
-        // front.
-        if !restoring && state.frontend.menu_demo.is_running() {
-            state.audio.set_sound_volume(sound * 0.5);
-            state.audio.set_voice_volume(voice * 0.5);
+        // The demo's world audio is half the profile volume. Shell cues keep
+        // the profile volume, and leaving the demo restores active outputs.
+        if let Some(sfx) = &mut state.audio.sfx_player {
+            sfx.set_menu_demo_active(!restoring && state.frontend.menu_demo.is_running());
         }
         let mut attempts = 0;
         loop {
@@ -1644,6 +1642,7 @@ impl App {
             screen_page,
         );
         state.renderer.menu_demo_active = demo_screen;
+        state.renderer.menu_style = state.frontend.menu_style;
         if demo_screen {
             let saved_screen = std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);
             let times = crate::app::presentation::render::GameRenderTimes {
@@ -1674,6 +1673,15 @@ impl App {
                 Err(error) => {
                     log::warn!("Menu demo battlefield could not draw: {error:#}");
                     state.frontend.menu_demo.load_failed();
+                    state.renderer.menu_demo_active = false;
+                    Self::open_shell_notice(
+                        &state.platform.window,
+                        &state.renderer,
+                        &mut state.frontend,
+                        &state.process_assets,
+                        &state.persistence.options_profile,
+                        crate::app::frontend::menu_demo::failure_notice(&format!("{error:#}")),
+                    );
                 }
             }
         }

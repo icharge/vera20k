@@ -236,6 +236,7 @@ mod tests {
                 scales: SfxOutputScales {
                     sound_volume: 1.0,
                     voice_volume: 1.0,
+                    menu_demo_scale: 1.0,
                     sound_master_linear: VOLUME_SCALE,
                     eva_master_linear: VOLUME_SCALE,
                     focus_output_scale: 1.0,

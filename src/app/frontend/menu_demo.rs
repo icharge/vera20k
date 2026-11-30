@@ -149,9 +149,9 @@ impl MenuDemo {
         }
     }
 
-    /// A load attributed to the demo failed: keep the main menu reachable.
+    /// A load or draw attributed to the demo failed: keep the menu reachable.
     pub(crate) fn load_failed(&mut self) {
-        if self.phase == MenuDemoPhase::Loading {
+        if matches!(self.phase, MenuDemoPhase::Loading | MenuDemoPhase::Running) {
             self.phase = MenuDemoPhase::Failed;
             self.source = None;
         }
@@ -209,15 +209,37 @@ impl MenuDemo {
         self.phase = MenuDemoPhase::Loading;
         self.source = Some(source.clone());
         let started = match &source {
-            MenuBackground::Off => false,
+            MenuBackground::Off => Ok(()),
             MenuBackground::Mission(id) => begin_mission(state, id),
             MenuBackground::Random => begin_random_battle(state),
         };
-        if !started && self.phase == MenuDemoPhase::Loading {
-            self.phase = MenuDemoPhase::Failed;
-            self.source = None;
+        if let Err(reason) = started {
+            log::warn!("Menu demo: {reason}");
+            if self.phase == MenuDemoPhase::Loading {
+                self.phase = MenuDemoPhase::Failed;
+                self.source = None;
+            }
+            // The player learns why the menu has no battle and how to turn
+            // it off.
+            crate::app::App::open_shell_notice(
+                &state.platform.window,
+                &state.renderer,
+                &mut state.frontend,
+                &state.process_assets,
+                &state.persistence.options_profile,
+                failure_notice(&reason),
+            );
         }
     }
+}
+
+/// Tell the player how to recover from an optional menu battlefield failure.
+pub(crate) fn failure_notice(reason: &str) -> String {
+    let detail: String = reason.chars().take(200).collect();
+    format!(
+        "{}: menu battlefield unavailable.\n\n{detail}\n\nCheck the campaign files, or pick another Battle Behind Menus in Options.",
+        crate::i18n::tr("VERA:LoadingFailed")
+    )
 }
 
 /// What plays behind the menus. Classic is the retail menu and plays none;
@@ -240,10 +262,10 @@ pub(crate) const DEFAULT_MISSION: &str = "ALL1";
 
 /// Load the campaign record `id` behind the menu; false when the campaign
 /// list lacks it or it has no mission.
-fn begin_mission(state: &mut AppState, id: &str) -> bool {
+fn begin_mission(state: &mut AppState, id: &str) -> Result<(), String> {
     state.process_assets.refresh_empty_campaigns_if_available();
     let Some(campaigns) = state.process_assets.campaigns() else {
-        return false;
+        return Err(format!("Campaign mission {id} is unavailable"));
     };
     let mut clock = crate::app::match_bootstrap::OrdinaryMatchSeedClock;
     let startup = crate::app::match_bootstrap::prepare_campaign_startup(
@@ -258,8 +280,7 @@ fn begin_mission(state: &mut AppState, id: &str) -> bool {
         &mut clock,
     );
     let Some(startup) = startup else {
-        log::warn!("Menu demo: campaign mission {id} is unavailable");
-        return false;
+        return Err(format!("Campaign mission {id} is unavailable"));
     };
     log::info!(
         "Menu demo: loading {} ({id}) behind the main menu",
@@ -269,14 +290,14 @@ fn begin_mission(state: &mut AppState, id: &str) -> bool {
         state,
         crate::app::loading::pump::LoadingRequest::campaign(startup.for_demo_without_movies()),
     );
-    true
+    Ok(())
 }
 
 /// Seat computer armies of random sides and colours on a random Battle map
 /// the player has, the player watching, and load it behind the menu. The
 /// draws come from the wall clock, not any game random stream: the demo is
 /// presentation and nothing reads them back.
-fn begin_random_battle(state: &mut AppState) -> bool {
+fn begin_random_battle(state: &mut AppState) -> Result<(), String> {
     use crate::skirmish_launch::{
         AiDifficulty, LaunchCountry, LaunchHumanRole, LaunchStartPosition, LaunchTeam,
         SkirmishAiSlot, SkirmishHumanSlot, SkirmishLaunchMode, SkirmishLaunchOptions,
@@ -286,8 +307,7 @@ fn begin_random_battle(state: &mut AppState) -> bool {
         &state.frontend.skirmish_modes,
         crate::skirmish_launch::BATTLE_MODE_ID,
     ) else {
-        log::warn!("Menu demo: no Battle mode for a random battle");
-        return false;
+        return Err("No Battle mode for a random battle".to_owned());
     };
     let maps: Vec<(String, usize)> = state
         .frontend
@@ -307,8 +327,7 @@ fn begin_random_battle(state: &mut AppState) -> bool {
         .collect();
     let mut draw = RandomDraws::new(crate::app::match_runtime::frame_pacer::wall_clock_ms());
     let Some((map, starts)) = maps.get(draw.below(maps.len())).cloned() else {
-        log::warn!("Menu demo: no Battle map for a random battle");
-        return false;
+        return Err("No Battle map for a random battle".to_owned());
     };
     let armies = starts.clamp(2, RANDOM_BATTLE_ARMIES);
     // Yuri's side is Yuri's Revenge's own.
@@ -361,7 +380,7 @@ fn begin_random_battle(state: &mut AppState) -> bool {
         state,
         crate::app::loading::pump::LoadingRequest::unverified_legacy_skirmish(session, seed),
     );
-    true
+    Ok(())
 }
 
 /// A small xorshift stream for the random battle's seats; presentation only.
@@ -440,7 +459,7 @@ mod tests {
             ..RetailOptionsProfile::default()
         };
         assert_eq!(super::configured_background(&profile), MenuBackground::Off);
-        for style in [MenuStyle::Widescreen, MenuStyle::Modern] {
+        for style in [MenuStyle::Widescreen, MenuStyle::BattleTv] {
             profile.menu_style = style;
             assert_eq!(
                 super::configured_background(&profile),
@@ -485,6 +504,16 @@ mod tests {
         demo.load_failed();
         assert_eq!(demo.phase(), MenuDemoPhase::Failed);
         assert!(!demo.installed());
+    }
+
+    #[test]
+    fn a_failed_running_demo_stops_rendering_its_battlefield() {
+        let mut demo = MenuDemo::default();
+        demo.phase = MenuDemoPhase::Loading;
+        assert!(demo.installed());
+        demo.load_failed();
+        assert_eq!(demo.phase(), MenuDemoPhase::Failed);
+        assert!(!demo.is_running());
     }
 
     #[test]

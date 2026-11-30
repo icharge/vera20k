@@ -3537,6 +3537,10 @@ fn fail_loading_with(
     notify: bool,
 ) {
     log::warn!("Could not load map: {err:#}");
+    let demo_loading = state.frontend.menu_demo.is_loading();
+    if demo_loading {
+        state.frontend.menu_demo.load_failed();
+    }
     let campaign_room = state.match_state.session.campaign_room().is_some();
     let campaign_replay = state
         .frontend
@@ -3579,9 +3583,10 @@ fn fail_loading_with(
         // network StartScenario call52E745 follows the same retry at52E75F;
         // GameMode3 re-enters LAN at52DAEF/52E356, so retain its lobby context.
         crate::app::App::return_to_main_menu(state);
-        if notify
-            && let Some(text) = campaign_notice
-                .map(crate::i18n::tr)
+        if (notify || demo_loading)
+            && let Some(text) = demo_loading
+                .then(|| crate::app::frontend::menu_demo::failure_notice(&format!("{err:#}")))
+                .or_else(|| campaign_notice.map(crate::i18n::tr))
                 .or_else(|| failed_load_notice(policy, &err))
         {
             crate::app::App::open_shell_notice(

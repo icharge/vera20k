@@ -2,7 +2,8 @@
 
 VERA can play a campaign's first mission behind the front end, giving the menu
 a Generals-inspired live battlefield with a translucent blue shell. The
-original RA2TS menu video remains as a faint moving layer in its frame.
+main menu and Single Player show a static game logo over the battlefield;
+Movies & Credits keeps the original RA2TS video as a faint moving layer.
 This is VERA's own presentation feature; gamemd has no such backdrop and stock
 play is unchanged.
 
@@ -20,7 +21,7 @@ Values (case-insensitive):
   and the player watches (an observer). After 12 minutes another random
   battle takes its place. The observer's house counts as beaten from the start,
   so no outcome marks the battle's end; the clock does.
-* Empty or `Off`: Allied mission 1 behind Classic widescreen and Modern;
+* Empty or `Off`: Allied mission 1 behind Classic widescreen and Battle TV;
   Classic never plays a battle.
 
 A record the campaign list lacks logs the refusal and keeps the retail menu.
@@ -28,7 +29,7 @@ Options shows the setting as **Battle Behind Menus** (Random battle, then every
 mission of the campaign list; an empty setting shows as Allied mission 1). A pick
 there starts the next time the main menu is at rest. Which menus show the battle is
 the menu style's (docs/menu-styles.md): Classic never plays one, and Classic
-widescreen and Modern play the Allied campaign's first mission when the setting is
+widescreen and Battle TV play the Allied campaign's first mission when the setting is
 empty or `Off`.
 
 ## What happens
@@ -61,15 +62,19 @@ empty or `Off`.
   the tactical view is the whole frame, and no sidebar art or surface is built.
   There is no in-game sidebar behind the menu.
 * The main menu and its family pages keep the movie frame, but the area inside
-  it reveals the battlefield. RA2TS plays there at 28% opacity. Their parent
-  art blends over the map at 50%, while the blue-tinted panel and lower strip
-  blend at 76%; controls, captions and cursor remain opaque.
+  it reveals the battlefield. Main Menu and Single Player hide the movie and
+  show the transparent `Resources/yrlogo.png` from the player's game install
+  when available; Movies & Credits plays RA2TS at 28% opacity. Their parent
+  art blends over the map at 72%. The battlefield stops at the right sidebar;
+  that column has an opaque base and its art draws at full page opacity. The
+  blue-tinted panel and lower strip use 120% of their authored opacity, capped
+  at opaque; controls, captions and cursor remain opaque.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:
-  their page surface composes over the map at 78% opacity
-  (`shell_pass::MENU_DEMO_ALPHA`). Page movies and pictures without the family
-  video frame are skipped while the demo runs. Campaign selection keeps its
-  faction emblems and difficulty control. This covers Skirmish, Options,
-  Keyboard Options, LAN and network setup.
+  their page surface composes over the map at 90% opacity
+  (`shell_pass::MENU_DEMO_ALPHA`) to the left of the opaque right sidebar. Page
+  movies and pictures without the family video frame are skipped while the demo
+  runs. Campaign selection keeps its faction emblems and difficulty control.
+  This covers Skirmish, Options, Keyboard Options, LAN and network setup.
 * A demo mission that is **lost** reloads itself behind the menu; a won
   mission stays on its last frame. The restart follows the house's published
   defeat, before any mission-failed banner can cover the menu.
@@ -98,6 +103,7 @@ Menu demo: loading ALL01T.MAP (all1) behind the main menu
 Menu demo battlefield is up: Allied
 ```
 
-An unavailable campaign or first mission logs the refusal and leaves the retail
-menu in place. The setting is presentation only: it is not part of the rules
-digest and never reaches the simulation.
+An unavailable campaign, failed map load or battlefield draw returns to the
+ordinary menu and opens a notice with the failure and a recovery step. The
+setting is presentation only: it is not part of the rules digest and never
+reaches the simulation.

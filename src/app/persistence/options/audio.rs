@@ -88,5 +88,5 @@ fn play_generic_beep(
     let Some(catalog) = process_assets.audio_catalog() else {
         return;
     };
-    sfx.play_sound_with_volume(&sound, local_multiplier, catalog.sounds());
+    sfx.play_menu_interface_sound_with_volume(&sound, local_multiplier, catalog.sounds());
 }

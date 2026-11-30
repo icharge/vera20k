@@ -1,4 +1,4 @@
-//! VERA's Modern menus (`MenuStyle::Modern`, docs/menu-styles.md): the main
+//! VERA's Modern menus (`MenuStyle::BattleTv`, docs/menu-styles.md): the main
 //! menu's own art, with the battle behind the menu (`frontend::menu_demo`)
 //! seen through the RA2TS movie's television where its picture plays. The
 //! television keeps its frame and the black border inside it; only the
@@ -15,7 +15,7 @@ pub(crate) fn compute_modern_layout(screen_w: u32, screen_h: u32) -> MainMenuShe
     compute_widescreen_layout(screen_w, screen_h)
 }
 
-/// What lies over the battle in the television (`[VERA] ModernTvPicture=`).
+/// What lies over the battle in the television (`[VERA] BattleTvPicture=`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum TvPicture {
     /// The battle alone.

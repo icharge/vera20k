@@ -15,14 +15,13 @@ pub(crate) enum MenuStyle {
     /// edge, and a battle in the movie frame spread over the rest of a wide
     /// window.
     Widescreen,
-    /// VERA's Generals-style main menu: the battle fills the window, with no
-    /// movie frame, and the retail button column stands at its right edge.
-    /// The other pages show as [`Self::Widescreen`].
-    Modern,
+    /// Battle TV: Classic widescreen's art and layout with the battle
+    /// playing inside the RA2TS movie's television (`modern.rs`).
+    BattleTv,
 }
 
 impl MenuStyle {
-    const ALL: [Self; 3] = [Self::Classic, Self::Widescreen, Self::Modern];
+    const ALL: [Self; 3] = [Self::Classic, Self::Widescreen, Self::BattleTv];
 
     /// The Options list's rows, top to bottom; the first is the default.
     pub(crate) fn choices() -> Vec<Self> {
@@ -33,7 +32,7 @@ impl MenuStyle {
         crate::i18n::tr(match self {
             Self::Classic => "VERA:MenuStyleClassic",
             Self::Widescreen => "VERA:MenuStyleWidescreen",
-            Self::Modern => "VERA:MenuStyleModern",
+            Self::BattleTv => "VERA:MenuStyleBattleTv",
         })
     }
 
@@ -42,13 +41,17 @@ impl MenuStyle {
         match self {
             Self::Classic => "Classic",
             Self::Widescreen => "Widescreen",
-            Self::Modern => "Modern",
+            Self::BattleTv => "BattleTv",
         }
     }
 
     /// A value this build does not know reads as Classic, so a hand-edited
     /// INI never hides the retail menu.
     pub(crate) fn from_ini_value(value: &str) -> Self {
+        // `Modern` was Battle TV's name before it had its own.
+        if value.trim().eq_ignore_ascii_case("Modern") {
+            return Self::BattleTv;
+        }
         Self::ALL
             .into_iter()
             .find(|style| style.ini_value().eq_ignore_ascii_case(value.trim()))
@@ -56,8 +59,7 @@ impl MenuStyle {
     }
 
     /// Whether the movie-frame pages (main menu, Single Player, Movies &
-    /// Credits) spread over a wide window: Widescreen, and Modern for the
-    /// pages it draws as Widescreen.
+    /// Credits) spread over a wide window: Widescreen and Battle TV.
     pub(crate) const fn spreads(self) -> bool {
         !matches!(self, Self::Classic)
     }
@@ -153,7 +155,7 @@ mod tests {
 
     #[test]
     fn an_unknown_style_reads_as_the_retail_menu() {
-        assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Modern);
+        assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::BattleTv);
         assert_eq!(
             MenuStyle::from_ini_value(" Widescreen "),
             MenuStyle::Widescreen

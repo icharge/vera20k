@@ -51,10 +51,15 @@ use crate::ui::shell::static_reveal::Kind1RevealWindow;
 const RA2_MOVIE_ARCHIVE: &str = "language.mix";
 
 /// VERA's Generals-inspired menu demo leaves the battle visible through the
-/// shell art and the old RA2TS movie. The movie is only a faint moving layer
-/// inside the retained bevel, never the backdrop's owner.
-pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.50;
+/// shell art. Main Menu and Single Player show the game logo; family pages
+/// with a movie window play the old RA2TS movie faintly inside the bevel;
+/// the main menu leaves that window clear.
+pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.72;
 pub(crate) const MENU_DEMO_MOVIE_ALPHA: f32 = 0.28;
+
+fn main_menu_movie_visible(demo: bool, sliding: bool, backdrop: bool, loading: bool) -> bool {
+    !demo && !sliding && !backdrop && !loading
+}
 
 pub(crate) fn demo_movie_window(frame: RectPx) -> RectPx {
     let inset = 28;
@@ -64,6 +69,51 @@ pub(crate) fn demo_movie_window(frame: RectPx) -> RectPx {
         (frame.w - inset * 2).max(0),
         (frame.h - inset * 2).max(0),
     )
+}
+
+fn menu_demo_logo_rect(window: RectPx, native: (i32, i32)) -> Option<RectPx> {
+    if window.w <= 0 || window.h <= 0 || native.0 <= 0 || native.1 <= 0 {
+        return None;
+    }
+    let width = (window.w.saturating_mul(2) / 3)
+        .min((window.h.saturating_mul(2) / 5).saturating_mul(native.0) / native.1);
+    let height = width.saturating_mul(native.1) / native.0;
+    (width > 0 && height > 0).then(|| {
+        RectPx::new(
+            window.x + (window.w - width) / 2,
+            window.y + window.h / 10,
+            width,
+            height,
+        )
+    })
+}
+
+pub(crate) fn menu_demo_logo_draw(
+    chrome: &MainMenuShellChromeAtlas,
+    window: RectPx,
+) -> Option<TexturedDraw<'_>> {
+    let logo = chrome.menu_demo_logo?;
+    let rect = menu_demo_logo_rect(window, logo.native_size())?;
+    Some(TexturedDraw {
+        texture: &chrome.texture,
+        instances: vec![menu_demo_logo_instance(logo, rect)],
+    })
+}
+
+fn menu_demo_logo_instance(
+    logo: crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry,
+    rect: RectPx,
+) -> SpriteInstance {
+    SpriteInstance {
+        position: [rect.x as f32, rect.y as f32],
+        size: [rect.w as f32, rect.h as f32],
+        uv_origin: logo.uv_origin,
+        uv_size: logo.uv_size,
+        depth: MOVIE_DEPTH,
+        tint: [1.0, 1.0, 1.0],
+        alpha: 1.0,
+        ..Default::default()
+    }
 }
 
 pub(crate) enum MainMenuShellRenderResult {
@@ -391,7 +441,7 @@ pub(crate) fn movie_draw(
 /// shape ([`shell_paint::spread_quads`]).
 const SPREAD_FRAME_EDGE: f32 = 0.25;
 
-/// VERA's Modern menus (`MenuStyle::Modern`): the RA2TS television in the
+/// VERA's Modern menus (`MenuStyle::BattleTv`): the RA2TS television in the
 /// movie area, its frame and black border drawn from the movie, and its
 /// picture replaced by the battle behind the menu seen through the opening
 /// ([`crate::ui::main_menu_shell::opening_bands`]).
@@ -838,7 +888,7 @@ fn render_main_menu(
     let demo = frontend.menu_demo.is_running();
     let style = frontend.menu_style;
     let battle_style = style.plays_battle();
-    let modern = style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let modern = style == crate::ui::main_menu_shell::MenuStyle::BattleTv;
     let awaiting_battle = battle_style && !demo && frontend.menu_demo.coming();
     if !backdrop && !frontend.menu_demo.is_loading() {
         ensure_movie_for_current_layout(
@@ -872,7 +922,14 @@ fn render_main_menu(
     // parent background shows and the movie clock starts after the slide.
     let sliding = !matches!(slide, MainMenuSlide::Steady);
     let leaving = matches!(slide, MainMenuSlide::Exit(_));
-    let movie_shown = !sliding && !backdrop && !frontend.menu_demo.is_loading() && !awaiting_battle;
+    // Modern's television is the movie's frame, so the movie keeps playing
+    // behind its battle; Classic widescreen's battle replaces it.
+    let movie_shown = main_menu_movie_visible(
+        demo && !modern,
+        sliding,
+        backdrop,
+        frontend.menu_demo.is_loading(),
+    ) && !awaiting_battle;
     if !step_ra2ts_movie(platform, &renderer.gpu, frontend, movie_shown) {
         return Ok(false);
     }
@@ -942,15 +999,15 @@ fn render_main_menu(
         }
     } else if demo {
         frame.demo_alpha = Some(MENU_DEMO_BACKGROUND_ALPHA);
-        // Keep the bevel, reveal the battle within it, then play the original
-        // movie faintly over that window in the pass after the world copy.
+        // Keep the bevel and reveal the battle inside it without the movie.
         let window = demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
-        if !battle_style {
-            frame
-                .under
-                .extend(demo_movie_draw(&frontend.main_menu_movie, window));
-        }
+        frame.under.extend(
+            frontend
+                .main_menu_shell_chrome
+                .as_ref()
+                .and_then(|chrome| menu_demo_logo_draw(chrome, window)),
+        );
     } else {
         frame
             .under
@@ -1341,12 +1398,41 @@ mod tests {
     use crate::assets::asset_manager::test_support::{TestDirectory, audio_test_install};
 
     #[test]
-    fn demo_movie_keeps_the_frame_and_lets_the_battlefield_show_through() {
+    fn main_menu_demo_hides_movie_but_retail_menu_still_shows_it() {
+        assert!(!main_menu_movie_visible(true, false, false, false));
+        assert!(main_menu_movie_visible(false, false, false, false));
+    }
+
+    #[test]
+    fn menu_demo_logo_sits_in_the_upper_half_of_the_battlefield_frame() {
+        let window = RectPx::new(28, 59, 754, 672);
+        let logo = menu_demo_logo_rect(window, (411, 163)).expect("logo fits the frame");
+        assert!((logo.x + logo.w / 2 - (window.x + window.w / 2)).abs() <= 1);
+        assert!(logo.w >= window.w / 2 && logo.w < window.w * 3 / 4);
+        assert!(logo.y >= window.y && logo.y + logo.h < window.y + window.h / 2);
+    }
+
+    #[test]
+    fn menu_demo_logo_sprite_keeps_the_png_colors() {
+        let logo = crate::render::chrome_atlas::ChromeAtlasEntry {
+            uv_origin: [0.25, 0.5],
+            uv_size: [0.1, 0.2],
+            pixel_size: [411.0, 163.0],
+        };
+        let sprite = menu_demo_logo_instance(logo, RectPx::new(100, 120, 411, 163));
+        assert_eq!(sprite.tint, [1.0, 1.0, 1.0]);
+        assert_eq!(sprite.alpha, 1.0);
+        assert_eq!(sprite.uv_origin, logo.uv_origin);
+    }
+
+    #[test]
+    fn family_demo_movie_keeps_the_frame_and_lets_the_battlefield_show_through() {
         let frame = RectPx::new(10, 20, 632, 570);
         let overlay = demo_movie_window(frame);
         assert_eq!(overlay, RectPx::new(38, 48, 576, 514));
         assert!(MENU_DEMO_MOVIE_ALPHA > 0.0 && MENU_DEMO_MOVIE_ALPHA < 0.5);
-        assert!(MENU_DEMO_BACKGROUND_ALPHA < MENU_DEMO_MOVIE_ALPHA + 0.5);
+        assert!((0.68..0.78).contains(&MENU_DEMO_BACKGROUND_ALPHA));
+        assert!((0.88..1.0).contains(&crate::app::frontend::shell_pass::MENU_DEMO_ALPHA));
     }
 
     fn bink_header(width: u32, height: u32) -> [u8; 44] {

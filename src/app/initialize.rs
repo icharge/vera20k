@@ -1507,6 +1507,7 @@ impl App {
                 sidebar_surface: None,
                 in_game_shell_surface: None,
                 menu_demo_active: false,
+                menu_style: Default::default(),
                 status_screen_fill,
                 status_card_glow,
                 bit_font,

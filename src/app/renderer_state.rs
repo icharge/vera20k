@@ -42,6 +42,9 @@ pub(crate) struct RendererState {
     /// VERA's main-menu demo is the screen behind every shell page
     /// (`frontend::menu_demo`): shell compositions paint over its battlefield.
     pub(crate) menu_demo_active: bool,
+    /// The menu style the demo's shell pages are laid out in, for where their
+    /// right column starts.
+    pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
     /// Immutable one-pixel fill shared by the asset-independent status cards.
     pub(super) status_screen_fill: crate::render::batch::BatchTexture,
     /// The status cards' button glow: #CE0000 core fading to black.
