@@ -863,7 +863,9 @@ impl RetailOptionsProfile {
                 self.language = Some(value).filter(|tag| !tag.is_empty()).map(str::to_owned);
             }
             // A missing or empty value leaves the retail menu in place.
-            if let Some(value) = vera.read_name("MenuDemoMap", 16) {
+            // A list of battles (`Frontline,Invasion,ALL5`) is longer than
+            // one name.
+            if let Some(value) = vera.read_name("MenuDemoMap", 256) {
                 self.menu_demo_map = value.to_owned();
             }
             if let Some(value) = vera.read_name("MenuStyle", 16) {

@@ -151,7 +151,13 @@ pub(crate) enum MenuBackground {
     Random,
     /// A campaign record of `[Battles]` (`ALL1`, `SOV5`, `TUT1`), by its id.
     Mission(String),
+    /// Several of the above, played in turn (`Frontline,Invasion,ALL5`):
+    /// each time the battle on screen starts over, the next takes its place.
+    List(Vec<MenuBackground>),
 }
+
+/// The most battles one `MenuDemoMap=` list names; the rest are left out.
+pub(crate) const MAX_MENU_BACKGROUNDS: usize = 16;
 
 impl MenuBackground {
     /// The `[VERA] MenuDemoMap=` value. `Allied`, `Soviet` and `BootCamp`, the
@@ -163,13 +169,37 @@ impl MenuBackground {
             Self::Invasion => "Invasion".to_owned(),
             Self::Random => "Random".to_owned(),
             Self::Mission(id) => id.clone(),
+            Self::List(items) => items
+                .iter()
+                .map(Self::ini_value)
+                .collect::<Vec<_>>()
+                .join(","),
         }
     }
 
     /// An empty value or `Off` keeps the retail menu; the campaign names
     /// stand for their first missions; anything else names a record, which
-    /// the demo refuses at start when the campaign list lacks it.
+    /// the demo refuses at start when the campaign list lacks it. A comma
+    /// separated value is a list played in turn; its empty and `Off` entries
+    /// are left out, and a list of one is that battle.
     pub(crate) fn from_ini_value(value: &str) -> Self {
+        if !value.contains(',') {
+            return Self::single(value);
+        }
+        let mut items: Vec<Self> = value
+            .split(',')
+            .map(Self::single)
+            .filter(|item| *item != Self::Off)
+            .take(MAX_MENU_BACKGROUNDS)
+            .collect();
+        match items.len() {
+            0 => Self::Off,
+            1 => items.remove(0),
+            _ => Self::List(items),
+        }
+    }
+
+    fn single(value: &str) -> Self {
         let value = value.trim();
         match value.to_ascii_lowercase().as_str() {
             "" | "off" | "no" | "0" | "none" => Self::Off,
@@ -187,7 +217,12 @@ impl MenuBackground {
     /// `missions` (`[Battles]` order). A saved record the list lacks stays
     /// on the face as its own row, so opening Options never changes it.
     pub(crate) fn choices(missions: &[String], saved: &Self) -> Vec<Self> {
-        let mut rows = vec![Self::Frontline, Self::Invasion, Self::Random];
+        let mut rows = vec![
+            Self::Frontline,
+            Self::Invasion,
+            Self::List(vec![Self::Frontline, Self::Invasion]),
+            Self::Random,
+        ];
         rows.extend(missions.iter().map(|id| Self::Mission(id.clone())));
         if !rows.contains(saved) {
             rows.push(saved.clone());
@@ -202,6 +237,11 @@ impl MenuBackground {
             Self::Invasion => crate::i18n::tr("VERA:MenuBackgroundInvasion"),
             Self::Random => crate::i18n::tr("VERA:MenuBackgroundRandom"),
             Self::Mission(id) => mission_label(id),
+            Self::List(items) => items
+                .iter()
+                .map(Self::label)
+                .collect::<Vec<_>>()
+                .join(" + "),
         }
     }
 }
@@ -263,6 +303,17 @@ mod tests {
             MenuBackground::from_ini_value("INVASION"),
             MenuBackground::Invasion
         );
+        // A list plays in turn; empty and Off entries drop out.
+        let list = MenuBackground::from_ini_value(" frontline, ,Off,all5 ");
+        assert_eq!(
+            list,
+            MenuBackground::List(vec![MenuBackground::Frontline, mission("ALL5")])
+        );
+        assert_eq!(list.ini_value(), "Frontline,ALL5");
+        assert_eq!(
+            MenuBackground::from_ini_value("Invasion,off"),
+            MenuBackground::Invasion
+        );
         for off in ["", "  ", "Off", "no"] {
             assert_eq!(MenuBackground::from_ini_value(off), MenuBackground::Off);
         }
@@ -273,10 +324,10 @@ mod tests {
         let missions = vec!["ALL1".to_owned(), "SOV1".to_owned()];
         let saved = MenuBackground::Mission("XYZ9".to_owned());
         let rows = MenuBackground::choices(&missions, &saved);
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         assert_eq!(rows.last(), Some(&saved));
         let rows = MenuBackground::choices(&missions, &MenuBackground::Random);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         assert_eq!(rows.first(), Some(&MenuBackground::Frontline));
     }
 }

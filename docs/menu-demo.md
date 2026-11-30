@@ -16,6 +16,12 @@ Values (case-insensitive):
 
 * `Frontline`: VERA's own menu battle (below).
 * `Invasion`: VERA's second, a Soviet invasion of an American city (below).
+* A comma-separated list of any of these (`Frontline,Invasion,ALL5`, up to
+  16): each time the battle on screen starts over (a VERA battle's ten-minute
+  restart, a lost mission, a random battle's twelve minutes), the next one in
+  the list takes its place, and after the last the first again. Empty and
+  `Off` entries are left out. Options offers Frontline + Invasion as a row
+  and keeps any other saved list as its own row.
 * `Allied`, `Soviet` or `BootCamp`: that campaign's first mission.
 * A campaign record of `[Battles]`, such as `ALL5` or `SOV3`: that mission.
 * `Random`: a battle between computer armies. Up to four armies of random sides

@@ -59,6 +59,9 @@ pub(crate) struct MenuDemo {
     reconfigured: bool,
     /// When the battle on screen started, for [`RANDOM_BATTLE_MAX_MS`].
     started_ms: u64,
+    /// How many battles of a list (`MenuBackground::List`) have started:
+    /// the next start plays the list's entry after the last one.
+    turn: usize,
     /// The view the menu shows and when it was last drawn
     /// ([`Self::eased_view`]); presentation only.
     eased: Option<((f32, f32), u64)>,
@@ -266,6 +269,7 @@ impl MenuDemo {
     }
 
     fn begin(&mut self, state: &mut AppState, source: MenuBackground) {
+        let source = next_in_turn(source, &mut self.turn);
         self.phase = MenuDemoPhase::Loading;
         self.source = Some(source.clone());
         let started = match &source {
@@ -282,6 +286,8 @@ impl MenuDemo {
             ),
             MenuBackground::Mission(id) => begin_mission(state, id, None),
             MenuBackground::Random => begin_random_battle(state),
+            // `next_in_turn` takes an entry out of any list with one.
+            MenuBackground::List(_) => Err("The battle list names no battle".to_owned()),
         };
         if let Err(reason) = started {
             log::warn!("Menu demo: {reason}");
@@ -300,6 +306,19 @@ impl MenuDemo {
                 failure_notice(&reason),
             );
         }
+    }
+}
+
+/// The battle a start plays: a list's entry after the one played last
+/// (`turn` counts the list's starts), anything else as it is.
+fn next_in_turn(source: MenuBackground, turn: &mut usize) -> MenuBackground {
+    match source {
+        MenuBackground::List(mut items) if !items.is_empty() => {
+            let index = *turn % items.len();
+            *turn = turn.wrapping_add(1);
+            items.swap_remove(index)
+        }
+        other => other,
     }
 }
 
@@ -557,6 +576,32 @@ mod tests {
         assert!(next.0 > 100.0 && next.0 < 101.0, "{next:?}");
         // A jump across the map is shown at once.
         assert_eq!(demo.eased_view((900.0, 100.0), 1_032), (900.0, 100.0));
+    }
+
+    #[test]
+    fn a_list_plays_each_battle_in_turn() {
+        let list = MenuBackground::List(vec![
+            MenuBackground::Frontline,
+            MenuBackground::Invasion,
+            MenuBackground::Random,
+        ]);
+        let mut turn = 0;
+        let played: Vec<_> = (0..4)
+            .map(|_| super::next_in_turn(list.clone(), &mut turn))
+            .collect();
+        assert_eq!(
+            played,
+            [
+                MenuBackground::Frontline,
+                MenuBackground::Invasion,
+                MenuBackground::Random,
+                MenuBackground::Frontline
+            ]
+        );
+        assert_eq!(
+            super::next_in_turn(MenuBackground::Invasion, &mut turn),
+            MenuBackground::Invasion
+        );
     }
 
     #[test]
