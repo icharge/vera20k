@@ -1320,8 +1320,7 @@ fn upload_to_gpu(
     }
     // VERA's menu demo draws no string messages: no objective lines, no chat,
     // no tooltip text over the battlefield.
-    let (message_fill, message_text) =
-        if state.frontend.menu_demo.is_running() {
+    let (message_fill, message_text) = if state.frontend.menu_demo.is_running() {
         (Vec::new(), Vec::new())
     } else {
         crate::app::input::messages::advance_messages(
@@ -1413,7 +1412,11 @@ fn upload_to_gpu(
         &state.persistence,
     );
     let mut timer_hud = std::mem::take(&mut state.match_state.match_presentation.super_timer_hud);
-    let (mut super_timer_fill, mut super_timer_text) =
+    // VERA's menu demo draws no timer lines either: the mission's countdown
+    // and the superweapons' are the battle's text, not the menu's.
+    let (mut super_timer_fill, mut super_timer_text) = if state.frontend.menu_demo.is_running() {
+        (Vec::new(), Vec::new())
+    } else {
         crate::app::presentation::super_timers::build_super_timer_instances(
             &state.platform,
             &state.renderer,
@@ -1421,7 +1424,8 @@ fn upload_to_gpu(
             &state.match_state,
             &state.persistence,
             &mut timer_hud,
-        );
+        )
+    };
     state.match_state.match_presentation.super_timer_hud = timer_hud;
     // Ares' release note and FPS counter follow the timer lines (hook
     // 0x6D4B25) in their lanes: black boxes, then text.

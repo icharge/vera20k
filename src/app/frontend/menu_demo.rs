@@ -11,8 +11,9 @@
 //!
 //! The demo is presentation only: it reads the same loading pipeline a
 //! campaign start uses, so the map is the authored mission, and it never
-//! changes the simulation's rules. It is abandoned for the rest of the
-//! process as soon as a real match starts.
+//! changes the simulation's rules. It shows no messages or timers and takes
+//! no scrolling from the pointer or the keys. A real match replaces its
+//! world; back at the main menu, it loads again.
 
 use crate::app::AppState;
 use crate::app::input::precedence::{ModalPage, ScreenPage};
@@ -42,9 +43,6 @@ pub(crate) enum MenuDemoPhase {
     Running,
     /// The setting is off.
     Off,
-    /// A real launch replaced the demo: it stays away for the rest of the
-    /// run, whatever the setting.
-    Abandoned,
     /// The campaign or its first mission could not be prepared.
     Failed,
 }
@@ -94,23 +92,18 @@ impl MenuDemo {
     }
 
     /// Options picked another background or menu style: it starts the next
-    /// time the main menu is at rest. A demo a real launch replaced stays
-    /// away.
+    /// time the main menu is at rest.
     pub(crate) fn reconfigure(&mut self) {
-        if self.phase != MenuDemoPhase::Abandoned {
-            self.reconfigured = true;
-        }
+        self.reconfigured = true;
     }
 
     /// Options picked Classic, the retail menu: the battle on screen stops
     /// (its world stays loaded but no longer advances or draws), and another
     /// style starts one again ([`Self::reconfigure`]).
     pub(crate) fn stop(&mut self) {
-        if self.phase != MenuDemoPhase::Abandoned {
-            self.phase = MenuDemoPhase::Off;
-            self.source = None;
-            self.reconfigured = false;
-        }
+        self.phase = MenuDemoPhase::Off;
+        self.source = None;
+        self.reconfigured = false;
     }
 
     /// Whether the battle on screen should give way to a new one: a lost
@@ -130,11 +123,12 @@ impl MenuDemo {
     }
 
     /// Every launch passes here before it reads a map. The demo's own start
-    /// marks itself [`MenuDemoPhase::Loading`] first; any other launch ends
-    /// the demo for the rest of the run rather than replace its world.
+    /// marks itself [`MenuDemoPhase::Loading`] first; any other launch is a
+    /// real match, whose world replaces the demo's. The demo waits, and
+    /// loads again the next time the main menu is at rest.
     pub(crate) fn launch_begins(&mut self) {
         if self.phase != MenuDemoPhase::Loading {
-            self.phase = MenuDemoPhase::Abandoned;
+            self.phase = MenuDemoPhase::Idle;
             self.source = None;
             self.reconfigured = false;
         }
@@ -461,21 +455,16 @@ mod tests {
     }
 
     #[test]
-    fn options_bring_a_demo_back_unless_a_real_launch_replaced_it() {
+    fn options_bring_a_demo_back() {
         let mut demo = MenuDemo::default();
         demo.phase = MenuDemoPhase::Off;
         assert!(!demo.wants_start());
         demo.reconfigure();
         assert!(demo.wants_start());
-        let mut demo = MenuDemo::default();
-        demo.phase = MenuDemoPhase::Running;
-        demo.launch_begins();
-        demo.reconfigure();
-        assert!(!demo.wants_start());
     }
 
     #[test]
-    fn a_real_launch_abandons_the_demo_and_its_own_load_does_not() {
+    fn a_real_match_replaces_the_demo_until_the_menu_rests_again() {
         let mut demo = MenuDemo::default();
         demo.phase = MenuDemoPhase::Loading;
         demo.launch_begins();
@@ -483,8 +472,10 @@ mod tests {
         assert!(demo.installed());
         assert!(demo.is_running());
         demo.launch_begins();
-        assert_eq!(demo.phase(), MenuDemoPhase::Abandoned);
         assert!(!demo.is_running());
+        // `maybe_start` loads it again once the main menu is back at rest.
+        assert!(demo.wants_start());
+        assert!(demo.coming());
     }
 
     #[test]

@@ -1539,6 +1539,12 @@ fn advance_in_game_runtime_mode(
             && !crate::app::state::focus_freeze_active(&state.platform, &state.match_state);
         decision.camera_scroll = decision.scroll_input;
     }
+    if state.frontend.menu_demo.is_running() {
+        // VERA's menu demo: the pointer and the keys belong to the menu, so
+        // an edge, an arrow key or a drag never moves the battle's view.
+        decision.scroll_input = false;
+        decision.camera_scroll = false;
+    }
     if frame_stepping {
         state.diag.debug_frame_step_requested = false;
         if let RuntimeAdvanceMode::WallClock { now_ms } = mode {

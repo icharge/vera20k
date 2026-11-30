@@ -51,8 +51,12 @@ empty or `Off`.
 * The battlefield's own effects and voices play at **half** the profile's
   `SoundVolume`/`VoiceVolume`, so the menu stays in front. The menu's music and
   interface sounds keep their settings.
-* The demo draws no battlefield strings: no message list, objective lines,
-  chat or tooltip text over the map.
+* The demo draws no battlefield strings: no message list, trigger text,
+  objective lines, chat or tooltip text over the map, and no timer lines (the
+  mission's countdown and the superweapons').
+* Nothing scrolls the demo's view: the pointer at a window edge, the arrow keys
+  and a right drag belong to the menu (`advance_in_game_runtime_mode` turns the
+  pass's scrolling off while the demo runs).
 * The world is painted as the bare battlefield: the sidebar layout floats, so
   the tactical view is the whole frame, and no sidebar art or surface is built.
   There is no in-game sidebar behind the menu.
@@ -73,9 +77,10 @@ empty or `Off`.
   into its own submission, then copies it, then the page composes over it. The
   page's pass loads the copied frame, which a copy recorded in the same pass
   did not preserve.
-* Starting any real match abandons the demo for the rest of the process
-  (`begin_loading` calls `MenuDemo::launch_begins`). A failed or rejected demo
-  load returns to the ordinary menu instead of a result card.
+* Starting any real match ends the demo: its world gives way to the match's
+  (`begin_loading` calls `MenuDemo::launch_begins`). Back at the main menu, the
+  demo loads again once the menu is at rest. A failed or rejected demo load
+  returns to the ordinary menu instead of a result card.
 
 ## Residuals
 

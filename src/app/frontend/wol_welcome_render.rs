@@ -1024,6 +1024,7 @@ pub(crate) fn render_wol_page(
             opaque_draws: &[],
             demo_alpha: None,
             demo_hole: None,
+            demo_window: &[],
         },
     );
     platform.window.request_redraw();

@@ -139,6 +139,9 @@ pub(crate) struct ShellComposition<'a> {
     /// VERA's menu demo: a world hole punched through the page art before
     /// the translucent movie and panel draw (the family video area).
     pub(crate) demo_hole: Option<RectPx>,
+    /// VERA's Modern menus: more world holes, the bands of the television's
+    /// opening (`ui::main_menu_shell::opening_bands`).
+    pub(crate) demo_window: &'a [RectPx],
 }
 
 /// Encode `composition` into the shell source surface and present it to
@@ -199,6 +202,7 @@ fn encode_composition(
         opaque_draws,
         demo_alpha,
         demo_hole,
+        demo_window,
     } = composition;
     if renderer.menu_demo_active {
         encode_over_battlefield(
@@ -216,6 +220,7 @@ fn encode_composition(
                 1.0
             },
             if copy_world { demo_hole } else { None },
+            if copy_world { demo_window } else { &[] },
         );
         return;
     }
@@ -494,7 +499,9 @@ fn encode_over_battlefield(
     copy_world: bool,
     alpha: f32,
     hole: Option<RectPx>,
+    window: &[RectPx],
 ) {
+    let holes: Vec<RectPx> = hole.into_iter().chain(window.iter().copied()).collect();
     if copy_world {
         let source = renderer.combat_light_renderer.composition_texture();
         if source.size() == destination.size() {
@@ -563,7 +570,7 @@ fn encode_over_battlefield(
         batch.create_instance_buffer(gpu, std::slice::from_ref(instance))
     });
     let color = destination.create_view(&Default::default());
-    if let Some(hole) = hole.filter(|_| copy_world) {
+    if copy_world && !holes.is_empty() {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Shell page over the menu battlefield"),
@@ -597,6 +604,7 @@ fn encode_over_battlefield(
         // The page's frame stays; the video area becomes the battlefield.
         let source = renderer.combat_light_renderer.composition_texture();
         let (width, height) = (destination.width(), destination.height());
+        for hole in &holes {
         let x = hole.x.max(0) as u32;
         let y = hole.y.max(0) as u32;
         let w = (hole.w.max(0) as u32).min(width.saturating_sub(x));
@@ -621,6 +629,7 @@ fn encode_over_battlefield(
                     depth_or_array_layers: 1,
                 },
             );
+        }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Shell sidebar over the menu battlefield"),

@@ -161,6 +161,49 @@ pub fn spread_quads(
     ]
 }
 
+/// VERA's Modern menus: the texture part `uv` over `rect`, which may be
+/// wider than `native_w`, the width the part keeps its shape at. Its outer
+/// `edge` share at each side keeps that shape and the middle stretches over
+/// the rest, so a television's rounded sides stay as drawn while its straight
+/// top and bottom run longer. No wider than `native_w`, it is one quad.
+pub fn three_slice_quads(
+    rect: RectPx,
+    native_w: i32,
+    edge: f32,
+    (uv_origin, uv_size): ([f32; 2], [f32; 2]),
+    tint: [f32; 3],
+    alpha: f32,
+    depth: f32,
+) -> Vec<SpriteInstance> {
+    let quad_at = |x: f32, w: f32, u: f32, uw: f32| {
+        quad(
+            [x, rect.y as f32],
+            [w, rect.h as f32],
+            ([u, uv_origin[1]], [uw, uv_size[1]]),
+            tint,
+            alpha,
+            depth,
+        )
+    };
+    let (x, width) = (rect.x as f32, rect.w as f32);
+    if rect.w <= native_w {
+        return vec![quad_at(x, width, uv_origin[0], uv_size[0])];
+    }
+    let share = edge.clamp(0.0, 0.5);
+    let side = native_w as f32 * share;
+    let (u, uw) = (uv_origin[0], uv_size[0]);
+    vec![
+        quad_at(x, side, u, uw * share),
+        quad_at(
+            x + side,
+            width - 2.0 * side,
+            u + uw * share,
+            uw * (1.0 - 2.0 * share),
+        ),
+        quad_at(x + width - side, side, u + uw * (1.0 - share), uw * share),
+    ]
+}
+
 /// One chrome atlas entry stretched to `size`, top-left at `(x, y)`.
 pub fn push_entry_sized(
     out: &mut Vec<SpriteInstance>,

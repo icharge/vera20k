@@ -373,7 +373,10 @@ pub(crate) fn movie_draw(
         )
     } else {
         instance(
-            [rect.x as f32 + (rect.w as f32 - native_w) / 2.0, rect.y as f32],
+            [
+                rect.x as f32 + (rect.w as f32 - native_w) / 2.0,
+                rect.y as f32,
+            ],
             [native_w, rect.h as f32],
             ([0.0, 0.0], [1.0, 1.0]),
         )
@@ -387,6 +390,172 @@ pub(crate) fn movie_draw(
 /// The share of the spread background's width at each side that keeps its
 /// shape ([`shell_paint::spread_quads`]).
 const SPREAD_FRAME_EDGE: f32 = 0.25;
+
+/// VERA's Modern menus (`MenuStyle::Modern`): the RA2TS television in the
+/// movie area, its frame and black border drawn from the movie, and its
+/// picture replaced by the battle behind the menu seen through the opening
+/// ([`crate::ui::main_menu_shell::opening_bands`]).
+pub(crate) struct ModernTv<'a> {
+    /// The television, drawn before the battle's copy.
+    pub(crate) frame: Vec<TexturedDraw<'a>>,
+    /// Where the battle shows.
+    pub(crate) window: Vec<RectPx>,
+    /// What lies over the battle, drawn after its copy.
+    pub(crate) over_battle: Vec<TexturedDraw<'a>>,
+}
+
+/// The red of the RA2TS radar's lines.
+const RADAR_RGB: [f32; 3] = [1.0, 0.18, 0.12];
+
+/// [`ModernTv`] for a movie area `area`. With `battle` off (it is still on
+/// its way) the opening is black instead: Modern never shows the movie's
+/// picture while a battle can play.
+pub(crate) fn modern_tv<'a>(
+    movie: &'a Option<BinkMovieSurface>,
+    atlas: Option<&'a crate::render::skirmish_shell_chrome::SkirmishShellChromeAtlas>,
+    area: RectPx,
+    shape: crate::ui::main_menu_shell::TvShape,
+    picture: crate::ui::main_menu_shell::TvPicture,
+    battle: bool,
+) -> ModernTv<'a> {
+    use crate::ui::main_menu_shell::{
+        OPENING_CENTRE, RA2TS_BASE_MOVIE, TV_EDGE, TvPicture, opening_bands, tv_rect, tv_x,
+    };
+    let tv = tv_rect(area, shape);
+    let scale = tv.h as f32 / RA2TS_BASE_MOVIE.h as f32;
+    let native_w = (RA2TS_BASE_MOVIE.w as f32 * scale).round() as i32;
+    let movie_quads = |alpha: f32, depth: f32| {
+        shell_paint::three_slice_quads(
+            tv,
+            native_w,
+            TV_EDGE,
+            ([0.0, 0.0], [1.0, 1.0]),
+            [1.0; 3],
+            alpha,
+            depth,
+        )
+    };
+    let bands = opening_bands(tv, ((2.0 * scale).round() as i32).max(2));
+    let mut out = ModernTv {
+        frame: Vec::new(),
+        window: Vec::new(),
+        over_battle: Vec::new(),
+    };
+    if let Some(movie) = movie.as_ref() {
+        out.frame.push(TexturedDraw {
+            texture: movie.batch_texture(),
+            instances: movie_quads(1.0, MOVIE_DEPTH),
+        });
+    }
+    let Some(atlas) = atlas else {
+        return out;
+    };
+    let Some(white) = atlas.white_pixel else {
+        return out;
+    };
+    let fill = |rect: RectPx, rgb: [f32; 3], alpha: f32, depth: f32| {
+        shell_paint::quad(
+            [rect.x as f32, rect.y as f32],
+            [rect.w as f32, rect.h as f32],
+            (white.uv_origin, white.uv_size),
+            rgb,
+            alpha,
+            depth,
+        )
+    };
+    let over = shell_paint::DIALOG_BACKGROUND_DEPTH;
+    if !battle {
+        out.frame.push(TexturedDraw {
+            texture: &atlas.texture,
+            instances: bands
+                .iter()
+                .map(|band| fill(*band, [0.0; 3], 1.0, MOVIE_DEPTH - 0.00001))
+                .collect(),
+        });
+        return out;
+    }
+    let mut lines = Vec::new();
+    if picture != TvPicture::Clear {
+        // Faint scanlines, every third row of the window.
+        let step = ((3.0 * scale).round() as i32).max(2);
+        for band in &bands {
+            let mut y = band.y + (step - band.y.rem_euclid(step)) % step;
+            while y < band.y + band.h {
+                lines.push(fill(
+                    RectPx::new(band.x, y, band.w, 1),
+                    [0.0; 3],
+                    0.22,
+                    over,
+                ));
+                y += step;
+            }
+        }
+    }
+    if picture == TvPicture::CrtGrid {
+        // A light radar grid: the cross through the opening's centre and
+        // four rings, as the RA2TS radar draws them.
+        let cx = tv_x(OPENING_CENTRE.0, tv);
+        let cy = tv.y as f32 + OPENING_CENTRE.1 * scale;
+        let inside = |x: f32, y: f32| {
+            bands.iter().any(|b| {
+                y >= b.y as f32
+                    && y < (b.y + b.h) as f32
+                    && x >= b.x as f32
+                    && x < (b.x + b.w) as f32
+            })
+        };
+        let thick = (2.0 * scale).round().max(1.0) as i32;
+        for band in &bands {
+            if (band.y as f32..(band.y + band.h) as f32).contains(&cy) {
+                lines.push(fill(
+                    RectPx::new(band.x, cy as i32, band.w, thick),
+                    RADAR_RGB,
+                    0.35,
+                    over,
+                ));
+            }
+            lines.push(fill(
+                RectPx::new(cx as i32, band.y, thick, band.h),
+                RADAR_RGB,
+                0.35,
+                over,
+            ));
+        }
+        let reach = 256.0 * scale;
+        for ring in 1..=4 {
+            let r = reach * ring as f32 / 4.0 * if ring == 4 { 1.6 } else { 1.0 };
+            let dots = ((std::f32::consts::TAU * r) / (4.0 * scale)).ceil() as usize;
+            for i in 0..dots {
+                let a = i as f32 / dots as f32 * std::f32::consts::TAU;
+                let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+                if inside(x, y) {
+                    lines.push(fill(
+                        RectPx::new(x as i32, y as i32, thick, thick),
+                        RADAR_RGB,
+                        0.40,
+                        over,
+                    ));
+                }
+            }
+        }
+    }
+    out.window = bands;
+    if picture == TvPicture::Radar
+        && let Some(movie) = movie.as_ref()
+    {
+        // The movie's own picture, faint, over the battle; over its frame it
+        // changes nothing.
+        out.over_battle.push(TexturedDraw {
+            texture: movie.batch_texture(),
+            instances: movie_quads(0.22, over + 0.00001),
+        });
+    }
+    out.over_battle.push(TexturedDraw {
+        texture: &atlas.texture,
+        instances: lines,
+    });
+    out
+}
 
 /// [`shell_parent_background_instances`] for Classic widescreen's spread
 /// page (`MenuStyle::Widescreen`): the canvas's movie-frame columns, left
@@ -715,8 +884,7 @@ fn render_main_menu(
     // parent background shows and the movie clock starts after the slide.
     let sliding = !matches!(slide, MainMenuSlide::Steady);
     let leaving = matches!(slide, MainMenuSlide::Exit(_));
-    let movie_shown =
-        !sliding && !backdrop && !frontend.menu_demo.is_loading() && !awaiting_battle;
+    let movie_shown = !sliding && !backdrop && !frontend.menu_demo.is_loading() && !awaiting_battle;
     if !step_ra2ts_movie(platform, &renderer.gpu, frontend, movie_shown) {
         return Ok(false);
     }
@@ -764,12 +932,27 @@ fn render_main_menu(
         MAIN_MENU_PAGE.dialog,
         &tree,
     );
-    // Modern has no movie frame: the battle (or, while it loads, nothing)
-    // fills the window beside the column.
-    frame.backdrop = !modern || !demo;
-    if demo && modern {
-        frame.demo_alpha = Some(1.0);
-        frame.demo_hole = Some(layout.movie);
+    frame.backdrop = true;
+    if modern && (demo || awaiting_battle) {
+        // The RA2TS television with the battle in it (or, while the battle
+        // loads, a black picture).
+        let tv = modern_tv(
+            &frontend.main_menu_movie,
+            frontend.skirmish_shell_chrome.as_ref(),
+            layout.movie,
+            persistence.options_profile.modern_tv,
+            persistence.options_profile.modern_tv_picture,
+            demo,
+        );
+        frame.retail_panel = true;
+        if demo {
+            frame.demo_alpha = Some(1.0);
+            frame.over_panel_art = tv.frame;
+            frame.demo_window = tv.window;
+            frame.over_battle = tv.over_battle;
+        } else {
+            frame.under = tv.frame;
+        }
     } else if demo {
         frame.demo_alpha = Some(MENU_DEMO_BACKGROUND_ALPHA);
         // Keep the bevel, reveal the battle within it, then play the original
@@ -905,6 +1088,7 @@ pub(crate) fn render_shell_message_box_over_page(
             opaque_draws: &[],
             demo_alpha: None,
             demo_hole: None,
+            demo_window: &[],
         },
     );
 }

@@ -534,6 +534,11 @@ impl LauncherOptionsLayout {
                 // The clips play in a skirmish only (`app::commander_feedback`),
                 // and under FF's group a 640x480 page has no row left for the box.
                 Setting::Checkbox(LauncherCheckboxId::CommanderFeedback) => !internet,
+                // The Modern menus' television is the main menu's: a
+                // 640x480 page has no rows left for it in a match.
+                Setting::List(LauncherComboId::ModernTv | LauncherComboId::ModernTvPicture) => {
+                    false
+                }
                 _ => true,
             })
             .collect();
@@ -988,6 +993,18 @@ impl OptionsDialogState {
                 &v.menu_style,
                 |style| style.label(),
                 E::MenuStyleSelected,
+            ),
+            LauncherComboId::ModernTv => LauncherList::new(
+                crate::ui::main_menu_shell::TvShape::choices(),
+                &v.modern_tv,
+                |shape| shape.label(),
+                E::ModernTvSelected,
+            ),
+            LauncherComboId::ModernTvPicture => LauncherList::new(
+                crate::ui::main_menu_shell::TvPicture::choices(),
+                &v.modern_tv_picture,
+                |picture| picture.label(),
+                E::ModernTvPictureSelected,
             ),
             LauncherComboId::MenuBackground => {
                 let (rows, shown) = self.menu_background_choices();

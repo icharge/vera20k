@@ -167,6 +167,8 @@ pub(super) fn controls(
             heading(&mut row, "VERA:MenuHeading", 312);
             combo(&mut row, Combo::MenuStyle, x, 336);
             combo(&mut row, Combo::MenuBackground, right, 336);
+            combo(&mut row, Combo::ModernTv, x, 392);
+            combo(&mut row, Combo::ModernTvPicture, right, 392);
         }
         _ => unreachable!(),
     }

@@ -596,7 +596,24 @@ pub(crate) fn render_menu_page(
     // movie, which keeps its shape (`spread_parent_background_instances`).
     let spread = layout.movie.x < layout.scale.dialog_rect().x;
     frame.backdrop = sliding || demo || spread;
-    if demo {
+    let modern = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    if modern && demo && !sliding {
+        // Modern's pages show the battle in the RA2TS television, as its
+        // main menu does.
+        let tv = movie::modern_tv(
+            &frontend.main_menu_movie,
+            frontend.skirmish_shell_chrome.as_ref(),
+            layout.movie,
+            persistence.options_profile.modern_tv,
+            persistence.options_profile.modern_tv_picture,
+            true,
+        );
+        frame.retail_panel = true;
+        frame.demo_alpha = Some(1.0);
+        frame.over_panel_art = tv.frame;
+        frame.demo_window = tv.window;
+        frame.over_battle = tv.over_battle;
+    } else if demo {
         frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
         let window = movie::demo_movie_window(layout.movie);
         frame.demo_hole = Some(window);
@@ -663,6 +680,13 @@ pub(crate) struct FamilyFrame<'a> {
     /// area).
     pub(crate) demo_alpha: Option<f32>,
     pub(crate) demo_hole: Option<RectPx>,
+    /// VERA's Modern menus: the television's opening onto the battle, and
+    /// what lies over the battle in it (drawn after the battle's copy).
+    pub(crate) demo_window: Vec<RectPx>,
+    pub(crate) over_battle: Vec<TexturedDraw<'a>>,
+    /// The right panel keeps its own colours over the battle (Modern), not
+    /// the demo's translucent blue.
+    pub(crate) retail_panel: bool,
     /// Family list boxes over that background, each its window and, when it
     /// shows one, its scrollbar ([`push_family_list_backing`]).
     pub(crate) list_boxes: Vec<(RectPx, Option<RectPx>)>,
@@ -698,6 +722,9 @@ impl<'a> FamilyFrame<'a> {
             backdrop: false,
             demo_alpha: None,
             demo_hole: None,
+            demo_window: Vec::new(),
+            over_battle: Vec::new(),
+            retail_panel: false,
             list_boxes: Vec::new(),
             under: Vec::new(),
             over_panel_art: Vec::new(),
@@ -758,6 +785,9 @@ pub(crate) fn encode_family_page(
         backdrop,
         demo_alpha: frame_demo_alpha,
         demo_hole: frame_demo_hole,
+        demo_window,
+        over_battle,
+        retail_panel,
         list_boxes,
         under,
         over_panel_art,
@@ -797,7 +827,7 @@ pub(crate) fn encode_family_page(
     // battlefield. Other pages' under-art remains hidden during the demo.
     let mut demo_under = Vec::new();
     if renderer.menu_demo_active {
-        if frame_demo_hole.is_some() {
+        if frame_demo_hole.is_some() || !demo_window.is_empty() {
             demo_under = under;
         }
     } else {
@@ -872,8 +902,11 @@ pub(crate) fn encode_family_page(
     if renderer.menu_demo_active {
         // The movie is drawn after the hole's battlefield copy. The blue panel
         // is translucent; button art, labels and cursor remain opaque.
+        opaque_draws.extend(over_battle);
         opaque_draws.extend(demo_under);
-        tint_demo_panel(&mut panel_sprites);
+        if !retail_panel {
+            tint_demo_panel(&mut panel_sprites);
+        }
         opaque_draws.push(TexturedDraw {
             texture: &chrome.texture,
             instances: panel_sprites,
@@ -922,6 +955,7 @@ pub(crate) fn encode_family_page(
         opaque_draws: &opaque_draws,
         demo_alpha: frame_demo_alpha,
         demo_hole: frame_demo_hole,
+        demo_window: &demo_window,
     };
     encode_shell_pass(renderer, encoder, destination, label, composition);
 }

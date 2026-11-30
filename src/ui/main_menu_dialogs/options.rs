@@ -821,6 +821,10 @@ pub(crate) enum LauncherComboId {
     /// What plays behind the menus (`[VERA] MenuDemoMap=`): Off, a random
     /// battle or a campaign mission, from the next time the main menu rests.
     MenuBackground,
+    /// The Modern menus' television, Wide or Retail (`[VERA] ModernTv=`).
+    ModernTv,
+    /// What lies over the battle in it (`[VERA] ModernTvPicture=`).
+    ModernTvPicture,
 }
 
 /// The retail captions of [`LAUNCHER_LABEL_SPECS`], read from the string table
@@ -1235,6 +1239,8 @@ pub(crate) const ROWS: &[Row] = {
         row!(General, Checkbox(SkipIntro), "SkipIntro"),
         row!(General, List(MenuStyle), "MenuStyle"),
         row!(General, List(MenuBackground), "MenuBackground"),
+        row!(General, List(ModernTv), "ModernTv"),
+        row!(General, List(ModernTvPicture), "ModernTvPicture"),
         row!(General, Checkbox(ShowStringKeys), "ShowStringKeys"),
         // The caption is the in-game menu's own; the help retail's for the Game
         // Options speed slider.
@@ -1367,6 +1373,9 @@ pub(crate) enum LauncherOptionsEvent {
     MenuStyleSelected(crate::ui::main_menu_shell::MenuStyle),
     /// The Menu Background list's pick.
     MenuBackgroundSelected(crate::ui::main_menu_shell::MenuBackground),
+    /// The Modern television's shape and picture, applied to the next frame.
+    ModernTvSelected(crate::ui::main_menu_shell::TvShape),
+    ModernTvPictureSelected(crate::ui::main_menu_shell::TvPicture),
     DisplaySelected(DisplayTarget),
     /// A language tag.
     LanguageSelected(String),
@@ -1437,6 +1446,8 @@ pub(crate) struct LauncherOptionsValues {
     /// offers only Off and its help names what it needs.
     pub(crate) hd_look_available: bool,
     pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
+    pub(crate) modern_tv: crate::ui::main_menu_shell::TvShape,
+    pub(crate) modern_tv_picture: crate::ui::main_menu_shell::TvPicture,
 }
 
 impl Default for LauncherOptionsValues {
@@ -1467,6 +1478,8 @@ impl Default for LauncherOptionsValues {
             hd_look: HdLook::default(),
             hd_look_available: false,
             menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
+            modern_tv: Default::default(),
+            modern_tv_picture: Default::default(),
         }
     }
 }
@@ -1848,6 +1861,8 @@ impl OptionsDialogState {
             E::ColorVisionModeSelected(mode) => v.color_vision = *mode,
             E::HdLookSelected(look) => v.hd_look = *look,
             E::MenuStyleSelected(style) => v.menu_style = *style,
+            E::ModernTvSelected(shape) => v.modern_tv = *shape,
+            E::ModernTvPictureSelected(picture) => v.modern_tv_picture = *picture,
             E::MenuBackgroundSelected(background) if *background == self.menu_background => {
                 return;
             }
@@ -2646,8 +2661,9 @@ mod tests {
         );
         assert_eq!(
             count(|s| matches!(s, Setting::List(_))),
-            // HD art's list included, and the menu style's and background's.
-            12 + usize::from(HAS_GRAPHICS_API)
+            // HD art's list included, and the menu style's, background's and
+            // the Modern television's two.
+            14 + usize::from(HAS_GRAPHICS_API)
         );
         for (index, setting) in placed.iter().enumerate() {
             assert!(!placed[index + 1..].contains(setting), "{setting:?}");

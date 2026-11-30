@@ -1350,6 +1350,7 @@ impl App {
                 opaque_draws: &[],
                 demo_alpha: None,
                 demo_hole: None,
+                demo_window: &[],
             },
         );
     }
