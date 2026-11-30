@@ -56,8 +56,11 @@ which lends only its campaign identity; it is not in the Skirmish map list.
   night (two minutes) and dawn, about six minutes at the menu's speed. Each
   phase sets the ambient light the game fades to (action 73) and steps the
   light's colour there over a few seconds (actions 142 to 144): warm at
-  dusk, dark blue at night. Light posts along the road, in the village and
-  at each base glow once it is dark.
+  dusk, dark blue at night.
+* **Bases:** each outpost has power plants enough for its defences, and its
+  production buildings and power plants are tougher than retail's (the
+  map's own `[GAWEAP] Strength=` and so on), so a breakthrough does not end
+  the show.
 * **Action at once:** tanks and infantry of all three sides start in contact
   on the crossing.
 * **Keeps going:** repeating triggers send equal waves from each side
@@ -66,10 +69,9 @@ which lends only its campaign identity; it is not in the Skirmish map list.
   Floating Discs). Tanks roll out by the war factory's door and infantry walk
   out of the barracks (Reinforcement leaves an all-infantry team through a
   building next to its waypoint); aircraft fly in from the edge. Each wave
-  holds the crossing for 75 seconds, then falls back off screen and leaves,
-  so a side's strength is its last few waves and no side snowballs; the
-  fight swings between them, and survivors that break through meet the
-  bases' defences.
+  goes to the crossing, holds it a while, then hunts (team script Attack,
+  quarry 1: anything), returning to the crossing between kills, so the
+  fighting spreads into the bases' defences and back.
 * **Watching:** the player's house owns nothing and is allied to every army;
   the battlefield is revealed on the first frame. A campaign has no automatic
   defeat, so the house never loses.
@@ -146,6 +148,13 @@ the map rather than editing it.
   shake; the menu draws the view eased toward those steps
   (`MenuDemo::eased_view`, presentation only), and a jump or a new battle
   is shown at once.
+* The battle's camera is centred on the window: the sidebar it does not
+  show floats for its camera as well as its picture (it is part of the
+  sidebar spec while the demo loads or runs), and a resize keeps the
+  middle of the view in the middle.
+* Modern's battle fills the window before its menu comes in; as the menu
+  comes in, the battle's foot rises to the lower strip, so a window taller
+  than the menu's frame shows no battle below it.
 * The battle draws at the window's size and never through the match's
   Options zoom, whose frame can be a pixel narrower than the window.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:

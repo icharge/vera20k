@@ -189,7 +189,8 @@ class MenuMap:
                 repeat=2, disabled=i > 0)
 
     # ------------------------------------------------------------ write
-    def write(self, path, header_lines, name, theater, lighting, houses, basic=()):
+    def write(self, path, header_lines, name, theater, lighting, houses, basic=(), rules=()):
+        """`rules` holds (section, [(key, value)]) the map overrides in the rules."""
         L = []
         w = L.append
         for line in header_lines:
@@ -244,6 +245,11 @@ class MenuMap:
         w('[Header]')
         w('NumberStartingPoints=0')
         w('')
+        for section, entries in rules:
+            w(f'[{section}]')
+            for k, v in entries:
+                w(f'{k}={v}')
+            w('')
         w('[Houses]')
         for i, h in enumerate(houses):
             w(f'{i}={h[0]}')

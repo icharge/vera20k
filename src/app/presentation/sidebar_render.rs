@@ -263,6 +263,12 @@ pub(crate) fn sidebar_layout_spec(
         persistence.options_profile.sidebar_columns.count()
     };
     spec.apply_player_columns(columns);
+    // VERA's battle behind the menus has no sidebar: it floats, so the
+    // tactical view is the whole frame for the camera's centring and its
+    // mission pans as well as for the picture (`frontend::menu_demo`).
+    if frontend.menu_demo.is_running() || frontend.menu_demo.is_loading() {
+        spec.places.side_floats = true;
+    }
     spec
 }
 
@@ -939,9 +945,7 @@ fn shows_alt_cameo(
             && match obj.category {
                 ObjectCategory::Infantry => house.veteran_infantry(),
                 ObjectCategory::Vehicle => house.veteran_units(),
-                ObjectCategory::Building => {
-                    house.veteran_units() && obj.undeploys_into.is_some()
-                }
+                ObjectCategory::Building => house.veteran_units() && obj.undeploys_into.is_some(),
                 ObjectCategory::Aircraft => false,
             };
     }

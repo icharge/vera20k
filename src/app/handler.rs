@@ -179,8 +179,22 @@ impl App {
         persistence: &PersistenceState,
         size: PhysicalSize<u32>,
     ) {
+        let old_size = (renderer.gpu.config.width, renderer.gpu.config.height);
         renderer.gpu.resize(size.width, size.height);
         renderer.depth_view = renderer.gpu.create_depth_texture();
+        // VERA's battle behind the menus fills the window: a resize keeps
+        // what is in the middle of it in the middle, as its camera moves
+        // (mission pans, the opening jump) are centred on the window.
+        if frontend.menu_demo.is_running() {
+            let zoom = match_state.input.zoom_level.max(0.01);
+            let shift = |old: u32, new: u32| (old as f32 - new as f32) / (2.0 * zoom);
+            let centre = (
+                match_state.input.camera_x + shift(old_size.0, renderer.gpu.config.width),
+                match_state.input.camera_y + shift(old_size.1, renderer.gpu.config.height),
+            );
+            crate::app::input::camera::set_camera_position(&mut match_state.input, centre);
+            frontend.menu_demo.window_resized();
+        }
         renderer.shell_surface_presenter.resize(&renderer.gpu);
         // The frame-index wave is driven by wall-clock ticks and repaints every
         // frame, so a mid-flight resize simply lets it finish; no snap/cancel.

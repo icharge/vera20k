@@ -346,16 +346,11 @@ pub(crate) fn render_game(
     // What this picture draws of the world (`presentation::frame`).
     state.match_state.sim_runtime.ensure_frame();
     // VERA's main-menu demo (`frontend::menu_demo`) paints the bare
-    // battlefield: the sidebar floats (so the tactical view is the whole
-    // frame) and its art and surface are not built or drawn.
+    // battlefield: the sidebar floats (`sidebar_render::sidebar_layout_spec`,
+    // so the tactical view is the whole frame) and its art and surface are
+    // not built or drawn.
     let demo_battlefield = state.frontend.menu_demo.is_running();
     if demo_battlefield {
-        state
-            .match_state
-            .match_presentation
-            .sidebar_layout_spec
-            .places
-            .side_floats = true;
         state.renderer.sidebar_surface = None;
     }
     // The sidebar chrome of the side the local player draws, built on the

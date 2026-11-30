@@ -58,41 +58,44 @@ def factory(house, kind, sx, sy, size, key):
         doors[key] = (x - 1, y + size[1] // 2)  # beside the barracks
 
 
+# Each outpost sits 5 screen units nearer the crossing than before, with
+# enough power plants that its defences fire:
+# Allies 4 x 200 for 485; Soviets 4 x 150 for 485; Yuri 3 x 150 for 385.
+AX, SX, YY = 5, -5, 5  # how far each outpost moved in
+
 # Allied outpost (screen left).
-building(A, 'GAPOWR', -46, -12, (2, 2))
-building(A, 'GAPOWR', -46, 2, (2, 2))
-building(A, 'GAPOWR', -44, 18, (2, 2))
-building(A, 'GAAIRC', -40, -20, (3, 2))
-factory(A, 'GAWEAP', -38, -6, (5, 3), 'A_ARM')
-factory(A, 'GAPILE', -34, 12, (3, 2), 'A_INF')
+for sy in (-14, -2, 10, 22):
+    building(A, 'GAPOWR', -46 + AX, sy, (2, 2))
+building(A, 'GAAIRC', -40 + AX, -24, (3, 2))
+factory(A, 'GAWEAP', -38 + AX, -8, (5, 3), 'A_ARM')
+factory(A, 'GAPILE', -35 + AX, 12, (3, 2), 'A_INF')
 for sx, sy in ((-26, -14), (-24, 0), (-24, 14), (-26, 24)):
-    building(A, 'ATESLA', sx, sy, (1, 1))
+    building(A, 'ATESLA', sx + AX, sy, (1, 1))
 for sx, sy in ((-21, -8), (-21, 6), (-21, 18)):
-    building(A, 'GAPILL', sx, sy, (1, 1))
+    building(A, 'GAPILL', sx + AX, sy, (1, 1))
 for sx, sy in ((-30, -18), (-30, 22)):
-    building(A, 'NASAM', sx, sy, (1, 1))
+    building(A, 'NASAM', sx + AX, sy, (1, 1))
 # Soviet outpost (screen right).
-building(S, 'NAPOWR', 44, -12, (3, 2))
-building(S, 'NAPOWR', 44, 2, (3, 2))
-building(S, 'NAPOWR', 42, 18, (3, 2))
-building(S, 'NARADR', 38, -20, (2, 2))
-factory(S, 'NAWEAP', 32, -6, (5, 3), 'S_ARM')
-factory(S, 'NAHAND', 34, 12, (2, 2), 'S_INF')
+for sy in (-14, -2, 10, 22):
+    building(S, 'NAPOWR', 45 + SX, sy, (3, 2))
+building(S, 'NARADR', 38 + SX, -24, (2, 2))
+factory(S, 'NAWEAP', 32 + SX, -8, (5, 3), 'S_ARM')
+factory(S, 'NAHAND', 34 + SX, 12, (2, 2), 'S_INF')
 for sx, sy in ((26, -14), (24, 0), (24, 14), (26, 24)):
-    building(S, 'TESLA', sx, sy, (1, 1))
+    building(S, 'TESLA', sx + SX, sy, (1, 1))
 for sx, sy in ((21, -8), (21, 6), (21, 18)):
-    building(S, 'NALASR', sx, sy, (1, 1))
+    building(S, 'NALASR', sx + SX, sy, (1, 1))
 for sx, sy in ((30, -18), (30, 22)):
-    building(S, 'NAFLAK', sx, sy, (1, 1))
+    building(S, 'NAFLAK', sx + SX, sy, (1, 1))
 # Yuri outpost (screen top).
-building(Y, 'YAPOWR', -14, -34, (2, 2))
-building(Y, 'YAPOWR', 14, -34, (2, 2))
-factory(Y, 'YAWEAP', -6, -30, (5, 3), 'Y_ARM')
-factory(Y, 'YABRCK', 10, -26, (2, 3), 'Y_INF')
+for sx in (-16, 0, 16):
+    building(Y, 'YAPOWR', sx, -36 + YY, (2, 2))
+factory(Y, 'YAWEAP', -8, -30 + YY, (5, 3), 'Y_ARM')
+factory(Y, 'YABRCK', 10, -28 + YY, (2, 3), 'Y_INF')
 for sx, sy in ((-12, -18), (0, -16), (12, -18)):
-    building(Y, 'YAGGUN', sx, sy, (1, 1))
+    building(Y, 'YAGGUN', sx, sy + YY, (1, 1))
 for sx, sy in ((-6, -20), (6, -20)):
-    building(Y, 'YAPSYT', sx, sy, (1, 1))
+    building(Y, 'YAPSYT', sx, sy + YY, (1, 1))
 # A village south of the crossing.
 N = 'Neutral'
 building(N, 'CAHSE01', -14, 22, (3, 2))
@@ -100,10 +103,6 @@ building(N, 'CAHSE04', 12, 24, (3, 2))
 building(N, 'CABARN02', -4, 30, (2, 2))
 building(N, 'CAHSE06', 4, 28, (2, 1))
 building(N, 'CAWT01', 0, 20, (1, 1))
-# Light posts, which glow once night falls, along the road, in the village
-# and at each outpost. (The coloured posts tint their cells by day too.)
-for sx, sy in ((-10, 2), (10, 2), (-8, 18), (8, 20), (0, 26), (-32, 4), (32, 4), (0, -24)):
-    building(N, 'GALITE', sx, sy, (1, 1))
 
 # The three armies, already in contact at the first frame.
 for i, sy in enumerate((-4, 0, 4, 8, 12, 16)):
@@ -157,9 +156,9 @@ m.waypoints.update({
     8: cell(56, -20),    # Soviet air arrives
     9: cell(-54, 6),     # Allied rear, off screen
     10: cell(54, 6),     # Soviet rear, off screen
-    11: cell(-30, 2),    # camera tour: the Allied base
-    12: cell(30, 2),     # camera tour: the Soviet base
-    13: cell(0, -24),    # camera tour: the Yuri base
+    11: cell(-26, 2),    # camera tour: the Allied base
+    12: cell(26, 2),     # camera tour: the Soviet base
+    13: cell(0, -20),    # camera tour: the Yuri base
     14: cell(0, 22),     # camera tour: the village
     15: cell(0, -4),     # Yuri hold point
     16: doors['Y_ARM'],  # Yuri war factory
@@ -187,12 +186,12 @@ task_forces = {
     'TFYAIR': ('Yuri discs', [(3, 'DISK')]),
 }
 scripts = {
-    # Hold the crossing for 75 seconds, then fall back off screen and
-    # leave (self-destruct out of sight). Each side's strength is then its
-    # last few waves, which arrive equally, so no side snowballs.
-    'SCAHOLD': ('Allied hold and rotate', [(3, 1), (5, 75), (3, 9), (31, 0)]),
-    'SCSHOLD': ('Soviet hold and rotate', [(3, 2), (5, 75), (3, 10), (31, 0)]),
-    'SCYHOLD': ('Yuri hold and rotate', [(3, 15), (5, 75), (3, 19), (31, 0)]),
+    # Out of the factory to the crossing, hold it a while, then hunt
+    # (Attack, quarry 1: anything) and come back to the crossing between
+    # kills, so the fighting spreads to the bases' defences and back.
+    'SCAHOLD': ('Allied hunt', [(3, 1), (5, 25), (0, 1), (0, 1), (6, 2)]),
+    'SCSHOLD': ('Soviet hunt', [(3, 2), (5, 25), (0, 1), (0, 1), (6, 2)]),
+    'SCYHOLD': ('Yuri hunt', [(3, 15), (5, 25), (0, 1), (0, 1), (6, 2)]),
     # Aircraft, Kirovs and discs go for anything near the crossing.
     'SCAAIR': ('Allied air strike', [(1, 2), (1, 15), (3, 7), (6, 1)]),
     'SCSAIR': ('Soviet airships', [(3, 15), (1, 15), (1, 1), (6, 2)]),
@@ -241,10 +240,10 @@ waves = [
 # triggers so the tint turns gradually: (name, game seconds the phase
 # lasts, ambient %, red %, green %, blue %).
 LIGHT_PHASES = [
-    ('Day', 120, 92, 100, 97, 92),
-    ('Dusk', 60, 64, 100, 82, 66),
-    ('Night', 120, 42, 72, 84, 128),
-    ('Dawn', 60, 64, 96, 90, 94),
+    ('Day', 120, 80, 100, 97, 94),
+    ('Dusk', 60, 58, 100, 84, 70),
+    ('Night', 120, 38, 72, 84, 124),
+    ('Dawn', 60, 58, 96, 90, 94),
 ]
 LIGHT_STEPS = 4  # colour steps from one phase into the next
 light_cycle = []  # (id, game seconds before it fires, ambient or None, rgb)
@@ -299,9 +298,17 @@ HOUSES = [
     ('YuriCountry', 'YuriCountry', 'Purple', 'YuriCountry,British,Neutral', 'no'),
     ('Neutral', 'Neutral', 'Grey', 'Neutral,British,Americans,Russians,YuriCountry', 'no'),
 ]
-LIGHTING = (('Ambient', 0.92), ('Red', 1.06), ('Green', 0.98), ('Blue', 0.88),
+LIGHTING = (('Ambient', 0.80), ('Red', 1.00), ('Green', 0.97), ('Blue', 0.94),
             ('Ground', 0.0), ('Level', 0.012), ('IonAmbient', 0.87), ('IonRed', 0.3),
             ('IonGreen', 0.4), ('IonBlue', 0.75), ('IonGround', 0.0), ('IonLevel', 0.0))
+
+
+# The bases' production and power stand longer than retail's, so a
+# breakthrough does not end the show (a map's rules sections override
+# RULESMD.INI's).
+TOUGHER = {kind: 4000 for kind in (
+    'GAWEAP', 'GAPILE', 'GAPOWR', 'GAAIRC', 'NAWEAP', 'NAHAND', 'NAPOWR', 'NARADR',
+    'YAWEAP', 'YABRCK', 'YAPOWR')}
 
 
 def write(path):
@@ -309,4 +316,5 @@ def write(path):
         '; VERA20k menu demo battle: two armies fighting over a crossing,',
         '; made for the battle behind the menus (docs/menu-demo.md).',
         "; An original layout from retail Yuri's Revenge tiles, objects and units.",
-    ], 'Frontline', 'TEMPERATE', LIGHTING, HOUSES)
+    ], 'Frontline', 'TEMPERATE', LIGHTING, HOUSES,
+        rules=[(kind, [('Strength', str(value))]) for kind, value in TOUGHER.items()])

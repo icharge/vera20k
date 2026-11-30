@@ -433,9 +433,15 @@ fn copy_demo_world_left_of_sidebar(
     };
     // The page: the scaled 800x600 dialog, reaching left to the movie frame
     // where Classic widescreen spreads it to the window's edge. Modern's
-    // battle fills the window at any shape.
+    // battle fills the window before its menu comes in; as the menu comes
+    // in, the battle's foot rises to the lower strip, so a window taller
+    // than the menu's frame shows no battle below it.
     let page = if renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern {
-        layout.scale.window()
+        let window = layout.scale.window();
+        let reveal = renderer.modern_reveal.unwrap_or(1.0).clamp(0.0, 1.0);
+        let strip_foot = (layout.lower_strip.y + layout.lower_strip.h).min(window.h);
+        let foot = window.h as f32 + (strip_foot - window.h) as f32 * reveal;
+        RectPx::new(0, 0, window.w, foot.round() as i32)
     } else {
         let dialog = layout.scale.dialog_rect();
         let left = dialog.x.min(layout.movie.x).max(0);

@@ -186,6 +186,12 @@ impl MenuDemo {
         shown
     }
 
+    /// The window changed size and the view moved with it: show the new view
+    /// at once rather than easing across.
+    pub(crate) fn window_resized(&mut self) {
+        self.eased = None;
+    }
+
     /// A world was installed: return `true` when it is the demo's, so the
     /// caller shows the main menu rather than the match.
     pub(crate) fn installed(&mut self) -> bool {
