@@ -52,6 +52,17 @@ Rules for anyone (person or agent) working on this fork:
 * **Use a worktree.** The main checkout is often on someone else's branch; don't switch it.
   YuriNET work happens in its own worktree (`git worktree add <dir> yurinet/<feature>`); the
   YuriNET launcher's online tests read the one at `F:/build/vera20k-yurinet`.
+* **Keep two builds: `fast` and `release`.** `fast` is for playing and captures, `release`
+  is the production build (and the relay). Build through `python -m tools.cargo_run` with
+  `CARGO_TARGET_DIR` unset, so every worktree's cache sits in one place, the main checkout's
+  `target/owned-worktrees/`. Don't keep `debug` (a test run makes it; delete it when the
+  tests are done), wasm target caches (`target/wasm-dist` is what the browser needs), feature
+  variants, labelled builds or numbered `.exe` copies after their work is done. Clean up by
+  the runner (`python -m tools.cargo_run --trim-cache`) where it can.
+* **Link, don't copy.** Where a second place needs the same build, game folder or
+  dependencies, link it: a junction for a folder (`cmd /c mklink /J <link> <folder>`), a hard
+  link for a file (`New-Item -ItemType HardLink`). The online tests' `host-game` and
+  `guest-game` in `F:/build/vera-e2e` are junctions to `watch-game`.
 * **Log every feature here**, in the same change: what it does, the setting or flag that
   controls it, and its branch and commits. Mark it merged into `yurinet/main` or not, and its
   upstream status. Server, launcher and admin-console features are logged in `FEATURES.md` in
