@@ -181,7 +181,7 @@ task_forces = {
     'TFSAIR': ('Soviet Kirovs', [(2, 'ZEP')]),
     'TFSCHP': ('Soviet choppers', [(2, 'SCHP')]),
     'TFYARM': ('Yuri armour', [(5, 'LTNK'), (1, 'YTNK')]),
-    'TFYINF': ('Yuri infantry', [(7, 'INIT'), (3, 'BRUTE'), (1, 'VIRUS'), (1, 'YURI')]),
+    'TFYINF': ('Yuri infantry', [(8, 'INIT'), (3, 'BRUTE'), (1, 'YURI')]),
     'TFYHVY': ('Yuri heavy', [(2, 'TELE'), (2, 'YTNK'), (1, 'CAOS')]),
     'TFYAIR': ('Yuri discs', [(3, 'DISK')]),
 }
@@ -255,6 +255,9 @@ for i, (name, secs, *_rest) in enumerate(LIGHT_PHASES):
         wait = secs if step == 1 else 8
         light_cycle.append((f'TRLT{i}{step}', wait, amb if step == 1 else None, mix))
 
+# The tour is off for now (CAMERA_TOUR_ON): the camera only keeps easing
+# back to the crossing.
+CAMERA_TOUR_ON = False
 camera_tour = [
     ('TRCAM1', 11, 40, 0),   # the Allied base at work
     ('TRCAM2', 13, 30, 1),   # sweep to the Yuri base
@@ -285,6 +288,8 @@ m.chain([(tid, wait,
           ([f'73,0,{ambient},0,0,0,0,A'] if ambient is not None else [])
           + [f'{kind},0,{value},0,0,0,0,A' for kind, value in zip((142, 143, 144), rgb)])
          for tid, wait, ambient, rgb in light_cycle], 'Light')
+if not CAMERA_TOUR_ON:
+    camera_tour = [('TRCAM1', 0, 30, 0)]  # back to the crossing, again and again
 m.chain([(tid, secs, [f'48,0,{speed},0,0,0,0,{wp_letter(wp)}'])
          for tid, wp, secs, speed in camera_tour], 'Camera tour')
 # Start the battle afresh now and then (1200 game seconds, about ten

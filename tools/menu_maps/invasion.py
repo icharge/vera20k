@@ -206,6 +206,9 @@ WAVES = [
     ('TRSDRB', SU, 'Paradrop on the line', 65, [('TMSDRP', 14)]),
     ('TRSAIR', SU, 'Soviet Kirovs', 90, [('TMSAIR', 8)]),
 ]
+# The tour is off for now (CAMERA_TOUR_ON): the camera only keeps easing
+# back to the plaza.
+CAMERA_TOUR_ON = False
 CAMERA_TOUR = [  # (id, waypoint, game seconds before it pans, pan speed)
     ('TRCAM1', 12, 40, 0),   # the Soviet column on the boulevard
     ('TRCAM2', 0, 30, 0),    # into the plaza
@@ -228,6 +231,8 @@ for tid, house, name, secs, acts in WAVES:
 m.trigger('TRFIRST', 'First waves', '13,0,10',
           [f'80,1,{team},0,0,0,0,{wp_letter(wp)}'
            for team, wp in (('TMSCOL', 5), ('TMSDRP', 13), ('TMUARM', 3))])
+if not CAMERA_TOUR_ON:
+    CAMERA_TOUR = [('TRCAM1', 0, 30, 0)]  # back to the plaza, again and again
 m.chain([(tid, secs, [f'48,0,{speed},0,0,0,0,{wp_letter(wp)}'])
          for tid, wp, secs, speed in CAMERA_TOUR], 'Camera tour')
 m.trigger('TRRESET', 'Start again', '13,0,1200', ['68,0,0,0,0,0,0,A'])

@@ -180,7 +180,12 @@ class MenuMap:
 
     def chain(self, steps, name):
         """A loop of triggers each enabled by the one before: `steps` holds
-        (id, game seconds before it fires, action records)."""
+        (id, game seconds before it fires, action records). A loop of one is
+        a single repeating trigger."""
+        if len(steps) == 1:
+            tid, secs, acts = steps[0]
+            self.trigger(tid, f'{name} 1', f'13,0,{secs}', list(acts), repeat=2)
+            return
         for i, (tid, secs, acts) in enumerate(steps):
             after = steps[(i + 1) % len(steps)][0]
             self.trigger(

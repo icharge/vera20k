@@ -881,10 +881,6 @@ TRSDRB=Russians,<none>,Paradrop on the line,0,1,1,1,0
 TRSAIR=Russians,<none>,Soviet Kirovs,0,1,1,1,0
 TRFIRST=British,<none>,First waves,0,1,1,1,0
 TRCAM1=British,<none>,Camera tour 1,0,1,1,1,0
-TRCAM2=British,<none>,Camera tour 2,1,1,1,1,0
-TRCAM3=British,<none>,Camera tour 3,1,1,1,1,0
-TRCAM4=British,<none>,Camera tour 4,1,1,1,1,0
-TRCAM5=British,<none>,Camera tour 5,1,1,1,1,0
 TRRESET=British,<none>,Start again,0,1,1,1,0
 
 [Events]
@@ -901,11 +897,7 @@ TRSDRA=1,13,0,45
 TRSDRB=1,13,0,65
 TRSAIR=1,13,0,90
 TRFIRST=1,13,0,10
-TRCAM1=1,13,0,40
-TRCAM2=1,13,0,30
-TRCAM3=1,13,0,30
-TRCAM4=1,13,0,30
-TRCAM5=1,13,0,30
+TRCAM1=1,13,0,30
 TRRESET=1,13,0,1200
 
 [Actions]
@@ -922,11 +914,7 @@ TRSDRA=1,80,1,TMSDRP,0,0,0,0,N
 TRSDRB=1,80,1,TMSDRP,0,0,0,0,O
 TRSAIR=1,80,1,TMSAIR,0,0,0,0,I
 TRFIRST=3,80,1,TMSCOL,0,0,0,0,F,80,1,TMSDRP,0,0,0,0,N,80,1,TMUARM,0,0,0,0,D
-TRCAM1=3,48,0,0,0,0,0,0,M,53,2,TRCAM2,0,0,0,0,A,54,2,TRCAM1,0,0,0,0,A
-TRCAM2=3,48,0,0,0,0,0,0,A,53,2,TRCAM3,0,0,0,0,A,54,2,TRCAM2,0,0,0,0,A
-TRCAM3=3,48,0,0,0,0,0,0,Q,53,2,TRCAM4,0,0,0,0,A,54,2,TRCAM3,0,0,0,0,A
-TRCAM4=3,48,0,1,0,0,0,0,L,53,2,TRCAM5,0,0,0,0,A,54,2,TRCAM4,0,0,0,0,A
-TRCAM5=3,48,0,0,0,0,0,0,A,53,2,TRCAM1,0,0,0,0,A,54,2,TRCAM5,0,0,0,0,A
+TRCAM1=1,48,0,0,0,0,0,0,A
 TRRESET=1,68,0,0,0,0,0,0,A
 
 [Tags]
@@ -944,10 +932,6 @@ TGSDRB=2,Paradrop on the line,TRSDRB
 TGSAIR=2,Soviet Kirovs,TRSAIR
 TGFIRST=0,First waves,TRFIRST
 TGCAM1=2,Camera tour 1,TRCAM1
-TGCAM2=2,Camera tour 2,TRCAM2
-TGCAM3=2,Camera tour 3,TRCAM3
-TGCAM4=2,Camera tour 4,TRCAM4
-TGCAM5=2,Camera tour 5,TRCAM5
 TGRESET=0,Start again,TRRESET
 
 [OverlayPack]

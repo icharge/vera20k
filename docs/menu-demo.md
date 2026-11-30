@@ -53,8 +53,10 @@ which lends only its campaign identity; it is not in the Skirmish map list.
   barracks, radar) and Yuri at the top (Gattling cannons, Psychic towers,
   war factory, barracks), with a village to the south.
 * **Camera:** it opens centred on the crossing (the map jumps the view there
-  on its first frame, at the window's size). Then a chain of triggers, each
-  enabling the next, tours the field: the Allied base, a sweep to the Yuri
+  on its first frame, at the window's size). For now a repeating trigger
+  only pans it back to the crossing every 30 game seconds
+  (`CAMERA_TOUR_ON` in the map's script turns the tour below back on). The
+  tour is a chain of triggers, each enabling the next, round the field: the Allied base, a sweep to the Yuri
   base, down to the crossing, the Soviet base, a sweep to the village, back
   to the crossing, and round again. Pans use FocusOn's slowest rate; the
   sweeps between bases the next.
