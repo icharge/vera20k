@@ -2133,6 +2133,11 @@ impl App {
         if frontend.wol.is_some() {
             return;
         }
+        // VERA's menu battle whose map plays its own music (Invasion's Hell
+        // March) keeps it: INTRO would replace it on the next pass.
+        if frontend.menu_demo.owns_music() {
+            return;
+        }
         if let Some(assets) = process_assets.manager() {
             audio.maintain_main_menu_theme(assets, now_ms);
         }

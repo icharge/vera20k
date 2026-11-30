@@ -15,6 +15,7 @@ MenuDemoMap=Frontline
 Values (case-insensitive):
 
 * `Frontline`: VERA's own menu battle (below).
+* `Invasion`: VERA's second, a Soviet invasion of an American city (below).
 * `Allied`, `Soviet` or `BootCamp`: that campaign's first mission.
 * A campaign record of `[Battles]`, such as `ALL5` or `SOV3`: that mission.
 * `Random`: a battle between computer armies. Up to four armies of random sides
@@ -75,8 +76,28 @@ which lends only its campaign identity; it is not in the Skirmish map list.
 * **Starts again:** after 1200 game seconds (about ten minutes at the menu's
   speed) the map announces the player's defeat, and the demo reloads it.
 
-`tools/menu_frontline_map.py` writes the map; change the layout, waves or
-timings there and regenerate it rather than editing the map.
+## Invasion
+
+Invasion (`src/map/bundled/vera-menu-invasion.map`) is an original urban map:
+city blocks of offices, apartments and warehouses round a central plaza.
+An American base holds the east of the city (Prism towers, pillboxes,
+Patriots, war factory, barracks); Soviet columns of Rhinos, Flak tracks and
+Conscripts march in from the west along a boulevard and the northern
+streets, Conscripts parachute onto the plaza and in front of the American
+line (a `Droppod=yes` team: the plane flies in from the team's
+`TransportWaypoint` and drops at its Reinforcement waypoint), Kirovs and V3s
+come in behind, and Harriers and Black Eagles answer. The waves hold and
+rotate as Frontline's do, and the camera tours the boulevard, the plaza, the
+northern streets and the American base.
+
+Its opening trigger plays Hell March 2 (action 20 with the theme name
+`HM2`, from RA2's theme list, which VERA appends to the playlist). A battle
+whose map plays music keeps it: the main menu's INTRO theme gives way to it
+until the battle ends or a match starts (`MenuDemo::owns_music`).
+
+`python -m tools.menu_maps <frontline|invasion> <out.map>` writes either map
+(`tools/menu_maps/`); change a layout, waves or timings there and regenerate
+the map rather than editing it.
 
 ## What happens
 
@@ -120,6 +141,11 @@ timings there and regenerate it rather than editing the map.
   The battlefield shows only on the page, left of the sidebar: a window too
   tall or narrow to spread the page keeps the retail page with black bars,
   as Classic does, and the battle stays inside it.
+* Mission-camera pans (`FocusOn`) move the battle's view in whole-pixel
+  steps once per game frame, which at the menus' slow pans reads as a
+  shake; the menu draws the view eased toward those steps
+  (`MenuDemo::eased_view`, presentation only), and a jump or a new battle
+  is shown at once.
 * The battle draws at the window's size and never through the match's
   Options zoom, whose frame can be a pixel narrower than the window.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:

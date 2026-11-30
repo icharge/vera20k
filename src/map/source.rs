@@ -31,12 +31,16 @@ pub(super) const ICE_LAKE: &str = "vera-ice-lake.map";
 /// VERA's menu battle (docs/menu-demo.md): loaded only behind the menus, by
 /// this name, so it is not in the Skirmish map list.
 pub const MENU_FRONTLINE: &str = "vera-menu-frontline.map";
+/// VERA's second menu battle, the Soviet invasion of a city.
+pub const MENU_INVASION: &str = "vera-menu-invasion.map";
 
 pub fn bundled_map_bytes(name: &str) -> Option<&'static [u8]> {
     if name.eq_ignore_ascii_case(ICE_LAKE) {
         Some(include_bytes!("bundled/vera-ice-lake.map").as_slice())
     } else if name.eq_ignore_ascii_case(MENU_FRONTLINE) {
         Some(include_bytes!("bundled/vera-menu-frontline.map").as_slice())
+    } else if name.eq_ignore_ascii_case(MENU_INVASION) {
+        Some(include_bytes!("bundled/vera-menu-invasion.map").as_slice())
     } else {
         None
     }
@@ -1433,8 +1437,28 @@ mod tests {
         for house in ["Americans", "Russians"] {
             assert!(map.entities.iter().any(|entity| entity.owner == house));
         }
-        assert!(map.waypoints.contains_key(&0), "the camera opens on HomeCell 0");
-        assert!(map.triggers.len() >= 10, "the waves and the reset are there");
+        assert!(
+            map.waypoints.contains_key(&0),
+            "the camera opens on HomeCell 0"
+        );
+        assert!(
+            map.triggers.len() >= 10,
+            "the waves and the reset are there"
+        );
+    }
+
+    #[test]
+    fn the_invasion_battle_drops_conscripts_to_hell_march() {
+        let bytes = super::bundled_map_bytes("vera-menu-invasion.map").unwrap();
+        let map = crate::map::map_file::MapFile::from_bytes(bytes).unwrap();
+        assert_eq!(map.cells.len(), 5950);
+        let paradrop = map.ini.section("TMSDRP").unwrap();
+        assert!(paradrop.is_present("Droppod") && paradrop.is_present("TransportWaypoint"));
+        let start = map.actions["TRSTART"].entries();
+        assert!(
+            start.iter().any(|action| action.kind == 20
+                && action.params.get(1).map(String::as_str) == Some("HM2"))
+        );
     }
 
     #[test]

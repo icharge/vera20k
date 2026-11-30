@@ -2414,23 +2414,21 @@ fn advance_one_simulation_frame(
     let rules_owner = state.process_assets.native_rules();
     // The menu's demo battle is no campaign the player started: it writes no
     // opening save, and leaves the one-shot latch to the next real start.
-    let initial_save = if !resuming
-        && tick_lane == TickLane::Ordinary
-        && !state.frontend.menu_demo.is_running()
-    {
-        crate::app::persistence::commands::prepare_initial_campaign_save(
-            &state.platform,
-            &state.renderer,
-            &state.frontend.screen,
-            &state.match_state,
-            &state.persistence,
-            &state.audio,
-            &state.diag,
-            rules_owner,
-        )
-    } else {
-        None
-    };
+    let initial_save =
+        if !resuming && tick_lane == TickLane::Ordinary && !state.frontend.menu_demo.is_running() {
+            crate::app::persistence::commands::prepare_initial_campaign_save(
+                &state.platform,
+                &state.renderer,
+                &state.frontend.screen,
+                &state.match_state,
+                &state.persistence,
+                &state.audio,
+                &state.diag,
+                rules_owner,
+            )
+        } else {
+            None
+        };
     // VERA-only accessibility rows. The frame's synchronously delivered
     // sound prefix is played by FrameClientBoundary, whose pass also fills
     // this sink; the frame tail handles the suffix. Both must be merged so
@@ -3769,6 +3767,7 @@ pub(crate) fn apply_trigger_effects(state: &mut AppState, effects: &[TriggerEffe
                     .set(*actor, *value, *duration, now);
             }
             TriggerEffect::MusicTheme { request } => {
+                state.frontend.menu_demo.battle_played_music();
                 let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
                 state.audio.queue_theme(request, wall_ms);
             }

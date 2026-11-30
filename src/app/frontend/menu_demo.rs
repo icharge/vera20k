@@ -2,7 +2,7 @@
 //! docs/menu-demo.md).
 //!
 //! Off by default: an empty (or `Off`) value draws the retail `0xE2` menu over
-//! its RA2TS movie exactly as gamemd does. VERA's own `Frontline` battle, a
+//! its RA2TS movie exactly as gamemd does. VERA's own `Frontline` or `Invasion` battle, a
 //! campaign mission (`ALL5`, or `Allied`, `Soviet` or `BootCamp` for a
 //! campaign's first) or `Random` (a battle between computer armies on a
 //! random map, the player watching) is
@@ -59,7 +59,20 @@ pub(crate) struct MenuDemo {
     reconfigured: bool,
     /// When the battle on screen started, for [`RANDOM_BATTLE_MAX_MS`].
     started_ms: u64,
+    /// The view the menu shows and when it was last drawn
+    /// ([`Self::eased_view`]); presentation only.
+    eased: Option<((f32, f32), u64)>,
+    /// The battle on screen asked for its own music (a map trigger played a
+    /// theme): the menu's INTRO gives way to it until the battle ends.
+    owns_music: bool,
 }
+
+/// How quickly the shown view closes on the battle's own: the gap shrinks
+/// by e each this many milliseconds.
+const VIEW_EASE_MS: f32 = 180.0;
+/// A view change larger than this, in world pixels, is a cut (a jump, a new
+/// battle, a resize), not a pan: the shown view follows it at once.
+const VIEW_CUT_PIXELS: f32 = 400.0;
 
 impl MenuDemo {
     #[cfg(test)]
@@ -133,6 +146,44 @@ impl MenuDemo {
             self.source = None;
             self.reconfigured = false;
         }
+        self.owns_music = false;
+    }
+
+    /// A map trigger played a theme while the battle is on screen: the
+    /// battle's music then plays behind the menus instead of INTRO.
+    pub(crate) fn battle_played_music(&mut self) {
+        if self.is_running() {
+            self.owns_music = true;
+        }
+    }
+
+    /// Whether the menus leave the music to the battle.
+    pub(crate) fn owns_music(&self) -> bool {
+        self.is_running() && self.owns_music
+    }
+
+    /// The view to draw the battle at: the battle's own view (`stepped`),
+    /// eased per drawn frame. Mission-camera pans (`FocusOn`) step once per
+    /// game frame in whole pixels, a few pixels every several pictures at
+    /// the menu's slow pans, which reads as a shake; the easing spreads each
+    /// step over the pictures between. The simulation's view is untouched.
+    pub(crate) fn eased_view(&mut self, stepped: (f32, f32), now_ms: u64) -> (f32, f32) {
+        let shown = match self.eased {
+            Some((view, then))
+                if (view.0 - stepped.0).abs() < VIEW_CUT_PIXELS
+                    && (view.1 - stepped.1).abs() < VIEW_CUT_PIXELS =>
+            {
+                let elapsed = now_ms.saturating_sub(then) as f32;
+                let keep = (-elapsed / VIEW_EASE_MS).exp();
+                (
+                    stepped.0 + (view.0 - stepped.0) * keep,
+                    stepped.1 + (view.1 - stepped.1) * keep,
+                )
+            }
+            _ => stepped,
+        };
+        self.eased = Some((shown, now_ms));
+        shown
     }
 
     /// A world was installed: return `true` when it is the demo's, so the
@@ -140,6 +191,8 @@ impl MenuDemo {
     pub(crate) fn installed(&mut self) -> bool {
         if self.phase == MenuDemoPhase::Loading {
             self.phase = MenuDemoPhase::Running;
+            self.eased = None;
+            self.owns_music = false;
             self.started_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
             if let Some(source) = &self.source {
                 log::info!("Menu demo battlefield is up: {source:?}");
@@ -216,6 +269,11 @@ impl MenuDemo {
                 DEFAULT_MISSION,
                 Some(crate::map::source::MENU_FRONTLINE),
             ),
+            MenuBackground::Invasion => begin_mission(
+                state,
+                DEFAULT_MISSION,
+                Some(crate::map::source::MENU_INVASION),
+            ),
             MenuBackground::Mission(id) => begin_mission(state, id, None),
             MenuBackground::Random => begin_random_battle(state),
         };
@@ -266,8 +324,8 @@ pub(crate) fn configured_background(
 /// The battle the menus play when the player picked none.
 pub(crate) const DEFAULT_BACKGROUND: MenuBackground = MenuBackground::Frontline;
 
-/// The campaign record Frontline starts under: the record lends its
-/// campaign identity (CD, continuation) only; the map is Frontline's own.
+/// The campaign record VERA's own battles start under: the record lends its
+/// campaign identity (CD, continuation) only; the map is the battle's own.
 const DEFAULT_MISSION: &str = "ALL1";
 
 /// Load the campaign record `id` behind the menu, or `scenario` under that
@@ -482,6 +540,17 @@ mod tests {
             super::configured_background(&profile),
             MenuBackground::Frontline
         );
+    }
+
+    #[test]
+    fn the_shown_view_eases_toward_a_pan_and_follows_a_cut() {
+        let mut demo = MenuDemo::default();
+        assert_eq!(demo.eased_view((100.0, 100.0), 1_000), (100.0, 100.0));
+        // A two-pixel pan step is spread over the next pictures.
+        let next = demo.eased_view((102.0, 100.0), 1_016);
+        assert!(next.0 > 100.0 && next.0 < 101.0, "{next:?}");
+        // A jump across the map is shown at once.
+        assert_eq!(demo.eased_view((900.0, 100.0), 1_032), (900.0, 100.0));
     }
 
     #[test]

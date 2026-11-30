@@ -1687,12 +1687,30 @@ impl App {
             // composition at the Options zoom's frame while its depth stays
             // the window's, and the two disagree (by a pixel at odd sizes).
             let zoom_pass = state.renderer.upscale_pass.take();
+            // The battle's mission-camera pans step once per game frame in
+            // whole pixels; the menu shows the view eased toward them.
+            let stepped = (
+                state.match_state.input.camera_x,
+                state.match_state.input.camera_y,
+            );
+            let shown = state.frontend.menu_demo.eased_view(
+                stepped,
+                crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+            );
+            (
+                state.match_state.input.camera_x,
+                state.match_state.input.camera_y,
+            ) = shown;
             let drawn = crate::app::presentation::render::render_game(
                 state,
                 &mut world_encoder,
                 times,
                 cadence,
             );
+            (
+                state.match_state.input.camera_x,
+                state.match_state.input.camera_y,
+            ) = stepped;
             state.renderer.upscale_pass = zoom_pass;
             state.frontend.screen = saved_screen;
             match drawn {
