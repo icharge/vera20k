@@ -288,12 +288,10 @@ fn encode_composition(
         let Some((buffer, count)) = buffer.as_ref() else {
             continue;
         };
-        pass.set_scissor_rect(
-            draw.scissor.x,
-            draw.scissor.y,
-            draw.scissor.w,
-            draw.scissor.h,
-        );
+        let Some(scissor) = draw.scissor.within(gpu.config.width, gpu.config.height) else {
+            continue;
+        };
+        pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
         batch.draw_with_buffer_passthrough(&mut pass, renderer.bit_font.atlas(), buffer, *count);
     }
     drop(pass);
@@ -768,12 +766,10 @@ fn encode_over_battlefield(
             let Some((buffer, count)) = buffer.as_ref() else {
                 continue;
             };
-            pass.set_scissor_rect(
-                draw.scissor.x,
-                draw.scissor.y,
-                draw.scissor.w,
-                draw.scissor.h,
-            );
+            let Some(scissor) = draw.scissor.within(gpu.config.width, gpu.config.height) else {
+                continue;
+            };
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
             batch.draw_with_buffer_passthrough(
                 &mut pass,
                 renderer.bit_font.atlas(),
@@ -847,12 +843,10 @@ fn encode_over_battlefield(
             let Some((buffer, count)) = buffer.as_ref() else {
                 continue;
             };
-            pass.set_scissor_rect(
-                draw.scissor.x,
-                draw.scissor.y,
-                draw.scissor.w,
-                draw.scissor.h,
-            );
+            let Some(scissor) = draw.scissor.within(gpu.config.width, gpu.config.height) else {
+                continue;
+            };
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
             batch.draw_with_buffer_passthrough(
                 &mut pass,
                 renderer.bit_font.atlas(),

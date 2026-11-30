@@ -24,6 +24,18 @@ pub struct ScissorRect {
 }
 
 impl ScissorRect {
+    /// This rect cut to a `width` x `height` target, or `None` when nothing
+    /// of it is left: wgpu refuses a scissor that leaves the target, and a
+    /// window resized smaller than a page's layout leaves text rects past
+    /// its edges.
+    pub fn within(self, width: u32, height: u32) -> Option<Self> {
+        let x = self.x.min(width);
+        let y = self.y.min(height);
+        let w = self.w.min(width.saturating_sub(x));
+        let h = self.h.min(height.saturating_sub(y));
+        (w > 0 && h > 0).then_some(Self { x, y, w, h })
+    }
+
     /// `rect`, in the pixels its text lands on ([`BitFont::set_raster`]).
     pub fn of(rect: TextRect, raster: TextRaster) -> Self {
         let left = raster.origin[0] + rect.x as f32 * raster.scale;

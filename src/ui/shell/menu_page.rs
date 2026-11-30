@@ -320,9 +320,13 @@ pub fn compute_layout_for(
 /// 800x600 page at the window's right edge, its movie frame and lower strip
 /// spreading over the width it leaves at the left
 /// ([`super::geom::spread_to_left_edge`]).
-pub fn compute_widescreen_layout(spec: &MenuPageSpec, screen_w: u32, screen_h: u32) -> MenuPageLayout {
+pub fn compute_widescreen_layout(
+    spec: &MenuPageSpec,
+    screen_w: u32,
+    screen_h: u32,
+) -> MenuPageLayout {
     let scale = super::geom::widescreen_shell_scale(screen_w as i32, screen_h as i32);
-    let spare = scale.dialog_rect().x.max(0);
+    let spare = scale.dialog_rect().x;
     let mut page = compute_layout_on(spec, scale);
     page.movie = super::geom::spread_to_left_edge(page.movie, scale);
     page.lower_strip = super::geom::spread_to_left_edge(page.lower_strip, scale);

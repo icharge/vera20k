@@ -51,9 +51,20 @@ impl RectPx {
     /// What both share; of zero size where they share nothing.
     pub fn intersect(self, other: Self) -> Self {
         let (x, y) = (self.x.max(other.x), self.y.max(other.y));
-        let right = self.x.saturating_add(self.w).min(other.x.saturating_add(other.w));
-        let bottom = self.y.saturating_add(self.h).min(other.y.saturating_add(other.h));
-        Self::new(x, y, right.saturating_sub(x).max(0), bottom.saturating_sub(y).max(0))
+        let right = self
+            .x
+            .saturating_add(self.w)
+            .min(other.x.saturating_add(other.w));
+        let bottom = self
+            .y
+            .saturating_add(self.h)
+            .min(other.y.saturating_add(other.h));
+        Self::new(
+            x,
+            y,
+            right.saturating_sub(x).max(0),
+            bottom.saturating_sub(y).max(0),
+        )
     }
 }
 
@@ -74,7 +85,18 @@ pub struct ShellScale {
     /// The scaled layout stands at the window's right edge instead of its
     /// centre ([`Self::anchored_right`]).
     right: bool,
+    /// Nonzero: the layout fills the window's height even in a window
+    /// narrower than its shape, its left part running past the window's left
+    /// edge, while its right `fill_height_column` base pixels take at most
+    /// [`FILL_HEIGHT_COLUMN_SHARE`] of the window's width
+    /// ([`Self::filling_height`]).
+    fill_height_column: i32,
 }
+
+/// The most of a narrow window's width the right column of a height-filling
+/// layout takes ([`ShellScale::filling_height`]); past it the layout stops
+/// growing and leaves bars above and below.
+pub const FILL_HEIGHT_COLUMN_SHARE: f32 = 0.45;
 
 impl ShellScale {
     /// The mapping that changes nothing and names no base: every rect maps to
@@ -97,6 +119,7 @@ impl ShellScale {
             screen_w,
             screen_h,
             right: false,
+            fill_height_column: 0,
         }
     }
 
@@ -120,6 +143,18 @@ impl ShellScale {
         }
     }
 
+    /// The same mapping filling the window's height at any shape: in a
+    /// window narrower than the layout's shape the factor is the height's, not
+    /// the width's, and the layout's left part runs past the window's left
+    /// edge (anchor it right). Its right `column` base pixels (a menu's button
+    /// column) keep to [`FILL_HEIGHT_COLUMN_SHARE`] of the width.
+    pub fn filling_height(self, column: i32) -> Self {
+        Self {
+            fill_height_column: column.max(0),
+            ..self
+        }
+    }
+
     /// The same mapping with the scaled layout centred again.
     pub fn centred(self) -> Self {
         Self {
@@ -134,6 +169,11 @@ impl ShellScale {
     pub fn factor(self) -> f32 {
         let fit_w = self.screen_w as f32 / self.base_w as f32;
         let fit_h = self.screen_h as f32 / self.base_h as f32;
+        if self.fill_height_column > 0 && fit_h > fit_w {
+            let widest =
+                FILL_HEIGHT_COLUMN_SHARE * self.screen_w as f32 / self.fill_height_column as f32;
+            return fit_h.min(widest.max(fit_w));
+        }
         fit_w.min(fit_h)
     }
 
@@ -350,6 +390,27 @@ mod tests {
 
     fn fit(screen_w: i32, screen_h: i32) -> ShellScale {
         ShellScale::fit(BASE_W, BASE_H, screen_w, screen_h)
+    }
+
+    #[test]
+    fn a_height_filling_scale_runs_past_the_left_of_a_narrow_window() {
+        // 640x920: the height's factor, 1.53, gives the 168-wide column 258
+        // px, inside 45% of the width (288 px), so it holds.
+        let tall = ShellScale::fit(BASE_W, BASE_H, 640, 920)
+            .anchored_right()
+            .filling_height(168);
+        let dialog = tall.dialog_rect();
+        assert_eq!((dialog.y, dialog.h), (0, 920));
+        assert_eq!(dialog.x + dialog.w, 640, "the page keeps to the right edge");
+        assert!(dialog.x < 0, "its left part runs past the window");
+        // A very narrow window: the column caps the factor; bars return.
+        let narrow = ShellScale::fit(BASE_W, BASE_H, 300, 1000)
+            .anchored_right()
+            .filling_height(168);
+        assert!(narrow.dialog_rect().h < 1000);
+        // A wide window is unchanged.
+        let wide = ShellScale::fit(BASE_W, BASE_H, 2000, 600).anchored_right();
+        assert_eq!(wide.filling_height(168).dialog_rect(), wide.dialog_rect());
     }
 
     #[test]

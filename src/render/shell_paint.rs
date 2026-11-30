@@ -140,12 +140,24 @@ pub fn spread_quads(
     };
     let native = native_w.max(1) as f32;
     let width = rect.w as f32;
-    if width <= native + 1.0 {
-        return vec![quad_at(rect.x as f32, width, uv_origin[0], uv_size[0])];
-    }
     let (u, uw) = (uv_origin[0], uv_size[0]);
     let share = edge.clamp(0.0, 0.5);
     let edge = native * share;
+    if (width - native).abs() <= 1.0 || width <= 2.0 * edge {
+        return vec![quad_at(rect.x as f32, width, uv_origin[0], uv_size[0])];
+    }
+    if width < native {
+        // Narrower than the art: both edges keep their shape and the
+        // middle shows only its own centre, cut to fit.
+        let middle = width - 2.0 * edge;
+        let cut = (native - 2.0 * edge - middle) / 2.0 / native * uw;
+        let x = rect.x as f32;
+        return vec![
+            quad_at(x, edge, u, uw * share),
+            quad_at(x + edge, middle, u + uw * share + cut, middle / native * uw),
+            quad_at(x + edge + middle, edge, u + uw * (1.0 - share), uw * share),
+        ];
+    }
     let centre = native - 2.0 * edge;
     let gap = (width - native) / 2.0;
     // One source texel wide: the column stretched over each gap.

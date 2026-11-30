@@ -29,16 +29,21 @@ pub const fn shell_scale(screen_w: i32, screen_h: i32) -> ShellScale {
 
 /// VERA's Classic widescreen (`MenuStyle::Widescreen`): the 800x600 shell
 /// scaled to the window's height at its right edge, the spare width all at
-/// its left ([`ShellScale::anchored_right`]).
+/// its left ([`ShellScale::anchored_right`]). A window narrower than 4:3
+/// keeps the height too: the page's left part runs past the window's left
+/// edge while its button column stays whole ([`ShellScale::filling_height`]).
 pub fn widescreen_shell_scale(screen_w: i32, screen_h: i32) -> ShellScale {
-    shell_scale(screen_w, screen_h).anchored_right()
+    shell_scale(screen_w, screen_h)
+        .anchored_right()
+        .filling_height(RIGHT_PANEL_WIDTH)
 }
 
-/// `rect`, scaled on a [`widescreen_shell_scale`] mapping, grown to the
+/// `rect`, scaled on a [`widescreen_shell_scale`] mapping, brought to the
 /// window's left edge: the width the scaled dialog leaves at its left joins
-/// it. A movie frame or lower strip spreads this way.
+/// it, and in a narrow window the part past the edge is cut. A movie frame
+/// or lower strip spreads this way.
 pub fn spread_to_left_edge(rect: RectPx, scale: ShellScale) -> RectPx {
-    let spare = scale.dialog_rect().x.max(0);
+    let spare = scale.dialog_rect().x;
     RectPx::new(rect.x - spare, rect.y, rect.w + spare, rect.h)
 }
 
@@ -432,7 +437,9 @@ mod tests {
         for size in [(1600, 1200), (2048, 1532)] {
             let scale = shell_scale(size.0, size.1);
             assert_eq!(
-                panel.scaled(scale).family_title_caption(scale.scale_rect(title)),
+                panel
+                    .scaled(scale)
+                    .family_title_caption(scale.scale_rect(title)),
                 scale.scale_rect(actual),
             );
         }

@@ -35,7 +35,12 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   outer quarters keep their shape and the column where each meets its middle stretches
   over the gap (`shell_paint::spread_quads`). When the movie does show, it keeps its
   shape, centred. The status line keeps its place from the window's left edge. A
-  window with no width to spare (4:3 or taller) shows the retail page.
+  window narrower than 4:3 keeps the page at the window's full height too
+  (`ShellScale::filling_height`): the page's left part runs past the
+  window's left edge, the movie frame and lower strip are cut to the window
+  (their edges keep their shape), and the button column stays whole at the
+  right, up to 45% of the window's width; past that the page stops growing
+  and bars return above and below.
 * **Battle TV** keeps Classic widescreen's layout, art and panel colours
   (`ui::main_menu_shell::compute_modern_layout`) and shows the battle through the
   RA2TS television on the main menu, Single Player and Movies & Credits. The movie

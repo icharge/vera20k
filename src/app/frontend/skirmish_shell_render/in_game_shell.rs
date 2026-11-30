@@ -793,14 +793,10 @@ pub(super) fn render_shell_frame(
     }
     for (draw, buffer) in texts.iter().zip(&text_buffers) {
         if let Some((buffer, count)) = buffer.as_ref().filter(|_| window_raster.is_none()) {
-            let x = draw.scissor.x.min(shell_width);
-            let y = draw.scissor.y.min(shell_height);
-            let w = draw.scissor.w.min(shell_width - x);
-            let h = draw.scissor.h.min(shell_height - y);
-            if w == 0 || h == 0 {
+            let Some(scissor) = draw.scissor.within(shell_width, shell_height) else {
                 continue;
-            }
-            pass.set_scissor_rect(x, y, w, h);
+            };
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
             batch.draw_with_buffer_passthrough(
                 &mut pass,
                 renderer.bit_font.atlas(),
@@ -823,14 +819,10 @@ pub(super) fn render_shell_frame(
     }
     for (draw, buffer) in overlay.texts.iter().zip(&overlay_text_buffers) {
         if let Some((buffer, count)) = buffer.as_ref().filter(|_| window_raster.is_none()) {
-            let x = draw.scissor.x.min(shell_width);
-            let y = draw.scissor.y.min(shell_height);
-            let w = draw.scissor.w.min(shell_width - x);
-            let h = draw.scissor.h.min(shell_height - y);
-            if w == 0 || h == 0 {
+            let Some(scissor) = draw.scissor.within(shell_width, shell_height) else {
                 continue;
-            }
-            pass.set_scissor_rect(x, y, w, h);
+            };
+            pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
             batch.draw_with_buffer_passthrough(
                 &mut pass,
                 renderer.bit_font.atlas(),

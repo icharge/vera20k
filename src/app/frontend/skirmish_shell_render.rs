@@ -1061,12 +1061,13 @@ fn draw_scissored_text<'a>(
         let Some((buffer, count)) = buf.as_ref() else {
             continue;
         };
-        pass.set_scissor_rect(
-            draw.scissor.x,
-            draw.scissor.y,
-            draw.scissor.w,
-            draw.scissor.h,
-        );
+        let Some(scissor) = draw.scissor.within(
+            renderer.gpu.config.width,
+            renderer.gpu.config.height,
+        ) else {
+            continue;
+        };
+        pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
         renderer.batch_renderer.draw_with_buffer_passthrough(
             pass,
             renderer.bit_font.atlas(),

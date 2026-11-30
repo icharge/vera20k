@@ -411,18 +411,6 @@ fn build_native_loading_text_draw(
     }
 }
 
-fn clamp_loading_scissor(
-    scissor: ScissorRect,
-    render_width: u32,
-    render_height: u32,
-) -> Option<ScissorRect> {
-    let x = scissor.x.min(render_width);
-    let y = scissor.y.min(render_height);
-    let w = scissor.w.min(render_width.saturating_sub(x));
-    let h = scissor.h.min(render_height.saturating_sub(y));
-    (w > 0 && h > 0).then_some(ScissorRect { x, y, w, h })
-}
-
 /// Build the full native loading-screen instance list (background, solid backing
 /// fill, clipped progress bar, side icon) shared by the per-frame render path and
 /// the synchronous-repaint sink.
@@ -616,14 +604,7 @@ pub(crate) fn push_progress_meter(
             ([frame_x, frame_y], [stroke, frame_h]),
             ([frame_x + frame_w - stroke, frame_y], [stroke, frame_h]),
         ] {
-            push_entry_tinted(
-                out,
-                solid_texel,
-                origin,
-                size,
-                outline_depth,
-                frame_rgb,
-            );
+            push_entry_tinted(out, solid_texel, origin, size, outline_depth, frame_rgb);
         }
     }
     let full_width = frame.pixel_size[0].max(1.0);
@@ -631,14 +612,7 @@ pub(crate) fn push_progress_meter(
     if progress_width > 0 {
         // Preserve the native integer clip width before scaling. Dividing by
         // the full frame and multiplying back loses that width even at1x.
-        push_progress_fill(
-            out,
-            frame,
-            bar_origin,
-            progress_width,
-            scale,
-            fill_depth,
-        );
+        push_progress_fill(out, frame, bar_origin, progress_width, scale, fill_depth);
     }
 }
 
@@ -902,8 +876,10 @@ fn encode_native_loading_plan(
             let Some((buffer, count)) = text_buffer.as_ref() else {
                 continue;
             };
-            let Some(scissor) =
-                clamp_loading_scissor(draw.text.scissor, gpu.config.width, gpu.config.height)
+            let Some(scissor) = draw
+                .text
+                .scissor
+                .within(gpu.config.width, gpu.config.height)
             else {
                 continue;
             };

@@ -239,7 +239,7 @@ pub fn compute_widescreen_layout(screen_w: u32, screen_h: u32) -> MainMenuShellL
     use crate::ui::shell::geom::{ScaledRects, spread_to_left_edge, widescreen_shell_scale};
     let scale = widescreen_shell_scale(screen_w as i32, screen_h as i32);
     let mut layout = compute_layout(SHELL_BASE_W as u32, SHELL_BASE_H as u32).scaled_rects(scale);
-    let spare = scale.dialog_rect().x.max(0);
+    let spare = scale.dialog_rect().x;
     layout.movie = spread_to_left_edge(layout.movie, scale);
     layout.lower_strip = spread_to_left_edge(layout.lower_strip, scale);
     layout.tooltip_line.x -= spare;
