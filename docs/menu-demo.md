@@ -40,22 +40,30 @@ has it too). It is made only from retail tiles, structures and units, and it
 loads through the campaign pipeline under the Allied campaign's first record,
 which lends only its campaign identity; it is not in the Skirmish map list.
 
-* **Layout:** an Allied outpost on the left (Prism towers, pillboxes, war
-  factory, barracks) and a Soviet outpost on the right (Tesla coils, sentry
-  guns, war factory, barracks), with a village and a road between them. The
-  camera opens centred on the crossing: the map jumps the view there on its
-  first frame, at the window's size. Then a chain of triggers, each enabling
-  the next, pans the view slowly (FocusOn's slowest rate) from the crossing
-  to the Allied line, back, to the Soviet line, to the village side and back,
-  every 40 game seconds.
-* **Action at once:** tanks and infantry of both sides start in contact on
-  the crossing.
-* **Keeps going:** repeating triggers send equal waves from each side's edge
-  (armour and infantry every 35 game seconds; heavy units, Harriers, Black
-  Eagles, Siege Choppers and Kirovs less often). Each wave holds the crossing for 75 seconds, then falls back off
-  screen and leaves, so a side's strength is its last few waves and neither
-  side snowballs; the fight swings between them.
-* **Watching:** the player's house owns nothing and is allied to both armies;
+* **Layout:** three outposts round a crossing: Allied on the left (Prism
+  towers, pillboxes, Patriots, war factory, barracks, airforce command),
+  Soviet on the right (Tesla coils, sentry guns, flak cannons, war factory,
+  barracks, radar) and Yuri at the top (Gattling cannons, Psychic towers,
+  war factory, barracks), with a village to the south.
+* **Camera:** it opens centred on the crossing (the map jumps the view there
+  on its first frame, at the window's size). Then a chain of triggers, each
+  enabling the next, tours the field: the Allied base, a sweep to the Yuri
+  base, down to the crossing, the Soviet base, a sweep to the village, back
+  to the crossing, and round again. Pans use FocusOn's slowest rate; the
+  sweeps between bases the next.
+* **Action at once:** tanks and infantry of all three sides start in contact
+  on the crossing.
+* **Keeps going:** repeating triggers send equal waves from each side
+  (armour and infantry every 35 game seconds, heavy units every 70, aircraft
+  every 90 to 130: Harriers, Black Eagles, two Kirovs, Siege Choppers and
+  Floating Discs). Tanks roll out by the war factory's door and infantry walk
+  out of the barracks (Reinforcement leaves an all-infantry team through a
+  building next to its waypoint); aircraft fly in from the edge. Each wave
+  holds the crossing for 75 seconds, then falls back off screen and leaves,
+  so a side's strength is its last few waves and no side snowballs; the
+  fight swings between them, and survivors that break through meet the
+  bases' defences.
+* **Watching:** the player's house owns nothing and is allied to every army;
   the battlefield is revealed on the first frame. A campaign has no automatic
   defeat, so the house never loses.
 * **Starts again:** after 1200 game seconds (about ten minutes at the menu's

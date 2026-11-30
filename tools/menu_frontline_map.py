@@ -178,91 +178,129 @@ def tree(x, y):
         terrain[y * 1000 + x] = 'TREE%02d' % rng.randint(1, 18)
 
 
-EAST, WEST = 32, 160  # screen right / screen left
+EAST, WEST, SOUTH = 32, 160, 96  # screen right / left / down
+A, S, Y = 'Americans', 'Russians', 'YuriCountry'
+
+# Each side's outpost: production buildings at the back, a defence line in
+# front. `doors` notes where a building's new units appear: a vehicle by the
+# war factory's door, infantry beside the barracks (Reinforcement walks an
+# all-infantry team out of a building next to its waypoint).
+doors = {}
+
+
+def factory(house, kind, sx, sy, size, key):
+    building(house, kind, sx, sy, size)
+    x, y = cell(sx, sy)
+    if kind.endswith('WEAP'):
+        doors[key] = (x + size[0] // 2, y + size[1])  # the door, screen-down
+    else:
+        doors[key] = (x - 1, y + size[1] // 2)  # beside the barracks
+
 
 # Allied outpost (screen left).
-A, S = 'Americans', 'Russians'
-building(A, 'GAPOWR', -42, -14, (2, 2))
-building(A, 'GAPOWR', -42, 18, (2, 2))
-building(A, 'GAWEAP', -36, -4, (5, 3))
-building(A, 'GAPILE', -34, 14, (3, 2))
-building(A, 'NASAM', -28, -16, (1, 1))
-building(A, 'ATESLA', -24, -6, (1, 1))
-building(A, 'ATESLA', -24, 18, (1, 1))
-building(A, 'GAPILL', -22, 2, (1, 1))
-building(A, 'GAPILL', -22, 12, (1, 1))
+building(A, 'GAPOWR', -46, -12, (2, 2))
+building(A, 'GAPOWR', -46, 2, (2, 2))
+building(A, 'GAPOWR', -44, 18, (2, 2))
+building(A, 'GAAIRC', -40, -20, (3, 2))
+factory(A, 'GAWEAP', -38, -6, (5, 3), 'A_ARM')
+factory(A, 'GAPILE', -34, 12, (3, 2), 'A_INF')
+for sx, sy in ((-26, -14), (-24, 0), (-24, 14), (-26, 24)):
+    building(A, 'ATESLA', sx, sy, (1, 1))
+for sx, sy in ((-21, -8), (-21, 6), (-21, 18)):
+    building(A, 'GAPILL', sx, sy, (1, 1))
+for sx, sy in ((-30, -18), (-30, 22)):
+    building(A, 'NASAM', sx, sy, (1, 1))
 # Soviet outpost (screen right).
-building(S, 'NAPOWR', 40, -14, (3, 2))
-building(S, 'NAPOWR', 40, 18, (3, 2))
-building(S, 'NAWEAP', 32, -4, (5, 3))
-building(S, 'NAHAND', 34, 14, (2, 2))
-building(S, 'NAFLAK', 28, -16, (1, 1))
-building(S, 'TESLA', 24, -6, (1, 1))
-building(S, 'TESLA', 24, 18, (1, 1))
-building(S, 'NALASR', 22, 2, (1, 1))
-building(S, 'NALASR', 22, 12, (1, 1))
-# A village caught between them.
+building(S, 'NAPOWR', 44, -12, (3, 2))
+building(S, 'NAPOWR', 44, 2, (3, 2))
+building(S, 'NAPOWR', 42, 18, (3, 2))
+building(S, 'NARADR', 38, -20, (2, 2))
+factory(S, 'NAWEAP', 32, -6, (5, 3), 'S_ARM')
+factory(S, 'NAHAND', 34, 12, (2, 2), 'S_INF')
+for sx, sy in ((26, -14), (24, 0), (24, 14), (26, 24)):
+    building(S, 'TESLA', sx, sy, (1, 1))
+for sx, sy in ((21, -8), (21, 6), (21, 18)):
+    building(S, 'NALASR', sx, sy, (1, 1))
+for sx, sy in ((30, -18), (30, 22)):
+    building(S, 'NAFLAK', sx, sy, (1, 1))
+# Yuri outpost (screen top).
+building(Y, 'YAPOWR', -14, -34, (2, 2))
+building(Y, 'YAPOWR', 14, -34, (2, 2))
+factory(Y, 'YAWEAP', -6, -30, (5, 3), 'Y_ARM')
+factory(Y, 'YABRCK', 10, -26, (2, 3), 'Y_INF')
+for sx, sy in ((-12, -18), (0, -16), (12, -18)):
+    building(Y, 'YAGGUN', sx, sy, (1, 1))
+for sx, sy in ((-6, -20), (6, -20)):
+    building(Y, 'YAPSYT', sx, sy, (1, 1))
+# A village south of the crossing.
 N = 'Neutral'
-building(N, 'CAHSE01', -6, -22, (3, 2))
-building(N, 'CAHSE04', 8, -24, (3, 2))
-building(N, 'CABARN02', 16, -18, (2, 2))
-building(N, 'CAHSE06', -12, 22, (2, 1))
-building(N, 'CAHSE05', 10, 24, (1, 2))
-building(N, 'CAWT01', 2, 20, (1, 1))
+building(N, 'CAHSE01', -14, 22, (3, 2))
+building(N, 'CAHSE04', 12, 24, (3, 2))
+building(N, 'CABARN02', -4, 30, (2, 2))
+building(N, 'CAHSE06', 4, 28, (2, 1))
+building(N, 'CAWT01', 0, 20, (1, 1))
 
-# The armies, already in contact at the first frame.
-for i, sy in enumerate((-10, -6, -2, 2, 6, 10, 14, 18)):
+# The three armies, already in contact at the first frame.
+for i, sy in enumerate((-4, 0, 4, 8, 12, 16)):
     unit(A, 'MTNK', -9 - (i % 2) * 2, sy, EAST)
     unit(S, 'HTNK', 9 + (i % 2) * 2, sy, WEST)
-for sy in (-8, 0, 8, 16):
+for sx in (-8, -4, 0, 4, 8):
+    unit(Y, 'LTNK', sx, -10 if sx % 8 else -8, SOUTH)
+for sy in (0, 10):
     unit(A, 'FV', -13, sy, EAST)
     unit(S, 'HTK', 13, sy, WEST)
-for sy in (-4, 12):
-    unit(A, 'MGTK', -15, sy, EAST)
-    unit(S, 'TTNK', 15, sy, WEST)
-for sy in (0, 8):
-    unit(A, 'SREF', -18, sy, EAST)
-    unit(S, 'APOC', 18, sy, WEST)
-unit(S, 'HTNK', 12, -12, WEST)
-unit(S, 'HTNK', 12, 20, WEST)
-for sy in (-8, -4, 0, 4, 8, 12, 16):
+unit(A, 'MGTK', -15, 4, EAST)
+unit(S, 'TTNK', 15, 4, WEST)
+unit(Y, 'YTNK', -4, -12, SOUTH)
+unit(Y, 'YTNK', 4, -12, SOUTH)
+unit(Y, 'TELE', 0, -14, SOUTH)
+unit(A, 'SREF', -18, 6, EAST)
+unit(S, 'APOC', 18, 6, WEST)
+for sy in (0, 4, 8, 12):
     squad(A, ['E1', 'E1', 'E1', 'E1'], -6, sy, EAST)
     squad(S, ['E2', 'E2', 'SHK', 'SHK'], 6, sy, WEST)
+for sx in (-6, -2, 2, 6):
+    squad(Y, ['INIT', 'INIT', 'BRUTE', 'INIT'], sx, -4, SOUTH)
 
 # Craters on the front line.
-for _ in range(14):
-    x, y = cell(rng.randint(-12, 12), rng.randint(-16, 16))
+for _ in range(18):
+    x, y = cell(rng.randint(-12, 12), rng.randint(-12, 16))
     if (x, y) not in occupied:
         smudges.append(f'{rng.choice(["CR1", "CR2", "CR3", "CR4", "CR5", "CR6"])},{x},{y},0')
 
-# Woods along the top and bottom of the screen and the far edges.
-for _ in range(260):
+# Woods round the edges, kept off the bases and the crossing.
+for _ in range(320):
     sx = rng.randint(-58, 58)
-    band = rng.choice((-1, 1))
-    sy = band * rng.randint(26, 42)
+    sy = rng.randint(-46, 46)
+    if abs(sx) < 50 and -38 < sy < 34:
+        continue
     tree(*cell(sx, sy))
-for _ in range(60):
-    sx = rng.choice((-1, 1)) * rng.randint(44, 58)
-    tree(*cell(sx, rng.randint(-24, 24)))
-for _ in range(14):
-    tree(*cell(rng.randint(-18, 18), rng.choice((-1, 1)) * rng.randint(16, 24)))
+for _ in range(40):
+    sx = rng.choice((-1, 1)) * rng.randint(18, 40)
+    tree(*cell(sx, rng.choice((-1, 1)) * rng.randint(26, 36)))
 
 # ---------------------------------------------------------------- waypoints
 waypoints = {
-    0: cell(0, 4),       # camera home: the middle of the fight
-    1: cell(-4, 4),      # Allied hold point
-    2: cell(4, 4),       # Soviet hold point
-    3: cell(-40, 6),     # Allied armour arrives
-    4: cell(-30, 20),    # Allied infantry arrives
-    5: cell(40, 6),      # Soviet armour arrives
-    6: cell(30, 20),     # Soviet infantry arrives
+    0: cell(0, 2),       # camera home: the middle of the fight
+    1: cell(-6, 6),      # Allied hold point
+    2: cell(6, 6),       # Soviet hold point
+    3: doors['A_ARM'],   # Allied war factory
+    4: doors['A_INF'],   # Allied barracks
+    5: doors['S_ARM'],   # Soviet war factory
+    6: doors['S_INF'],   # Soviet barracks
     7: cell(-56, -20),   # Allied air arrives
     8: cell(56, -20),    # Soviet air arrives
     9: cell(-54, 6),     # Allied rear, off screen
     10: cell(54, 6),     # Soviet rear, off screen
-    11: cell(-16, 2),    # camera tour: the Allied line
-    12: cell(16, 6),     # camera tour: the Soviet line
-    13: cell(2, -8),     # camera tour: the village side of the crossing
+    11: cell(-30, 2),    # camera tour: the Allied base
+    12: cell(30, 2),     # camera tour: the Soviet base
+    13: cell(0, -24),    # camera tour: the Yuri base
+    14: cell(0, 22),     # camera tour: the village
+    15: cell(0, -4),     # Yuri hold point
+    16: doors['Y_ARM'],  # Yuri war factory
+    17: doors['Y_INF'],  # Yuri barracks
+    18: cell(-20, -46),  # Yuri air arrives
+    19: cell(0, -48),    # Yuri rear, off screen
 }
 
 
@@ -283,32 +321,42 @@ task_forces = {
     'TFAAIR': ('Allied air', [(4, 'ORCA')]),
     'TFAEGL': ('Allied eagles', [(2, 'BEAG')]),
     'TFSARM': ('Soviet armour', [(5, 'HTNK'), (1, 'HTK')]),
-    'TFSINF': ('Soviet infantry', [(10, 'E2'), (3, 'SHK'), (1, 'FLAKT')]),
-    'TFSHVY': ('Soviet heavy', [(2, 'APOC'), (2, 'V3'), (1, 'TTNK'), (1, 'DTRUCK')]),
-    'TFSAIR': ('Soviet air', [(1, 'ZEP')]),
+    'TFSINF': ('Soviet infantry', [(8, 'E2'), (2, 'SHK'), (1, 'FLAKT')]),
+    'TFSHVY': ('Soviet heavy', [(1, 'APOC'), (3, 'V3'), (1, 'TTNK'), (1, 'DTRUCK')]),
+    'TFSAIR': ('Soviet Kirovs', [(2, 'ZEP')]),
     'TFSCHP': ('Soviet choppers', [(2, 'SCHP')]),
+    'TFYARM': ('Yuri armour', [(5, 'LTNK'), (1, 'YTNK')]),
+    'TFYINF': ('Yuri infantry', [(7, 'INIT'), (3, 'BRUTE'), (1, 'VIRUS'), (1, 'YURI')]),
+    'TFYHVY': ('Yuri heavy', [(2, 'TELE'), (2, 'YTNK'), (1, 'CAOS')]),
+    'TFYAIR': ('Yuri discs', [(3, 'DISK')]),
 }
 scripts = {
     # Hold the crossing for 75 seconds, then fall back off screen and
     # leave (self-destruct out of sight). Each side's strength is then its
-    # last few waves, which arrive equally, so neither side snowballs.
+    # last few waves, which arrive equally, so no side snowballs.
     'SCAHOLD': ('Allied hold and rotate', [(3, 1), (5, 75), (3, 9), (31, 0)]),
     'SCSHOLD': ('Soviet hold and rotate', [(3, 2), (5, 75), (3, 10), (31, 0)]),
-    # Aircraft and the Kirov go for anything near the crossing.
-    'SCAAIR': ('Allied air strike', [(1, 2), (1, 2), (3, 7), (6, 1)]),
-    'SCSAIR': ('Soviet airship', [(3, 1), (1, 1), (6, 2)]),
+    'SCYHOLD': ('Yuri hold and rotate', [(3, 15), (5, 75), (3, 19), (31, 0)]),
+    # Aircraft, Kirovs and discs go for anything near the crossing.
+    'SCAAIR': ('Allied air strike', [(1, 2), (1, 15), (3, 7), (6, 1)]),
+    'SCSAIR': ('Soviet airships', [(3, 15), (1, 15), (1, 1), (6, 2)]),
+    'SCYAIR': ('Yuri discs', [(3, 0), (5, 60), (3, 19), (31, 0)]),
 }
 teams = {
     'TMAARM': ('Allied armour', A, 'TFAARM', 'SCAHOLD', 3),
     'TMAINF': ('Allied infantry', A, 'TFAINF', 'SCAHOLD', 4),
     'TMAHVY': ('Allied heavy', A, 'TFAHVY', 'SCAHOLD', 3),
     'TMAAIR': ('Allied air', A, 'TFAAIR', 'SCAAIR', 7),
+    'TMAEGL': ('Allied eagles', A, 'TFAEGL', 'SCAAIR', 7),
     'TMSARM': ('Soviet armour', S, 'TFSARM', 'SCSHOLD', 5),
     'TMSINF': ('Soviet infantry', S, 'TFSINF', 'SCSHOLD', 6),
     'TMSHVY': ('Soviet heavy', S, 'TFSHVY', 'SCSHOLD', 5),
-    'TMSAIR': ('Soviet air', S, 'TFSAIR', 'SCSAIR', 8),
-    'TMAEGL': ('Allied eagles', A, 'TFAEGL', 'SCAAIR', 7),
+    'TMSAIR': ('Soviet Kirovs', S, 'TFSAIR', 'SCSAIR', 8),
     'TMSCHP': ('Soviet choppers', S, 'TFSCHP', 'SCSHOLD', 8),
+    'TMYARM': ('Yuri armour', Y, 'TFYARM', 'SCYHOLD', 16),
+    'TMYINF': ('Yuri infantry', Y, 'TFYINF', 'SCYHOLD', 17),
+    'TMYHVY': ('Yuri heavy', Y, 'TFYHVY', 'SCYHOLD', 16),
+    'TMYAIR': ('Yuri discs', Y, 'TFYAIR', 'SCYAIR', 18),
 }
 # (id, house, name, seconds, actions); every one repeats.
 waves = [
@@ -319,21 +367,26 @@ waves = [
     ('TRAEGL', A, 'Allied eagles', 130, [('TMAEGL', 7)]),
     ('TRSARM', S, 'Soviet armour wave', 35, [('TMSARM', 5)]),
     ('TRSINF', S, 'Soviet infantry wave', 35, [('TMSINF', 6)]),
-    ('TRSHVY', S, 'Soviet heavy wave', 75, [('TMSHVY', 5)]),
-    ('TRSAIR', S, 'Soviet airship', 150, [('TMSAIR', 8)]),
-    ('TRSCHP', S, 'Soviet choppers', 100, [('TMSCHP', 8)]),
+    ('TRSHVY', S, 'Soviet heavy wave', 70, [('TMSHVY', 5)]),
+    ('TRSAIR', S, 'Soviet Kirovs', 90, [('TMSAIR', 8)]),
+    ('TRSCHP', S, 'Soviet choppers', 130, [('TMSCHP', 8)]),
+    ('TRYARM', Y, 'Yuri armour wave', 35, [('TMYARM', 16)]),
+    ('TRYINF', Y, 'Yuri infantry wave', 35, [('TMYINF', 17)]),
+    ('TRYHVY', Y, 'Yuri heavy wave', 70, [('TMYHVY', 16)]),
+    ('TRYAIR', Y, 'Yuri discs', 90, [('TMYAIR', 18)]),
 ]
-# A slow camera tour, a chain of triggers each enabled by the one before:
-# (id, waypoint, game seconds before it pans). Pan speed 0 is the slowest
-# of FocusOn's rates, about 20 seconds at the menu's game speed.
+# A camera tour, a chain of triggers each enabled by the one before:
+# (id, waypoint, game seconds before it pans, pan speed). FocusOn's rate 0
+# is its slowest, about 20 seconds at the menu's game speed; 1 is twice
+# as fast, for the sweeps from one base to another.
 camera_tour = [
-    ('TRCAM1', 11, 40),
-    ('TRCAM2', 0, 40),
-    ('TRCAM3', 12, 40),
-    ('TRCAM4', 13, 40),
-    ('TRCAM5', 0, 40),
+    ('TRCAM1', 11, 40, 0),   # the Allied base at work
+    ('TRCAM2', 13, 30, 1),   # sweep to the Yuri base
+    ('TRCAM3', 0, 30, 0),    # down to the crossing
+    ('TRCAM4', 12, 40, 0),   # the Soviet base
+    ('TRCAM5', 14, 30, 1),   # sweep to the village
+    ('TRCAM6', 0, 30, 0),    # back to the crossing
 ]
-CAMERA_PAN_SPEED = 0
 
 # ---------------------------------------------------------------- write
 L = []
@@ -391,10 +444,11 @@ w('[Header]')
 w('NumberStartingPoints=0')
 w('')
 houses = [
-    ('British', 'British', 'Grey', 'British,Americans,Russians,Neutral', 'yes'),
+    ('British', 'British', 'Grey', 'British,Americans,Russians,YuriCountry,Neutral', 'yes'),
     ('Americans', 'Americans', 'DarkBlue', 'Americans,British,Neutral', 'no'),
     ('Russians', 'Russians', 'DarkRed', 'Russians,British,Neutral', 'no'),
-    ('Neutral', 'Neutral', 'Grey', 'Neutral,British,Americans,Russians', 'no'),
+    ('YuriCountry', 'YuriCountry', 'Purple', 'YuriCountry,British,Neutral', 'no'),
+    ('Neutral', 'Neutral', 'Grey', 'Neutral,British,Americans,Russians,YuriCountry', 'no'),
 ]
 w('[Houses]')
 for i, h in enumerate(houses):
@@ -482,15 +536,20 @@ for tid, house, name, secs, acts in waves:
 # The first waves come early, both at once, while the opening fight is on.
 triggers.append('TRFIRST=British,<none>,First waves,0,1,1,1,0')
 events.append('TRFIRST=1,13,0,12')
-actions.append('TRFIRST=2,80,1,TMAARM,0,0,0,0,D,80,1,TMSARM,0,0,0,0,F')
+actions.append(
+    'TRFIRST=3,' + ','.join(
+        f'80,1,{team},0,0,0,0,{wp_letter(wp)}'
+        for team, wp in (('TMAARM', 3), ('TMSARM', 5), ('TMYARM', 16))
+    )
+)
 tags.append('TGFIRST=0,First waves,TRFIRST')
-for i, (tid, wp, secs) in enumerate(camera_tour):
+for i, (tid, wp, secs, speed) in enumerate(camera_tour):
     after = camera_tour[(i + 1) % len(camera_tour)][0]
     disabled = 0 if i == 0 else 1
     triggers.append(f'{tid}=British,<none>,Camera tour {i + 1},{disabled},1,1,1,0')
     events.append(f'{tid}=1,13,0,{secs}')
     actions.append(
-        f'{tid}=3,48,0,{CAMERA_PAN_SPEED},0,0,0,0,{wp_letter(wp)},'
+        f'{tid}=3,48,0,{speed},0,0,0,0,{wp_letter(wp)},'
         f'53,2,{after},0,0,0,0,A,54,2,{tid},0,0,0,0,A'
     )
     tags.append(f'TGCAM{i + 1}=2,Camera tour {i + 1},{tid}')
