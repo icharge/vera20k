@@ -101,7 +101,13 @@ fn modern_logo_rect(screen: RectPx, native: (i32, i32), reveal: f32) -> Option<R
     let rest = ((w - rest_w) / 2.0, h * 0.47 - rest_w * aspect / 2.0, rest_w);
     let menu_w = rest_w / 2.0;
     let menu = (w * 0.025, h * 0.033, menu_w);
-    let lerp = |a: f32, b: f32| a + (b - a) * reveal.clamp(0.0, 1.0);
+    // The reveal is eased to come in quickly (`ModernIntro::progress`), which
+    // moved the logo most of the way in its first few frames, so it read as
+    // a jump. The logo glides instead: back to the reveal's even pace, then
+    // eased at both ends.
+    let even = 1.0 - (1.0 - reveal.clamp(0.0, 1.0)).cbrt();
+    let glide = even * even * (3.0 - 2.0 * even);
+    let lerp = |a: f32, b: f32| a + (b - a) * glide;
     let width = lerp(rest.2, menu.2);
     Some(RectPx::new(
         lerp(rest.0, menu.0).round() as i32,
@@ -1534,6 +1540,19 @@ mod tests {
     use super::*;
     use crate::assets::asset_manager::MediaArchiveMode;
     use crate::assets::asset_manager::test_support::{TestDirectory, audio_test_install};
+
+    #[test]
+    fn the_modern_logo_glides_rather_than_jumping_with_the_quick_reveal() {
+        let screen = RectPx::new(0, 0, 1000, 800);
+        let at = |reveal| super::modern_logo_rect(screen, (400, 160), reveal).unwrap();
+        let (rest, menu) = (at(0.0), at(1.0));
+        // A quarter of the reveal's time: the eased reveal is past half way,
+        // the logo only a sixth of the way.
+        let quarter = 1.0 - 0.75_f32.powi(3);
+        let moved = (rest.x - at(quarter).x) as f32 / (rest.x - menu.x) as f32;
+        assert!(moved > 0.05 && moved < 0.25, "{moved}");
+        assert_eq!(at(1.0), menu);
+    }
 
     #[test]
     fn main_menu_demo_hides_movie_but_retail_menu_still_shows_it() {
