@@ -239,6 +239,10 @@ building(N, 'CAHSE04', 12, 24, (3, 2))
 building(N, 'CABARN02', -4, 30, (2, 2))
 building(N, 'CAHSE06', 4, 28, (2, 1))
 building(N, 'CAWT01', 0, 20, (1, 1))
+# Light posts, which glow once night falls, along the road, in the village
+# and at each outpost. (The coloured posts tint their cells by day too.)
+for sx, sy in ((-10, 2), (10, 2), (-8, 18), (8, 20), (0, 26), (-32, 4), (32, 4), (0, -24)):
+    building(N, 'GALITE', sx, sy, (1, 1))
 
 # The three armies, already in contact at the first frame.
 for i, sy in enumerate((-4, 0, 4, 8, 12, 16)):
@@ -379,6 +383,27 @@ waves = [
 # (id, waypoint, game seconds before it pans, pan speed). FocusOn's rate 0
 # is its slowest, about 20 seconds at the menu's game speed; 1 is twice
 # as fast, for the sweeps from one base to another.
+# Day and night, a chain of triggers like the camera's. Each phase sets the
+# ambient light the game then fades to (action 73, AmbientChangeRate and
+# Step), and steps the light's colour (actions 142 to 144) over a few
+# triggers so the tint turns gradually: (name, game seconds the phase
+# lasts, ambient %, red %, green %, blue %).
+LIGHT_PHASES = [
+    ('Day', 120, 92, 100, 97, 92),
+    ('Dusk', 60, 64, 100, 82, 66),
+    ('Night', 120, 42, 72, 84, 128),
+    ('Dawn', 60, 64, 96, 90, 94),
+]
+LIGHT_STEPS = 4  # colour steps from one phase into the next
+light_cycle = []  # (id, game seconds before it fires, ambient or None, rgb)
+for i, (name, secs, *_rest) in enumerate(LIGHT_PHASES):
+    _, _, amb, *rgb = LIGHT_PHASES[(i + 1) % len(LIGHT_PHASES)]
+    _, _, _, *was = LIGHT_PHASES[i]
+    for step in range(1, LIGHT_STEPS + 1):
+        mix = [round(a + (b - a) * step / LIGHT_STEPS) for a, b in zip(was, rgb)]
+        wait = secs if step == 1 else 8
+        light_cycle.append((f'TRLT{i}{step}', wait, amb if step == 1 else None, mix))
+
 camera_tour = [
     ('TRCAM1', 11, 40, 0),   # the Allied base at work
     ('TRCAM2', 13, 30, 1),   # sweep to the Yuri base
@@ -543,6 +568,17 @@ actions.append(
     )
 )
 tags.append('TGFIRST=0,First waves,TRFIRST')
+for i, (tid, wait, ambient, rgb) in enumerate(light_cycle):
+    after = light_cycle[(i + 1) % len(light_cycle)][0]
+    disabled = 0 if i == 0 else 1
+    triggers.append(f'{tid}=British,<none>,Light {i + 1},{disabled},1,1,1,0')
+    events.append(f'{tid}=1,13,0,{wait}')
+    steps = [f'{kind},0,{value},0,0,0,0,A' for kind, value in zip((142, 143, 144), rgb)]
+    if ambient is not None:
+        steps.insert(0, f'73,0,{ambient},0,0,0,0,A')
+    steps += [f'53,2,{after},0,0,0,0,A', f'54,2,{tid},0,0,0,0,A']
+    actions.append(f'{tid}={len(steps)},' + ','.join(steps))
+    tags.append(f'TGLT{i + 1}=2,Light {i + 1},{tid}')
 for i, (tid, wp, secs, speed) in enumerate(camera_tour):
     after = camera_tour[(i + 1) % len(camera_tour)][0]
     disabled = 0 if i == 0 else 1

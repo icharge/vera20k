@@ -51,6 +51,12 @@ which lends only its campaign identity; it is not in the Skirmish map list.
   base, down to the crossing, the Soviet base, a sweep to the village, back
   to the crossing, and round again. Pans use FocusOn's slowest rate; the
   sweeps between bases the next.
+* **Day and night:** another trigger chain loops day (two minutes), dusk,
+  night (two minutes) and dawn, about six minutes at the menu's speed. Each
+  phase sets the ambient light the game fades to (action 73) and steps the
+  light's colour there over a few seconds (actions 142 to 144): warm at
+  dusk, dark blue at night. Light posts along the road, in the village and
+  at each base glow once it is dark.
 * **Action at once:** tanks and infantry of all three sides start in contact
   on the crossing.
 * **Keeps going:** repeating triggers send equal waves from each side
