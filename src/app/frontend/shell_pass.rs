@@ -396,13 +396,22 @@ pub(crate) fn encode_sprite_pass(
 /// The right sidebar, cursor, text and buttons stay opaque.
 pub(crate) const MENU_DEMO_ALPHA: f32 = 0.90;
 
-fn demo_world_copy_width(window_width: u32, sidebar_x: i32) -> u32 {
-    u32::try_from(sidebar_x).unwrap_or(0).min(window_width)
+/// Where the battlefield shows: the menu page's rect, left of its sidebar,
+/// as `(x, y, width, height)` in window pixels. A window as wide as the page
+/// spreads it over the window; a taller or narrower one keeps the retail
+/// page, and the battle stays inside it rather than spilling into the bars.
+fn demo_world_copy_rect(window: (u32, u32), page: RectPx, sidebar_x: i32) -> [u32; 4] {
+    let clamp = |value: i32, limit: u32| u32::try_from(value).unwrap_or(0).min(limit);
+    let (x, y) = (clamp(page.x, window.0), clamp(page.y, window.1));
+    let right = clamp(sidebar_x, window.0).min(clamp(page.x + page.w, window.0));
+    let bottom = clamp(page.y + page.h, window.1);
+    [x, y, right.saturating_sub(x), bottom.saturating_sub(y)]
 }
 
-/// Clear the shell window, then put the live battlefield only to the left of
-/// the sidebar. The right column starts on an opaque black base even where
-/// its authored sprites have transparent pixels.
+/// Clear the shell window, then put the live battlefield only on the menu
+/// page, left of its sidebar. The right column and any bars around a retail
+/// page start on an opaque black base even where the authored sprites have
+/// transparent pixels.
 fn copy_demo_world_left_of_sidebar(
     renderer: &RendererState,
     destination: &wgpu::Texture,
@@ -412,13 +421,18 @@ fn copy_demo_world_left_of_sidebar(
         return None;
     }
     let gpu = &renderer.gpu;
-    let sidebar_x = demo_world_copy_width(
-        destination.width(),
-        crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style)
-            .right_panel
-            .top
-            .x,
+    let layout = crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style);
+    // The page: the scaled 800x600 dialog, reaching left to the movie frame
+    // where Classic widescreen spreads it to the window's edge.
+    let dialog = layout.scale.dialog_rect();
+    let left = dialog.x.min(layout.movie.x).max(0);
+    let page = RectPx::new(left, dialog.y, dialog.x + dialog.w - left, dialog.h);
+    let [x, y, width, height] = demo_world_copy_rect(
+        (destination.width(), destination.height()),
+        page,
+        layout.right_panel.top.x,
     );
+    let sidebar_x = x + width;
     let mut copy = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -443,23 +457,24 @@ fn copy_demo_world_left_of_sidebar(
             multiview_mask: None,
         });
     }
-    if sidebar_x > 0 {
+    if width > 0 && height > 0 {
+        let origin = wgpu::Origin3d { x, y, z: 0 };
         copy.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: world,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyTextureInfo {
                 texture: destination,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin,
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::Extent3d {
-                width: sidebar_x,
-                height: destination.height(),
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -840,9 +855,30 @@ mod tests {
 
     #[test]
     fn demo_world_copy_stops_at_the_sidebar_edge() {
-        assert_eq!(demo_world_copy_width(1024, 807), 807);
-        assert_eq!(demo_world_copy_width(640, -8), 0);
-        assert_eq!(demo_world_copy_width(640, 900), 640);
+        let page = |w, h| RectPx::new(0, 0, w, h);
+        assert_eq!(
+            demo_world_copy_rect((1024, 768), page(1024, 768), 807),
+            [0, 0, 807, 768]
+        );
+        assert_eq!(
+            demo_world_copy_rect((640, 480), page(640, 480), -8),
+            [0, 0, 0, 480]
+        );
+        assert_eq!(
+            demo_world_copy_rect((640, 480), page(640, 480), 900),
+            [0, 0, 640, 480]
+        );
+    }
+
+    #[test]
+    fn a_tall_window_keeps_the_battle_inside_the_retail_page() {
+        // 620x905: the 800x600 page scales to 620x465, centred; nothing of
+        // the battle shows in the bars above and below it.
+        let page = RectPx::new(0, 220, 620, 465);
+        assert_eq!(
+            demo_world_copy_rect((620, 905), page, 489),
+            [0, 220, 489, 465]
+        );
     }
 
     #[test]

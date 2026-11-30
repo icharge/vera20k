@@ -1,7 +1,7 @@
 # Menu demo battlefield
 
 VERA can play a battle behind the front end, giving the menu
-a Generals-inspired live battlefield with a translucent blue shell. The
+a Generals-inspired live battlefield in place of the menu's movie. The
 main menu and Single Player show a static game logo over the battlefield;
 Movies & Credits keeps the original RA2TS video as a faint moving layer.
 This is VERA's own presentation feature; gamemd has no such backdrop and stock
@@ -63,10 +63,13 @@ timings there and regenerate it rather than editing the map.
 
 ## What happens
 
-* On the first usable boot-menu pass, after the splash and any startup movie,
-  with no other page or load owning the screen, the game reads the selected
-  campaign's first mission through the ordinary campaign loading pipeline.
-  Loading is not a separate demo map format: it is the authored mission.
+* At startup, once the startup movie has played, the battle loads under the
+  splash, and the splash stays up until it is ready (beyond its usual six
+  seconds only when the load takes longer), so the menu opens on the battle
+  with no dark wait. Without a splash it starts on the first usable
+  boot-menu pass, with no other page or load owning the screen. It reads the
+  mission through the ordinary campaign loading pipeline: it is the authored
+  mission, not a separate demo format.
 * The mission is read **behind the menu**: `GameScreen::Loading` stays the
   screen that drives the loading stages, but the loading screen and its
   progress frames are not painted. The retail main menu (the boot screen the
@@ -93,11 +96,15 @@ timings there and regenerate it rather than editing the map.
 * The main menu and its family pages keep the movie frame, but the area inside
   it reveals the battlefield. Main Menu and Single Player hide the movie and
   show the transparent `Resources/yrlogo.png` from the player's game install
-  when available; Movies & Credits plays RA2TS at 28% opacity. Their parent
-  art blends over the map at 72%. The battlefield stops at the right sidebar;
-  that column has an opaque base and its art draws at full page opacity. The
-  blue-tinted panel and lower strip use 120% of their authored opacity, capped
-  at opaque; controls, captions and cursor remain opaque.
+  when available; Movies & Credits plays RA2TS at 28% opacity. The whole
+  movie window is the battlefield (the RA2TS bevel belongs to the movie, not
+  the frame); the page's own art around it, the right sidebar, the lower
+  strip, controls, captions and cursor draw opaque in their retail colours.
+  The battlefield shows only on the page, left of the sidebar: a window too
+  tall or narrow to spread the page keeps the retail page with black bars,
+  as Classic does, and the battle stays inside it.
+* The battle draws at the window's size and never through the match's
+  Options zoom, whose frame can be a pixel narrower than the window.
 * Other shell pages share the battlefield as a **semi-transparent** backdrop:
   their page surface composes over the map at 90% opacity
   (`shell_pass::MENU_DEMO_ALPHA`) to the left of the opaque right sidebar. Page

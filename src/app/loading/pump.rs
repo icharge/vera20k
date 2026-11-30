@@ -3416,6 +3416,13 @@ pub(crate) fn prepare_background_loading(state: &mut AppState) -> anyhow::Result
     )
 }
 
+/// VERA's main-menu demo under the startup splash: advance its load as a
+/// presented loading frame would, the splash being what is on screen.
+pub(crate) fn advance_background_loading(state: &mut AppState) -> anyhow::Result<()> {
+    prepare_background_loading(state)?;
+    after_loading_frame_presented(state)
+}
+
 /// An admitted online loader still reads its map and serves peer progress
 /// while the window is covered. Only a presented frame consumes its visual
 /// first-frame state, so uncovering a slow load paints it normally.

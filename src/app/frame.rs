@@ -1276,12 +1276,25 @@ impl App {
         // the splash (`0x0052C5F3`): the splash waits while a movie owns the
         // screen through the ordinary FullscreenMovie page below.
         let startup_movie_playing = state.frontend.fullscreen_movie.is_some();
+        // VERA's menu battle loads under the splash, which stays up until the
+        // battle is ready, so the menu opens on it with no dark wait between.
+        // The splash returns before the runtime pass that otherwise starts it.
+        if !startup_movie_playing
+            && state.frontend.startup_splash.is_some()
+            && state.frontend.menu_demo.wants_start()
+        {
+            state.frontend.menu_style = state.persistence.options_profile.menu_style;
+            let mut demo = std::mem::take(&mut state.frontend.menu_demo);
+            demo.maybe_start(state);
+            state.frontend.menu_demo = demo;
+        }
+        let demo_loading = state.frontend.menu_demo.is_loading();
         if !startup_movie_playing
             && state
                 .frontend
                 .startup_splash
                 .as_ref()
-                .is_some_and(|splash| splash.is_active(Instant::now()))
+                .is_some_and(|splash| demo_loading || splash.is_active(Instant::now()))
         {
             state.diag.frame_timer.sample(Instant::now());
             let splash = state
@@ -1310,6 +1323,9 @@ impl App {
                     .as_mut()
                     .expect("active startup splash exists")
                     .mark_presented(Instant::now());
+                if demo_loading {
+                    crate::app::loading::pump::advance_background_loading(state)?;
+                }
             } else {
                 Self::follow_window_size(
                     &mut state.platform,
@@ -1659,12 +1675,18 @@ impl App {
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                         label: Some("Menu demo battlefield"),
                     });
+            // The battle behind the menus fills the window and never zooms:
+            // without this, the screen it borrows (InGame) would size its
+            // composition at the Options zoom's frame while its depth stays
+            // the window's, and the two disagree (by a pixel at odd sizes).
+            let zoom_pass = state.renderer.upscale_pass.take();
             let drawn = crate::app::presentation::render::render_game(
                 state,
                 &mut world_encoder,
                 times,
                 cadence,
             );
+            state.renderer.upscale_pass = zoom_pass;
             state.frontend.screen = saved_screen;
             match drawn {
                 Ok(_) => {

@@ -50,25 +50,14 @@ use crate::ui::shell::static_reveal::Kind1RevealWindow;
 /// the 640-wide loop, ships only here, so both looks play it.
 const RA2_MOVIE_ARCHIVE: &str = "language.mix";
 
-/// VERA's Generals-inspired menu demo leaves the battle visible through the
-/// shell art. Main Menu and Single Player show the game logo; family pages
-/// with a movie window play the old RA2TS movie faintly inside the bevel;
-/// the main menu leaves that window clear.
-pub(crate) const MENU_DEMO_BACKGROUND_ALPHA: f32 = 0.72;
+/// VERA's Generals-inspired menu demo shows the battle in the movie's place:
+/// the shell art keeps its frame, opaque and untinted, and the movie window
+/// is the battle. Main Menu and Single Player show the game logo there;
+/// family pages with a movie play the old RA2TS movie faintly over it.
 pub(crate) const MENU_DEMO_MOVIE_ALPHA: f32 = 0.28;
 
 fn main_menu_movie_visible(demo: bool, sliding: bool, backdrop: bool, loading: bool) -> bool {
     !demo && !sliding && !backdrop && !loading
-}
-
-pub(crate) fn demo_movie_window(frame: RectPx) -> RectPx {
-    let inset = 28;
-    RectPx::new(
-        frame.x + inset,
-        frame.y + inset,
-        (frame.w - inset * 2).max(0),
-        (frame.h - inset * 2).max(0),
-    )
 }
 
 fn menu_demo_logo_rect(window: RectPx, native: (i32, i32)) -> Option<RectPx> {
@@ -988,7 +977,6 @@ fn render_main_menu(
             persistence.options_profile.modern_tv_picture,
             demo,
         );
-        frame.retail_panel = true;
         if demo {
             frame.demo_alpha = Some(1.0);
             frame.over_panel_art = tv.frame;
@@ -998,9 +986,10 @@ fn render_main_menu(
             frame.under = tv.frame;
         }
     } else if demo {
-        frame.demo_alpha = Some(MENU_DEMO_BACKGROUND_ALPHA);
-        // Keep the bevel and reveal the battle inside it without the movie.
-        let window = demo_movie_window(layout.movie);
+        // The frame stays as drawn; the whole movie window is the battle (the
+        // RA2TS bevel belongs to the movie, not to the frame).
+        frame.demo_alpha = Some(1.0);
+        let window = layout.movie;
         frame.demo_hole = Some(window);
         frame.under.extend(
             frontend
@@ -1426,12 +1415,8 @@ mod tests {
     }
 
     #[test]
-    fn family_demo_movie_keeps_the_frame_and_lets_the_battlefield_show_through() {
-        let frame = RectPx::new(10, 20, 632, 570);
-        let overlay = demo_movie_window(frame);
-        assert_eq!(overlay, RectPx::new(38, 48, 576, 514));
+    fn family_demo_movie_lets_the_battlefield_show_through() {
         assert!(MENU_DEMO_MOVIE_ALPHA > 0.0 && MENU_DEMO_MOVIE_ALPHA < 0.5);
-        assert!((0.68..0.78).contains(&MENU_DEMO_BACKGROUND_ALPHA));
         assert!((0.88..1.0).contains(&crate::app::frontend::shell_pass::MENU_DEMO_ALPHA));
     }
 

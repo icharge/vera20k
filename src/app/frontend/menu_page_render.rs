@@ -620,7 +620,6 @@ pub(crate) fn render_menu_page(
             persistence.options_profile.modern_tv_picture,
             demo,
         );
-        frame.retail_panel = true;
         if demo {
             frame.demo_alpha = Some(1.0);
             frame.over_panel_art = tv.frame;
@@ -632,8 +631,8 @@ pub(crate) fn render_menu_page(
     } else if awaiting_battle {
         // Classic widescreen: its background without the movie.
     } else if demo {
-        frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
-        let window = movie::demo_movie_window(layout.movie);
+        frame.demo_alpha = Some(1.0);
+        let window = layout.movie;
         frame.demo_hole = Some(window);
         if static_logo {
             frame.under.extend(
@@ -708,9 +707,6 @@ pub(crate) struct FamilyFrame<'a> {
     /// what lies over the battle in it (drawn after the battle's copy).
     pub(crate) demo_window: Vec<RectPx>,
     pub(crate) over_battle: Vec<TexturedDraw<'a>>,
-    /// The right panel keeps its own colours over the battle (Modern), not
-    /// the demo's translucent blue.
-    pub(crate) retail_panel: bool,
     /// Family list boxes over that background, each its window and, when it
     /// shows one, its scrollbar ([`push_family_list_backing`]).
     pub(crate) list_boxes: Vec<(RectPx, Option<RectPx>)>,
@@ -748,7 +744,6 @@ impl<'a> FamilyFrame<'a> {
             demo_hole: None,
             demo_window: Vec::new(),
             over_battle: Vec::new(),
-            retail_panel: false,
             list_boxes: Vec::new(),
             under: Vec::new(),
             over_panel_art: Vec::new(),
@@ -811,7 +806,6 @@ pub(crate) fn encode_family_page(
         demo_hole: frame_demo_hole,
         demo_window,
         over_battle,
-        retail_panel,
         list_boxes,
         under,
         over_panel_art,
@@ -924,13 +918,10 @@ pub(crate) fn encode_family_page(
     text.append(&mut over.texts);
     let mut opaque_draws = Vec::new();
     if renderer.menu_demo_active {
-        // The movie is drawn after the hole's battlefield copy. The blue panel
-        // is translucent; button art, labels and cursor remain opaque.
+        // The movie is drawn after the hole's battlefield copy. The panel,
+        // button art, labels and cursor keep their retail colours.
         opaque_draws.extend(over_battle);
         opaque_draws.extend(demo_under);
-        if !retail_panel {
-            tint_demo_panel(&mut panel_sprites);
-        }
         opaque_draws.push(TexturedDraw {
             texture: &chrome.texture,
             instances: panel_sprites,
@@ -984,14 +975,6 @@ pub(crate) fn encode_family_page(
     encode_shell_pass(renderer, encoder, destination, label, composition);
 }
 
-fn tint_demo_panel(sprites: &mut [SpriteInstance]) {
-    for sprite in sprites {
-        sprite.alpha = (sprite.alpha * 1.20).min(1.0);
-        sprite.tint[0] *= 0.70;
-        sprite.tint[1] *= 0.84;
-    }
-}
-
 #[cfg(all(test, tests_app_frontend))]
 mod tests {
     use super::*;
@@ -1002,18 +985,6 @@ mod tests {
         assert!(demo_uses_static_logo(FamilyPage::SinglePlayer, true));
         assert!(!demo_uses_static_logo(FamilyPage::SinglePlayer, false));
         assert!(!demo_uses_static_logo(FamilyPage::MoviesAndCredits, true));
-    }
-
-    #[test]
-    fn demo_panel_is_blue_and_translucent() {
-        let mut panel = [SpriteInstance {
-            alpha: 0.8,
-            tint: [1.0, 1.0, 1.0],
-            ..Default::default()
-        }];
-        tint_demo_panel(&mut panel);
-        assert!(panel[0].alpha > 0.9 && panel[0].alpha < 1.0);
-        assert!(panel[0].tint[2] > panel[0].tint[0]);
     }
 
     #[test]

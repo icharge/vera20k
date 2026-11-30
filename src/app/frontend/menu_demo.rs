@@ -159,7 +159,8 @@ impl MenuDemo {
     }
 
     /// Start the configured background on the first usable boot-menu pass,
-    /// after startup movies and splash, before another page or load owns the
+    /// after the startup movie and under the splash (which then stays up
+    /// until the battle is ready), before another page or load owns the
     /// screen; and again at the main menu's next rest after Options changed
     /// it ([`Self::reconfigure`]).
     pub(crate) fn maybe_start(&mut self, state: &mut AppState) {
@@ -173,7 +174,6 @@ impl MenuDemo {
         }
         if state.frontend.screen != GameScreen::MainMenu
             || state.frontend.shell_route != crate::app::shell_route::ShellRoute::MainMenu
-            || state.frontend.startup_splash.is_some()
             || state.frontend.fullscreen_movie.is_some()
             || state.frontend.loading_session.is_some()
             || state.process_assets.manager().is_none()
