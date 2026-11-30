@@ -8,8 +8,11 @@
 //! Native command dispatch, full placement and paid Drive ticks remain excluded.
 //! No supplied CanEnter answers or synthetic bridge flags.
 use super::*;
+use crate::sim::movement::foot_path::astar_code2_chain;
 use crate::sim::movement::infantry_entry::InfantryEntryArgs;
 use crate::sim::movement::locomotor::MovementLayer;
+use crate::sim::world::path_grid_snapshot;
+use crate::sim::world::rng_state;
 
 fn receipt() -> &'static serde_json::Value {
     crate::test_fixture::json("tools/spatial_oracle/astar_hills_bridge_inputs.json")
@@ -145,7 +148,12 @@ fn load_hills() -> crate::headless_scenario::HeadlessScenario {
             row["flags"].as_u64().unwrap(),
             "flags {x},{y}"
         );
-        let live = scenario.sim().cell_overlay(identity);
+        let sim = scenario.sim();
+        let live = crate::sim::world::cell_overlay(
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            identity,
+        );
         assert_eq!(
             live.overlay_id.map_or(-1, i64::from),
             row["overlay"].as_i64().unwrap(),
@@ -764,7 +772,7 @@ fn hills_same_type_marker_downgrade_reaches_live_foot_search_and_cleanup() {
             sim.substrate.entities.get(peer).unwrap().type_ref(),
             sim.substrate.entities.get(mover).unwrap().type_ref()
         );
-        let rng = sim.rng_state();
+        let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
         // Concrete Unit73F0A0 produces code2 for both supplied Foot+578
         // speed controls; no class answer is substituted in the Rust search.
         // The live chain from the peer's ground list prices it as 429830 did:
@@ -803,7 +811,12 @@ fn hills_same_type_marker_downgrade_reaches_live_foot_search_and_cleanup() {
             );
             let urgency = control["urgency"].as_u64().unwrap() as u8;
             let multiplier = crate::sim::pathfinding::code2_multiplier(urgency, || {
-                sim.astar_code2_chain(
+                astar_code2_chain(
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &sim.terrain_objects,
+                    sim.resolved_terrain.as_ref(),
+                    sim.session.binary_frame(),
                     peer_cell,
                     crate::sim::movement::locomotor::MovementLayer::Ground,
                     None,
@@ -852,7 +865,7 @@ fn hills_same_type_marker_downgrade_reaches_live_foot_search_and_cleanup() {
             &mut crate::sim::world::FrameEffects::default()
         ));
         {
-            let grid = sim.path_grid_snapshot().unwrap();
+            let grid = path_grid_snapshot(&sim.path_grid).unwrap();
             let peer = bridge_marker_peer(
                 &sim.substrate.entities,
                 mover,
@@ -938,7 +951,7 @@ fn hills_same_type_marker_downgrade_reaches_live_foot_search_and_cleanup() {
         );
         assert_eq!(case["rng_before"], case["rng_after"]);
         assert_eq!(
-            sim.rng_state(),
+            rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng),
             rng,
             "search/entry/markers/cleanup are RNG-neutral"
         );

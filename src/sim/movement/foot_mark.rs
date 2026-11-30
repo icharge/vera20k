@@ -65,6 +65,7 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::components::DriveCoord;
+use crate::sim::entity_store::EntityStore;
 use crate::sim::occupancy::{CellListInsertion, OBJECT_OCCUPATION_BIT};
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::world::FrameEffects;
@@ -323,7 +324,9 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         recalc: bool,
     ) {
-        let Some((cell, layer)) = self.foot_mark_cell(id) else {
+        let Some((cell, layer)) =
+            foot_mark_cell(&self.substrate.entities, self.resolved_terrain.as_ref(), id)
+        else {
             return;
         };
         self.substrate
@@ -411,7 +414,9 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
         recalc: bool,
     ) {
-        let Some((cell, layer)) = self.foot_mark_cell(id) else {
+        let Some((cell, layer)) =
+            foot_mark_cell(&self.substrate.entities, self.resolved_terrain.as_ref(), id)
+        else {
             return;
         };
         let (sub_cell, insertion) = {
@@ -447,66 +452,74 @@ impl Simulation {
             self.recalculate_track_cell(cell, registry);
         }
     }
+}
 
-    /// The Cell Pick_Up/Place_Down address and the OnBridge list, or `None`
-    /// when the layer query (`0x004D37A6`) is not Ground or the Location's
-    /// Cell is not a real one (`0x00568471..0x0056848E`).
-    pub(crate) fn foot_mark_cell(&self, id: u64) -> Option<((u16, u16), MovementLayer)> {
-        let entity = self.substrate.entities.get(id)?;
-        let layer = crate::sim::occupancy::cell_list_layer_for_entity(
-            entity,
-            self.resolved_terrain.as_ref(),
-        )?;
-        let cell = (entity.position.rx(), entity.position.ry());
-        if self.resolved_terrain.as_ref().is_some_and(|terrain| {
-            terrain
-                .native_fixed_cell_index(cell.0 as i16, cell.1 as i16)
-                .is_none()
-        }) {
-            return None;
-        }
-        Some((cell, layer))
+/// The Cell Pick_Up/Place_Down address and the OnBridge list, or `None`
+/// when the layer query (`0x004D37A6`) is not Ground or the Location's
+/// Cell is not a real one (`0x00568471..0x0056848E`).
+pub(crate) fn foot_mark_cell(
+    entities: &EntityStore,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+) -> Option<((u16, u16), MovementLayer)> {
+    let entity = entities.get(id)?;
+    let layer = crate::sim::occupancy::cell_list_layer_for_entity(entity, resolved_terrain)?;
+    let cell = (entity.position.rx(), entity.position.ry());
+    if resolved_terrain.is_some_and(|terrain| {
+        terrain
+            .native_fixed_cell_index(cell.0 as i16, cell.1 as i16)
+            .is_none()
+    }) {
+        return None;
     }
+    Some((cell, layer))
+}
 
-    /// The raw (Cell, plane) pairs whose vehicle bit Mark(UP) clears for the
-    /// Unit `id` ([`Self::foot_mark_remove`]), read without clearing them:
-    /// once Mark(UP) admits it and [`Self::foot_pick_up`] finds its Cell,
-    /// [`Self::foot_mark_raw`] clears the plane its Location picks, and the
-    /// plane its last mark chose where Ares recorded one
-    /// ([`Self::track_raw_mark_at`]).
-    pub(crate) fn unit_mark_up_raw_cleared(&self, id: u64) -> Vec<((u16, u16), MovementLayer)> {
-        let Some(entity) = self.substrate.entities.get(id) else {
-            return Vec::new();
+/// The raw (Cell, plane) pairs whose vehicle bit Mark(UP) clears for the
+/// Unit `id` ([`Self::foot_mark_remove`]), read without clearing them:
+/// once Mark(UP) admits it and [`Self::foot_pick_up`] finds its Cell,
+/// [`Self::foot_mark_raw`] clears the plane its Location picks, and the
+/// plane its last mark chose where Ares recorded one
+/// ([`Self::track_raw_mark_at`]).
+pub(crate) fn unit_mark_up_raw_cleared(
+    entities: &EntityStore,
+    path_grid: Option<&PathGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+) -> Vec<((u16, u16), MovementLayer)> {
+    let Some(entity) = entities.get(id) else {
+        return Vec::new();
+    };
+    if entity.category() != EntityCategory::Unit
+        || entity.lifecycle.in_limbo()
+        || !entity.lifecycle.cell_marked()
+        || !entity.foot_occupation_enabled()
+        || foot_mark_cell(entities, terrain, id).is_none()
+    {
+        return Vec::new();
+    }
+    let (at, layer) = raw_occupation_plane(
+        ground_pose::position_world_coord(&entity.position),
+        false,
+        terrain,
+        path_grid,
+    );
+    let mut cleared = vec![(at, layer)];
+    // Only Ares' raw mark records a plane; `None` leaves the stock list.
+    if let Some(deck) = entity.ares_alt_occupation() {
+        let last = if deck {
+            MovementLayer::Bridge
+        } else {
+            MovementLayer::Ground
         };
-        if entity.category() != EntityCategory::Unit
-            || entity.lifecycle.in_limbo()
-            || !entity.lifecycle.cell_marked()
-            || !entity.foot_occupation_enabled()
-            || self.foot_mark_cell(id).is_none()
-        {
-            return Vec::new();
+        if last != layer {
+            cleared.push((at, last));
         }
-        let (at, layer) = raw_occupation_plane(
-            ground_pose::position_world_coord(&entity.position),
-            false,
-            self.resolved_terrain.as_ref(),
-            self.path_grid.as_deref(),
-        );
-        let mut cleared = vec![(at, layer)];
-        // Only Ares' raw mark records a plane; `None` leaves the stock list.
-        if let Some(deck) = entity.ares_alt_occupation() {
-            let last = if deck {
-                MovementLayer::Bridge
-            } else {
-                MovementLayer::Ground
-            };
-            if last != layer {
-                cleared.push((at, last));
-            }
-        }
-        cleared
     }
+    cleared
+}
 
+impl Simulation {
     /// Remove/AddContent's receiver tail: Infantry returns first
     /// (`0x0047EAFE` / `0x0047E9EA`), then the Foot enable gates the object's
     /// vt+0xF4/+0xF0 on its stored Location. Whether a receiver ran.

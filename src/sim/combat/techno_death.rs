@@ -3,7 +3,11 @@
 //! input, and the fatal lifecycle stages the world runs around them.
 
 use super::*;
+use crate::sim::movement::navcom::navigation_target_coordinate;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::dispatch_unit_lost_events;
+use crate::sim::world::emit_debris_voxel;
+use crate::sim::world::house_is_human_player;
 
 /// The `Death_Announcement` (`+0x3B8`) input for one death site.
 ///
@@ -125,14 +129,25 @@ impl crate::sim::world::Simulation {
                 entity.owner(),
             )
         {
-            self.dispatch_unit_lost_events(&[event]);
+            dispatch_unit_lost_events(
+                &mut self.interner,
+                &self.session,
+                &mut self.sound_events,
+                &self.houses,
+                &[event],
+            );
         }
         if !has_killer {
             return;
         }
         if let Some(entity) = self.substrate.entities.get(id)
-            && self.house_is_human_player(entity.owner())
-            && let Ok(coord) = self.navigation_target_coordinate(
+            && house_is_human_player(&self.session, &self.houses, entity.owner())
+            && let Ok(coord) = navigation_target_coordinate(
+                &self.substrate.entities,
+                &self.substrate.voxel_anims,
+                &self.interner,
+                &self.terrain_objects,
+                self.resolved_terrain.as_ref(),
                 crate::sim::components::NavTargetRef::Object { id },
                 None,
                 rules,
@@ -443,8 +458,19 @@ impl crate::sim::voxel_anim::VoxelDebrisHost for DeathDebrisWorldHost<'_, '_> {
         owner_house: Option<InternedId>,
         origin: glam::IVec3,
     ) -> Result<(), crate::util::native_x87::NativeX87Error> {
-        let admit_inline = world_receiver::callbacks_enabled(self.world);
-        self.world.emit_debris_voxel(
+        let admit_inline = world_receiver::callbacks_enabled(&self.world.receiver_fixture);
+        emit_debris_voxel(
+            &mut self.world.substrate,
+            &self.world.interner,
+            &mut self.world.terrain_objects,
+            &mut self.world.scenario_rng,
+            &mut self.world.native_unique_ids,
+            &mut self.world.lifecycle_test_events,
+            &mut self.world.projectiles,
+            &mut self.world.waves,
+            &self.world.resolved_terrain,
+            self.world.smudge_grid.as_ref(),
+            &mut self.world.alpha_shapes,
             type_id,
             self.rules.voxel_anim_type(type_id),
             owner_house,

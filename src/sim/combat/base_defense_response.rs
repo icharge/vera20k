@@ -321,6 +321,8 @@ pub(crate) fn add_assigned_threat(accumulated: i32, threat: i32, budget: i32) ->
 mod admission;
 
 use super::combat_weapon::is_armed;
+use crate::sim::movement::foot_should_be_on_bridge;
+use crate::sim::world::owner_is_human;
 use admission::{
     candidate_admitted, current_target_disposition, destination_cell, primary_range_leptons,
 };
@@ -454,7 +456,7 @@ pub(crate) fn respond_to_base_attack(
         // gamemd.exe, RespondToBaseAttack @ 0x00708080 (call at 0x007080F9):
         // HouseClass::IsControlledByHuman @ 0x0050B730 also rejects campaign
         // PlayerControl, before suspension, responder RNG and cooldown writes.
-        || world.owner_is_human(victim_owner)
+        || owner_is_human(&world.session, &world.houses, victim_owner)
         || attacker.lifecycle.in_limbo()
         // `0x00708114`: `[g_GameMode 0x00A8B238] == 0 && this->Is_Armed
         // (vt+0x2AC)` — an armed victim in that game mode defends itself
@@ -547,19 +549,35 @@ pub(crate) fn respond_to_base_attack(
             // Original70829C/7082DB (Infantry) and7084F4/708533 (Unit)
             // resolve the victim before the candidate. Source-layer queries
             // use the same Foot/ground owners as movement, never NavCom.
-            let Ok(victim_destination) =
-                destination_cell(victim, sim, Some(terrain), rules, &sim.interner)
-            else {
+            let Ok(victim_destination) = destination_cell(
+                victim,
+                &sim.substrate.entities,
+                &sim.substrate.voxel_anims,
+                &sim.terrain_objects,
+                Some(terrain),
+                rules,
+                &sim.interner,
+            ) else {
                 continue;
             };
-            let Ok(destination) =
-                destination_cell(candidate, sim, Some(terrain), rules, &sim.interner)
-            else {
+            let Ok(destination) = destination_cell(
+                candidate,
+                &sim.substrate.entities,
+                &sim.substrate.voxel_anims,
+                &sim.terrain_objects,
+                Some(terrain),
+                rules,
+                &sim.interner,
+            ) else {
                 continue;
             };
             let cells = NativeCellQuery::canonical(terrain);
             // Foot4DDC40 short-circuits before virtual+4C in a Tube.
-            let Ok(source_should_be_on_bridge) = sim.foot_should_be_on_bridge(candidate_id) else {
+            let Ok(source_should_be_on_bridge) = foot_should_be_on_bridge(
+                &sim.substrate.entities,
+                sim.resolved_terrain.as_ref(),
+                candidate_id,
+            ) else {
                 continue;
             };
             let bounds = sim

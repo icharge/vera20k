@@ -2,6 +2,10 @@ use super::*;
 use crate::rules::ini_parser::IniFile;
 use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::world::cell_content::cell_overlay;
+use crate::sim::world::sim_construction::intern_rule_type_ids;
+use crate::sim::world::sim_construction::resolve_type_handles;
+use crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map;
 use serde_json::{Value, json};
 
 fn fixture() -> (
@@ -35,9 +39,19 @@ fn fixture_with_rules(
     let registry = crate::rules::overlay_types::OverlayTypeRegistry::from_ini(&ini, None);
     let terrain = crate::map::resolved_terrain::bridge_constructor_terrain();
     let mut sim = Simulation::with_seed(31);
-    sim.intern_rule_type_ids(&rules);
-    sim.resolve_type_handles(&rules);
-    sim.install_resolved_terrain_for_new_map(terrain);
+    intern_rule_type_ids(&mut sim.interner, &rules);
+    resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
+    install_resolved_terrain_for_new_map(
+        &mut sim.terrain_objects,
+        &mut sim.houses,
+        &mut sim.movement_pass_cache,
+        &mut sim.resolved_terrain,
+        &mut sim.shared_cell_dummy,
+        &mut sim.real_cell_bridge_flags_0x1180,
+        &mut sim.dynamic_terrain_cells,
+        &mut sim.ice_cracks,
+        terrain,
+    );
     *sim.overlay_grid = Some(OverlayGrid::new(33, 33));
     *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
     (sim, rules, registry)
@@ -190,7 +204,15 @@ fn live_bridge_constructor_restores_raised_deck_on_steep_slope() {
     .unwrap();
 
     let terrain = sim.resolved_terrain.as_ref().unwrap();
-    assert_eq!(sim.cell_overlay(anchor).overlay_id, Some(24));
+    assert_eq!(
+        cell_overlay(
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            anchor
+        )
+        .overlay_id,
+        Some(24)
+    );
     assert_eq!(terrain.corrected_high_bridge_deck_level(coord), Some(14));
 }
 

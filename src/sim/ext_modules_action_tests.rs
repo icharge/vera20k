@@ -12,6 +12,8 @@ use super::{ModuleSource, cell_ref, house_ref};
 use crate::headless_scenario::HeadlessScenario;
 use crate::map::entities::EntityCategory;
 use crate::rules::mission_data::MissionType;
+use crate::sim::multiplayer_checksum::compute_multiplayer_frame_checksum;
+use crate::sim::world::entity_object_type;
 
 const MAP: &str = "XMP03T4.MAP";
 const SEED: u32 = 0x1269;
@@ -256,12 +258,26 @@ fn a_modifier_enters_the_multiplayer_checksum() {
     install(&mut with, &module(unit));
     install(&mut without, &module(0));
     let checksum = |scene: &mut HeadlessScenario| {
-        scene
-            .runtime
-            .simulation
-            .compute_multiplayer_frame_checksum()
-            .expect("checksum")
-            .value
+        compute_multiplayer_frame_checksum(
+            &scene.runtime.simulation.substrate.logic,
+            &scene.runtime.simulation.substrate.display,
+            &scene.runtime.simulation.substrate.entities,
+            &scene.runtime.simulation.substrate.anims,
+            &scene.runtime.simulation.substrate.voxel_anims,
+            &scene.runtime.simulation.substrate.spotlights,
+            &scene.runtime.simulation.substrate.particle_systems,
+            &scene.runtime.simulation.terrain_objects,
+            &mut scene.runtime.simulation.scenario_rng,
+            &scene.runtime.simulation.projectiles,
+            &scene.runtime.simulation.waves,
+            &scene.runtime.simulation.houses,
+            scene.runtime.simulation.smudge_grid.as_ref(),
+            &scene.runtime.simulation.trigger_runtime,
+            &scene.runtime.simulation.ext_modules,
+            scene.runtime.simulation.session.binary_frame(),
+        )
+        .expect("checksum")
+        .value
     };
     assert_eq!(checksum(&mut with), checksum(&mut without));
     with.tick();
@@ -405,7 +421,22 @@ fn allow_type_forbids_a_type_to_one_house() {
     use crate::sim::production::{CanBuild, can_build};
     use crate::sim::world::Simulation;
     fn builds(sim: &Simulation, rules: &RuleSet, house: InternedId, obj: &ObjectType) -> bool {
-        can_build(sim, rules, house, obj, true, false) != CanBuild::No
+        can_build(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.production,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            &sim.trigger_runtime,
+            &sim.ext_modules,
+            rules,
+            house,
+            obj,
+            true,
+            false,
+        ) != CanBuild::No
     }
     let Some(mut scene) = scenario() else { return };
     let sim = scene.sim();
@@ -446,7 +477,7 @@ fn a_timed_convert_reverts() {
                 && e.lifecycle.object_alive()
                 && !e.lifecycle.in_limbo()
         })
-        .find_map(|(id, e)| Some((id, sim.entity_object_type(e, rules)?)))
+        .find_map(|(id, e)| Some((id, entity_object_type(&sim.interner, e, rules)?)))
         .expect("the map has a vehicle");
     let (to, to_name) = rules
         .all_objects()
@@ -471,7 +502,7 @@ fn a_timed_convert_reverts() {
     let type_name = |scene: &HeadlessScenario| {
         let sim = scene.sim();
         let entity = sim.entities().get(unit).expect("unit lives");
-        sim.entity_object_type(entity, &scene.runtime.resources.rules)
+        entity_object_type(&sim.interner, entity, &scene.runtime.resources.rules)
             .map(|obj| obj.id.clone())
     };
     scene.tick();
