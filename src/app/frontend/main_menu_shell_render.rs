@@ -204,6 +204,69 @@ fn modern_border<'a>(
     out
 }
 
+/// VERA's battle behind a fitted shell page (Skirmish, Options, the online
+/// pages): a steel frame along all four edges of `window`, a mid-grey band
+/// with a light outer edge and a dark inner line, the shades of the shell's
+/// own metal. The RA2TS movie that Modern's border is cut from is not loaded
+/// on those pages, so this is drawn from the shell atlas's white pixel.
+pub(crate) fn window_frame(
+    atlas: Option<&crate::render::skirmish_shell_chrome::SkirmishShellChromeAtlas>,
+    window: RectPx,
+) -> Vec<TexturedDraw<'_>> {
+    let Some(atlas) = atlas else {
+        return Vec::new();
+    };
+    let Some(white) = atlas.white_pixel else {
+        return Vec::new();
+    };
+    if window.w <= 0 || window.h <= 0 {
+        return Vec::new();
+    }
+    let scale = window.h as f32 / 600.0;
+    let band = (8.0 * scale).round().max(4.0);
+    let line = (1.5 * scale).round().max(1.0);
+    let (x, y, w, h) = (
+        window.x as f32,
+        window.y as f32,
+        window.w as f32,
+        window.h as f32,
+    );
+    let solid = |pos: [f32; 2], size: [f32; 2], shade: f32| {
+        shell_paint::quad(
+            pos,
+            size,
+            (white.uv_origin, white.uv_size),
+            [shade; 3],
+            1.0,
+            MOVIE_DEPTH,
+        )
+    };
+    let ring = |inset: f32, thick: f32, shade: f32| {
+        [
+            solid([x + inset, y + inset], [w - 2.0 * inset, thick], shade),
+            solid(
+                [x + inset, y + h - inset - thick],
+                [w - 2.0 * inset, thick],
+                shade,
+            ),
+            solid([x + inset, y + inset], [thick, h - 2.0 * inset], shade),
+            solid(
+                [x + w - inset - thick, y + inset],
+                [thick, h - 2.0 * inset],
+                shade,
+            ),
+        ]
+    };
+    let mut instances = Vec::with_capacity(12);
+    instances.extend(ring(0.0, band, 0.42));
+    instances.extend(ring(0.0, line, 0.72));
+    instances.extend(ring(band - line, line, 0.06));
+    vec![TexturedDraw {
+        texture: &atlas.texture,
+        instances,
+    }]
+}
+
 fn menu_demo_logo_instance(
     logo: crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry,
     rect: RectPx,

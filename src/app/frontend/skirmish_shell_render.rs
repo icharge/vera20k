@@ -368,12 +368,22 @@ pub(crate) fn render_skirmish_shell(
             depth: &depth,
         },
     )?;
+    let frame = crate::app::frontend::main_menu_shell_render::window_frame(
+        state.frontend.skirmish_shell_chrome.as_ref(),
+        RectPx::new(
+            0,
+            0,
+            state.renderer.gpu.config.width as i32,
+            state.renderer.gpu.config.height as i32,
+        ),
+    );
     if !state.renderer.menu_demo_active
         || !crate::app::frontend::shell_pass::present_shell_over_battlefield(
             &state.renderer,
             encoder,
             destination,
             crate::app::frontend::shell_pass::MENU_DEMO_ALPHA,
+            &frame,
         )
     {
         state

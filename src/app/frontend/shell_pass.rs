@@ -519,6 +519,7 @@ pub(crate) fn present_shell_over_battlefield(
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
     alpha: f32,
+    frame: &[TexturedDraw<'_>],
 ) -> bool {
     if copy_demo_world_left_of_sidebar(renderer, destination, true).is_none() {
         return false;
@@ -562,6 +563,10 @@ pub(crate) fn present_shell_over_battlefield(
         ..instance
     };
     let panel_buffer = batch.create_instance_buffer(gpu, std::slice::from_ref(&opaque_panel));
+    let frame_buffers: Vec<_> = frame
+        .iter()
+        .map(|draw| batch.create_instance_buffer(gpu, &draw.instances))
+        .collect();
     let color = destination.create_view(&Default::default());
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Shell page over the menu battlefield"),
@@ -600,6 +605,13 @@ pub(crate) fn present_shell_over_battlefield(
             (bottom - top) as u32,
         );
         batch.draw_chrome(&mut pass, &page, buffer, *count, false);
+    }
+    // The frame along the window's edges, over the battle and the page.
+    pass.set_scissor_rect(0, 0, gpu.config.width, gpu.config.height);
+    for (draw, buffer) in frame.iter().zip(&frame_buffers) {
+        if let Some((buffer, count)) = buffer.as_ref() {
+            batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
+        }
     }
     true
 }

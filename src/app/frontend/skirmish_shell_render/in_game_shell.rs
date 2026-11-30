@@ -883,11 +883,21 @@ pub(super) fn render_shell_frame(
             zoom.draw(encoder, &destination.create_view(&Default::default()));
         }
         None if renderer.menu_demo_active => {
+            let frame = crate::app::frontend::main_menu_shell_render::window_frame(
+                frontend.skirmish_shell_chrome.as_ref(),
+                crate::ui::shell::geom::RectPx::new(
+                    0,
+                    0,
+                    renderer.gpu.config.width as i32,
+                    renderer.gpu.config.height as i32,
+                ),
+            );
             if !crate::app::frontend::shell_pass::present_shell_over_battlefield(
                 renderer,
                 encoder,
                 destination,
                 crate::app::frontend::shell_pass::MENU_DEMO_ALPHA,
+                &frame,
             ) {
                 presenter.encode_present(encoder, destination);
             }
