@@ -36,6 +36,7 @@ use crate::render::bit_font::BitFont;
 use crate::render::gpu::GpuContext;
 use crate::render::hud_paint::{HudPaint, Material};
 use crate::render::shell_paint::{self, CURSOR_DEPTH, PaintLabel, SHELL_TEXT_RGB_ENABLED};
+use crate::ui::main_menu_shell::MenuStyle;
 use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::descriptor::DialogResourceId;
 use crate::ui::shell::geom::RectPx;
@@ -43,7 +44,6 @@ use crate::ui::shell::geom::ShellAlign;
 use crate::ui::shell::menu_page::{self, MenuPageLayout, MenuPageSpec};
 use crate::ui::shell::static_reveal::Kind1RevealWindow;
 use crate::ui::shell::static_reveal::PresentedKind1Static;
-use crate::ui::main_menu_shell::MenuStyle;
 use crate::ui::single_player_shell::SinglePlayerShellState;
 
 pub(crate) enum MenuPageRenderResult {
@@ -597,21 +597,31 @@ pub(crate) fn render_menu_page(
     let spread = layout.movie.x < layout.scale.dialog_rect().x;
     frame.backdrop = sliding || demo || spread;
     let modern = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
-    if modern && demo && !sliding {
+    // Back from a match, the battle reloads once the main menu is at rest:
+    // until then the styles that play one show no movie, as the main menu.
+    let awaiting_battle =
+        frontend.menu_style.plays_battle() && !demo && frontend.menu_demo.coming();
+    if modern && (demo || awaiting_battle) && !sliding {
         // Modern's pages show the battle in the RA2TS television, as its
-        // main menu does.
+        // main menu does (a black picture while it is on its way).
         let tv = movie::modern_tv(
             &frontend.main_menu_movie,
             frontend.skirmish_shell_chrome.as_ref(),
             layout.movie,
             persistence.options_profile.modern_tv_picture,
-            true,
+            demo,
         );
         frame.retail_panel = true;
-        frame.demo_alpha = Some(1.0);
-        frame.over_panel_art = tv.frame;
-        frame.demo_window = tv.window;
-        frame.over_battle = tv.over_battle;
+        if demo {
+            frame.demo_alpha = Some(1.0);
+            frame.over_panel_art = tv.frame;
+            frame.demo_window = tv.window;
+            frame.over_battle = tv.over_battle;
+        } else {
+            frame.under = tv.frame;
+        }
+    } else if awaiting_battle {
+        // Classic widescreen: its background without the movie.
     } else if demo {
         frame.demo_alpha = Some(movie::MENU_DEMO_BACKGROUND_ALPHA);
         let window = movie::demo_movie_window(layout.movie);
