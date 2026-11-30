@@ -43,8 +43,8 @@ which lends only its campaign identity; it is not in the Skirmish map list.
 * **Layout:** an Allied outpost on the left (Prism towers, pillboxes, war
   factory, barracks) and a Soviet outpost on the right (Tesla coils, sentry
   guns, war factory, barracks), with a village and a road between them. The
-  camera opens on the crossing a little right of centre, since the menu's
-  sidebar covers the right of the screen.
+  camera opens centred on the crossing: the map jumps the view there on its
+  first frame, at the window's size.
 * **Action at once:** tanks and infantry of both sides start in contact on
   the crossing.
 * **Keeps going:** repeating triggers send equal waves from each side's edge

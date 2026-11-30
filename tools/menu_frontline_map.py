@@ -245,7 +245,7 @@ for _ in range(14):
 
 # ---------------------------------------------------------------- waypoints
 waypoints = {
-    0: cell(4, 2),       # camera home (the menu covers the right)
+    0: cell(0, 4),       # camera home: the middle of the fight
     1: cell(-4, 4),      # Allied hold point
     2: cell(4, 4),       # Soviet hold point
     3: cell(-40, 6),     # Allied armour arrives
@@ -443,10 +443,11 @@ for k, (name, house, tf, sc, wp) in teams.items():
     w('')
 
 triggers, events, actions, tags = [], [], [], []
-# Opening: reveal the battlefield.
+# Opening: reveal the battlefield and centre the view on the fight, at the
+# window's size as it is then (Jump camera, action 112, to waypoint 0).
 triggers.append('TRSTART=British,<none>,Reveal the battlefield,0,1,1,1,0')
 events.append('TRSTART=1,13,0,0')
-actions.append('TRSTART=1,16,0,0,0,0,0,0,A')
+actions.append('TRSTART=2,16,0,0,0,0,0,0,A,112,0,0,0,0,0,0,A')
 tags.append('TGSTART=0,Reveal the battlefield,TRSTART')
 for tid, house, name, secs, acts in waves:
     triggers.append(f'{tid}={house},<none>,{name},0,1,1,1,0')
