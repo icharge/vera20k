@@ -63,15 +63,17 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
 * Every other page (Skirmish, Options, the online pages and the rest) keeps its own
   layout in all three styles.
 
-* **Modern** (`app::frontend::modern_intro`) opens on the battle alone: it fills
-  the window, the installed game's logo (`Resources/yrlogo.png`) sits in the middle
-  and a line under it asks for the mouse or a key. The first real pointer move, click,
-  wheel or key reveals the menu over 0.65 s: the logo lifts to the top left at half
-  its size, the right column slides in from the window's edge with the retail
-  button slide-in and its sound, and a metal border (cut from the RA2TS movie's own
-  frame) and the lower strip frame the battle. A click or key that reveals the menu
-  only reveals it, so it never presses a button the player has not seen. Left alone,
-  the menu hides again and the logo comes back:
+* **Modern** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
+  opens on the battle alone: it fills the window inside a red steel frame, the
+  installed game's logo (`Resources/yrlogo.png`) sits in the middle and a line under
+  it asks for the mouse or a key. The first real pointer move, click, wheel or key
+  reveals the menu over 0.65 s: the logo glides to the top right, the menu panel
+  headed with the page's name (**MAIN MENU**) slides in from the window's right edge
+  under it with the page's buttons in capitals, and a radar (top left) fades in.
+  The status help shows above the frame's psi plate at the bottom left and the
+  version under the panel. A click or key that reveals the menu only
+  reveals it, so it never presses a button the player has not seen. Left alone, the
+  menu hides again and the logo comes back:
 
   ```ini
   [VERA]
@@ -79,8 +81,18 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   ```
 
   Options shows it as **Hide Menu** under Extensions. Back from a page, a box or a
-  match the menu shows at once. Modern's layout is Classic widescreen's, and the
-  pages it opens show as Classic widescreen.
+  match the menu shows at once. Single Player and Movies & Credits show the same
+  way, their buttons on the panel under the logo; Skirmish, Options, the online pages
+  and the rest keep their own layout inside the red frame.
+
+  Modern's art is YuriNET's Modern menu set (frame, panel, buttons and radar), cut
+  for the game by `tools/modern_menu_art.py` and embedded (`render::modern_menu`);
+  none of it is retail art. The panel's heading is the game's text, so each page
+  shows its own name. The layout
+  (`ui::main_menu_shell::modern_panel_layout`) scales from a 1280x720 design to any
+  window: the panel takes at most 46% of the width and fits the window's height, and
+  the radar and logo drop out where there is no room for them. The art is
+  resampled to the window's scale whenever that changes, so it stays sharp.
 
 ## The battle behind the menu
 

@@ -1435,6 +1435,7 @@ impl App {
                 main_menu_movie_clock: Default::default(),
                 menu_demo: Default::default(),
                 modern_intro: Default::default(),
+                modern_menu_art: None,
                 menu_style: Default::default(),
                 main_menu_shell_error,
                 startup_files,

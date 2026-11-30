@@ -149,9 +149,8 @@ pub(crate) fn main_menu_layout(gpu: &GpuContext, style: MenuStyle) -> MainMenuSh
     let fitted =
         fills_window(gpu) || !crate::ui::main_menu_shell::retail_column_fits(w as i32, h as i32);
     match style {
-        MenuStyle::BattleTv | MenuStyle::Modern => {
-            crate::ui::main_menu_shell::compute_modern_layout(w, h)
-        }
+        MenuStyle::BattleTv => crate::ui::main_menu_shell::compute_modern_layout(w, h),
+        MenuStyle::Modern => crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h),
         MenuStyle::Widescreen if fitted => {
             crate::ui::main_menu_shell::compute_widescreen_layout(w, h)
         }
@@ -160,13 +159,16 @@ pub(crate) fn main_menu_layout(gpu: &GpuContext, style: MenuStyle) -> MainMenuSh
 }
 
 /// A movie-frame page (Single Player `0x100`, Movies & Credits `0x101`) in
-/// the player's menu style: Modern draws these as Classic widescreen.
+/// the player's menu style: Modern puts their buttons on its own panel.
 pub(crate) fn movie_page_layout(
     gpu: &GpuContext,
     spec: &MenuPageSpec,
     style: MenuStyle,
 ) -> MenuPageLayout {
-    if style.spreads() && fills_window(gpu) {
+    if style == MenuStyle::Modern {
+        let (w, h) = shell_screen_size(gpu);
+        crate::ui::main_menu_shell::compute_modern_page_layout(spec, w, h)
+    } else if style.spreads() && fills_window(gpu) {
         let (w, h) = shell_screen_size(gpu);
         menu_page::compute_widescreen_layout(spec, w, h)
     } else {

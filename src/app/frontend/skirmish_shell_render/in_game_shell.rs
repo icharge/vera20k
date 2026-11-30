@@ -885,6 +885,7 @@ pub(super) fn render_shell_frame(
         None if renderer.menu_demo_active => {
             let frame = crate::app::frontend::main_menu_shell_render::window_frame(
                 frontend.skirmish_shell_chrome.as_ref(),
+                frontend.modern_art(),
                 crate::ui::shell::geom::RectPx::new(
                     0,
                     0,

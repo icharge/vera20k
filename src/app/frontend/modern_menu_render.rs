@@ -1,0 +1,377 @@
+//! VERA's Modern menus (`MenuStyle::Modern`, docs/menu-styles.md): the
+//! battle inside the steel and red frame, the radar in its top left corner,
+//! and the page's buttons on the menu panel under the game logo, in the
+//! Modern art (`render::modern_menu`) at the places
+//! `ui::main_menu_shell::modern_panel_layout` gives them.
+//!
+//! Presentation only: the buttons, their hover, press, help and actions are
+//! the page's own controller's; this paints what it reports.
+
+use std::borrow::Cow;
+
+use vera20k_gui::{Gui, NodeId, Prop, Value};
+
+use crate::app::frontend::menu_page_render::FamilyFrame;
+use crate::app::frontend::shell_pass::TexturedDraw;
+use crate::app::frontend::state::FrontendState;
+use crate::app::process_assets::ProcessAssets;
+use crate::render::batch::{BatchTexture, SpriteInstance};
+use crate::render::chrome_atlas::ChromeAtlasEntry;
+use crate::render::modern_menu::{self, ButtonLook, ModernMenuArt};
+use crate::render::shell_paint::{PaintLabel, SHELL_TEXT_RGB_ENABLED};
+use crate::ui::main_menu_shell::{ModernPanelLayout, modern_panel_layout};
+use crate::ui::shell::descriptor::DialogResourceId;
+use crate::ui::shell::geom::{RectPx, ShellAlign};
+
+/// Captions and the heading: warm white on the red art.
+const CAPTION_RGB: [f32; 3] = [1.0, 0.95, 0.9];
+const DISABLED_RGB: [f32; 3] = [0.62, 0.55, 0.55];
+const STATUS_RGB: [f32; 3] = [1.0, 0.78, 0.72];
+/// The heading and the version: the mockup's warm yellow.
+const HEADING_RGB: [f32; 3] = [1.0, 0.84, 0.25];
+
+/// Keep the Modern art at the window's scale while the menus are in the
+/// Modern style: once a frame, before any page paints.
+pub(crate) fn ensure_art(
+    frontend: &mut crate::app::frontend::state::FrontendState,
+    renderer: &crate::app::renderer_state::RendererState,
+) {
+    if frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::Modern {
+        return;
+    }
+    let (w, h) = crate::app::frontend::shell_layout::shell_screen_size(&renderer.gpu);
+    let layout = crate::ui::main_menu_shell::modern_panel_layout(
+        w as i32,
+        h as i32,
+        crate::ui::main_menu_shell::MAIN_MENU_BUTTONS,
+    );
+    // The pages with the Modern panel show the frame at its own size; a
+    // fitted page (Skirmish, Options, online) fills the window, so its frame
+    // is a thin edge that covers no more of the page than the steel one
+    // the other styles draw.
+    let panel_page = super::modern_intro::active(frontend)
+        || super::menu_page_render::FamilyPage::menu_page(frontend).is_some();
+    let frame = if panel_page {
+        layout.frame_scale
+    } else {
+        layout
+            .frame_scale
+            .min(h as f32 / 600.0 * 10.0 / crate::ui::main_menu_shell::FRAME_ART.band)
+    };
+    ModernMenuArt::ensure(
+        &mut frontend.modern_menu_art,
+        &renderer.gpu,
+        &renderer.batch_renderer,
+        modern_menu::ArtScale {
+            frame,
+            panel: layout.panel_scale,
+            button: layout.button_scale,
+            radar: layout.radar.map_or(1.0, |radar| radar.w as f32 / 512.0),
+        },
+    );
+}
+
+/// One of the panel's buttons as its page reports it.
+pub(crate) struct ModernButton {
+    pub(crate) caption: String,
+    pub(crate) look: ButtonLook,
+}
+
+/// The buttons `ids` of the page rooted at `root` in `gui`, in order: their
+/// captions (upper case, as the panel shows them) and how each looks now.
+pub(crate) fn page_buttons(
+    process_assets: &ProcessAssets,
+    gui: &Gui,
+    root: NodeId,
+    ids: &[u16],
+    hovered: Option<NodeId>,
+    pressed: Option<NodeId>,
+) -> Vec<ModernButton> {
+    ids.iter()
+        .filter_map(|&id| gui.find_id(root, i32::from(id)))
+        .map(|node| {
+            let caption = match gui.get(node, Prop::Label).ok().flatten() {
+                Some(Value::Text(key)) => process_assets.csf_label(key, key),
+                _ => match gui.get(node, Prop::Text).ok().flatten() {
+                    Some(Value::Text(text)) => text.clone(),
+                    _ => String::new(),
+                },
+            };
+            let enabled = !matches!(
+                gui.get(node, Prop::Enabled).ok().flatten(),
+                Some(Value::Bool(false))
+            );
+            let look = if !enabled {
+                ButtonLook::Disabled
+            } else if pressed == Some(node) {
+                ButtonLook::Pressed
+            } else if hovered == Some(node) {
+                ButtonLook::Hover
+            } else {
+                ButtonLook::Normal
+            };
+            ModernButton {
+                caption: caption.to_uppercase(),
+                look,
+            }
+        })
+        .collect()
+}
+
+/// What the page shows besides its buttons.
+pub(crate) struct ModernText {
+    pub(crate) heading: String,
+    pub(crate) status: String,
+    pub(crate) version: String,
+}
+
+/// The Modern page: its art, back to front, and its text.
+pub(crate) struct ModernPaint<'a> {
+    pub(crate) draws: Vec<TexturedDraw<'a>>,
+    pub(crate) labels: Vec<PaintLabel<'static>>,
+}
+
+/// The game logo where `reveal` has it: in the middle of the window at rest
+/// (0), in the panel's logo slot with the menu in (1), gliding between.
+pub(crate) fn logo_rect(layout: &ModernPanelLayout, native: (i32, i32), reveal: f32) -> Option<RectPx> {
+    if native.0 <= 0 || native.1 <= 0 || layout.screen.w <= 0 || layout.screen.h <= 0 {
+        return None;
+    }
+    let aspect = native.1 as f32 / native.0 as f32;
+    let (w, h) = (layout.screen.w as f32, layout.screen.h as f32);
+    let rest_w = (w * 0.48).min(h * 0.34 / aspect);
+    let rest = ((w - rest_w) / 2.0, h * 0.47 - rest_w * aspect / 2.0, rest_w);
+    // In the slot: as wide as fits, centred over the panel, its foot on the
+    // slot's foot. With no slot it shrinks away into the panel's top.
+    let menu = match layout.logo {
+        Some(slot) => {
+            let fit = (slot.w as f32).min(slot.h as f32 / aspect);
+            (
+                slot.x as f32 + (slot.w as f32 - fit) / 2.0,
+                (slot.y + slot.h) as f32 - fit * aspect,
+                fit,
+            )
+        }
+        None => (
+            (layout.panel.x + layout.panel.w / 2) as f32,
+            layout.panel.y as f32,
+            0.0,
+        ),
+    };
+    // The reveal is eased to come in quickly (`ModernIntro::progress`); the
+    // logo goes back to an even pace and eases at both ends, so it glides.
+    let even = 1.0 - (1.0 - reveal.clamp(0.0, 1.0)).cbrt();
+    let glide = even * even * (3.0 - 2.0 * even);
+    let lerp = |a: f32, b: f32| a + (b - a) * glide;
+    let width = lerp(rest.2, menu.2);
+    let rect = RectPx::new(
+        lerp(rest.0, menu.0).round() as i32,
+        lerp(rest.1, menu.1).round() as i32,
+        width.round() as i32,
+        (width * aspect).round() as i32,
+    );
+    (rect.w > 0 && rect.h > 0).then_some(rect)
+}
+
+fn shifted(rect: RectPx, dx: i32) -> RectPx {
+    RectPx::new(rect.x + dx, rect.y, rect.w, rect.h)
+}
+
+/// The Modern page at `reveal` (0: the logo alone over the battle, 1: the
+/// menu in): the radar fades in, the panel slides in from the right
+/// and the logo glides to its place. The window frame always shows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn modern_paint<'a>(
+    art: &'a ModernMenuArt,
+    logo: Option<(&'a BatchTexture, ChromeAtlasEntry)>,
+    layout: &ModernPanelLayout,
+    buttons: &[ModernButton],
+    text: ModernText,
+    reveal: f32,
+) -> ModernPaint<'a> {
+    let reveal = reveal.clamp(0.0, 1.0);
+    let mut corners: Vec<SpriteInstance> = Vec::new();
+    let fade = reveal;
+    if let Some(radar) = layout.radar {
+        corners.extend(modern_menu::sprite(art.radar, radar, fade));
+    }
+    // The panel slides in from past the window's right edge.
+    let dx = ((1.0 - reveal) * (layout.screen.w - layout.panel.x).max(0) as f32).round() as i32;
+    let mut panel = Vec::new();
+    if reveal > 0.0 {
+        modern_menu::column_slice(art.panel, shifted(layout.panel, dx), 1.0, &mut panel);
+        for (rect, button) in layout.buttons.iter().zip(buttons) {
+            let slice = art.buttons[button.look as usize];
+            modern_menu::row_slice(slice, shifted(*rect, dx), 1.0, &mut panel);
+        }
+    }
+    let mut frame = Vec::new();
+    modern_menu::nine_slice(art.frame, layout.screen, 1.0, true, &mut frame);
+
+    let mut draws = vec![
+        TexturedDraw {
+            texture: &art.texture,
+            instances: corners,
+        },
+        TexturedDraw {
+            texture: &art.texture,
+            instances: panel,
+        },
+    ];
+    if let Some((texture, entry)) = logo
+        && let Some(rect) = logo_rect(layout, entry.native_size(), reveal)
+    {
+        draws.push(TexturedDraw {
+            texture,
+            instances: modern_menu::sprite(entry, rect, 1.0).into_iter().collect(),
+        });
+    }
+    draws.push(TexturedDraw {
+        texture: &art.texture,
+        instances: frame,
+    });
+
+    let centred = ShellAlign::H_CENTER | ShellAlign::V_CENTER;
+    let label = |text: Cow<'static, str>, rect: RectPx, align, rgb| PaintLabel {
+        text,
+        rect,
+        align,
+        rgb,
+        path_a_reveal: None,
+    };
+    let mut labels = Vec::new();
+    if reveal > 0.0 {
+        labels.push(label(
+            text.heading.to_uppercase().into(),
+            shifted(layout.heading, dx),
+            centred,
+            HEADING_RGB,
+        ));
+        for (rect, button) in layout.buttons.iter().zip(buttons) {
+            let rgb = if button.look == ButtonLook::Disabled {
+                DISABLED_RGB
+            } else {
+                CAPTION_RGB
+            };
+            // Pressed, the caption sinks a pixel with the face.
+            let sink = i32::from(button.look == ButtonLook::Pressed) * (rect.h / 24).max(1);
+            let at = RectPx::new(rect.x + dx, rect.y + sink, rect.w, rect.h);
+            labels.push(label(button.caption.clone().into(), at, centred, rgb));
+        }
+        labels.push(label(
+            text.version.into(),
+            shifted(layout.version, dx),
+            ShellAlign::H_RIGHT | ShellAlign::V_CENTER,
+            HEADING_RGB,
+        ));
+    }
+    if reveal >= 1.0 && !text.status.is_empty() {
+        labels.push(label(
+            text.status.into(),
+            layout.status,
+            ShellAlign::V_CENTER,
+            STATUS_RGB,
+        ));
+    }
+    ModernPaint { draws, labels }
+}
+
+/// Turn a family page's `frame` (its buttons already on it) into the Modern
+/// page: no retail panel or column, the Modern art over the battle (under
+/// the page while the battle is on its way), and the page's buttons on the
+/// panel with `title_key`'s heading, the status help and `version`. `reveal`
+/// is the main menu's reveal; the other pages show at 1.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn modern_frame<'a>(
+    frame: &mut FamilyFrame<'a>,
+    frontend: &'a FrontendState,
+    process_assets: &ProcessAssets,
+    dialog: DialogResourceId,
+    title_key: &str,
+    version: String,
+    reveal: f32,
+    demo: bool,
+) {
+    let screen = frame.layout.screen;
+    let layout = modern_panel_layout(screen.w, screen.h, frame.ids.len());
+    frame.backdrop = false;
+    frame.retail_panel = false;
+    frame.panel.title = None;
+    frame.panel.column = None;
+    frame.label_factor = Some(layout.text_factor());
+    let status = frame
+        .panel
+        .status
+        .take()
+        .map(|label| label.text.into_owned())
+        .unwrap_or_default();
+    let buttons = frame
+        .buttons
+        .map(|(gui, root)| {
+            page_buttons(
+                process_assets,
+                gui,
+                root,
+                &frame.ids,
+                frontend.shell_controller.hovered_node_in(dialog),
+                crate::ui::shell::page::held_in(gui, root),
+            )
+        })
+        .unwrap_or_default();
+    let text = ModernText {
+        heading: process_assets.csf_text(title_key),
+        status,
+        version,
+    };
+    let Some(art) = frontend.modern_menu_art.as_ref() else {
+        return;
+    };
+    let logo = frontend
+        .main_menu_shell_chrome
+        .as_ref()
+        .and_then(|chrome| Some((&chrome.texture, chrome.menu_demo_logo?)));
+    let paint = modern_paint(art, logo, &layout, &buttons, text, reveal);
+    frame.labels = paint.labels;
+    if reveal < 0.05 {
+        frame.labels.push(hint_label(&layout));
+    }
+    if demo {
+        frame.demo_alpha = Some(1.0);
+        frame.over_battle = paint.draws;
+    } else {
+        frame.under = paint.draws;
+    }
+}
+
+/// The hint under the logo while the menu is hidden, in the shell's yellow.
+pub(crate) fn hint_label(layout: &ModernPanelLayout) -> PaintLabel<'static> {
+    let line = (24.0 * layout.unit).round() as i32;
+    let s = layout.screen;
+    PaintLabel {
+        text: crate::i18n::tr("VERA:ModernIntroHint").into(),
+        rect: RectPx::new(s.x, s.y + s.h * 5 / 6, s.w, line),
+        align: ShellAlign::H_CENTER,
+        rgb: SHELL_TEXT_RGB_ENABLED,
+        path_a_reveal: None,
+    }
+}
+
+#[cfg(all(test, tests_app_frontend))]
+mod tests {
+    use super::*;
+    use crate::ui::main_menu_shell::modern_panel_layout;
+
+    #[test]
+    fn the_logo_glides_from_the_middle_to_its_slot_over_the_panel() {
+        let layout = modern_panel_layout(1280, 720, 7);
+        let rest = logo_rect(&layout, (400, 160), 0.0).unwrap();
+        let shown = logo_rect(&layout, (400, 160), 1.0).unwrap();
+        assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
+        let slot = layout.logo.unwrap();
+        assert!(shown.x >= slot.x && shown.x + shown.w <= slot.x + slot.w);
+        assert!(shown.y >= slot.y && shown.y + shown.h <= slot.y + slot.h + 1);
+        // The quick reveal's first frames move the logo only a little.
+        let early = logo_rect(&layout, (400, 160), 0.3).unwrap();
+        assert!((early.x - rest.x).abs() < (shown.x - rest.x).abs() / 3);
+    }
+}

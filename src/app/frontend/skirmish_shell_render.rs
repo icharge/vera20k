@@ -370,6 +370,7 @@ pub(crate) fn render_skirmish_shell(
     )?;
     let frame = crate::app::frontend::main_menu_shell_render::window_frame(
         state.frontend.skirmish_shell_chrome.as_ref(),
+        state.frontend.modern_art(),
         RectPx::new(
             0,
             0,

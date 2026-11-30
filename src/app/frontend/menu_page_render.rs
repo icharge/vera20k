@@ -606,11 +606,14 @@ pub(crate) fn render_menu_page(
     let spread = layout.movie.x < layout.scale.dialog_rect().x;
     frame.backdrop = sliding || demo || spread;
     let modern = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::BattleTv;
+    let modern_style = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
     // Back from a match, the battle reloads once the main menu is at rest:
     // until then the styles that play one show no movie, as the main menu.
     let awaiting_battle =
         frontend.menu_style.plays_battle() && !demo && frontend.menu_demo.coming();
-    if modern && (demo || awaiting_battle) && !sliding {
+    if modern_style {
+        // VERA's Modern pages: set up below, once the buttons are on.
+    } else if modern && (demo || awaiting_battle) && !sliding {
         // Modern's pages show the battle in the RA2TS television, as its
         // main menu does (a black picture while it is on its way).
         let tv = movie::modern_tv(
@@ -651,7 +654,19 @@ pub(crate) fn render_menu_page(
             movie::movie_draw(&frontend.main_menu_movie, layout.movie).filter(|_| !sliding),
         );
     }
-    let frame = frame.on(&frontend.shell_controller, page.dialog(), &tree);
+    let mut frame = frame.on(&frontend.shell_controller, page.dialog(), &tree);
+    if modern_style {
+        super::modern_menu_render::modern_frame(
+            &mut frame,
+            frontend,
+            process_assets,
+            page.dialog(),
+            title,
+            String::new(),
+            1.0,
+            demo,
+        );
+    }
     encode_family_page(
         platform,
         renderer,
@@ -707,10 +722,11 @@ pub(crate) struct FamilyFrame<'a> {
     /// what lies over the battle in it (drawn after the battle's copy).
     pub(crate) demo_window: Vec<RectPx>,
     pub(crate) over_battle: Vec<TexturedDraw<'a>>,
-    /// VERA's Modern main menu: how far right the column is pushed, and the
-    /// lower strip's opacity, while the menu slides in or out.
-    pub(crate) column_shift: f32,
-    pub(crate) strip_alpha: f32,
+    /// VERA's Modern menus paint their own panel and buttons
+    /// (`frontend::modern_menu_render`): no retail right panel, lower strip
+    /// or column buttons, and the page's labels at `label_factor`.
+    pub(crate) retail_panel: bool,
+    pub(crate) label_factor: Option<f32>,
     /// Family list boxes over that background, each its window and, when it
     /// shows one, its scrollbar ([`push_family_list_backing`]).
     pub(crate) list_boxes: Vec<(RectPx, Option<RectPx>)>,
@@ -748,8 +764,8 @@ impl<'a> FamilyFrame<'a> {
             demo_hole: None,
             demo_window: Vec::new(),
             over_battle: Vec::new(),
-            column_shift: 0.0,
-            strip_alpha: 1.0,
+            retail_panel: true,
+            label_factor: None,
             list_boxes: Vec::new(),
             under: Vec::new(),
             over_panel_art: Vec::new(),
@@ -812,8 +828,8 @@ pub(crate) fn encode_family_page(
         demo_hole: frame_demo_hole,
         demo_window,
         over_battle,
-        column_shift,
-        strip_alpha,
+        retail_panel,
+        label_factor,
         list_boxes,
         under,
         over_panel_art,
@@ -859,26 +875,22 @@ pub(crate) fn encode_family_page(
     } else {
         draws.extend(under);
     }
-    let mut panel_sprites = shell_paint::paint_chrome(
-        chrome,
-        layout.right_panel,
-        Some(layout.lower_strip),
-        screen.w,
-    );
-    panel_sprites.extend(panel.monitor.and_then(|frame| {
+    let mut panel_sprites = if retail_panel {
+        shell_paint::paint_chrome(
+            chrome,
+            layout.right_panel,
+            Some(layout.lower_strip),
+            screen.w,
+        )
+    } else {
+        Vec::new()
+    };
+    panel_sprites.extend(panel.monitor.filter(|_| retail_panel).and_then(|frame| {
         shell_paint::paint_warning_monitor(chrome, layout.warning_monitor, frame, scale)
     }));
-    let column_x = layout.right_panel.top.x as f32 - 0.5;
-    if column_shift != 0.0 || strip_alpha != 1.0 {
-        for sprite in &mut panel_sprites {
-            if sprite.position[0] >= column_x {
-                sprite.position[0] += column_shift;
-            } else {
-                sprite.alpha *= strip_alpha;
-            }
-        }
-    }
-    let mut widgets = match (&panel.column, buttons) {
+    let buttons = buttons.filter(|_| retail_panel);
+    let column_slide = panel.column.as_ref().filter(|_| retail_panel);
+    let mut widgets = match (column_slide, buttons) {
         (Some(draws), _) => {
             let column = shell_paint::paint_slide_column(chrome, layout.right_panel, draws);
             panel_sprites.extend(column);
@@ -909,7 +921,11 @@ pub(crate) fn encode_family_page(
         let text = process_assets.csf_text(title_key);
         PanelStatic::title(text, rect, ShellAlign::ART_CAPTION, window)
     });
-    let mut text = shell_paint::paint_labels_scaled(&renderer.bit_font, &labels, scale.factor());
+    let mut text = shell_paint::paint_labels_scaled(
+        &renderer.bit_font,
+        &labels,
+        label_factor.unwrap_or(scale.factor()),
+    );
     let status = panel.status.map(PanelStatic::status);
     text.extend(paint_panel_statics(
         &platform.ime,
@@ -930,13 +946,10 @@ pub(crate) fn encode_family_page(
         then.drain_lane(material, &mut lane);
         lane
     };
-    let mut column = joined(&mut widgets, &mut over, Material::Column);
-    let mut controls = joined(&mut widgets, &mut over, Material::Controls);
+    let column = joined(&mut widgets, &mut over, Material::Column);
+    let controls = joined(&mut widgets, &mut over, Material::Controls);
     text.append(&mut widgets.texts);
     text.append(&mut over.texts);
-    if column_shift != 0.0 {
-        shift_column(&mut column, &mut controls, &mut text, column_x, column_shift, screen.w);
-    }
     let mut opaque_draws = Vec::new();
     if renderer.menu_demo_active {
         // The movie is drawn after the hole's battlefield copy. The panel,
@@ -994,39 +1007,6 @@ pub(crate) fn encode_family_page(
         demo_window: &demo_window,
     };
     encode_shell_pass(renderer, encoder, destination, label, composition);
-}
-
-/// VERA's Modern main menu: push what stands in the right column `shift`
-/// pixels right, its text with its clip, as the column slides in or out.
-fn shift_column(
-    column: &mut [SpriteInstance],
-    controls: &mut [SpriteInstance],
-    text: &mut Vec<crate::render::shell_text::ShellTextDraw>,
-    column_x: f32,
-    shift: f32,
-    screen_w: i32,
-) {
-    for sprite in column.iter_mut().chain(controls.iter_mut()) {
-        if sprite.position[0] >= column_x {
-            sprite.position[0] += shift;
-        }
-    }
-    let screen_w = screen_w.max(0) as u32;
-    text.retain_mut(|draw| {
-        if (draw.scissor.x as f32) < column_x {
-            return true;
-        }
-        for glyph in &mut draw.instances {
-            glyph.position[0] += shift;
-        }
-        let x = (draw.scissor.x as f32 + shift).round().max(0.0) as u32;
-        if x >= screen_w {
-            return false;
-        }
-        draw.scissor.w = draw.scissor.w.min(screen_w - x);
-        draw.scissor.x = x;
-        true
-    });
 }
 
 #[cfg(all(test, tests_app_frontend))]

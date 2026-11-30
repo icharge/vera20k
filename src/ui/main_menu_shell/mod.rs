@@ -2,6 +2,7 @@
 
 mod layout;
 mod modern;
+mod modern_panel;
 mod state;
 mod style;
 mod typed_codes;
@@ -16,6 +17,10 @@ pub(crate) use modern::{
     tv_x,
 };
 pub(crate) use layout::{nodes, retail_column_fits};
+pub(crate) use modern_panel::{
+    FRAME_ART, MAIN_MENU_BUTTONS, ModernPanelLayout, PANEL_ART, compute_modern_main_menu_layout,
+    compute_modern_page_layout, modern_panel_layout,
+};
 pub(crate) use state::HAS_EDITION_SWITCH;
 pub(crate) use style::{MenuBackground, MenuHideAfter, MenuStyle};
 pub use state::{

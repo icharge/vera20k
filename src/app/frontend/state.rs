@@ -77,6 +77,9 @@ pub(crate) struct FrontendState {
     pub(crate) menu_demo: super::menu_demo::MenuDemo,
     /// VERA's Modern main menu: whether its menu shows over the battle.
     pub(crate) modern_intro: super::modern_intro::ModernIntro,
+    /// VERA's Modern menu art at the scale the window last asked for
+    /// (`render::modern_menu`); built on the first Modern page.
+    pub(crate) modern_menu_art: Option<crate::render::modern_menu::ModernMenuArt>,
     /// The menu style (`[VERA] MenuStyle=`) the pages lay out and paint in:
     /// a copy of the profile's, taken at the start of each frame, so layout
     /// and input read one value for the whole frame.
@@ -299,6 +302,13 @@ pub(crate) struct FrontendState {
 }
 
 impl FrontendState {
+    /// The Modern menu art while the menus are in the Modern style.
+    pub(crate) fn modern_art(&self) -> Option<&crate::render::modern_menu::ModernMenuArt> {
+        self.modern_menu_art
+            .as_ref()
+            .filter(|_| self.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern)
+    }
+
     /// Whether any main-menu modal dialog (exit confirm, options, keyboard)
     /// is currently open.
     pub(crate) fn main_menu_dialog_open(&self) -> bool {

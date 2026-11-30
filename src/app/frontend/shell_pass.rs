@@ -421,28 +421,15 @@ fn copy_demo_world_left_of_sidebar(
     }
     let gpu = &renderer.gpu;
     let layout = crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style);
-    // VERA's Modern main menu: the battle fills what the sliding column has
-    // not covered yet.
-    let column = match renderer.modern_reveal {
-        Some(reveal) => {
-            let width = destination.width() as f32 - layout.right_panel.top.x as f32;
-            layout.right_panel.top.x + ((1.0 - reveal) * width).round() as i32
-        }
-        None => layout.right_panel.top.x,
-    };
+    // VERA's Modern pages lay their own translucent panel over the battle,
+    // which fills the window (`frontend::modern_menu_render`).
+    let whole_window =
+        whole_window || renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let column = layout.right_panel.top.x;
     // The page: the scaled 800x600 dialog, reaching left to the movie frame
-    // where Classic widescreen spreads it to the window's edge. Modern's
-    // battle fills the window before its menu comes in; as the menu comes
-    // in, the battle's foot rises to the lower strip, so a window taller
-    // than the menu's frame shows no battle below it.
+    // where Classic widescreen spreads it to the window's edge.
     let page = if whole_window {
         layout.scale.window()
-    } else if renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern {
-        let window = layout.scale.window();
-        let reveal = renderer.modern_reveal.unwrap_or(1.0).clamp(0.0, 1.0);
-        let strip_foot = (layout.lower_strip.y + layout.lower_strip.h).min(window.h);
-        let foot = window.h as f32 + (strip_foot - window.h) as f32 * reveal;
-        RectPx::new(0, 0, window.w, foot.round() as i32)
     } else {
         let dialog = layout.scale.dialog_rect();
         let left = dialog.x.min(layout.movie.x).max(0);

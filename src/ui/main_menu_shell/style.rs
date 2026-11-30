@@ -19,9 +19,10 @@ pub(crate) enum MenuStyle {
     /// playing inside the RA2TS movie's television (`modern.rs`).
     BattleTv,
     /// VERA's Modern main menu, the way Generals opens: the battle fills the
-    /// window with the game logo in the middle, and the first input reveals
-    /// the retail column over it (`app::frontend::modern_intro`). Its pages
-    /// show as [`Self::Widescreen`].
+    /// window inside a red steel frame with the game logo in the middle, and
+    /// the first input brings in VERA's own panel of buttons under the logo
+    /// (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`).
+    /// Single Player and Movies & Credits show the same way.
     Modern,
 }
 

@@ -1666,6 +1666,7 @@ impl App {
         );
         state.renderer.modern_reveal =
             crate::app::frontend::modern_intro::active(&state.frontend).then_some(reveal);
+        crate::app::frontend::modern_menu_render::ensure_art(&mut state.frontend, &state.renderer);
         if demo_screen {
             let saved_screen = std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);
             let times = crate::app::presentation::render::GameRenderTimes {

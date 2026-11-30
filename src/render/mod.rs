@@ -59,6 +59,7 @@ pub(crate) mod line_trail;
 pub mod loading_screen_chrome;
 pub mod locomotor_visual;
 pub mod main_menu_shell_chrome;
+pub(crate) mod modern_menu;
 pub(crate) mod model_draw;
 pub mod native_surface_format;
 pub mod native_z;
