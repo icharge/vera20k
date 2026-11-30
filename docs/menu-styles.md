@@ -42,24 +42,18 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   so the frame is the mask and the black border inside the bezel stays
   (`ui::main_menu_shell::opening_bands`, measured from the movie's frame: the area
   the bezel encloses, less 22 native pixels). The controller, the press sounds and
-  every action are the retail page's.
+  every action are the retail page's. The television stretches over the spread
+  area: its rounded sides keep their shape (the outer 22% each side) and its straight
+  top and bottom run longer (`shell_paint::three_slice_quads`).
 
-  Two settings shape the television (Options, Extensions; not on the in-game page):
+  **TV Picture** (Options, Extensions; not on the in-game page) picks what lies over
+  the battle in it: **Clear** is the battle alone, **Crt** adds faint scanlines, and
+  **CrtGrid** (the default) scanlines and a light red radar grid.
 
   ```ini
   [VERA]
-  ModernTv=Wide          ; Wide | Retail
-  ModernTvPicture=CrtGrid ; Clear | Crt | CrtGrid | Radar
+  ModernTvPicture=CrtGrid ; Clear | Crt | CrtGrid
   ```
-
-  * `ModernTv`: **Wide** stretches the television over the spread area; its rounded
-    sides keep their shape (the outer 22% each side) and its straight top and bottom
-    run longer (`shell_paint::three_slice_quads`). **Retail** keeps its own shape,
-    centred.
-  * `ModernTvPicture`: what lies over the battle in it. **Clear** is the battle
-    alone, **Crt** adds faint scanlines, **CrtGrid** (the default) scanlines and a
-    light red radar grid, and **Radar** scanlines with the movie's own picture
-    faint over the battle.
 * Every other page (Skirmish, Options, the online pages and the rest) keeps its own
   layout in all three styles.
 

@@ -344,8 +344,6 @@ pub(crate) struct RetailOptionsProfile {
     /// `[VERA] MenuStyle=`: how the front end's menus look
     /// (docs/menu-styles.md). Classic, the default, is the retail shell.
     pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
-    /// `[VERA] ModernTv=`: the Modern menus' television, Wide or Retail.
-    pub(crate) modern_tv: crate::ui::main_menu_shell::TvShape,
     /// `[VERA] ModernTvPicture=`: what lies over the battle in it.
     pub(crate) modern_tv_picture: crate::ui::main_menu_shell::TvPicture,
     /// `[VERA] SkipUpdate=`: the release the player chose to skip when the
@@ -501,7 +499,6 @@ impl Default for RetailOptionsProfile {
             language: None,
             menu_demo_map: String::new(),
             menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
-            modern_tv: Default::default(),
             modern_tv_picture: Default::default(),
             skipped_update: String::new(),
             online_name: String::new(),
@@ -529,7 +526,7 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    pub(crate) vera: [(&'static str, String); 55],
+    pub(crate) vera: [(&'static str, String); 54],
 }
 
 impl RetailOptionsLoad {
@@ -869,11 +866,9 @@ impl RetailOptionsProfile {
             if let Some(value) = vera.read_name("MenuStyle", 16) {
                 self.menu_style = crate::ui::main_menu_shell::MenuStyle::from_ini_value(value);
             }
-            if let Some(value) = vera.read_name("ModernTv", 16) {
-                self.modern_tv = crate::ui::main_menu_shell::TvShape::from_ini_value(value);
-            }
             if let Some(value) = vera.read_name("ModernTvPicture", 16) {
-                self.modern_tv_picture = crate::ui::main_menu_shell::TvPicture::from_ini_value(value);
+                self.modern_tv_picture =
+                    crate::ui::main_menu_shell::TvPicture::from_ini_value(value);
             }
             if let Some(value) = vera.read_name("SkipUpdate", 16) {
                 self.skipped_update = value.to_owned();
@@ -1046,8 +1041,10 @@ impl RetailOptionsProfile {
                 ("Language", self.language.clone().unwrap_or_default()),
                 ("MenuDemoMap", self.menu_demo_map.clone()),
                 ("MenuStyle", self.menu_style.ini_value().to_owned()),
-                ("ModernTv", self.modern_tv.ini_value().to_owned()),
-                ("ModernTvPicture", self.modern_tv_picture.ini_value().to_owned()),
+                (
+                    "ModernTvPicture",
+                    self.modern_tv_picture.ini_value().to_owned(),
+                ),
                 (
                     "DetailedEvaText",
                     format_bool(self.detailed_eva_text).to_string(),

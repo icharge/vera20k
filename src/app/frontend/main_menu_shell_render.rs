@@ -414,27 +414,17 @@ pub(crate) fn modern_tv<'a>(
     movie: &'a Option<BinkMovieSurface>,
     atlas: Option<&'a crate::render::skirmish_shell_chrome::SkirmishShellChromeAtlas>,
     area: RectPx,
-    shape: crate::ui::main_menu_shell::TvShape,
     picture: crate::ui::main_menu_shell::TvPicture,
     battle: bool,
 ) -> ModernTv<'a> {
     use crate::ui::main_menu_shell::{
-        OPENING_CENTRE, RA2TS_BASE_MOVIE, TV_EDGE, TvPicture, opening_bands, tv_rect, tv_x,
+        OPENING_CENTRE, RA2TS_BASE_MOVIE, TV_EDGE, TvPicture, opening_bands, tv_x,
     };
-    let tv = tv_rect(area, shape);
+    // The television widened to the spread area: its rounded sides keep
+    // their shape and its straight top and bottom run longer.
+    let tv = area;
     let scale = tv.h as f32 / RA2TS_BASE_MOVIE.h as f32;
     let native_w = (RA2TS_BASE_MOVIE.w as f32 * scale).round() as i32;
-    let movie_quads = |alpha: f32, depth: f32| {
-        shell_paint::three_slice_quads(
-            tv,
-            native_w,
-            TV_EDGE,
-            ([0.0, 0.0], [1.0, 1.0]),
-            [1.0; 3],
-            alpha,
-            depth,
-        )
-    };
     let bands = opening_bands(tv, ((2.0 * scale).round() as i32).max(2));
     let mut out = ModernTv {
         frame: Vec::new(),
@@ -444,7 +434,15 @@ pub(crate) fn modern_tv<'a>(
     if let Some(movie) = movie.as_ref() {
         out.frame.push(TexturedDraw {
             texture: movie.batch_texture(),
-            instances: movie_quads(1.0, MOVIE_DEPTH),
+            instances: shell_paint::three_slice_quads(
+                tv,
+                native_w,
+                TV_EDGE,
+                ([0.0, 0.0], [1.0, 1.0]),
+                [1.0; 3],
+                1.0,
+                MOVIE_DEPTH,
+            ),
         });
     }
     let Some(atlas) = atlas else {
@@ -540,16 +538,6 @@ pub(crate) fn modern_tv<'a>(
         }
     }
     out.window = bands;
-    if picture == TvPicture::Radar
-        && let Some(movie) = movie.as_ref()
-    {
-        // The movie's own picture, faint, over the battle; over its frame it
-        // changes nothing.
-        out.over_battle.push(TexturedDraw {
-            texture: movie.batch_texture(),
-            instances: movie_quads(0.22, over + 0.00001),
-        });
-    }
     out.over_battle.push(TexturedDraw {
         texture: &atlas.texture,
         instances: lines,
@@ -940,7 +928,6 @@ fn render_main_menu(
             &frontend.main_menu_movie,
             frontend.skirmish_shell_chrome.as_ref(),
             layout.movie,
-            persistence.options_profile.modern_tv,
             persistence.options_profile.modern_tv_picture,
             demo,
         );

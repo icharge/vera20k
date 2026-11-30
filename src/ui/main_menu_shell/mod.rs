@@ -12,7 +12,7 @@ pub use layout::{
     compute_widescreen_layout, movie_base_for_responsive_width, movie_base_for_screen_width,
 };
 pub(crate) use modern::{
-    OPENING_CENTRE, TV_EDGE, TvPicture, TvShape, compute_modern_layout, opening_bands, tv_rect,
+    OPENING_CENTRE, TV_EDGE, TvPicture, compute_modern_layout, opening_bands,
     tv_x,
 };
 pub(crate) use layout::{nodes, retail_column_fits};

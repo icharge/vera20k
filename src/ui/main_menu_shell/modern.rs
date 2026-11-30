@@ -15,17 +15,6 @@ pub(crate) fn compute_modern_layout(screen_w: u32, screen_h: u32) -> MainMenuShe
     compute_widescreen_layout(screen_w, screen_h)
 }
 
-/// The television's shape in a wide window (`[VERA] ModernTv=`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum TvShape {
-    /// The television widened to the spread area: its rounded sides keep
-    /// their shape and its straight top and bottom run longer.
-    #[default]
-    Wide,
-    /// The retail television, centred in the spread area.
-    Retail,
-}
-
 /// What lies over the battle in the television (`[VERA] ModernTvPicture=`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum TvPicture {
@@ -36,9 +25,6 @@ pub(crate) enum TvPicture {
     /// Faint scanlines and a light radar grid.
     #[default]
     CrtGrid,
-    /// Faint scanlines and the RA2TS movie's own picture, faint, over the
-    /// battle.
-    Radar,
 }
 
 macro_rules! ini_enum {
@@ -72,16 +58,10 @@ macro_rules! ini_enum {
     };
 }
 
-ini_enum!(TvShape {
-    Wide => "Wide", "VERA:ModernTvWide";
-    Retail => "Retail", "VERA:ModernTvRetail";
-});
-
 ini_enum!(TvPicture {
     Clear => "Clear", "VERA:ModernTvPictureClear";
     Crt => "Crt", "VERA:ModernTvPictureCrt";
     CrtGrid => "CrtGrid", "VERA:ModernTvPictureCrtGrid";
-    Radar => "Radar", "VERA:ModernTvPictureRadar";
 });
 
 /// The share of the television's width at each side that keeps its shape
@@ -185,22 +165,6 @@ const OPENING_ROWS: [(u16, u16, u16); 86] = [
 /// The opening's centre, where the radar grid crosses.
 pub(crate) const OPENING_CENTRE: (f32, f32) = (317.0, 278.0);
 
-/// Where the television is drawn for a movie area `area`: the whole area
-/// for [`TvShape::Wide`], its own shape centred for [`TvShape::Retail`] (or
-/// for any area no wider than that shape).
-pub(crate) fn tv_rect(area: RectPx, shape: TvShape) -> RectPx {
-    let native_w = native_width(area);
-    if shape == TvShape::Wide || area.w <= native_w {
-        return area;
-    }
-    RectPx::new(area.x + (area.w - native_w) / 2, area.y, native_w, area.h)
-}
-
-/// The width the television keeps its shape at in `rect`'s height.
-fn native_width(rect: RectPx) -> i32 {
-    (rect.h as f32 * RA2TS_L_W as f32 / RA2TS_L_H as f32).round() as i32
-}
-
 /// The window x of the television's native x (0..632) drawn over `tv`: its
 /// outer [`TV_EDGE`] at its own scale, the middle stretched over the rest.
 pub(crate) fn tv_x(native_x: f32, tv: RectPx) -> f32 {
@@ -302,18 +266,12 @@ mod tests {
         assert_eq!(tv_x(632.0, tv), 1076.0);
         assert!((tv_x(100.0, tv) - 100.0 * scale).abs() < 0.01);
         assert!((tv_x(600.0, tv) - (1076.0 - 32.0 * scale)).abs() < 0.01);
-        // A retail television is its own shape, centred.
-        let retail = tv_rect(tv, TvShape::Retail);
-        assert_eq!(retail.w, 758);
-        assert_eq!(retail.x, (1076 - 758) / 2);
-        assert_eq!(tv_rect(tv, TvShape::Wide), tv);
     }
 
     #[test]
     fn an_unknown_value_reads_as_the_default() {
-        assert_eq!(TvShape::from_ini_value("retail"), TvShape::Retail);
-        assert_eq!(TvShape::from_ini_value("?"), TvShape::Wide);
-        assert_eq!(TvPicture::from_ini_value("radar"), TvPicture::Radar);
+        assert_eq!(TvPicture::from_ini_value("crt"), TvPicture::Crt);
+        assert_eq!(TvPicture::from_ini_value("?"), TvPicture::CrtGrid);
         assert_eq!(TvPicture::from_ini_value(""), TvPicture::CrtGrid);
     }
 }

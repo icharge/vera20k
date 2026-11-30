@@ -604,7 +604,6 @@ pub(crate) fn render_menu_page(
             &frontend.main_menu_movie,
             frontend.skirmish_shell_chrome.as_ref(),
             layout.movie,
-            persistence.options_profile.modern_tv,
             persistence.options_profile.modern_tv_picture,
             true,
         );

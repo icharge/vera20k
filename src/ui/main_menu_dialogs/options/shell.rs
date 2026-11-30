@@ -536,7 +536,7 @@ impl LauncherOptionsLayout {
                 Setting::Checkbox(LauncherCheckboxId::CommanderFeedback) => !internet,
                 // The Modern menus' television is the main menu's: a
                 // 640x480 page has no rows left for it in a match.
-                Setting::List(LauncherComboId::ModernTv | LauncherComboId::ModernTvPicture) => {
+                Setting::List(LauncherComboId::ModernTvPicture) => {
                     false
                 }
                 _ => true,
@@ -993,12 +993,6 @@ impl OptionsDialogState {
                 &v.menu_style,
                 |style| style.label(),
                 E::MenuStyleSelected,
-            ),
-            LauncherComboId::ModernTv => LauncherList::new(
-                crate::ui::main_menu_shell::TvShape::choices(),
-                &v.modern_tv,
-                |shape| shape.label(),
-                E::ModernTvSelected,
             ),
             LauncherComboId::ModernTvPicture => LauncherList::new(
                 crate::ui::main_menu_shell::TvPicture::choices(),

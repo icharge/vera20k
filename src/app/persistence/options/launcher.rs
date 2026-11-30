@@ -100,7 +100,6 @@ pub(crate) fn launcher_values_from_profile(
         ),
         hd_look_available: crate::render::hd_art::pack_available(),
         menu_style: profile.menu_style,
-        modern_tv: profile.modern_tv,
         modern_tv_picture: profile.modern_tv_picture,
         ..Default::default()
     };
@@ -199,7 +198,6 @@ pub(crate) fn dispatch_launcher_preview_event(
         // Modern plays a battle behind it even with the background off: the
         // demo looks again at the main menu's next rest.
         // The Modern menus read the television's settings every frame.
-        E::ModernTvSelected(shape) => profile.modern_tv = shape,
         E::ModernTvPictureSelected(picture) => profile.modern_tv_picture = picture,
         // Classic stops the battle; the other styles start it at the main
         // menu's next rest.
