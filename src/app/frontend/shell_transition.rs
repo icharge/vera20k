@@ -710,9 +710,11 @@ pub(crate) fn current_shell_slide_target(
             }
             _ => ShellSlideKind::WolLobby,
         },
+        // VERA's Modern main menu slides in when the player first moves.
         ShellRoute::MainMenu
             if frontend.main_menu_shell_error.is_none()
-                && !update_check_holds_main_menu(frontend) =>
+                && !update_check_holds_main_menu(frontend)
+                && !crate::app::frontend::modern_intro::hides_menu(frontend) =>
         {
             ShellSlideKind::MainMenu
         }

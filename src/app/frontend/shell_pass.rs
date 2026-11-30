@@ -422,16 +422,27 @@ fn copy_demo_world_left_of_sidebar(
     }
     let gpu = &renderer.gpu;
     let layout = crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style);
+    // VERA's Modern main menu: the battle fills what the sliding column has
+    // not covered yet.
+    let column = match renderer.modern_reveal {
+        Some(reveal) => {
+            let width = destination.width() as f32 - layout.right_panel.top.x as f32;
+            layout.right_panel.top.x + ((1.0 - reveal) * width).round() as i32
+        }
+        None => layout.right_panel.top.x,
+    };
     // The page: the scaled 800x600 dialog, reaching left to the movie frame
-    // where Classic widescreen spreads it to the window's edge.
-    let dialog = layout.scale.dialog_rect();
-    let left = dialog.x.min(layout.movie.x).max(0);
-    let page = RectPx::new(left, dialog.y, dialog.x + dialog.w - left, dialog.h);
-    let [x, y, width, height] = demo_world_copy_rect(
-        (destination.width(), destination.height()),
-        page,
-        layout.right_panel.top.x,
-    );
+    // where Classic widescreen spreads it to the window's edge. Modern's
+    // battle fills the window at any shape.
+    let page = if renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern {
+        layout.scale.window()
+    } else {
+        let dialog = layout.scale.dialog_rect();
+        let left = dialog.x.min(layout.movie.x).max(0);
+        RectPx::new(left, dialog.y, dialog.x + dialog.w - left, dialog.h)
+    };
+    let [x, y, width, height] =
+        demo_world_copy_rect((destination.width(), destination.height()), page, column);
     let sidebar_x = x + width;
     let mut copy = gpu
         .device

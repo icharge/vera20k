@@ -89,6 +89,115 @@ pub(crate) fn menu_demo_logo_draw(
     })
 }
 
+/// VERA's Modern main menu: the game logo, in the middle of `screen` at rest
+/// (`reveal` 0) and at its top left with the menu in (1).
+fn modern_logo_rect(screen: RectPx, native: (i32, i32), reveal: f32) -> Option<RectPx> {
+    if native.0 <= 0 || native.1 <= 0 || screen.w <= 0 || screen.h <= 0 {
+        return None;
+    }
+    let aspect = native.1 as f32 / native.0 as f32;
+    let (w, h) = (screen.w as f32, screen.h as f32);
+    let rest_w = (w * 0.48).min(h * 0.34 / aspect);
+    let rest = ((w - rest_w) / 2.0, h * 0.47 - rest_w * aspect / 2.0, rest_w);
+    let menu_w = rest_w / 2.0;
+    let menu = (w * 0.025, h * 0.033, menu_w);
+    let lerp = |a: f32, b: f32| a + (b - a) * reveal.clamp(0.0, 1.0);
+    let width = lerp(rest.2, menu.2);
+    Some(RectPx::new(
+        lerp(rest.0, menu.0).round() as i32,
+        lerp(rest.1, menu.1).round() as i32,
+        width.round() as i32,
+        (width * aspect).round() as i32,
+    ))
+}
+
+/// VERA's Modern main menu at rest: its hint under the logo and the build
+/// at the bottom right.
+fn modern_intro_labels(screen: RectPx, scale: f32) -> Vec<PaintLabel<'static>> {
+    let line = (20.0 * scale).round() as i32;
+    vec![
+        PaintLabel {
+            text: crate::i18n::tr("VERA:ModernIntroHint").into(),
+            rect: RectPx::new(screen.x, screen.y + screen.h * 5 / 6, screen.w, line),
+            align: ShellAlign::H_CENTER,
+            rgb: SHELL_TEXT_RGB_ENABLED,
+            path_a_reveal: None,
+        },
+        PaintLabel {
+            text: BUILD_STAMP.into(),
+            rect: RectPx::new(
+                screen.x + screen.w * 3 / 4,
+                screen.y + screen.h - line * 3 / 2,
+                screen.w / 4 - line,
+                line,
+            ),
+            align: ShellAlign::H_RIGHT,
+            rgb: SHELL_TEXT_RGB_ENABLED,
+            path_a_reveal: None,
+        },
+    ]
+}
+
+/// VERA's Modern main menu: a metal border round the battle at `area`, cut
+/// from the RA2TS movie's own frame (its straight top and left edges), with
+/// a dark line inside; `alpha` fades it in with the menu.
+fn modern_border<'a>(
+    movie: &'a Option<BinkMovieSurface>,
+    atlas: Option<&'a crate::render::skirmish_shell_chrome::SkirmishShellChromeAtlas>,
+    area: RectPx,
+    alpha: f32,
+) -> Vec<TexturedDraw<'a>> {
+    use crate::ui::main_menu_shell::RA2TS_BASE_MOVIE;
+    let mut out = Vec::new();
+    if alpha <= 0.0 || area.w <= 0 || area.h <= 0 {
+        return out;
+    }
+    // The movie's frame is 10 of its pixels thick here at its own scale.
+    let scale = area.h as f32 / RA2TS_BASE_MOVIE.h as f32;
+    let band = (10.0 * scale).round().max(4.0);
+    let (u, v) = (
+        10.0 / RA2TS_BASE_MOVIE.w as f32,
+        10.0 / RA2TS_BASE_MOVIE.h as f32,
+    );
+    let (x, y, w, h) = (area.x as f32, area.y as f32, area.w as f32, area.h as f32);
+    if let Some(movie) = movie.as_ref() {
+        let quad = |pos: [f32; 2], size: [f32; 2], uv: ([f32; 2], [f32; 2])| {
+            shell_paint::quad(pos, size, uv, [1.0; 3], alpha, MOVIE_DEPTH)
+        };
+        out.push(TexturedDraw {
+            texture: movie.batch_texture(),
+            instances: vec![
+                quad([x, y], [w, band], ([0.45, 0.0], [0.1, v])),
+                quad([x, y], [band, h], ([0.0, 0.45], [u, 0.1])),
+                quad([x, y], [band, band], ([0.0, 0.0], [u, v])),
+            ],
+        });
+    }
+    if let Some(atlas) = atlas
+        && let Some(white) = atlas.white_pixel
+    {
+        let line = (2.0 * scale).round().max(1.0);
+        let dark = |pos: [f32; 2], size: [f32; 2]| {
+            shell_paint::quad(
+                pos,
+                size,
+                (white.uv_origin, white.uv_size),
+                [0.04; 3],
+                alpha,
+                MOVIE_DEPTH - 0.00001,
+            )
+        };
+        out.push(TexturedDraw {
+            texture: &atlas.texture,
+            instances: vec![
+                dark([x + band, y + band], [w - band, line]),
+                dark([x + band, y + band], [line, h - band]),
+            ],
+        });
+    }
+    out
+}
+
 fn menu_demo_logo_instance(
     logo: crate::render::main_menu_shell_chrome::MainMenuShellChromeEntry,
     rect: RectPx,
@@ -878,6 +987,7 @@ fn render_main_menu(
     let style = frontend.menu_style;
     let battle_style = style.plays_battle();
     let modern = style == crate::ui::main_menu_shell::MenuStyle::BattleTv;
+    let intro = style == crate::ui::main_menu_shell::MenuStyle::Modern;
     let awaiting_battle = battle_style && !demo && frontend.menu_demo.coming();
     if !backdrop && !frontend.menu_demo.is_loading() {
         ensure_movie_for_current_layout(
@@ -914,7 +1024,7 @@ fn render_main_menu(
     // Modern's television is the movie's frame, so the movie keeps playing
     // behind its battle; Classic widescreen's battle replaces it.
     let movie_shown = main_menu_movie_visible(
-        demo && !modern,
+        demo && !modern && !intro,
         sliding,
         backdrop,
         frontend.menu_demo.is_loading(),
@@ -967,7 +1077,43 @@ fn render_main_menu(
         &tree,
     );
     frame.backdrop = true;
-    if modern && (demo || awaiting_battle) {
+    if intro {
+        // VERA's Modern main menu: the battle fills the window, the logo in
+        // the middle; the menu comes in on the first input
+        // (`frontend::modern_intro`).
+        let reveal = renderer.modern_reveal.unwrap_or(1.0);
+        let screen = page.screen;
+        let column_x = page.right_panel.top.x;
+        frame.backdrop = false;
+        frame.column_shift = (1.0 - reveal) * (screen.w - column_x) as f32;
+        frame.strip_alpha = reveal;
+        if reveal < 1.0 {
+            frame.panel.status = None;
+            frame.panel.title = None;
+        }
+        let mut art = modern_border(
+            &frontend.main_menu_movie,
+            frontend.skirmish_shell_chrome.as_ref(),
+            RectPx::new(0, 0, column_x, page.lower_strip.y),
+            reveal,
+        );
+        art.extend(frontend.main_menu_shell_chrome.as_ref().and_then(|chrome| {
+            let logo = chrome.menu_demo_logo?;
+            Some(TexturedDraw {
+                texture: &chrome.texture,
+                instances: vec![menu_demo_logo_instance(
+                    logo,
+                    modern_logo_rect(screen, logo.native_size(), reveal)?,
+                )],
+            })
+        }));
+        if demo {
+            frame.demo_alpha = Some(1.0);
+            frame.over_battle = art;
+        } else {
+            frame.under = art;
+        }
+    } else if modern && (demo || awaiting_battle) {
         // The RA2TS television with the battle in it (or, while the battle
         // loads, a black picture).
         let tv = modern_tv(
@@ -1002,7 +1148,10 @@ fn render_main_menu(
             .under
             .extend(movie_draw(&frontend.main_menu_movie, page.movie).filter(|_| movie_shown));
     }
-    if !backdrop && !leaving {
+    let resting = intro && renderer.modern_reveal.is_some_and(|reveal| reveal < 0.05);
+    if resting {
+        frame.labels = modern_intro_labels(page.screen, page.scale.factor());
+    } else if !backdrop && !leaving {
         frame.labels = version_labels(&frontend.mods, &layout);
     }
     frame.cursor = !boxed;

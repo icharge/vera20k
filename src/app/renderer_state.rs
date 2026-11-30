@@ -45,6 +45,9 @@ pub(crate) struct RendererState {
     /// The menu style the demo's shell pages are laid out in, for where their
     /// right column starts.
     pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
+    /// VERA's Modern main menu: how far its menu is in (0 the logo alone, 1
+    /// the menu), or `None` off that menu (`frontend::modern_intro`).
+    pub(crate) modern_reveal: Option<f32>,
     /// Immutable one-pixel fill shared by the asset-independent status cards.
     pub(super) status_screen_fill: crate::render::batch::BatchTexture,
     /// The status cards' button glow: #CE0000 core fading to black.

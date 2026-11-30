@@ -75,6 +75,8 @@ pub(crate) struct FrontendState {
     pub(crate) main_menu_movie_clock: super::main_menu_shell_render::MenuMovieClock,
     /// VERA's demo battlefield behind the main menu (`[VERA] MenuDemoMap=`).
     pub(crate) menu_demo: super::menu_demo::MenuDemo,
+    /// VERA's Modern main menu: whether its menu shows over the battle.
+    pub(crate) modern_intro: super::modern_intro::ModernIntro,
     /// The menu style (`[VERA] MenuStyle=`) the pages lay out and paint in:
     /// a copy of the profile's, taken at the start of each frame, so layout
     /// and input read one value for the whole frame.

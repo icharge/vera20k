@@ -17,7 +17,7 @@ pub(crate) use modern::{
 };
 pub(crate) use layout::{nodes, retail_column_fits};
 pub(crate) use state::HAS_EDITION_SWITCH;
-pub(crate) use style::{MenuBackground, MenuStyle};
+pub(crate) use style::{MenuBackground, MenuHideAfter, MenuStyle};
 pub use state::{
     MAIN_MENU_DIALOG, MainMenuControlId, MainMenuShellAction, MainMenuShellState,
     action_for_control, hovered_control, pressed_control, return_code_for_action,

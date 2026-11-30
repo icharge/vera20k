@@ -1659,6 +1659,13 @@ impl App {
         );
         state.renderer.menu_demo_active = demo_screen;
         state.renderer.menu_style = state.frontend.menu_style;
+        let reveal = crate::app::frontend::modern_intro::frame(
+            &mut state.frontend,
+            state.persistence.options_profile.modern_hide_menu,
+            std::time::Instant::now(),
+        );
+        state.renderer.modern_reveal =
+            crate::app::frontend::modern_intro::active(&state.frontend).then_some(reveal);
         if demo_screen {
             let saved_screen = std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);
             let times = crate::app::presentation::render::GameRenderTimes {
