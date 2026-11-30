@@ -412,13 +412,20 @@ fn copy_demo_world_left_of_sidebar(
         return None;
     }
     let gpu = &renderer.gpu;
-    let sidebar_x = demo_world_copy_width(
-        destination.width(),
-        crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style)
-            .right_panel
-            .top
-            .x,
-    );
+    let column = crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style)
+        .right_panel
+        .top
+        .x;
+    // VERA's Modern main menu: the battle fills what the sliding column has
+    // not covered yet.
+    let column = match renderer.modern_reveal {
+        Some(reveal) => {
+            let width = destination.width() as f32 - column as f32;
+            column + ((1.0 - reveal) * width).round() as i32
+        }
+        None => column,
+    };
+    let sidebar_x = demo_world_copy_width(destination.width(), column);
     let mut copy = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

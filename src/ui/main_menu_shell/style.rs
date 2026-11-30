@@ -18,10 +18,15 @@ pub(crate) enum MenuStyle {
     /// Battle TV: Classic widescreen's art and layout with the battle
     /// playing inside the RA2TS movie's television (`modern.rs`).
     BattleTv,
+    /// VERA's Modern main menu, the way Generals opens: the battle fills the
+    /// window with the game logo in the middle, and the first input reveals
+    /// the retail column over it (`app::frontend::modern_intro`). Its pages
+    /// show as [`Self::Widescreen`].
+    Modern,
 }
 
 impl MenuStyle {
-    const ALL: [Self; 3] = [Self::Classic, Self::Widescreen, Self::BattleTv];
+    const ALL: [Self; 4] = [Self::Classic, Self::Widescreen, Self::BattleTv, Self::Modern];
 
     /// The Options list's rows, top to bottom; the first is the default.
     pub(crate) fn choices() -> Vec<Self> {
@@ -33,6 +38,7 @@ impl MenuStyle {
             Self::Classic => "VERA:MenuStyleClassic",
             Self::Widescreen => "VERA:MenuStyleWidescreen",
             Self::BattleTv => "VERA:MenuStyleBattleTv",
+            Self::Modern => "VERA:MenuStyleModern",
         })
     }
 
@@ -42,16 +48,13 @@ impl MenuStyle {
             Self::Classic => "Classic",
             Self::Widescreen => "Widescreen",
             Self::BattleTv => "BattleTv",
+            Self::Modern => "Modern",
         }
     }
 
     /// A value this build does not know reads as Classic, so a hand-edited
     /// INI never hides the retail menu.
     pub(crate) fn from_ini_value(value: &str) -> Self {
-        // `Modern` was Battle TV's name before it had its own.
-        if value.trim().eq_ignore_ascii_case("Modern") {
-            return Self::BattleTv;
-        }
         Self::ALL
             .into_iter()
             .find(|style| style.ini_value().eq_ignore_ascii_case(value.trim()))
@@ -68,6 +71,61 @@ impl MenuStyle {
     /// instead of the RA2TS movie. Classic is the retail menu.
     pub(crate) const fn plays_battle(self) -> bool {
         !matches!(self, Self::Classic)
+    }
+}
+
+/// When the Modern main menu hides again and the logo comes back
+/// (`[VERA] ModernHideMenu=`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum MenuHideAfter {
+    /// The menu stays until a page opens.
+    Never,
+    After30,
+    /// A minute without input.
+    #[default]
+    After60,
+}
+
+impl MenuHideAfter {
+    const ALL: [Self; 3] = [Self::Never, Self::After30, Self::After60];
+
+    /// The Options list's rows, top to bottom.
+    pub(crate) fn choices() -> Vec<Self> {
+        Self::ALL.to_vec()
+    }
+
+    pub(crate) fn label(self) -> String {
+        crate::i18n::tr(match self {
+            Self::Never => "VERA:ModernHideMenuNever",
+            Self::After30 => "VERA:ModernHideMenu30",
+            Self::After60 => "VERA:ModernHideMenu60",
+        })
+    }
+
+    /// The `[VERA] ModernHideMenu=` value.
+    pub(crate) const fn ini_value(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::After30 => "30",
+            Self::After60 => "60",
+        }
+    }
+
+    /// A value this build does not know reads as the default.
+    pub(crate) fn from_ini_value(value: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|hide| hide.ini_value().eq_ignore_ascii_case(value.trim()))
+            .unwrap_or_default()
+    }
+
+    /// How long the menu waits for input before it hides; `None` never.
+    pub(crate) const fn duration(self) -> Option<std::time::Duration> {
+        match self {
+            Self::Never => None,
+            Self::After30 => Some(std::time::Duration::from_secs(30)),
+            Self::After60 => Some(std::time::Duration::from_secs(60)),
+        }
     }
 }
 
@@ -155,7 +213,8 @@ mod tests {
 
     #[test]
     fn an_unknown_style_reads_as_the_retail_menu() {
-        assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::BattleTv);
+        assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Modern);
+        assert_eq!(MenuStyle::from_ini_value("battletv"), MenuStyle::BattleTv);
         assert_eq!(
             MenuStyle::from_ini_value(" Widescreen "),
             MenuStyle::Widescreen

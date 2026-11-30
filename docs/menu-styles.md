@@ -14,15 +14,16 @@ MenuStyle=Classic
 | `Classic` | The retail 800x600 shell, scaled to fit the window at its own shape, over the retail movie. No battle plays behind it. |
 | `Widescreen` | The retail shell with its right-hand button column at the window's right edge, scaled to the window's height, and a battle in the movie frame spread over the rest of a wide window. |
 | `BattleTv` | **Battle TV**: the main menu's own art, laid out as Classic widescreen, with the battle playing inside the RA2TS movie's television where its picture would be. |
+| `Modern` | The way C&C Generals opens: the battle fills the window with the game logo in the middle, and the first mouse move, click or key brings in the retail main menu over it. |
 
-An unknown value reads as `Classic`; `Modern`, Battle TV's earlier name, reads as `BattleTv`. Options shows the setting as **Menu Style** under
+An unknown value reads as `Classic`. Options shows the setting as **Menu Style** under
 Extensions (and on the General page of the in-game menu), and a pick applies at once.
 
 ## What each style covers
 
 * **Classic** is the retail menu: it never plays a battle, whatever `MenuDemoMap`
   says. Picking it in Options stops a battle on screen.
-* **Classic widescreen** and **Battle TV** are drawn over a battle
+* **Classic widescreen**, **Battle TV** and **Modern** are drawn over a battle
   (`frontend::menu_demo`), never the RA2TS movie: the setting's battle, or the Allied
   campaign's first mission when it names none. While the battle loads, the menu shows
   its background without the movie (Battle TV: the television with a black picture);
@@ -56,6 +57,25 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   ```
 * Every other page (Skirmish, Options, the online pages and the rest) keeps its own
   layout in all three styles.
+
+* **Modern** (`app::frontend::modern_intro`) opens on the battle alone: it fills
+  the window, the installed game's logo (`Resources/yrlogo.png`) sits in the middle
+  and a line under it asks for the mouse or a key. The first real pointer move, click,
+  wheel or key reveals the menu over 0.65 s: the logo lifts to the top left at half
+  its size, the right column slides in from the window's edge with the retail
+  button slide-in and its sound, and a metal border (cut from the RA2TS movie's own
+  frame) and the lower strip frame the battle. A click or key that reveals the menu
+  only reveals it, so it never presses a button the player has not seen. Left alone,
+  the menu hides again and the logo comes back:
+
+  ```ini
+  [VERA]
+  ModernHideMenu=60 ; Never | 30 | 60 (seconds without input)
+  ```
+
+  Options shows it as **Hide Menu** under Extensions. Back from a page, a box or a
+  match the menu shows at once. Modern's layout is Classic widescreen's, and the
+  pages it opens show as Classic widescreen.
 
 ## The battle behind the menu
 

@@ -168,6 +168,7 @@ pub(super) fn controls(
             combo(&mut row, Combo::MenuStyle, x, 336);
             combo(&mut row, Combo::MenuBackground, right, 336);
             combo(&mut row, Combo::ModernTvPicture, x, 392);
+            combo(&mut row, Combo::ModernHideMenu, right, 392);
         }
         _ => unreachable!(),
     }

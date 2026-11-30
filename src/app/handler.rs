@@ -1894,6 +1894,18 @@ impl ApplicationHandler for App {
             &state.frontend.screen,
             &mut state.match_state.input,
         );
+        // VERA's Modern main menu: the input that reveals the menu is spent
+        // on revealing it.
+        if !shell_capture_active
+            && !hidden_run_active
+            && crate::app::frontend::modern_intro::takes_event(
+                &mut state.frontend,
+                &event,
+                std::time::Instant::now(),
+            )
+        {
+            return;
+        }
         // Playback has presentation-only input. Exit is local and never
         // schedules EventClass EXIT or changes the recorded simulation. A
         // watcher's is presentation-only too: it gives no orders, Tab follows

@@ -711,6 +711,10 @@ pub(crate) struct FamilyFrame<'a> {
     /// The right panel keeps its own colours over the battle (Modern), not
     /// the demo's translucent blue.
     pub(crate) retail_panel: bool,
+    /// VERA's Modern main menu: how far right the column is pushed, and the
+    /// lower strip's opacity, while the menu slides in or out.
+    pub(crate) column_shift: f32,
+    pub(crate) strip_alpha: f32,
     /// Family list boxes over that background, each its window and, when it
     /// shows one, its scrollbar ([`push_family_list_backing`]).
     pub(crate) list_boxes: Vec<(RectPx, Option<RectPx>)>,
@@ -749,6 +753,8 @@ impl<'a> FamilyFrame<'a> {
             demo_window: Vec::new(),
             over_battle: Vec::new(),
             retail_panel: false,
+            column_shift: 0.0,
+            strip_alpha: 1.0,
             list_boxes: Vec::new(),
             under: Vec::new(),
             over_panel_art: Vec::new(),
@@ -812,6 +818,8 @@ pub(crate) fn encode_family_page(
         demo_window,
         over_battle,
         retail_panel,
+        column_shift,
+        strip_alpha,
         list_boxes,
         under,
         over_panel_art,
@@ -866,6 +874,16 @@ pub(crate) fn encode_family_page(
     panel_sprites.extend(panel.monitor.and_then(|frame| {
         shell_paint::paint_warning_monitor(chrome, layout.warning_monitor, frame, scale)
     }));
+    let column_x = layout.right_panel.top.x as f32 - 0.5;
+    if column_shift != 0.0 || strip_alpha != 1.0 {
+        for sprite in &mut panel_sprites {
+            if sprite.position[0] >= column_x {
+                sprite.position[0] += column_shift;
+            } else {
+                sprite.alpha *= strip_alpha;
+            }
+        }
+    }
     let mut widgets = match (&panel.column, buttons) {
         (Some(draws), _) => {
             let column = shell_paint::paint_slide_column(chrome, layout.right_panel, draws);
@@ -918,10 +936,13 @@ pub(crate) fn encode_family_page(
         then.drain_lane(material, &mut lane);
         lane
     };
-    let column = joined(&mut widgets, &mut over, Material::Column);
-    let controls = joined(&mut widgets, &mut over, Material::Controls);
+    let mut column = joined(&mut widgets, &mut over, Material::Column);
+    let mut controls = joined(&mut widgets, &mut over, Material::Controls);
     text.append(&mut widgets.texts);
     text.append(&mut over.texts);
+    if column_shift != 0.0 {
+        shift_column(&mut column, &mut controls, &mut text, column_x, column_shift, screen.w);
+    }
     let mut opaque_draws = Vec::new();
     if renderer.menu_demo_active {
         // The movie is drawn after the hole's battlefield copy. The blue panel
@@ -982,6 +1003,39 @@ pub(crate) fn encode_family_page(
         demo_window: &demo_window,
     };
     encode_shell_pass(renderer, encoder, destination, label, composition);
+}
+
+/// VERA's Modern main menu: push what stands in the right column `shift`
+/// pixels right, its text with its clip, as the column slides in or out.
+fn shift_column(
+    column: &mut [SpriteInstance],
+    controls: &mut [SpriteInstance],
+    text: &mut Vec<crate::render::shell_text::ShellTextDraw>,
+    column_x: f32,
+    shift: f32,
+    screen_w: i32,
+) {
+    for sprite in column.iter_mut().chain(controls.iter_mut()) {
+        if sprite.position[0] >= column_x {
+            sprite.position[0] += shift;
+        }
+    }
+    let screen_w = screen_w.max(0) as u32;
+    text.retain_mut(|draw| {
+        if (draw.scissor.x as f32) < column_x {
+            return true;
+        }
+        for glyph in &mut draw.instances {
+            glyph.position[0] += shift;
+        }
+        let x = (draw.scissor.x as f32 + shift).round().max(0.0) as u32;
+        if x >= screen_w {
+            return false;
+        }
+        draw.scissor.w = draw.scissor.w.min(screen_w - x);
+        draw.scissor.x = x;
+        true
+    });
 }
 
 fn tint_demo_panel(sprites: &mut [SpriteInstance]) {

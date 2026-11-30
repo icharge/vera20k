@@ -346,6 +346,8 @@ pub(crate) struct RetailOptionsProfile {
     pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
     /// `[VERA] BattleTvPicture=`: what lies over the battle in it.
     pub(crate) modern_tv_picture: crate::ui::main_menu_shell::TvPicture,
+    /// `[VERA] ModernHideMenu=`: when the Modern main menu hides again.
+    pub(crate) modern_hide_menu: crate::ui::main_menu_shell::MenuHideAfter,
     /// `[VERA] SkipUpdate=`: the release the player chose to skip when the
     /// updater offered it; empty, the default, offers every newer release.
     /// Only the updater changes it ([`Self::commit_skipped_update`]).
@@ -500,6 +502,7 @@ impl Default for RetailOptionsProfile {
             menu_demo_map: String::new(),
             menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
             modern_tv_picture: Default::default(),
+            modern_hide_menu: Default::default(),
             skipped_update: String::new(),
             online_name: String::new(),
             online_locale: 0,
@@ -526,7 +529,7 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    pub(crate) vera: [(&'static str, String); 54],
+    pub(crate) vera: [(&'static str, String); 55],
 }
 
 impl RetailOptionsLoad {
@@ -866,6 +869,10 @@ impl RetailOptionsProfile {
             if let Some(value) = vera.read_name("MenuStyle", 16) {
                 self.menu_style = crate::ui::main_menu_shell::MenuStyle::from_ini_value(value);
             }
+            if let Some(value) = vera.read_name("ModernHideMenu", 16) {
+                self.modern_hide_menu =
+                    crate::ui::main_menu_shell::MenuHideAfter::from_ini_value(value);
+            }
             if let Some(value) = vera.read_name("BattleTvPicture", 16) {
                 self.modern_tv_picture =
                     crate::ui::main_menu_shell::TvPicture::from_ini_value(value);
@@ -1044,6 +1051,10 @@ impl RetailOptionsProfile {
                 (
                     "BattleTvPicture",
                     self.modern_tv_picture.ini_value().to_owned(),
+                ),
+                (
+                    "ModernHideMenu",
+                    self.modern_hide_menu.ini_value().to_owned(),
                 ),
                 (
                     "DetailedEvaText",
@@ -2433,7 +2444,7 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
             load_snapshot(&startup, b"").retained_profile.menu_style,
             MenuStyle::Classic
         );
-        let input = b"[VERA]\nMenuStyle=modern\n";
+        let input = b"[VERA]\nMenuStyle=battletv\n";
         let profile = load_snapshot(&startup, input).retained_profile;
         assert_eq!(profile.menu_style, MenuStyle::BattleTv);
         let written = profile.transform_settings(input);

@@ -101,6 +101,7 @@ pub(crate) fn launcher_values_from_profile(
         hd_look_available: crate::render::hd_art::pack_available(),
         menu_style: profile.menu_style,
         modern_tv_picture: profile.modern_tv_picture,
+        modern_hide_menu: profile.modern_hide_menu,
         ..Default::default()
     };
     let mut stored = profile.clone();
@@ -199,6 +200,7 @@ pub(crate) fn dispatch_launcher_preview_event(
         // demo looks again at the main menu's next rest.
         // The Modern menus read the television's settings every frame.
         E::ModernTvPictureSelected(picture) => profile.modern_tv_picture = picture,
+        E::ModernHideMenuSelected(hide) => profile.modern_hide_menu = hide,
         // Classic stops the battle; the other styles start it at the main
         // menu's next rest.
         E::MenuStyleSelected(style) => {
