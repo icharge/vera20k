@@ -152,8 +152,7 @@ the map rather than editing it.
   There is no in-game sidebar behind the menu.
 * The main menu and its family pages keep the movie frame, but the area inside
   it reveals the battlefield. Main Menu and Single Player hide the movie and
-  show the transparent `Resources/yrlogo.png` from the player's game install
-  when available; Movies & Credits plays RA2TS at 28% opacity. The whole
+  show the game's logo (built in, `src/render/modern_menu/logo_*.png`); Movies & Credits plays RA2TS at 28% opacity. The whole
   movie window is the battlefield (the RA2TS bevel belongs to the movie, not
   the frame); the page's own art around it, the right sidebar, the lower
   strip, controls, captions and cursor draw opaque in their retail colours.

@@ -1,7 +1,7 @@
 //! VERA's Modern menus (`MenuStyle::Modern`, docs/menu-styles.md): where
 //! their art goes in a window of any size and shape. The battle fills the
 //! window inside the steel and red frame (its psi plate at the bottom left);
-//! the radar sits at the top left, the status help above the psi plate, and
+//! the status help sits above the psi plate at the bottom left, and
 //! the game logo over the menu panel at the right, the page's heading in the
 //! panel's head, its buttons in the panel and the version under it.
 //!
@@ -21,6 +21,10 @@ pub(crate) struct FrameArt {
     pub(crate) plate: f32,
     /// The red grid's band, from the window's edge, inside the steel.
     pub(crate) grid: (f32, f32),
+    /// The digital bar by the psi plate: its left, its top from the art's
+    /// foot, its width and height, and its stripes' pitch.
+    pub(crate) bar: (f32, f32, f32, f32),
+    pub(crate) bar_period: f32,
 }
 
 pub(crate) const FRAME_ART: FrameArt = FrameArt {
@@ -29,6 +33,8 @@ pub(crate) const FRAME_ART: FrameArt = FrameArt {
     band: 64.0,
     plate: 82.0,
     grid: (22.0, 60.0),
+    bar: (126.0, 61.0, 86.0, 11.0),
+    bar_period: 6.5,
 };
 
 /// The menu panel's art (`panel.png`): its width, the head and foot a
@@ -66,6 +72,8 @@ const MARGIN: f32 = 14.0;
 const LINE_H: f32 = 20.0;
 /// The room the logo is given over the main menu's panel.
 const LOGO_H: f32 = 190.0;
+/// The clear space between the logo and the panel.
+const LOGO_GAP: f32 = 26.0;
 /// How much wider than the panel the logo may stand, out over the battle.
 const LOGO_WIDEN: f32 = 1.35;
 /// The main menu's buttons, the most a Modern page shows.
@@ -80,7 +88,6 @@ pub(crate) struct ModernPanelLayout {
     pub(crate) frame_scale: f32,
     pub(crate) panel_scale: f32,
     pub(crate) button_scale: f32,
-    pub(crate) radar: Option<RectPx>,
     /// The status help, above the frame's psi plate.
     pub(crate) status: RectPx,
     /// Where the logo fits, above the panel; `None` with no room for it.
@@ -167,10 +174,10 @@ pub(crate) fn modern_panel_layout(
         px(version_h),
     );
     // The logo over the panel, right-aligned with it and wider than it (but
-    // in the right half of the window, clear of the radar), as tall as the
-    // room above the panel.
-    let logo_top = band + u(4.0);
-    let logo_h = panel_y - logo_top - u(4.0);
+    // in the right half of the window), its top just under the frame's top
+    // band and a clear gap above the panel.
+    let logo_top = band + u(2.0);
+    let logo_h = panel_y - logo_top - u(LOGO_GAP);
     let logo_w = (panel_w * LOGO_WIDEN).min(w * 0.5).max(panel_w);
     let logo = (logo_h >= u(30.0)).then(|| {
         RectPx::new(
@@ -180,13 +187,7 @@ pub(crate) fn modern_panel_layout(
             px(logo_h),
         )
     });
-    // The radar tucks into the top left corner, left of the panel.
     let left_w = panel_x - 2.0 * margin;
-    let radar_s = (w * 0.22).min(u(240.0)).min(left_w).min(h * 0.4);
-    let radar = (radar_s >= u(90.0)).then(|| {
-        let at = band * 0.5;
-        RectPx::new(px(at), px(at), px(radar_s), px(radar_s))
-    });
     let status = RectPx::new(
         px(margin),
         px(h - FRAME_ART.plate * frame_scale - u(6.0 + LINE_H)),
@@ -199,7 +200,6 @@ pub(crate) fn modern_panel_layout(
         frame_scale,
         panel_scale,
         button_scale: button_h / BUTTON_ART_H,
-        radar,
         status,
         logo,
         panel,
@@ -282,12 +282,6 @@ mod tests {
                 );
             }
             assert!(inside(layout.screen, layout.version), "{w}x{h}: version");
-            if let Some(radar) = layout.radar {
-                assert!(
-                    radar.x + radar.w <= layout.panel.x,
-                    "{w}x{h}: radar meets the panel"
-                );
-            }
         }
     }
 

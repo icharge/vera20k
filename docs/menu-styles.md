@@ -71,13 +71,14 @@ not offer them), and a pick applies at once.
 
 * **Modern** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
   opens on the battle alone: it fills the window inside a red steel frame, the
-  installed game's menu logo (`Resources/menu-logo-yr.png`, in RA2 mode
-  `Resources/menu-logo-ra2.png`; where it is missing, the client's
-  `Resources/yrlogo.png`) sits in the middle and a line under
+  game's logo (Yuri's Revenge's, or in RA2 mode Red Alert 2's, with a drop
+  shadow; built into the game, `src/render/modern_menu/logo_*.png`) sits in the middle and a line under
   it asks for the mouse or a key. The first real pointer move, click, wheel or key
   reveals the menu over 0.65 s: the logo glides to the top right, the menu panel
   headed with the page's name (**MAIN MENU**) slides in from the window's right edge
-  under it with the page's buttons in capitals, and a radar (top left) fades in.
+  under it with the page's buttons in capitals. Two lights run round the frame's red
+  grid, lighting only its lines, and a chase runs along the digital bar by the psi
+  plate.
   The status help shows above the frame's psi plate at the bottom left and the
   version under the panel. A click or key that reveals the menu only
   reveals it, so it never presses a button the player has not seen. Left alone, the
@@ -98,10 +99,9 @@ not offer them), and a pick applies at once.
   and the rest keep their own layout: the frame fades out as one opens (and back
   in on returning to a Modern page), the battle shows only
   through the page itself (black at its sides), and its sound fades out while such a
-  page shows and back in on the Modern pages. Two soft scan lights run round the
-  frame's red grid.
+  page shows and back in on the Modern pages.
 
-  Modern's art is YuriNET's Modern menu set (frame, panel, buttons and radar), cut
+  Modern's art is YuriNET's Modern menu set (frame, panel and buttons), cut
   for the game by `tools/modern_menu_art.py` (which also turns the frame's red
   into a fine HUD grid over a slightly see-through red, so the battle shows
   through it) and embedded
@@ -110,7 +110,7 @@ not offer them), and a pick applies at once.
   shows its own name. The layout
   (`ui::main_menu_shell::modern_panel_layout`) scales from a 1280x720 design to any
   window: the panel takes at most 46% of the width and fits the window's height, and
-  the radar and logo drop out where there is no room for them. The art is
+  the logo drops out where there is no room for it. The art is
   resampled to the window's scale whenever that changes, so it stays sharp.
 
 * **Radar** (`render::radar_menu`) is Modern without the battle and without its

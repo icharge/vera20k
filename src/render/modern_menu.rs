@@ -1,6 +1,6 @@
 //! The art of the Modern menu style (`MenuStyle::Modern`,
 //! docs/menu-styles.md): the window frame, the menu panel, its buttons and
-//! the radar.
+//! the digital bar's lit stripes.
 //!
 //! The PNGs are YuriNET's Modern menu set, cut for the game by
 //! `tools/modern_menu_art.py`, and embedded. They are drawn at the scale the
@@ -21,6 +21,7 @@ use crate::ui::main_menu_shell::{FRAME_ART, PANEL_ART};
 use crate::ui::shell::geom::RectPx;
 
 const FRAME_PNG: &[u8] = include_bytes!("modern_menu/frame.png");
+const FRAME_GRID_PNG: &[u8] = include_bytes!("modern_menu/frame_grid.png");
 const PANEL_PNG: &[u8] = include_bytes!("modern_menu/panel.png");
 const BUTTON_PNGS: [&[u8]; 4] = [
     include_bytes!("modern_menu/button_normal.png"),
@@ -28,7 +29,6 @@ const BUTTON_PNGS: [&[u8]; 4] = [
     include_bytes!("modern_menu/button_pressed.png"),
     include_bytes!("modern_menu/button_disabled.png"),
 ];
-const RADAR_PNG: &[u8] = include_bytes!("modern_menu/radar.png");
 
 /// A button's caps (its chamfered ends and their bevel) as a share of its
 /// height.
@@ -45,7 +45,7 @@ pub(crate) enum ButtonLook {
 
 /// The sizes the art is drawn at, as screen pixels per art pixel: the
 /// window frame's, the panel's, the buttons' (their height over the art's)
-/// and the radar's.
+/// and (unused now) a fourth kept at 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ArtScale {
     pub(crate) frame: f32,
@@ -77,29 +77,34 @@ pub(crate) struct ModernMenuArt {
     pub(crate) frame: Slice,
     pub(crate) panel: Slice,
     pub(crate) buttons: [Slice; 4],
-    pub(crate) radar: ChromeAtlasEntry,
-    /// A soft red light, long across and along: the scan that runs round
-    /// the frame's grid (`frontend::modern_menu_render`).
-    pub(crate) sweep_h: ChromeAtlasEntry,
-    pub(crate) sweep_v: ChromeAtlasEntry,
+    /// The frame's digital bar (by its psi plate) lit, its slanted stripes
+    /// bright, at the frame's scale: drawn over the bar in a running chase.
+    pub(crate) bar_lit: ChromeAtlasEntry,
+    /// The frame's red grid lines alone, white on clear, laid out as the
+    /// frame is: the scan lights draw through it, so they light only the
+    /// lines (`frontend::modern_menu_render`).
+    pub(crate) frame_grid: Slice,
 }
 
-/// A soft light `w` x `h`: lit red at its middle, fading to nothing at its
-/// ends and edges.
-fn glow(w: u32, h: u32, label: &str) -> ChromePiece {
+/// The digital bar's stripes lit, at frame scale `scale`: slanted bars as
+/// the frame's art draws them (`FRAME_ART.bar`), bright red-orange.
+fn bar_stripes(scale: f32) -> ChromePiece {
+    let (_, _, bw, bh) = FRAME_ART.bar;
+    let w = ((bw * scale).round() as u32).clamp(1, 1024);
+    let h = ((bh * scale).round() as u32).clamp(1, 256);
+    let period = (FRAME_ART.bar_period * scale).max(2.0);
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
+        // The stripes lean right going up, as the art's do.
+        let lean = (h - 1 - y) as f32 * 0.6;
         for x in 0..w {
-            let fall = |at: u32, of: u32| {
-                let t = (at as f32 + 0.5) / of as f32 * 2.0 - 1.0;
-                (1.0 - t * t).max(0.0)
-            };
-            let a = fall(x, w) * fall(y, h);
-            rgba.extend_from_slice(&[255, 96, 72, (a * a * 220.0) as u8]);
+            let at = (x as f32 + lean).rem_euclid(period);
+            let on = at < period * 0.55;
+            rgba.extend_from_slice(&[255, 196, 168, if on { 255 } else { 0 }]);
         }
     }
     ChromePiece {
-        label: label.to_owned(),
+        label: "bar-lit".to_owned(),
         width: w,
         height: h,
         rgba,
@@ -144,17 +149,16 @@ impl ModernMenuArt {
 
     fn build(gpu: &GpuContext, batch: &BatchRenderer, scale: ArtScale) -> Option<Self> {
         let key = scale.key();
-        let [fs, ps, bs, rs] = key.map(|k| k as f32 / 128.0);
+        let [fs, ps, bs, _] = key.map(|k| k as f32 / 128.0);
         let mut pieces = vec![
             resampled(&decode(FRAME_PNG)?, fs, "frame"),
             resampled(&decode(PANEL_PNG)?, ps, "panel"),
-            resampled(&decode(RADAR_PNG)?, rs, "radar"),
+            bar_stripes(fs),
         ];
         for png in BUTTON_PNGS {
             pieces.push(resampled(&decode(png)?, bs, "button"));
         }
-        pieces.push(glow(128, 24, "sweep-h"));
-        pieces.push(glow(24, 128, "sweep-v"));
+        pieces.push(resampled(&decode(FRAME_GRID_PNG)?, fs, "frame-grid"));
         let (texture, entries) = pack_chrome_atlas(gpu, batch, "Modern menu art", &pieces)?;
         let edges = |edges: [f32; 4], scale: f32| edges.map(|e| (e * scale).round().max(1.0));
         let button = |i: usize| {
@@ -175,10 +179,12 @@ impl ModernMenuArt {
                 entry: entries[1],
                 edges: edges([0.0, PANEL_ART.top, 0.0, PANEL_ART.foot], ps),
             },
-            radar: entries[2],
+            bar_lit: entries[2],
             buttons: std::array::from_fn(|look| button(3 + look)),
-            sweep_h: entries[7],
-            sweep_v: entries[8],
+            frame_grid: Slice {
+                entry: entries[7],
+                edges: edges(FRAME_ART.edges, fs),
+            },
         })
     }
 }
@@ -247,6 +253,41 @@ pub(crate) fn nine_slice(
     let cols = spans(pw, (l, r), rect.x as f32, rect.w as f32, (l, r));
     let rows = spans(ph, (t, b), rect.y as f32, rect.h as f32, (t, b));
     push_grid(slice.entry, &cols, &rows, alpha, hollow, out);
+}
+
+/// [`nine_slice`] over `rect`, only where it lies inside `clip` (`[x0, y0,
+/// x1, y1]`, screen pixels), tinted `tint`: the part of the art under a
+/// window, its texture cut to match.
+pub(crate) fn nine_slice_clipped(
+    slice: Slice,
+    rect: RectPx,
+    clip: [f32; 4],
+    tint: [f32; 3],
+    alpha: f32,
+    out: &mut Vec<SpriteInstance>,
+) {
+    let mut all = Vec::new();
+    nine_slice(slice, rect, alpha, true, &mut all);
+    let [cx0, cy0, cx1, cy1] = clip;
+    for quad in all {
+        let [x, y] = quad.position;
+        let [w, h] = quad.size;
+        let (x0, y0) = (x.max(cx0), y.max(cy0));
+        let (x1, y1) = ((x + w).min(cx1), (y + h).min(cy1));
+        if x1 <= x0 || y1 <= y0 || w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        let [u, v] = quad.uv_origin;
+        let [uw, vh] = quad.uv_size;
+        out.push(SpriteInstance {
+            position: [x0, y0],
+            size: [x1 - x0, y1 - y0],
+            uv_origin: [u + (x0 - x) / w * uw, v + (y0 - y) / h * vh],
+            uv_size: [(x1 - x0) / w * uw, (y1 - y0) / h * vh],
+            tint,
+            ..quad
+        });
+    }
 }
 
 /// `slice` scaled to `rect`'s width at its own shape, stretched only
