@@ -297,11 +297,11 @@ m.chain([(tid, secs, [f'48,0,{speed},0,0,0,0,{wp_letter(wp)}'])
 m.trigger('TRRESET', 'Start again', '13,0,1200', ['68,0,0,0,0,0,0,A'])
 
 HOUSES = [
-    (WATCHER, WATCHER, 'Grey', 'British,Americans,Russians,YuriCountry,Neutral', 'yes'),
-    ('Americans', 'Americans', 'DarkBlue', 'Americans,British,Neutral', 'no'),
-    ('Russians', 'Russians', 'DarkRed', 'Russians,British,Neutral', 'no'),
-    ('YuriCountry', 'YuriCountry', 'Purple', 'YuriCountry,British,Neutral', 'no'),
-    ('Neutral', 'Neutral', 'Grey', 'Neutral,British,Americans,Russians,YuriCountry', 'no'),
+    (WATCHER, WATCHER, 'Grey', WATCHER, 'yes'),
+    ('Americans', 'Americans', 'DarkBlue', 'Americans,Neutral', 'no'),
+    ('Russians', 'Russians', 'DarkRed', 'Russians,Neutral', 'no'),
+    ('YuriCountry', 'YuriCountry', 'Purple', 'YuriCountry,Neutral', 'no'),
+    ('Neutral', 'Neutral', 'Grey', 'Neutral,Americans,Russians,YuriCountry', 'no'),
 ]
 LIGHTING = (('Ambient', 0.80), ('Red', 1.00), ('Green', 0.97), ('Blue', 0.94),
             ('Ground', 0.0), ('Level', 0.012), ('IonAmbient', 0.87), ('IonRed', 0.3),

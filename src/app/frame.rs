@@ -346,10 +346,22 @@ impl App {
             f64::from(profile.voice_volume),
         );
         state.audio.mute_for_restore(restoring, sound, voice);
-        // The demo's world audio is half the profile volume. Shell cues keep
-        // the profile volume, and leaving the demo restores active outputs.
+        // The demo's world audio plays at a share of the profile volume
+        // (`menu_demo::DEMO_SOUND_SHARE`), fading out while a movie, the
+        // credits or a traditional-style page over the Modern menu shows.
+        // Shell cues keep the profile volume, and leaving the demo restores
+        // active outputs.
         if let Some(sfx) = &mut state.audio.sfx_player {
-            sfx.set_menu_demo_active(!restoring && state.frontend.menu_demo.is_running());
+            let scale = if !restoring && state.frontend.menu_demo.is_running() {
+                let heard = !crate::app::frontend::menu_demo::MenuDemo::held(&state.frontend)
+                    && (state.frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::Modern
+                        || crate::app::frontend::modern_menu_render::panel_page(&state.frontend));
+                let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+                state.frontend.menu_demo.sound_scale(heard, now)
+            } else {
+                1.0
+            };
+            sfx.set_menu_demo_scale(scale);
         }
         let mut attempts = 0;
         loop {
@@ -888,6 +900,15 @@ impl App {
             // Route the retained request after all remaining frame callbacks.
             crate::app::match_runtime::sim_tick::drive_local_player_outcome_exit(state, now_ms);
             Self::drive_scenario_exit(state, now_ms);
+        } else if state.frontend.menu_demo.is_running()
+            && crate::app::frontend::menu_demo::MenuDemo::held(&state.frontend)
+        {
+            // A movie or the credits play over the menus: the battle holds
+            // still, and resumes from where it was rather than catching up.
+            state
+                .platform
+                .frame_pacer
+                .reanchor(crate::app::match_runtime::frame_pacer::wall_clock_ms());
         } else if state.frontend.menu_demo.is_running() && simulation_allowed {
             // VERA's main-menu demo is a live map, not a still: the installed
             // world advances at the normal pace. The screen is the shell, so

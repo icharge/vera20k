@@ -80,8 +80,9 @@ which lends only its campaign identity; it is not in the Skirmish map list.
   goes to the crossing, holds it a while, then hunts (team script Attack,
   quarry 1: anything), returning to the crossing between kills, so the
   fighting spreads into the bases' defences and back.
-* **Watching:** the player's house owns nothing and is allied to every army;
-  the battlefield is revealed on the first frame. A campaign has no automatic
+* **Watching:** the player's house owns nothing and is allied to no army, so
+  EVA never reports an ally under attack; the battlefield is revealed on the
+  first frame. A campaign has no automatic
   defeat, so the house never loses.
 * **Starts again:** after 1200 game seconds (about ten minutes at the menu's
   speed) the map announces the player's defeat, and the demo reloads it.
@@ -129,9 +130,13 @@ the map rather than editing it.
   animations run as in a match. The screen is the shell, so the match's input
   poll is not active: the mouse and keyboard belong to the menu and never reach
   the battlefield. The pointer never hovers or selects a unit.
-* The battlefield's own effects and voices play at **half** the profile's
-  `SoundVolume`/`VoiceVolume`, so the menu stays in front. The menu's music and
-  interface sounds keep their settings.
+* The battlefield's own effects and voices play at **30%** of the profile's
+  `SoundVolume`/`VoiceVolume` (`menu_demo::DEMO_SOUND_SHARE`), so the menu stays
+  in front. The menu's music and interface sounds keep their settings. They fade
+  out over 0.6 s while a movie or the credits play, and in the Modern style while
+  a page in the traditional layout shows, and back in after.
+* The battle **holds still** while a movie or the credits play over the menus,
+  and carries on from where it was afterwards rather than catching up.
 * The demo draws no battlefield strings: no message list, trigger text,
   objective lines, chat or tooltip text over the map, and no timer lines (the
   mission's countdown and the superweapons').

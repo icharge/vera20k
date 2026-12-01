@@ -2865,9 +2865,11 @@ impl SfxPlayer {
         self.apply_live_output_scales();
     }
 
-    /// Attenuate the demo world only; menu cues and saved Options stay intact.
-    pub fn set_menu_demo_active(&mut self, active: bool) {
-        let scale = if active { 0.5 } else { 1.0 };
+    /// Scale the demo world's sound by `scale` (1 with no demo); menu cues
+    /// and the saved Options stay intact. Rounded to a 64th, so a fade
+    /// re-applies the live voices only when the level moves.
+    pub fn set_menu_demo_scale(&mut self, scale: f32) {
+        let scale = (scale.clamp(0.0, 1.0) * 64.0).round() / 64.0;
         if self.menu_demo_scale != scale {
             self.menu_demo_scale = scale;
             self.apply_live_output_scales();

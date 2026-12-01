@@ -30,6 +30,14 @@ const STATUS_RGB: [f32; 3] = [1.0, 0.78, 0.72];
 /// The heading and the version: the mockup's warm yellow.
 const HEADING_RGB: [f32; 3] = [1.0, 0.84, 0.25];
 
+/// Whether the page on screen is one the Modern panel shows (the main menu,
+/// Single Player, Movies & Credits); the others keep their traditional
+/// layout inside the frame.
+pub(crate) fn panel_page(frontend: &crate::app::frontend::state::FrontendState) -> bool {
+    super::modern_intro::active(frontend)
+        || super::menu_page_render::FamilyPage::menu_page(frontend).is_some()
+}
+
 /// Keep the Modern art at the window's scale while the menus are in the
 /// Modern style: once a frame, before any page paints.
 pub(crate) fn ensure_art(
@@ -49,8 +57,7 @@ pub(crate) fn ensure_art(
     // fitted page (Skirmish, Options, online) fills the window, so its frame
     // is a thin edge that covers no more of the page than the steel one
     // the other styles draw.
-    let panel_page = super::modern_intro::active(frontend)
-        || super::menu_page_render::FamilyPage::menu_page(frontend).is_some();
+    let panel_page = panel_page(frontend);
     let frame = if panel_page {
         layout.frame_scale
     } else {
@@ -99,8 +106,8 @@ pub(crate) fn entry_progress(
 /// How far the panel is in: in as the page opens, out again over the
 /// page's teardown slide when one of its buttons leaves it.
 fn panel_in(frontend: &crate::app::frontend::state::FrontendState, now: std::time::Instant) -> f32 {
-    let leaving = super::shell_transition::shell_exit_progress(&frontend.shell_exit)
-        .map_or(0.0, |t| t * t);
+    let leaving =
+        super::shell_transition::shell_exit_progress(&frontend.shell_exit).map_or(0.0, |t| t * t);
     entry_progress(frontend, now).min(1.0 - leaving)
 }
 
@@ -156,7 +163,11 @@ fn glide_logo(
     } else {
         FamilyPage::menu_page(frontend)
     };
-    track_page(frontend, page.filter(|_| panel_page), std::time::Instant::now());
+    track_page(
+        frontend,
+        page.filter(|_| panel_page),
+        std::time::Instant::now(),
+    );
     let (Some(native), Some(page), true) = (native, page, panel_page) else {
         frontend.modern_logo = None;
         return;
@@ -181,14 +192,20 @@ fn glide_logo(
     );
     let dt = frontend
         .modern_logo
-        .map_or(0.0, |glide| now.saturating_duration_since(glide.at).as_secs_f32())
+        .map_or(0.0, |glide| {
+            now.saturating_duration_since(glide.at).as_secs_f32()
+        })
         .min(0.25);
     let k = 1.0 - (-dt / LOGO_SETTLE).exp();
     let mut rect = [0.0; 4];
     for i in 0..4 {
         let step = from[i] + (goal[i] - from[i]) * k;
         // Within half a pixel it has arrived.
-        rect[i] = if (goal[i] - step).abs() < 0.5 { goal[i] } else { step };
+        rect[i] = if (goal[i] - step).abs() < 0.5 {
+            goal[i]
+        } else {
+            step
+        };
     }
     frontend.modern_logo = Some(LogoGlide { rect, at: now });
 }
@@ -299,6 +316,78 @@ pub(crate) fn logo_rect(
     (rect.w > 0 && rect.h > 0).then_some(rect)
 }
 
+/// How long a scan light takes to run once round the frame.
+const SCAN_PERIOD_S: f64 = 7.0;
+/// The scan lights' share of an edge's length.
+const SCAN_LENGTH: f32 = 0.16;
+
+/// The frame's red grid comes alive: two soft lights run round it, opposite
+/// each other, along the straight runs of the grid between its corners
+/// (clockwise: the top left to right, the right side down, the bottom right
+/// to left, the left side up), each fading in and out at the corners.
+fn scan_lights(
+    art: &ModernMenuArt,
+    layout: &ModernPanelLayout,
+    now_ms: u64,
+) -> Vec<SpriteInstance> {
+    use crate::ui::main_menu_shell::FRAME_ART;
+    let s = layout.screen;
+    let fs = layout.frame_scale;
+    let (inner, outer) = (FRAME_ART.grid.0 * fs, FRAME_ART.grid.1 * fs);
+    let thick = outer - inner;
+    // The straight runs: from past one corner piece to before the next.
+    let [l, t, r, b] = FRAME_ART.edges.map(|e| e * fs);
+    let (w, h) = (s.w as f32, s.h as f32);
+    let runs = [
+        // (start, end, fixed coordinate, horizontal)
+        (l, w - r, inner, true),
+        (t, h - b, w - outer, false),
+        (w - r, l, h - outer, true),
+        (h - b, t, inner, false),
+    ];
+    let lengths: Vec<f32> = runs
+        .iter()
+        .map(|run| (run.1 - run.0).abs().max(0.0))
+        .collect();
+    let total: f32 = lengths.iter().sum();
+    if total <= 1.0 || thick <= 0.0 {
+        return Vec::new();
+    }
+    // Only the phase matters, so the wall clock serves.
+    let phase = ((now_ms as f64 / 1000.0) / SCAN_PERIOD_S).fract() as f32;
+    let mut out = Vec::new();
+    for offset in [0.0, 0.5] {
+        let mut at = ((phase + offset) % 1.0) * total;
+        for (run, length) in runs.iter().zip(&lengths) {
+            if at > *length {
+                at -= length;
+                continue;
+            }
+            let (from, to, fixed, horizontal) = *run;
+            let dir = if to >= from { 1.0 } else { -1.0 };
+            let along = from + dir * at;
+            let size = (if horizontal { w } else { h }) * SCAN_LENGTH;
+            // Fade in and out over the run's ends.
+            let edge = (at.min(length - at) / size.max(1.0)).clamp(0.0, 1.0);
+            let (entry, pos, dims) = if horizontal {
+                (art.sweep_h, [along - size / 2.0, fixed], [size, thick])
+            } else {
+                (art.sweep_v, [fixed, along - size / 2.0], [thick, size])
+            };
+            out.push(crate::render::shell_paint::quad(
+                pos,
+                dims,
+                (entry.uv_origin, entry.uv_size),
+                [1.0; 3],
+                edge,
+                crate::render::shell_paint::MOVIE_DEPTH,
+            ));
+            break;
+        }
+    }
+    out
+}
+
 fn shifted(rect: RectPx, dx: i32) -> RectPx {
     RectPx::new(rect.x + dx, rect.y, rect.w, rect.h)
 }
@@ -336,6 +425,11 @@ pub(crate) fn modern_paint<'a>(
     }
     let mut frame = Vec::new();
     modern_menu::nine_slice(art.frame, layout.screen, 1.0, true, &mut frame);
+    frame.extend(scan_lights(
+        art,
+        layout,
+        crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+    ));
 
     let mut draws = vec![
         TexturedDraw {

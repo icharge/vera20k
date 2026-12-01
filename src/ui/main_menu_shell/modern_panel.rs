@@ -19,6 +19,8 @@ pub(crate) struct FrameArt {
     pub(crate) edges: [f32; 4],
     pub(crate) band: f32,
     pub(crate) plate: f32,
+    /// The red grid's band, from the window's edge, inside the steel.
+    pub(crate) grid: (f32, f32),
 }
 
 pub(crate) const FRAME_ART: FrameArt = FrameArt {
@@ -26,6 +28,7 @@ pub(crate) const FRAME_ART: FrameArt = FrameArt {
     edges: [320.0, 110.0, 320.0, 110.0],
     band: 64.0,
     plate: 82.0,
+    grid: (22.0, 60.0),
 };
 
 /// The menu panel's art (`panel.png`): its width, the head and foot a

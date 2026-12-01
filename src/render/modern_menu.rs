@@ -78,6 +78,32 @@ pub(crate) struct ModernMenuArt {
     pub(crate) panel: Slice,
     pub(crate) buttons: [Slice; 4],
     pub(crate) radar: ChromeAtlasEntry,
+    /// A soft red light, long across and along: the scan that runs round
+    /// the frame's grid (`frontend::modern_menu_render`).
+    pub(crate) sweep_h: ChromeAtlasEntry,
+    pub(crate) sweep_v: ChromeAtlasEntry,
+}
+
+/// A soft light `w` x `h`: lit red at its middle, fading to nothing at its
+/// ends and edges.
+fn glow(w: u32, h: u32, label: &str) -> ChromePiece {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let fall = |at: u32, of: u32| {
+                let t = (at as f32 + 0.5) / of as f32 * 2.0 - 1.0;
+                (1.0 - t * t).max(0.0)
+            };
+            let a = fall(x, w) * fall(y, h);
+            rgba.extend_from_slice(&[255, 96, 72, (a * a * 220.0) as u8]);
+        }
+    }
+    ChromePiece {
+        label: label.to_owned(),
+        width: w,
+        height: h,
+        rgba,
+    }
 }
 
 fn decode(bytes: &[u8]) -> Option<RgbaImage> {
@@ -127,6 +153,8 @@ impl ModernMenuArt {
         for png in BUTTON_PNGS {
             pieces.push(resampled(&decode(png)?, bs, "button"));
         }
+        pieces.push(glow(128, 24, "sweep-h"));
+        pieces.push(glow(24, 128, "sweep-v"));
         let (texture, entries) = pack_chrome_atlas(gpu, batch, "Modern menu art", &pieces)?;
         let edges = |edges: [f32; 4], scale: f32| edges.map(|e| (e * scale).round().max(1.0));
         let button = |i: usize| {
@@ -149,6 +177,8 @@ impl ModernMenuArt {
             },
             radar: entries[2],
             buttons: std::array::from_fn(|look| button(3 + look)),
+            sweep_h: entries[7],
+            sweep_v: entries[8],
         })
     }
 }

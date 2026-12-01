@@ -760,7 +760,7 @@ fn the_taunt_stream_takes_no_master_and_no_exit_fade() {
 }
 
 #[test]
-fn menu_demo_halves_world_sound_and_eva_without_quieting_menu_cues() {
+fn menu_demo_scales_world_sound_and_eva_without_quieting_menu_cues() {
     let profile = test_output_scales(0.8, 0.6, VOLUME_SCALE, 1.0);
     let demo = SfxOutputScales {
         menu_demo_scale: 0.5,

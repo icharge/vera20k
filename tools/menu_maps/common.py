@@ -12,7 +12,8 @@ import math
 import random
 import struct
 
-# The watching player's house: it owns nothing and is allied to everyone.
+# The watching player's house: it owns nothing and is allied to no army,
+# so EVA never reports an ally under attack (the battle is revealed anyway).
 WATCHER = 'British'
 
 

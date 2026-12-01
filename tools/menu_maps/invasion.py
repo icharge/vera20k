@@ -238,10 +238,10 @@ m.chain([(tid, secs, [f'48,0,{speed},0,0,0,0,{wp_letter(wp)}'])
 m.trigger('TRRESET', 'Start again', '13,0,1200', ['68,0,0,0,0,0,0,A'])
 
 HOUSES = [
-    (WATCHER, WATCHER, 'Grey', 'British,Americans,Russians,Neutral', 'yes'),
-    (US, US, 'DarkBlue', 'Americans,British,Neutral', 'no'),
-    (SU, SU, 'DarkRed', 'Russians,British,Neutral', 'no'),
-    (N, N, 'Grey', 'Neutral,British,Americans,Russians', 'no'),
+    (WATCHER, WATCHER, 'Grey', WATCHER, 'yes'),
+    (US, US, 'DarkBlue', 'Americans,Neutral', 'no'),
+    (SU, SU, 'DarkRed', 'Russians,Neutral', 'no'),
+    (N, N, 'Grey', 'Neutral,Americans,Russians', 'no'),
 ]
 # An overcast afternoon.
 LIGHTING = (('Ambient', 0.86), ('Red', 0.96), ('Green', 0.98), ('Blue', 1.04),

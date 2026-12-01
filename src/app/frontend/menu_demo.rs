@@ -68,7 +68,16 @@ pub(crate) struct MenuDemo {
     /// The battle on screen asked for its own music (a map trigger played a
     /// theme): the menu's INTRO gives way to it until the battle ends.
     owns_music: bool,
+    /// How loud the battle's sound is now, 0 to 1 of [`DEMO_SOUND_SHARE`],
+    /// and when it was last set ([`Self::sound_scale`]).
+    sound: Option<(f32, u64)>,
 }
+
+/// The battle's sound effects and EVA play at this share of the player's
+/// own volumes, so the menus' cues stand out over it.
+pub(crate) const DEMO_SOUND_SHARE: f32 = 0.3;
+/// How long the battle's sound takes to fade fully out or in.
+const SOUND_FADE_MS: f32 = 600.0;
 
 /// How quickly the shown view closes on the battle's own: the gap shrinks
 /// by e each this many milliseconds.
@@ -187,6 +196,33 @@ impl MenuDemo {
         };
         self.eased = Some((shown, now_ms));
         shown
+    }
+
+    /// The demo world's sound scale this frame: [`DEMO_SOUND_SHARE`] while
+    /// `heard`, fading to silence over [`SOUND_FADE_MS`] while not (a page
+    /// in the traditional style over the Modern menu, a movie, the credits)
+    /// and back.
+    pub(crate) fn sound_scale(&mut self, heard: bool, now_ms: u64) -> f32 {
+        let target = if heard { 1.0 } else { 0.0 };
+        let level = match self.sound {
+            Some((level, then)) => {
+                let step = now_ms.saturating_sub(then) as f32 / SOUND_FADE_MS;
+                if level < target {
+                    (level + step).min(target)
+                } else {
+                    (level - step).max(target)
+                }
+            }
+            None => target,
+        };
+        self.sound = Some((level, now_ms));
+        level * DEMO_SOUND_SHARE
+    }
+
+    /// Whether the battle holds still: a movie or the credits play over the
+    /// menus, and the battle waits for them rather than running on unseen.
+    pub(crate) fn held(frontend: &crate::app::frontend::state::FrontendState) -> bool {
+        frontend.fullscreen_movie.is_some() || frontend.credits_roll.is_some()
     }
 
     /// The window changed size and the view moved with it: show the new view
@@ -576,6 +612,19 @@ mod tests {
         assert!(next.0 > 100.0 && next.0 < 101.0, "{next:?}");
         // A jump across the map is shown at once.
         assert_eq!(demo.eased_view((900.0, 100.0), 1_032), (900.0, 100.0));
+    }
+
+    #[test]
+    fn the_battle_sound_fades_out_and_back_at_its_share() {
+        use super::DEMO_SOUND_SHARE;
+        let mut demo = MenuDemo::default();
+        assert_eq!(demo.sound_scale(true, 1_000), DEMO_SOUND_SHARE);
+        // Half way through the fade out, then silent; it comes back the same way.
+        let half = demo.sound_scale(false, 1_300);
+        assert!((half - DEMO_SOUND_SHARE / 2.0).abs() < 0.01, "{half}");
+        assert_eq!(demo.sound_scale(false, 1_600), 0.0);
+        assert_eq!(demo.sound_scale(false, 5_000), 0.0);
+        assert_eq!(demo.sound_scale(true, 5_600), DEMO_SOUND_SHARE);
     }
 
     #[test]

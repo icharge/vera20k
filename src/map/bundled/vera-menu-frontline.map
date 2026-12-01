@@ -113,7 +113,7 @@ IQ=0
 Edge=North
 PlayerControl=yes
 Color=Grey
-Allies=British,Americans,Russians,YuriCountry,Neutral
+Allies=British
 PercentBuilt=100
 NodeCount=0
 
@@ -125,7 +125,7 @@ IQ=0
 Edge=North
 PlayerControl=no
 Color=DarkBlue
-Allies=Americans,British,Neutral
+Allies=Americans,Neutral
 PercentBuilt=100
 NodeCount=0
 
@@ -137,7 +137,7 @@ IQ=0
 Edge=North
 PlayerControl=no
 Color=DarkRed
-Allies=Russians,British,Neutral
+Allies=Russians,Neutral
 PercentBuilt=100
 NodeCount=0
 
@@ -149,7 +149,7 @@ IQ=0
 Edge=North
 PlayerControl=no
 Color=Purple
-Allies=YuriCountry,British,Neutral
+Allies=YuriCountry,Neutral
 PercentBuilt=100
 NodeCount=0
 
@@ -161,7 +161,7 @@ IQ=0
 Edge=North
 PlayerControl=no
 Color=Grey
-Allies=Neutral,British,Americans,Russians,YuriCountry
+Allies=Neutral,Americans,Russians,YuriCountry
 PercentBuilt=100
 NodeCount=0
 

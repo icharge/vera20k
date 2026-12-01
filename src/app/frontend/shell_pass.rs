@@ -406,6 +406,18 @@ fn demo_world_copy_rect(window: (u32, u32), page: RectPx, sidebar_x: i32) -> [u3
     [x, y, right.saturating_sub(x), bottom.saturating_sub(y)]
 }
 
+/// Which page the battle shows behind ([`copy_demo_world_left_of_sidebar`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DemoCopy {
+    /// A movie-frame family page (the main menu, Single Player, Movies &
+    /// Credits): left of its right column, or the whole window in Modern,
+    /// whose own translucent panel lies over the battle.
+    MenuPage,
+    /// A fitted page (Skirmish, Options, the online pages): the whole
+    /// window, or in Modern only the page itself, with black at its sides.
+    FittedPage,
+}
+
 /// Clear the shell window, then put the live battlefield only on the menu
 /// page, left of its sidebar. The right column and any bars around a retail
 /// page start on an opaque black base even where the authored sprites have
@@ -413,7 +425,7 @@ fn demo_world_copy_rect(window: (u32, u32), page: RectPx, sidebar_x: i32) -> [u3
 fn copy_demo_world_left_of_sidebar(
     renderer: &RendererState,
     destination: &wgpu::Texture,
-    whole_window: bool,
+    area: DemoCopy,
 ) -> Option<u32> {
     let world = renderer.combat_light_renderer.composition_texture();
     if world.size() != destination.size() {
@@ -421,24 +433,33 @@ fn copy_demo_world_left_of_sidebar(
     }
     let gpu = &renderer.gpu;
     let layout = crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style);
-    // VERA's Modern pages lay their own translucent panel over the battle,
-    // which fills the window (`frontend::modern_menu_render`).
-    let whole_window =
-        whole_window || renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
-    let column = layout.right_panel.top.x;
-    // The page: the scaled 800x600 dialog, reaching left to the movie frame
-    // where Classic widescreen spreads it to the window's edge.
-    let page = if whole_window {
-        layout.scale.window()
-    } else {
-        let dialog = layout.scale.dialog_rect();
-        let left = dialog.x.min(layout.movie.x).max(0);
-        RectPx::new(left, dialog.y, dialog.x + dialog.w - left, dialog.h)
-    };
-    let column = if whole_window {
-        i32::try_from(destination.width()).unwrap_or(i32::MAX)
-    } else {
-        column
+    let modern = renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let all = i32::try_from(destination.width()).unwrap_or(i32::MAX);
+    let (page, column) = match area {
+        // VERA's Modern pages lay their own translucent panel over the
+        // battle, which fills the window (`frontend::modern_menu_render`).
+        DemoCopy::MenuPage if modern => (layout.scale.window(), all),
+        // The page: the scaled 800x600 dialog, reaching left to the movie
+        // frame where Classic widescreen spreads it to the window's edge.
+        DemoCopy::MenuPage => {
+            let dialog = layout.scale.dialog_rect();
+            let left = dialog.x.min(layout.movie.x).max(0);
+            (
+                RectPx::new(left, dialog.y, dialog.x + dialog.w - left, dialog.h),
+                layout.right_panel.top.x,
+            )
+        }
+        // A traditional page over the Modern menu shows the battle only
+        // through itself; the window beside it is black.
+        DemoCopy::FittedPage if modern => (
+            crate::app::frontend::shell_layout::shell_scale_for_screen((
+                gpu.config.width,
+                gpu.config.height,
+            ))
+            .dialog_rect(),
+            all,
+        ),
+        DemoCopy::FittedPage => (layout.scale.window(), all),
     };
     let [x, y, width, height] =
         demo_world_copy_rect((destination.width(), destination.height()), page, column);
@@ -508,7 +529,7 @@ pub(crate) fn present_shell_over_battlefield(
     alpha: f32,
     frame: &[TexturedDraw<'_>],
 ) -> bool {
-    if copy_demo_world_left_of_sidebar(renderer, destination, true).is_none() {
+    if copy_demo_world_left_of_sidebar(renderer, destination, DemoCopy::FittedPage).is_none() {
         return false;
     }
 
@@ -623,7 +644,7 @@ fn encode_over_battlefield(
 ) {
     let holes: Vec<RectPx> = hole.into_iter().chain(window.iter().copied()).collect();
     let sidebar_x = copy_world
-        .then(|| copy_demo_world_left_of_sidebar(renderer, destination, false))
+        .then(|| copy_demo_world_left_of_sidebar(renderer, destination, DemoCopy::MenuPage))
         .flatten();
     let gpu = &renderer.gpu;
     let batch = &renderer.batch_renderer;
