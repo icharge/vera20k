@@ -1172,9 +1172,11 @@ fn render_main_menu(
     let style = frontend.menu_style;
     let battle_style = style.plays_battle();
     let modern = style == crate::ui::main_menu_shell::MenuStyle::BattleTv;
-    let intro = style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let intro = style.modern_panel();
+    // Radar draws its own radar where the movie would be.
+    let radar = style == crate::ui::main_menu_shell::MenuStyle::Radar;
     let awaiting_battle = battle_style && !demo && frontend.menu_demo.coming();
-    if !backdrop && !frontend.menu_demo.is_loading() {
+    if !backdrop && !frontend.menu_demo.is_loading() && !radar {
         ensure_movie_for_current_layout(
             renderer,
             frontend,
@@ -1213,7 +1215,8 @@ fn render_main_menu(
         sliding,
         backdrop,
         frontend.menu_demo.is_loading(),
-    ) && !awaiting_battle;
+    ) && !awaiting_battle
+        && !radar;
     if !step_ra2ts_movie(platform, &renderer.gpu, frontend, movie_shown) {
         return Ok(false);
     }

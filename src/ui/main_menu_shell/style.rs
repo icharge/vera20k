@@ -24,14 +24,19 @@ pub(crate) enum MenuStyle {
     /// (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`).
     /// Single Player and Movies & Credits show the same way.
     Modern,
+    /// Modern's menu panel and logo over VERA's animated radar instead of a
+    /// battle: a neon map, a turning sweep, blips and pulses, the logo at
+    /// the radar's middle (`render::radar_menu`).
+    Radar,
 }
 
 impl MenuStyle {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Classic,
         Self::Widescreen,
         Self::BattleTv,
         Self::Modern,
+        Self::Radar,
     ];
 
     /// The Options list's rows, top to bottom; the first is the default.
@@ -45,6 +50,7 @@ impl MenuStyle {
             Self::Widescreen => "VERA:MenuStyleWidescreen",
             Self::BattleTv => "VERA:MenuStyleBattleTv",
             Self::Modern => "VERA:MenuStyleModern",
+            Self::Radar => "VERA:MenuStyleRadar",
         })
     }
 
@@ -55,6 +61,7 @@ impl MenuStyle {
             Self::Widescreen => "Widescreen",
             Self::BattleTv => "BattleTv",
             Self::Modern => "Modern",
+            Self::Radar => "Radar",
         }
     }
 
@@ -74,9 +81,17 @@ impl MenuStyle {
     }
 
     /// Whether the menus are drawn over a battle (`frontend::menu_demo`)
-    /// instead of the RA2TS movie. Classic is the retail menu.
+    /// instead of the RA2TS movie. Classic is the retail menu; Radar draws
+    /// its radar instead.
     pub(crate) const fn plays_battle(self) -> bool {
-        !matches!(self, Self::Classic)
+        !matches!(self, Self::Classic | Self::Radar)
+    }
+
+    /// Whether the main menu, Single Player and Movies & Credits put their
+    /// buttons on Modern's panel under the game logo, which the first input
+    /// brings in (`frontend::modern_intro`): Modern and Radar.
+    pub(crate) const fn modern_panel(self) -> bool {
+        matches!(self, Self::Modern | Self::Radar)
     }
 }
 
@@ -274,6 +289,7 @@ mod tests {
     fn an_unknown_style_reads_as_the_retail_menu() {
         assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Modern);
         assert_eq!(MenuStyle::from_ini_value("battletv"), MenuStyle::BattleTv);
+        assert_eq!(MenuStyle::from_ini_value("RADAR"), MenuStyle::Radar);
         assert_eq!(
             MenuStyle::from_ini_value(" Widescreen "),
             MenuStyle::Widescreen

@@ -1,6 +1,6 @@
 # Menu styles
 
-VERA can draw its front-end menus three ways. The setting is presentation only: it
+VERA can draw its front-end menus several ways. The setting is presentation only: it
 never reaches the simulation, the rules digest or an online match, and Classic, the
 default, is the retail shell gamemd draws.
 
@@ -15,6 +15,7 @@ MenuStyle=Classic
 | `Widescreen` | The retail shell with its right-hand button column at the window's right edge, scaled to the window's height, and a battle in the movie frame spread over the rest of a wide window. |
 | `BattleTv` | **Battle TV**: the main menu's own art, laid out as Classic widescreen, with the battle playing inside the RA2TS movie's television where its picture would be. |
 | `Modern` | The way C&C Generals opens: the battle fills the window with the game logo in the middle, and the first mouse move, click or key brings in the retail main menu over it. |
+| `Radar` | Modern's menu over an animated radar instead of a battle: a neon map, a turning sweep, blips that flash as it passes and pulse rings, with the game logo at the radar's middle. |
 
 An unknown value reads as `Classic`. Options shows the setting as **Menu Style** on the
 **Experimental** page (the styles are made for modders for now; the in-game menu does
@@ -111,6 +112,27 @@ not offer them), and a pick applies at once.
   window: the panel takes at most 46% of the width and fits the window's height, and
   the radar and logo drop out where there is no room for them. The art is
   resampled to the window's scale whenever that changes, so it stays sharp.
+
+* **Radar** (`render::radar_menu`) is Modern without the battle and without its
+  frame: a neon red map of north-eastern North America covers the window, and a
+  radar (rings, spokes, compass ticks and bearings) lies over it with the game
+  logo at its middle. The sweep turns anticlockwise once every 4.5 s; each blip
+  lights as the sweep's leading edge reaches it and fades over the next 1.6 s,
+  and a pulse ring ripples out from it. Everything else is Modern's: the logo
+  and hint at rest, the first input bringing in the panel from the right, the
+  hide timer (`ModernHideMenu=`), Single Player and Movies & Credits on the
+  panel, and the other pages in their own layout (with neither battle nor
+  movie behind them). As the panel comes in, the radar and the logo glide
+  together to the middle of the room left of the panel, the logo shrinking to
+  fit it. No battle loads (`MenuDemoMap=` is ignored) and the RA2TS movie does
+  not play.
+
+  The art is the radar set made for YuriNET, prepared by
+  `tools/radar_menu_art.py` and embedded; none of it is retail art. The batch
+  draws no rotated quads, so the sweep is turned on the CPU: its art is read
+  once into polar form, and each frame a quarter-size picture of the radar
+  looks each pixel's angle and radius up in it, drawn scaled with linear
+  filtering.
 
 ## The battle behind the menu
 
