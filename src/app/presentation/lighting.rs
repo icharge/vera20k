@@ -902,7 +902,14 @@ pub(crate) struct MatchLighting {
     buildings: BTreeMap<u64, PointLight>,
     /// Replica of the simulation's radiation light sites, kept like `buildings`.
     radiation: BTreeMap<(u16, u16), PointLight>,
+    /// The profile cells are lit with: [`Self::base_profile`] under the day/night
+    /// cycle's ambient ([`Self::day_light`]).
     profile: CellRelightProfile,
+    /// The profile the scenario lighting selects, before the day/night cycle.
+    base_profile: CellRelightProfile,
+    /// The day/night cycle's lighting as last applied
+    /// ([`super::day_night`]); neutral without the cycle.
+    day_light: super::day_night::DayLight,
     /// The scenario lighting state (`ScenarioSession::lighting`) as the last
     /// global relight or [`Self::refresh`] applied it. Writes that refresh no
     /// cell ([`Self::after_pass`]) leave it behind the simulation's.
@@ -931,6 +938,8 @@ impl Default for MatchLighting {
             buildings: BTreeMap::new(),
             radiation: BTreeMap::new(),
             profile: lighting::normal_profile_units(&LightingConfig::default()).into(),
+            base_profile: lighting::normal_profile_units(&LightingConfig::default()).into(),
+            day_light: super::day_night::DayLight::NEUTRAL,
             scenario: None,
             detail_level: 2,
             anim_intensities: BTreeMap::new(),
@@ -994,7 +1003,7 @@ impl MatchLighting {
             detail_level: detail_level.min(2),
             ..Self::default()
         };
-        self.profile = lighting::normal_profile_units(&self.config).into();
+        self.set_base_profile(lighting::normal_profile_units(&self.config).into());
         if let Some((terrain, sim)) = live {
             self.theater = Some(sim.session().theater().to_owned());
             let mut view = derive_lighting_view(&self.config, Some(sim), detail_level);
@@ -1005,7 +1014,7 @@ impl MatchLighting {
                 view.point_lights.clear();
             }
             self.grid = build_lighting_grid_from_view(terrain, &view);
-            self.profile = view.profile;
+            self.set_base_profile(view.profile);
             self.scenario = Some(*sim.session().lighting());
             self.heights = terrain
                 .iter()
@@ -1088,7 +1097,7 @@ impl MatchLighting {
                     constructor_rgb,
                 } => {
                     self.commit_source_cells(terrain, &mut dirty);
-                    self.profile = scenario_profile(state, *cell_profile);
+                    self.set_base_profile(scenario_profile(state, *cell_profile));
                     match palette {
                         PaletteUpdate::Preserve => {}
                         PaletteUpdate::RestoreNormal => self.grid.set_alternate_rgb(None),
@@ -1111,7 +1120,7 @@ impl MatchLighting {
                 } => {
                     self.commit_source_cells(terrain, &mut dirty);
                     if let Some(state) = &self.scenario {
-                        self.profile = scenario_profile(state, *cell_profile);
+                        self.set_base_profile(scenario_profile(state, *cell_profile));
                     }
                     self.grid.set_constructor_alternate_rgb(*constructor_rgb);
                 }
@@ -1176,6 +1185,39 @@ impl MatchLighting {
     ) {
         self.retire_disposed_anims(sim);
         self.set_detail_level(terrain, sim, detail_level);
+        self.follow_day_night(sim);
+    }
+
+    /// Light cells with `base` under the day/night cycle's current ambient.
+    fn set_base_profile(&mut self, base: CellRelightProfile) {
+        self.base_profile = base;
+        self.profile = day_profile(base, self.day_light);
+    }
+
+    /// VERA's day/night cycle ([`super::day_night`]), after the pass's ordered
+    /// events: a new colour retints every Convert; a new ambient relights every
+    /// cell's retained scalars with the scaled profile, as a global lighting
+    /// change does, so point lights keep their added light. Without the cycle
+    /// this restores the neutral state and does nothing more.
+    fn follow_day_night(&mut self, sim: &Simulation) {
+        let want = super::day_night::DayNight::from_env()
+            .map_or(super::day_night::DayLight::NEUTRAL, |cycle| {
+                cycle.light(sim.session().tick())
+            });
+        if self.grid.time_tint() != want.tint {
+            self.grid.set_time_tint(want.tint);
+        }
+        if self.day_light.ambient_permille != want.ambient_permille {
+            self.day_light = want;
+            self.profile = day_profile(self.base_profile, want);
+            self.grid.refresh_retained_scalars(
+                self.global_cells
+                    .iter()
+                    .filter_map(|cell| self.heights.get(cell).map(|height| (*cell, *height))),
+                self.profile.units,
+            );
+        }
+        self.day_light = want;
     }
 
     /// Install, load and tool/fixture mutations: re-derive the sources and
@@ -1237,7 +1279,7 @@ impl MatchLighting {
                 },
                 constructor_rgb: sim.palette_constructor_rgb(),
             });
-        } else if self.profile != scenario_profile(&sim.session().lighting(), cell_profile)
+        } else if self.base_profile != scenario_profile(&sim.session().lighting(), cell_profile)
             || self.grid.constructor_alternate_rgb() != sim.palette_constructor_rgb()
         {
             events.push(LightingEvent::RelightProfile {
@@ -1350,6 +1392,16 @@ fn source_maps(sim: &Simulation) -> (BTreeMap<u64, PointLight>, BTreeMap<(u16, u
             .filter_map(|site| site.light_source().map(|source| (site.center(), source)))
             .collect(),
     )
+}
+
+/// `base` with its ambient scaled by the day/night cycle.
+fn day_profile(base: CellRelightProfile, day: super::day_night::DayLight) -> CellRelightProfile {
+    if day.ambient_permille == 1000 {
+        return base;
+    }
+    let mut profile = base;
+    profile.units.ambient_percent = base.units.ambient_percent * day.ambient_permille / 1000;
+    profile
 }
 
 /// The cells' sampling profile: the current ambient, the ordinary RGB, the

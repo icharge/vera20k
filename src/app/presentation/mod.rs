@@ -9,6 +9,7 @@ pub(crate) mod build_text;
 pub(crate) mod building_anim;
 pub(crate) mod combat_lights;
 pub(crate) mod control_links;
+pub(crate) mod day_night;
 pub(crate) mod detail;
 #[cfg(feature = "phobos")]
 pub(crate) mod digital_display;
