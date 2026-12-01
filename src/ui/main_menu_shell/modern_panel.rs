@@ -62,7 +62,9 @@ const PAD: f32 = 6.0;
 const MARGIN: f32 = 14.0;
 const LINE_H: f32 = 20.0;
 /// The room the logo is given over the main menu's panel.
-const LOGO_H: f32 = 130.0;
+const LOGO_H: f32 = 190.0;
+/// How much wider than the panel the logo may stand, out over the battle.
+const LOGO_WIDEN: f32 = 1.35;
 /// The main menu's buttons, the most a Modern page shows.
 pub(crate) const MAIN_MENU_BUTTONS: usize = 7;
 
@@ -161,10 +163,20 @@ pub(crate) fn modern_panel_layout(
         px(panel_w),
         px(version_h),
     );
-    // The logo over the panel, as wide as it and no taller than the room.
-    let logo_h = panel_y - margin - u(6.0);
-    let logo =
-        (logo_h >= u(30.0)).then(|| RectPx::new(px(panel_x), px(margin), px(panel_w), px(logo_h)));
+    // The logo over the panel, right-aligned with it and wider than it (but
+    // in the right half of the window, clear of the radar), as tall as the
+    // room above the panel.
+    let logo_top = band + u(4.0);
+    let logo_h = panel_y - logo_top - u(4.0);
+    let logo_w = (panel_w * LOGO_WIDEN).min(w * 0.5).max(panel_w);
+    let logo = (logo_h >= u(30.0)).then(|| {
+        RectPx::new(
+            px(panel_x + panel_w - logo_w),
+            px(logo_top),
+            px(logo_w),
+            px(logo_h),
+        )
+    });
     // The radar tucks into the top left corner, left of the panel.
     let left_w = panel_x - 2.0 * margin;
     let radar_s = (w * 0.22).min(u(240.0)).min(left_w).min(h * 0.4);
