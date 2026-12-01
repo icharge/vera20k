@@ -63,6 +63,10 @@ not offer them), and a pick applies at once.
   ```
 * Every other page (Skirmish, Options, the online pages and the rest) keeps its own
   layout in all three styles.
+  With **Widescreen Menus** (`[VERA] WideMainMenu=`, upstream's option) on, those
+  pages take the window's whole width as that option lays them out, the battle under
+  them; the main menu, Single Player and Movies & Credits keep the menu style's own
+  layout, which comes first.
 
 * **Modern** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
   opens on the battle alone: it fills the window inside a red steel frame, the

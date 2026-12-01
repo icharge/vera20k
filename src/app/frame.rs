@@ -1710,6 +1710,7 @@ impl App {
         );
         state.renderer.menu_demo_active = demo_screen;
         state.renderer.menu_style = state.frontend.menu_style;
+        state.renderer.wide_menus = state.persistence.options_profile.wide_main_menu;
         let reveal = crate::app::frontend::modern_intro::frame(
             &mut state.frontend,
             state.persistence.options_profile.modern_hide_menu,

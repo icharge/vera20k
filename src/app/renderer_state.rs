@@ -45,6 +45,9 @@ pub(crate) struct RendererState {
     /// The menu style the demo's shell pages are laid out in, for where their
     /// right column starts.
     pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
+    /// `[VERA] WideMainMenu=`: the fitted pages (Skirmish, Options, online)
+    /// fill a window wider than 4:3, their panel docked at its right edge.
+    pub(crate) wide_menus: bool,
     /// VERA's Modern main menu: how far its menu is in (0 the logo alone, 1
     /// the menu), or `None` off that menu (`frontend::modern_intro`).
     pub(crate) modern_reveal: Option<f32>,

@@ -404,6 +404,28 @@ fn demo_world_copy_rect(window: (u32, u32), page: RectPx, sidebar_x: i32) -> [u3
     [x, y, right.saturating_sub(x), bottom.saturating_sub(y)]
 }
 
+/// Where a fitted page (Skirmish, Options, the online pages) lies in the
+/// window, and its mapping: the 4:3 page fitted in the middle, or with
+/// Widescreen Menus (`[VERA] WideMainMenu=`) in a window wider than 4:3 the
+/// whole width, its panel docked at the right edge.
+fn fitted_page_rect(renderer: &RendererState) -> (RectPx, crate::ui::shell::geom::ShellScale) {
+    let size = (renderer.gpu.config.width, renderer.gpu.config.height);
+    let docked = renderer
+        .wide_menus
+        .then(|| crate::ui::shell::menu_page::wide_scale(size.0 as i32, size.1 as i32))
+        .flatten();
+    match docked {
+        Some(scale) => {
+            let dialog = scale.dialog_rect();
+            (RectPx::new(0, dialog.y, size.0 as i32, dialog.h), scale)
+        }
+        None => {
+            let scale = crate::app::frontend::shell_layout::shell_scale_for_screen(size);
+            (scale.dialog_rect(), scale)
+        }
+    }
+}
+
 /// Which page the battle shows behind ([`copy_demo_world_left_of_sidebar`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DemoCopy {
@@ -452,14 +474,7 @@ fn copy_demo_world_left_of_sidebar(
         }
         // A traditional page over the Modern menu shows the battle only
         // through itself; the window beside it is black.
-        DemoCopy::FittedPage if modern => (
-            crate::app::frontend::shell_layout::shell_scale_for_screen((
-                gpu.config.width,
-                gpu.config.height,
-            ))
-            .dialog_rect(),
-            all,
-        ),
+        DemoCopy::FittedPage if modern => (fitted_page_rect(renderer).0, all),
         DemoCopy::FittedPage => (layout.scale.window(), all),
     };
     let [x, y, width, height] =
@@ -541,12 +556,10 @@ pub(crate) fn present_shell_over_battlefield(
         renderer.shell_surface_presenter.source_texture(),
     );
     let (width, height) = (gpu.config.width as f32, gpu.config.height as f32);
-    // The page's fitted rect; its right column is opaque.
-    let scale = crate::app::frontend::shell_layout::shell_scale_for_screen((
-        gpu.config.width,
-        gpu.config.height,
-    ));
-    let dialog = scale.dialog_rect();
+    // The page's rect; its right column is opaque. Widescreen Menus
+    // (`[VERA] WideMainMenu=`) lays a fitted page over the whole width, its
+    // panel docked at the window's right edge.
+    let (dialog, scale) = fitted_page_rect(renderer);
     let [left, top, right, bottom] = [
         dialog.x.max(0) as f32,
         dialog.y.max(0) as f32,

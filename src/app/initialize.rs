@@ -1582,6 +1582,7 @@ impl App {
                 in_game_shell_surface: None,
                 menu_demo_active: false,
                 menu_style: Default::default(),
+                wide_menus: false,
                 modern_reveal: None,
                 status_screen_fill,
                 status_card_glow,
