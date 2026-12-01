@@ -1,5 +1,5 @@
 //! VERA's Modern menus (`MenuStyle::Modern`, docs/menu-styles.md): the
-//! battle inside the steel and red frame, the radar in its top left corner,
+//! battle inside the steel and red frame, its grid and digital bar alive,
 //! and the page's buttons on the menu panel under the game logo, in the
 //! Modern art (`render::modern_menu`) at the places
 //! `ui::main_menu_shell::modern_panel_layout` gives them.
@@ -104,7 +104,7 @@ pub(crate) fn ensure_art(
             frame,
             panel: layout.panel_scale,
             button: layout.button_scale,
-            radar: layout.radar.map_or(1.0, |radar| radar.w as f32 / 512.0),
+            radar: 1.0,
         },
     );
 }
@@ -315,14 +315,15 @@ pub(crate) fn logo_rect(
     let (w, h) = (layout.screen.w as f32, layout.screen.h as f32);
     let rest_w = (w * 0.48).min(h * 0.34 / aspect);
     let rest = ((w - rest_w) / 2.0, h * 0.47 - rest_w * aspect / 2.0, rest_w);
-    // In the slot: as wide as fits, centred over the panel, its foot on the
-    // slot's foot. With no slot it shrinks away into the panel's top.
+    // In the slot: as wide as fits, centred over it, its top at the slot's
+    // top (just under the frame). With no slot it shrinks away into the
+    // panel's top.
     let menu = match layout.logo {
         Some(slot) => {
             let fit = (slot.w as f32).min(slot.h as f32 / aspect);
             (
                 slot.x as f32 + (slot.w as f32 - fit) / 2.0,
-                (slot.y + slot.h) as f32 - fit * aspect,
+                slot.y as f32,
                 fit,
             )
         }
@@ -351,8 +352,13 @@ pub(crate) fn logo_rect(
 const SCAN_PERIOD_S: f64 = 7.0;
 /// The scan lights' share of an edge's length.
 const SCAN_LENGTH: f32 = 0.16;
+/// The strips a scan light's fall-off is drawn in, and its colour on the
+/// white grid mask: a hot orange red.
+const SCAN_STRIPS: usize = 10;
+const SCAN_TINT: [f32; 3] = [1.0, 0.86, 0.74];
 
-/// The frame's red grid comes alive: two soft lights run round it, opposite
+/// The frame's red grid comes alive: two lights run round it, lighting only
+/// its lines (the grid mask, `ModernMenuArt::frame_grid`), opposite
 /// each other, along the straight runs of the grid between its corners
 /// (clockwise: the top left to right, the right side down, the bottom right
 /// to left, the left side up), each fading in and out at the corners.
@@ -400,23 +406,86 @@ fn scan_lights(
             let size = (if horizontal { w } else { h }) * SCAN_LENGTH;
             // Fade in and out over the run's ends.
             let edge = (at.min(length - at) / size.max(1.0)).clamp(0.0, 1.0);
-            let (entry, pos, dims) = if horizontal {
-                (art.sweep_h, [along - size / 2.0, fixed], [size, thick])
-            } else {
-                (art.sweep_v, [fixed, along - size / 2.0], [thick, size])
-            };
-            out.push(crate::render::shell_paint::quad(
-                pos,
-                dims,
-                (entry.uv_origin, entry.uv_size),
-                [1.0; 3],
-                edge,
-                crate::render::shell_paint::MOVIE_DEPTH,
-            ));
+            // The light: the grid lines under it lit, brightest at its
+            // middle, in strips across its length.
+            for i in 0..SCAN_STRIPS {
+                let t0 = i as f32 / SCAN_STRIPS as f32;
+                let t1 = (i + 1) as f32 / SCAN_STRIPS as f32;
+                let mid = (t0 + t1) - 1.0;
+                let glow = (1.0 - mid * mid).max(0.0) * edge;
+                let (a0, a1) = (
+                    along - size / 2.0 + t0 * size,
+                    along - size / 2.0 + t1 * size,
+                );
+                let clip = if horizontal {
+                    [a0, fixed, a1, fixed + thick]
+                } else {
+                    [fixed, a0, fixed + thick, a1]
+                };
+                crate::render::modern_menu::nine_slice_clipped(
+                    art.frame_grid,
+                    s,
+                    clip,
+                    SCAN_TINT,
+                    glow,
+                    &mut out,
+                );
+            }
             break;
         }
     }
     out
+}
+
+/// How long the digital bar's chase takes to run once along it.
+const BAR_PERIOD_S: f64 = 1.8;
+/// The bar's segments, and how many light up behind the chase's head.
+const BAR_SEGMENTS: usize = 14;
+const BAR_TRAIL: f32 = 5.0;
+
+/// The digital bar by the frame's psi plate comes alive: a lit head runs
+/// along its stripes, left to right, with a fading trail, like an activity
+/// meter. The bar is in the frame's bottom-left corner, which keeps its
+/// shape at the frame's scale.
+fn bar_chase(art: &ModernMenuArt, layout: &ModernPanelLayout, now_ms: u64) -> Vec<SpriteInstance> {
+    use crate::ui::main_menu_shell::FRAME_ART;
+    let fs = layout.frame_scale;
+    let (bx, from_foot, bw, bh) = FRAME_ART.bar;
+    let (x, y) = (bx * fs, layout.screen.h as f32 - from_foot * fs);
+    let (w, h) = (bw * fs, bh * fs);
+    if w < 2.0 || h < 1.0 {
+        return Vec::new();
+    }
+    let phase = ((now_ms as f64 / 1000.0) / BAR_PERIOD_S).fract() as f32;
+    let head = phase * (BAR_SEGMENTS as f32 + BAR_TRAIL);
+    let entry = art.bar_lit;
+    (0..BAR_SEGMENTS)
+        .filter_map(|i| {
+            let behind = head - i as f32;
+            if !(0.0..BAR_TRAIL).contains(&behind) {
+                return None;
+            }
+            let glow = 1.0 - behind / BAR_TRAIL;
+            let (t0, t1) = (
+                i as f32 / BAR_SEGMENTS as f32,
+                (i + 1) as f32 / BAR_SEGMENTS as f32,
+            );
+            Some(crate::render::shell_paint::quad(
+                [x + t0 * w, y],
+                [(t1 - t0) * w, h],
+                (
+                    [
+                        entry.uv_origin[0] + t0 * entry.uv_size[0],
+                        entry.uv_origin[1],
+                    ],
+                    [(t1 - t0) * entry.uv_size[0], entry.uv_size[1]],
+                ),
+                [1.0; 3],
+                glow * glow,
+                crate::render::shell_paint::MOVIE_DEPTH,
+            ))
+        })
+        .collect()
 }
 
 fn shifted(rect: RectPx, dx: i32) -> RectPx {
@@ -424,7 +493,7 @@ fn shifted(rect: RectPx, dx: i32) -> RectPx {
 }
 
 /// The Modern page at `reveal` (0: the logo alone over the battle, 1: the
-/// menu in): the radar fades in, the panel slides in from the right
+/// menu in): the panel slides in from the right
 /// and the logo shows where it has glided to (`LogoGlide`). The window frame
 /// always shows.
 #[allow(clippy::too_many_arguments)]
@@ -438,13 +507,8 @@ pub(crate) fn modern_paint<'a>(
     panel_in: f32,
     frame_alpha: f32,
 ) -> ModernPaint<'a> {
-    let fade = reveal.clamp(0.0, 1.0);
     // The panel follows the reveal and the page's own entry.
-    let reveal = fade.min(panel_in.clamp(0.0, 1.0));
-    let mut corners: Vec<SpriteInstance> = Vec::new();
-    if let Some(radar) = layout.radar {
-        corners.extend(modern_menu::sprite(art.radar, radar, fade));
-    }
+    let reveal = reveal.clamp(0.0, 1.0).min(panel_in.clamp(0.0, 1.0));
     // The panel slides in from past the window's right edge.
     let dx = ((1.0 - reveal) * (layout.screen.w - layout.panel.x).max(0) as f32).round() as i32;
     let mut panel = Vec::new();
@@ -458,6 +522,18 @@ pub(crate) fn modern_paint<'a>(
     let mut frame = Vec::new();
     modern_menu::nine_slice(art.frame, layout.screen, frame_alpha, true, &mut frame);
     frame.extend(
+        bar_chase(
+            art,
+            layout,
+            crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+        )
+        .into_iter()
+        .map(|light| SpriteInstance {
+            alpha: light.alpha * frame_alpha,
+            ..light
+        }),
+    );
+    frame.extend(
         scan_lights(
             art,
             layout,
@@ -470,16 +546,10 @@ pub(crate) fn modern_paint<'a>(
         }),
     );
 
-    let mut draws = vec![
-        TexturedDraw {
-            texture: &art.texture,
-            instances: corners,
-        },
-        TexturedDraw {
-            texture: &art.texture,
-            instances: panel,
-        },
-    ];
+    let mut draws = vec![TexturedDraw {
+        texture: &art.texture,
+        instances: panel,
+    }];
     if let Some((texture, entry, rect)) = logo {
         draws.push(TexturedDraw {
             texture,

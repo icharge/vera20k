@@ -1,7 +1,7 @@
 """Prepare the Modern menu style's art (docs/menu-styles.md) for the game.
 
 The art is the YuriNET Modern menu set: a window frame, a menu panel, a
-button in its normal and lit looks and a radar. This cuts each piece to what
+button in its normal and lit looks. This cuts each piece to what
 the game draws, makes the frame's red a see-through HUD grid, removes the panel's
 baked-in heading (the game writes the page's own) and derives the pressed and
 disabled buttons. Run from the
@@ -16,7 +16,6 @@ are found by the endings of their names:
     ...-2.png  panel with eight empty slots and a "MAIN MENU" heading
     ...-3.png  button, normal
     ...-4.png  button, lit (the pointer on it)
-    ...-6.png  radar
 
 The numbers below are pixel positions in those sources;
 src/render/modern_menu.rs and src/ui/main_menu_shell/modern_panel.rs hold the
@@ -49,7 +48,6 @@ FRAME_RED_ALPHA = 0.78
 FRAME_GRID = 10
 # The most red the steel's warm tint reaches.
 STEEL_TINT = 0.4
-RADAR = 512
 
 
 def find(folder: Path, suffix: str) -> Image.Image:
@@ -83,6 +81,27 @@ def panel(source: Image.Image) -> Image.Image:
         out.paste(part, (0, y))
         y += part.height
     return out
+
+
+def frame_grid(source: Image.Image) -> Image.Image:
+    """The frame's red grid lines alone, white on clear: the mask the
+    game's scan lights draw through, so they light only the lines."""
+    a = np.asarray(frame(source)).astype(np.float32)
+    s = np.asarray(source).astype(np.float32)
+    r, g, b = s[:, :, 0], s[:, :, 1], s[:, :, 2]
+    tint = np.clip((r - np.maximum(g, b)) / np.maximum(r, 1.0), 0.0, 1.0)
+    redness = np.clip((tint - STEEL_TINT) / (1.0 - STEEL_TINT), 0.0, 1.0)
+    ys, xs = np.mgrid[0 : a.shape[0], 0 : a.shape[1]]
+    line = ((xs % FRAME_GRID) == 0) | ((ys % FRAME_GRID) == 0)
+    grid = line & (s[:, :, 3] > 200) & (redness > 0.3)
+    # Two pixels wide, so a line stays bright when the game draws the frame
+    # smaller than its art.
+    wide = grid.copy()
+    wide[:, 1:] |= grid[:, :-1]
+    wide[1:, :] |= grid[:-1, :]
+    out = np.zeros_like(a)
+    out[wide] = 255.0
+    return Image.fromarray(out.astype(np.uint8), "RGBA")
 
 
 def frame(source: Image.Image) -> Image.Image:
@@ -153,12 +172,12 @@ def main() -> None:
     normal = button(find(folder, "-3"))
     pieces = {
         "frame.png": frame(find(folder, "-1")),
+        "frame_grid.png": frame_grid(find(folder, "-1")),
         "panel.png": panel(find(folder, "-2")),
         "button_normal.png": normal,
         "button_hover.png": button(find(folder, "-4")),
         "button_pressed.png": pressed(normal),
         "button_disabled.png": disabled(normal),
-        "radar.png": opaque_crop(find(folder, "-6"), 8).resize((RADAR, RADAR), Image.LANCZOS),
     }
     for old in OUT.glob("*.png"):
         if old.name not in pieces:
