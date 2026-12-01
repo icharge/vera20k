@@ -16,6 +16,8 @@ Values (case-insensitive):
 
 * `Frontline`: VERA's own menu battle (below).
 * `Invasion`: VERA's second, a Soviet invasion of an American city (below).
+* In RA2 Mode (docs/ra2-mode.md), both play **Heartland** (below) instead:
+  they use Yuri's Revenge units, which RA2 Mode does not have.
 * A comma-separated list of any of these (`Frontline,Invasion,ALL5`, up to
   16): each time the battle on screen starts over (a VERA battle's ten-minute
   restart, a lost mission, a random battle's twelve minutes), the next one in
@@ -110,7 +112,22 @@ Its opening trigger plays Hell March 2 (action 20 with the theme name
 whose map plays music keeps it: the main menu's INTRO theme gives way to it
 until the battle ends or a match starts (`MenuDemo::owns_music`).
 
-`python -m tools.menu_maps <frontline|invasion> <out.map>` writes either map
+## Heartland
+
+Heartland (`src/map/bundled/vera-menu-heartland.map`) is RA2 Mode's battle,
+made only from Red Alert 2's tiles, structures and units. An Allied base
+(Prism towers, pillboxes, Patriots, war factory, barracks, airforce command)
+and a Soviet base (Tesla coils, sentry guns, flak cannons, war factory,
+barracks, radar) face each other across farmland, with a farm to the north
+and a hamlet to the south. It follows Frontline's rules: the armies start in
+contact and hunt, waves (armour, infantry, heavy units, Harriers, Black
+Eagles and Kirovs) arrive from off screen behind each base, each base gets a
+guard every minute, its buildings repair themselves and its power plants
+keep the defences firing, the watching house is allied to no army, and the
+camera stays on the field (a repeating trigger eases it back every 30 game
+seconds). It plays no music of its own and has no day-night cycle.
+
+`python -m tools.menu_maps <frontline|invasion|heartland> <out.map>` writes any map
 (`tools/menu_maps/`); change a layout, waves or timings there and regenerate
 the map rather than editing it.
 
