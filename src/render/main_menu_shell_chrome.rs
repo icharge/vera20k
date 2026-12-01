@@ -30,43 +30,16 @@ const SDBTNANM_WAVE_FRAMES: usize = 17;
 
 const ATLAS_NAME: &str = "Main-menu shell chrome";
 
-/// Optional client art supplied by the player's game install, kept outside
-/// VERA's binary and drawn only over its live main-menu battlefield: the
-/// menu logo of the edition playing (`menu-logo-yr.png`, or in RA2 mode
-/// `ra2`, `menu-logo-ra2.png`, then the older `ra2logo.png`), else the
-/// client's Yuri's Revenge logo (`yrlogo.png`).
-fn menu_demo_logo_piece(assets: &AssetManager, ra2: bool) -> Option<ChromePiece> {
-    const YR_LOGO: &str = "Resources/yrlogo.png";
-    let names: &[&str] = if ra2 {
-        &[
-            "Resources/menu-logo-ra2.png",
-            "Resources/ra2logo.png",
-            YR_LOGO,
-        ]
-    } else {
-        &["Resources/menu-logo-yr.png", YR_LOGO]
-    };
-    names.iter().find_map(|name| logo_piece(assets, name))
-}
+/// The menu logo over the battle behind the menus, built into the game:
+/// Yuri's Revenge's, or in RA2 mode (`ra2`) Red Alert 2's, each with its
+/// drop shadow baked in (`tools/modern_menu_art.py`).
+const LOGO_YR_PNG: &[u8] = include_bytes!("modern_menu/logo_yr.png");
+const LOGO_RA2_PNG: &[u8] = include_bytes!("modern_menu/logo_ra2.png");
 
-/// The PNG at `name` in the install, within the menu logo's limits.
-fn logo_piece(assets: &AssetManager, name: &str) -> Option<ChromePiece> {
-    const MAX_PNG_BYTES: usize = 2 * 1024 * 1024;
-    let bytes = assets.read_install_file(name)?;
-    if bytes.len() > MAX_PNG_BYTES {
-        log::warn!("{name} exceeds the menu logo size limit");
-        return None;
-    }
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1024);
-    limits.max_image_height = Some(512);
-    limits.max_alloc = Some(4 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader
-        .decode()
-        .map_err(|error| log::warn!("Could not decode {name}: {error}"))
+fn menu_demo_logo_piece(ra2: bool) -> Option<ChromePiece> {
+    let bytes = if ra2 { LOGO_RA2_PNG } else { LOGO_YR_PNG };
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .map_err(|error| log::warn!("Could not decode the menu logo: {error}"))
         .ok()?
         .into_rgba8();
     Some(ChromePiece {
@@ -81,7 +54,7 @@ pub type MainMenuShellChromeEntry = ChromeAtlasEntry;
 
 pub struct MainMenuShellChromeAtlas {
     pub texture: BatchTexture,
-    /// Optional transparent Yuri's Revenge logo from the player's install.
+    /// The edition's logo with its drop shadow, built into the game.
     pub menu_demo_logo: Option<MainMenuShellChromeEntry>,
     /// SDBTNANM.SHP frames 0..=16, indexed by frame number, for the first-paint
     /// slide ramp. Shared by the 0xE2 and 0x100 shell renderers (both reuse this
@@ -213,7 +186,7 @@ pub fn build_main_menu_shell_chrome_atlas(
     } else {
         log::warn!("Missing SHELL2.PAL; skipping main-menu right-panel tile and monitor SHPs");
     }
-    if let Some(logo) = menu_demo_logo_piece(assets, crate::util::ra2_launch::enabled()) {
+    if let Some(logo) = menu_demo_logo_piece(crate::util::ra2_launch::enabled()) {
         art.push(logo);
     }
 
@@ -820,48 +793,15 @@ mod tests {
     use image::codecs::png::PngEncoder;
 
     #[test]
-    fn menu_demo_logo_uses_the_install_image_and_keeps_its_transparency() {
-        use crate::assets::asset_manager::test_support::TestDirectory;
-
-        let install = TestDirectory::new("menu-demo-logo");
-        let resources = install.path().join("Resources");
-        std::fs::create_dir_all(&resources).unwrap();
-        let pixels = [255, 20, 10, 255, 0, 0, 0, 0];
-        let mut png = Vec::new();
-        PngEncoder::new(&mut png)
-            .write_image(&pixels, 2, 1, image::ExtendedColorType::Rgba8)
-            .unwrap();
-        std::fs::write(resources.join("yrlogo.png"), png).unwrap();
-
-        let assets = AssetManager::from_loose_root_for_test(install.path());
-        let logo = menu_demo_logo_piece(&assets, false).expect("installed logo should load");
-        assert_eq!((logo.width, logo.height), (2, 1));
-        assert_eq!(logo.rgba, pixels);
-        // RA2 mode without its own logo falls back to Yuri's Revenge's.
-        let logo = menu_demo_logo_piece(&assets, true).expect("falls back to yrlogo");
-        assert_eq!((logo.width, logo.height), (2, 1));
-    }
-
-    #[test]
-    fn each_edition_shows_its_own_menu_logo() {
-        use crate::assets::asset_manager::test_support::TestDirectory;
-        let install = TestDirectory::new("menu-demo-ra2-logo");
-        let resources = install.path().join("Resources");
-        std::fs::create_dir_all(&resources).unwrap();
-        let write = |name: &str, width: u32| {
-            let mut png = Vec::new();
-            let pixels = vec![200u8; (width * 4) as usize];
-            PngEncoder::new(&mut png)
-                .write_image(&pixels, width, 1, image::ExtendedColorType::Rgba8)
-                .unwrap();
-            std::fs::write(resources.join(name), png).unwrap();
-        };
-        write("yrlogo.png", 2);
-        write("menu-logo-ra2.png", 3);
-        write("menu-logo-yr.png", 4);
-        let assets = AssetManager::from_loose_root_for_test(install.path());
-        assert_eq!(menu_demo_logo_piece(&assets, true).unwrap().width, 3);
-        assert_eq!(menu_demo_logo_piece(&assets, false).unwrap().width, 4);
+    fn each_edition_shows_its_own_built_in_logo_with_clear_edges() {
+        let yr = menu_demo_logo_piece(false).expect("the YR logo decodes");
+        let ra2 = menu_demo_logo_piece(true).expect("the RA2 logo decodes");
+        assert_ne!((yr.width, yr.height), (ra2.width, ra2.height));
+        for logo in [yr, ra2] {
+            // The corners are clear: the logo and its shadow sit on nothing.
+            assert_eq!(logo.rgba[3], 0);
+            assert_eq!(logo.rgba[logo.rgba.len() - 1], 0);
+        }
     }
 
     #[test]

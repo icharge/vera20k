@@ -7,7 +7,7 @@ baked-in heading (the game writes the page's own) and derives the pressed and
 disabled buttons. Run from the
 checkout with the folder holding the source PNGs:
 
-    python -m tools.modern_menu_art <source folder>
+    python -m tools.modern_menu_art <source folder> [<logo folder>]
 
 It writes src/render/modern_menu/, which the game embeds. The source files
 are found by the endings of their names:
@@ -16,6 +16,11 @@ are found by the endings of their names:
     ...-2.png  panel with eight empty slots and a "MAIN MENU" heading
     ...-3.png  button, normal
     ...-4.png  button, lit (the pointer on it)
+
+and in the logo folder, when given, the menu logos with a drop shadow:
+
+    01_logo_full.png       Red Alert 2 logo
+    *Yuri*Emblem.png       Yuri's Revenge logo
 
 The numbers below are pixel positions in those sources;
 src/render/modern_menu.rs and src/ui/main_menu_shell/modern_panel.rs hold the
@@ -28,7 +33,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 OUT = Path(__file__).resolve().parent.parent / "src" / "render" / "modern_menu"
 
@@ -164,8 +169,34 @@ def disabled(normal: Image.Image) -> Image.Image:
     return ImageEnhance.Brightness(grey).enhance(0.55)
 
 
+# The menu logos: as wide as this, with a drop shadow below and right of
+# them (offset and blur in these pixels, and its darkness).
+LOGO_W = 1024
+SHADOW_OFFSET = (10, 14)
+SHADOW_BLUR = 9
+SHADOW_ALPHA = 0.75
+
+
+def logo(source: Image.Image) -> Image.Image:
+    """A menu logo: cut to what shows, LOGO_W wide, with a soft black drop
+    shadow baked in under it (the canvas grows to hold the shadow)."""
+    cut = source.crop(source.getbbox())
+    cut = cut.resize((LOGO_W, round(cut.height * LOGO_W / cut.width)), Image.LANCZOS)
+    pad = SHADOW_BLUR * 3
+    dx, dy = SHADOW_OFFSET
+    w, h = cut.width + pad * 2 + dx, cut.height + pad * 2 + dy
+    alpha = np.zeros((h, w), dtype=np.uint8)
+    alpha[pad + dy : pad + dy + cut.height, pad + dx : pad + dx + cut.width] = np.asarray(cut)[:, :, 3]
+    shadow_a = Image.fromarray(alpha, "L").filter(ImageFilter.GaussianBlur(SHADOW_BLUR))
+    shadow_a = shadow_a.point(lambda v: int(v * SHADOW_ALPHA))
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    out.putalpha(shadow_a)
+    out.alpha_composite(cut, (pad, pad))
+    return out.crop(out.getbbox())
+
+
 def main() -> None:
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
     folder = Path(sys.argv[1])
     OUT.mkdir(parents=True, exist_ok=True)
@@ -179,8 +210,16 @@ def main() -> None:
         "button_pressed.png": pressed(normal),
         "button_disabled.png": disabled(normal),
     }
+    if len(sys.argv) == 3:
+        logos = Path(sys.argv[2])
+        pieces["logo_ra2.png"] = logo(Image.open(logos / "01_logo_full.png").convert("RGBA"))
+        yuri = sorted(logos.glob("*Yuri*Emblem.png"))
+        if not yuri:
+            sys.exit(f"no *Yuri*Emblem.png in {logos}")
+        pieces["logo_yr.png"] = logo(Image.open(yuri[0]).convert("RGBA"))
+    keep = set(pieces) | {"logo_ra2.png", "logo_yr.png"}
     for old in OUT.glob("*.png"):
-        if old.name not in pieces:
+        if old.name not in keep:
             old.unlink()
     for name, image in pieces.items():
         image.save(OUT / name, optimize=True)
