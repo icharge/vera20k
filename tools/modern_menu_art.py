@@ -2,8 +2,9 @@
 
 The art is the YuriNET Modern menu set: a window frame, a menu panel, a
 button in its normal and lit looks and a radar. This cuts each piece to what
-the game draws, removes the panel's baked-in heading (the game writes the
-page's own) and derives the pressed and disabled buttons. Run from the
+the game draws, makes the frame's red see-through, removes the panel's
+baked-in heading (the game writes the page's own) and derives the pressed and
+disabled buttons. Run from the
 checkout with the folder holding the source PNGs:
 
     python -m tools.modern_menu_art <source folder>
@@ -42,6 +43,9 @@ PANEL_FOOT = (1548, 1657)
 PANEL_TEXT = (275, 120, 670, 182)
 
 BUTTON_H = 160
+# How much of the frame's red (its HUD band and glow) still covers the
+# battle: the steel stays solid.
+FRAME_RED_ALPHA = 0.5
 RADAR = 512
 
 
@@ -78,6 +82,16 @@ def panel(source: Image.Image) -> Image.Image:
     return out
 
 
+def frame(source: Image.Image) -> Image.Image:
+    """The frame with its red parts see-through: a pixel counts as red by
+    how far its red channel stands above its green and blue."""
+    a = np.asarray(source).astype(np.float32).copy()
+    r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+    redness = np.clip((r - np.maximum(g, b)) / np.maximum(r, 1.0), 0.0, 1.0)
+    a[:, :, 3] *= 1.0 - redness * (1.0 - FRAME_RED_ALPHA)
+    return Image.fromarray(a.clip(0, 255).astype(np.uint8), "RGBA")
+
+
 def button(source: Image.Image) -> Image.Image:
     cut = opaque_crop(source)
     w = round(cut.width * BUTTON_H / cut.height)
@@ -100,7 +114,7 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     normal = button(find(folder, "-3"))
     pieces = {
-        "frame.png": find(folder, "-1"),
+        "frame.png": frame(find(folder, "-1")),
         "panel.png": panel(find(folder, "-2")),
         "button_normal.png": normal,
         "button_hover.png": button(find(folder, "-4")),

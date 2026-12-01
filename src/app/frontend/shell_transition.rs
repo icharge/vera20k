@@ -362,6 +362,14 @@ pub(crate) fn shell_exit_wave(
         .map(|exit| &exit.wave)
 }
 
+/// How far the showing dialog's teardown slide has run (0 to 1), while one
+/// runs: VERA's Modern pages slide their panel out over it.
+pub(crate) fn shell_exit_progress(
+    shell_exit: &Option<crate::app::frontend::shell_transition::ShellExit>,
+) -> Option<f32> {
+    shell_exit.as_ref().map(|exit| exit.wave.progress())
+}
+
 /// Shell capture only: keep the running teardown slide at its current tick.
 pub(crate) fn hold_shell_exit_for_capture(
     shell_exit: &mut Option<crate::app::frontend::shell_transition::ShellExit>,

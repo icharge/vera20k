@@ -82,11 +82,17 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
 
   Options shows it as **Hide Menu** under Extensions. Back from a page, a box or a
   match the menu shows at once. Single Player and Movies & Credits show the same
-  way, their buttons on the panel under the logo; Skirmish, Options, the online pages
+  way, their buttons on the panel under the logo. Moving between these pages, the
+  panel slides out to the right over the page's exit and the next page's panel
+  slides in, while the logo glides to its new place (it never jumps: every move,
+  the reveal's and a resized window's too, eases in over about a tenth of a
+  second); Skirmish, Options, the online pages
   and the rest keep their own layout inside the red frame.
 
   Modern's art is YuriNET's Modern menu set (frame, panel, buttons and radar), cut
-  for the game by `tools/modern_menu_art.py` and embedded (`render::modern_menu`);
+  for the game by `tools/modern_menu_art.py` (which also makes the frame's red
+  half see-through, so the battle shows through it) and embedded
+  (`render::modern_menu`);
   none of it is retail art. The panel's heading is the game's text, so each page
   shows its own name. The layout
   (`ui::main_menu_shell::modern_panel_layout`) scales from a 1280x720 design to any

@@ -80,6 +80,11 @@ pub(crate) struct FrontendState {
     /// VERA's Modern menu art at the scale the window last asked for
     /// (`render::modern_menu`); built on the first Modern page.
     pub(crate) modern_menu_art: Option<crate::render::modern_menu::ModernMenuArt>,
+    /// Where the Modern logo has glided to (`modern_menu_render::LogoGlide`).
+    pub(crate) modern_logo: Option<super::modern_menu_render::LogoGlide>,
+    /// The Modern page on screen and when it opened
+    /// (`modern_menu_render::PageEntry`).
+    pub(crate) modern_page: Option<super::modern_menu_render::PageEntry>,
     /// The menu style (`[VERA] MenuStyle=`) the pages lay out and paint in:
     /// a copy of the profile's, taken at the start of each frame, so layout
     /// and input read one value for the whole frame.

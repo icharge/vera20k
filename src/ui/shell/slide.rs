@@ -405,6 +405,11 @@ impl ShellFrameWave {
         self.tick
     }
 
+    /// How far the wave has run, 0 to 1.
+    pub(crate) fn progress(&self) -> f32 {
+        (self.tick as f32 / self.column.total_ticks().max(1) as f32).min(1.0)
+    }
+
     /// Shell capture only: keep the wave at its current tick (the next step
     /// never becomes due).
     pub(crate) fn hold_for_capture(&mut self) {

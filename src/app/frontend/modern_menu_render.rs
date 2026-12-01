@@ -58,6 +58,7 @@ pub(crate) fn ensure_art(
             .frame_scale
             .min(h as f32 / 600.0 * 10.0 / crate::ui::main_menu_shell::FRAME_ART.band)
     };
+    glide_logo(frontend, renderer, panel_page);
     ModernMenuArt::ensure(
         &mut frontend.modern_menu_art,
         &renderer.gpu,
@@ -69,6 +70,127 @@ pub(crate) fn ensure_art(
             radar: layout.radar.map_or(1.0, |radar| radar.w as f32 / 512.0),
         },
     );
+}
+
+/// How long a page's panel takes to slide in when the page opens.
+const PAGE_ENTRY: f32 = 0.45;
+
+/// The Modern page on screen and since when: a newly opened page's panel
+/// slides in from the right, so moving between pages is a transition
+/// rather than a cut.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PageEntry {
+    page: super::menu_page_render::FamilyPage,
+    since: std::time::Instant,
+}
+
+/// How far the current page's panel has come in: 0 as it opens, 1 in place,
+/// eased to settle gently.
+pub(crate) fn entry_progress(
+    frontend: &crate::app::frontend::state::FrontendState,
+    now: std::time::Instant,
+) -> f32 {
+    frontend.modern_page.map_or(1.0, |entry| {
+        let t = (now.saturating_duration_since(entry.since).as_secs_f32() / PAGE_ENTRY).min(1.0);
+        1.0 - (1.0 - t).powi(3)
+    })
+}
+
+/// How far the panel is in: in as the page opens, out again over the
+/// page's teardown slide when one of its buttons leaves it.
+fn panel_in(frontend: &crate::app::frontend::state::FrontendState, now: std::time::Instant) -> f32 {
+    let leaving = super::shell_transition::shell_exit_progress(&frontend.shell_exit)
+        .map_or(0.0, |t| t * t);
+    entry_progress(frontend, now).min(1.0 - leaving)
+}
+
+/// Note the page on screen, restarting its entry when it changes. A page
+/// without the panel ends the entry, so the next panel page slides in too.
+fn track_page(
+    frontend: &mut crate::app::frontend::state::FrontendState,
+    page: Option<super::menu_page_render::FamilyPage>,
+    now: std::time::Instant,
+) {
+    match page {
+        Some(page) if frontend.modern_page.is_some_and(|entry| entry.page == page) => {}
+        Some(page) => frontend.modern_page = Some(PageEntry { page, since: now }),
+        None => frontend.modern_page = None,
+    }
+}
+
+/// How long the logo takes to settle on a new place (the time constant of
+/// its approach).
+const LOGO_SETTLE: f32 = 0.09;
+
+/// Where the logo shows this frame, and when it was last moved there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LogoGlide {
+    rect: [f32; 4],
+    at: std::time::Instant,
+}
+
+impl LogoGlide {
+    pub(crate) fn rect(&self) -> RectPx {
+        let [x, y, w, h] = self.rect.map(f32::round);
+        RectPx::new(x as i32, y as i32, w as i32, h as i32)
+    }
+}
+
+/// Move the logo towards where this frame's page and reveal want it, so it
+/// glides to each new place (the menu coming in or going, another page's
+/// panel, a resized window) and never jumps. A page without the panel drops
+/// it; back on one, it comes in from the middle of the window.
+fn glide_logo(
+    frontend: &mut crate::app::frontend::state::FrontendState,
+    renderer: &crate::app::renderer_state::RendererState,
+    panel_page: bool,
+) {
+    use super::menu_page_render::FamilyPage;
+    let native = frontend
+        .main_menu_shell_chrome
+        .as_ref()
+        .and_then(|chrome| chrome.menu_demo_logo)
+        .map(|logo| logo.native_size());
+    let page = if super::modern_intro::active(frontend) {
+        Some(FamilyPage::MainMenu)
+    } else {
+        FamilyPage::menu_page(frontend)
+    };
+    track_page(frontend, page.filter(|_| panel_page), std::time::Instant::now());
+    let (Some(native), Some(page), true) = (native, page, panel_page) else {
+        frontend.modern_logo = None;
+        return;
+    };
+    let page_layout = page.layout(&renderer.gpu, frontend.menu_style);
+    let layout = modern_panel_layout(
+        page_layout.screen.w,
+        page_layout.screen.h,
+        page_layout.buttons.len(),
+    );
+    let reveal = renderer.modern_reveal.unwrap_or(1.0);
+    let Some(target) = logo_rect(&layout, native, reveal) else {
+        frontend.modern_logo = None;
+        return;
+    };
+    let now = std::time::Instant::now();
+    let as_f32 = |r: RectPx| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
+    let goal = as_f32(target);
+    let from = frontend.modern_logo.map_or_else(
+        || logo_rect(&layout, native, 0.0).map_or(goal, as_f32),
+        |glide| glide.rect,
+    );
+    let dt = frontend
+        .modern_logo
+        .map_or(0.0, |glide| now.saturating_duration_since(glide.at).as_secs_f32())
+        .min(0.25);
+    let k = 1.0 - (-dt / LOGO_SETTLE).exp();
+    let mut rect = [0.0; 4];
+    for i in 0..4 {
+        let step = from[i] + (goal[i] - from[i]) * k;
+        // Within half a pixel it has arrived.
+        rect[i] = if (goal[i] - step).abs() < 0.5 { goal[i] } else { step };
+    }
+    frontend.modern_logo = Some(LogoGlide { rect, at: now });
 }
 
 /// One of the panel's buttons as its page reports it.
@@ -183,19 +305,22 @@ fn shifted(rect: RectPx, dx: i32) -> RectPx {
 
 /// The Modern page at `reveal` (0: the logo alone over the battle, 1: the
 /// menu in): the radar fades in, the panel slides in from the right
-/// and the logo glides to its place. The window frame always shows.
+/// and the logo shows where it has glided to (`LogoGlide`). The window frame
+/// always shows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn modern_paint<'a>(
     art: &'a ModernMenuArt,
-    logo: Option<(&'a BatchTexture, ChromeAtlasEntry)>,
+    logo: Option<(&'a BatchTexture, ChromeAtlasEntry, RectPx)>,
     layout: &ModernPanelLayout,
     buttons: &[ModernButton],
     text: ModernText,
     reveal: f32,
+    panel_in: f32,
 ) -> ModernPaint<'a> {
-    let reveal = reveal.clamp(0.0, 1.0);
+    let fade = reveal.clamp(0.0, 1.0);
+    // The panel follows the reveal and the page's own entry.
+    let reveal = fade.min(panel_in.clamp(0.0, 1.0));
     let mut corners: Vec<SpriteInstance> = Vec::new();
-    let fade = reveal;
     if let Some(radar) = layout.radar {
         corners.extend(modern_menu::sprite(art.radar, radar, fade));
     }
@@ -222,9 +347,7 @@ pub(crate) fn modern_paint<'a>(
             instances: panel,
         },
     ];
-    if let Some((texture, entry)) = logo
-        && let Some(rect) = logo_rect(layout, entry.native_size(), reveal)
-    {
+    if let Some((texture, entry, rect)) = logo {
         draws.push(TexturedDraw {
             texture,
             instances: modern_menu::sprite(entry, rect, 1.0).into_iter().collect(),
@@ -284,7 +407,8 @@ pub(crate) fn modern_paint<'a>(
 /// page: no retail panel or column, the Modern art over the battle (under
 /// the page while the battle is on its way), and the page's buttons on the
 /// panel with `title_key`'s heading, the status help and `version`. `reveal`
-/// is the main menu's reveal; the other pages show at 1.
+/// is the main menu's reveal; the other pages show at 1. Each page's panel
+/// slides in as the page opens (`PageEntry`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn modern_frame<'a>(
     frame: &mut FamilyFrame<'a>,
@@ -333,8 +457,18 @@ pub(crate) fn modern_frame<'a>(
     let logo = frontend
         .main_menu_shell_chrome
         .as_ref()
-        .and_then(|chrome| Some((&chrome.texture, chrome.menu_demo_logo?)));
-    let paint = modern_paint(art, logo, &layout, &buttons, text, reveal);
+        .and_then(|chrome| Some((&chrome.texture, chrome.menu_demo_logo?)))
+        .zip(frontend.modern_logo)
+        .map(|((texture, entry), glide)| (texture, entry, glide.rect()));
+    let paint = modern_paint(
+        art,
+        logo,
+        &layout,
+        &buttons,
+        text,
+        reveal,
+        panel_in(frontend, std::time::Instant::now()),
+    );
     frame.labels = paint.labels;
     if reveal < 0.05 {
         frame.labels.push(hint_label(&layout));

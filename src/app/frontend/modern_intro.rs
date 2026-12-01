@@ -37,9 +37,12 @@ pub(crate) struct ModernIntro {
 impl ModernIntro {
     fn set_shown(&mut self, shown: bool, now: Instant) {
         if self.shown != shown {
-            self.shown = shown;
-            // A reveal that reverses mid-way starts from where it is.
+            // Where the motion is now, read before the flip: from rest
+            // (long settled, or never moved) that is the far end, so the
+            // reveal runs its whole length; one that reverses mid-way
+            // starts from where it is.
             let at = self.linear(now);
+            self.shown = shown;
             let elapsed = REVEAL.mul_f32(if shown { at } else { 1.0 - at });
             self.changed = Some(now.checked_sub(elapsed).unwrap_or(now));
         }
@@ -166,10 +169,16 @@ mod tests {
 
     #[test]
     fn the_reveal_runs_both_ways_and_turns_back_mid_way() {
-        let start = Instant::now();
+        let start = Instant::now() + REVEAL;
         let mut intro = ModernIntro::default();
-        intro.changed = Some(start);
-        assert_eq!(intro.progress(start + REVEAL), 0.0);
+        // At rest since the menu first showed: the first input runs the
+        // whole reveal rather than jumping to its end.
+        intro.set_shown(true, start);
+        assert!(intro.progress(start) < 0.01);
+        intro.set_shown(false, start);
+        // Hidden and long settled: shown again, it starts from the logo.
+        let start = start + REVEAL * 4;
+        assert_eq!(intro.progress(start), 0.0);
         intro.set_shown(true, start);
         assert!(intro.progress(start) < 0.01);
         assert_eq!(intro.progress(start + REVEAL), 1.0);
