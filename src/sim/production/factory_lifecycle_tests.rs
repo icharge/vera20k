@@ -7,6 +7,7 @@ use super::{
     enqueue_by_type,
 };
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
+use crate::sim::building_art::set_building_anim_slot;
 use crate::sim::world::cost_of;
 use crate::sim::world::encode_object_action_record;
 use crate::sim::world::encode_production_record;
@@ -249,8 +250,38 @@ fn paid_destroyer_runs_shipyard_production_animation_through_idle_recovery() {
     // The raw admitted-building fixture skips map-load GrandOpening. Supply
     // its already-running Idle through the real slot/Anim constructor owner;
     // no production animation, dispatch/completion or payment is armed here.
-    sim.set_building_anim_slot(yard, 18, false, false, 0, &rules)
-        .expect("the completed shipyard's physical Idle asset is bound");
+    set_building_anim_slot(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        yard,
+        18,
+        false,
+        false,
+        0,
+        &rules,
+    )
+    .expect("the completed shipyard's physical Idle asset is bound");
     let destroyer = sim.interner.get("DEST").unwrap();
     let cost = cost_of(
         &sim.interner,
@@ -2566,29 +2597,22 @@ pub(super) fn held_id(sim: &Simulation, owner: InternedId, category: ProductionC
 }
 
 pub(super) fn children(sim: &Simulation, parent: u64) -> Vec<u64> {
-    let ids: Vec<_> = if let Some(manager) = sim
-        .substrate
-        .entities
-        .get(parent)
-        .unwrap()
-        .spawn_manager
-        .as_ref()
-    {
-        manager
-            .slots()
-            .iter()
-            .map(|slot| slot.spawn().unwrap())
-            .collect()
-    } else {
-        sim.substrate
-            .entities
-            .get(parent)
-            .unwrap()
-            .slave_manager
-            .as_ref()
-            .map(|manager| manager.slaves().collect())
-            .unwrap_or_default()
-    };
+    let ids: Vec<_> =
+        if let Some(manager) = sim.substrate.entities.get(parent).unwrap().spawn_manager() {
+            manager
+                .slots()
+                .iter()
+                .map(|slot| slot.spawn().unwrap())
+                .collect()
+        } else {
+            sim.substrate
+                .entities
+                .get(parent)
+                .unwrap()
+                .slave_manager()
+                .map(|manager| manager.slaves().collect())
+                .unwrap_or_default()
+        };
     for &id in &ids {
         let child = sim
             .substrate
@@ -2822,7 +2846,7 @@ fn a_produced_slave_miner_leaves_tethered_without_hunting_yet() {
     assert!(!entity.lifecycle.in_limbo(), "SMIN delivered");
     assert_eq!(entity.seldom.tether.partner(), Some(1));
     assert_eq!(
-        entity.slave_manager.as_ref().unwrap().state(),
+        entity.slave_manager().unwrap().state(),
         crate::sim::slave_manager::ManagerState::Ready,
         "the hunt waits for the factory clearance"
     );
@@ -4178,10 +4202,10 @@ fn occupied_barracks_radio_refunds_discards_and_promotes_one_gi() {
     assert!(successor_entity.lifecycle.in_limbo() && !successor_entity.lifecycle.cell_marked());
     assert!(!successor_entity.seldom.in_logic_vector.is_member());
     let first_entity = sim.substrate.entities.get(first).unwrap();
-    assert_eq!(first_entity.seldom.radio_contacts, first_contacts);
+    assert_eq!(*first_entity.seldom.radio_contacts, *first_contacts);
     assert_eq!(first_entity.seldom.tether.partner(), Some(producer));
     let producer_entity = sim.substrate.entities.get(producer).unwrap();
-    assert_eq!(producer_entity.seldom.radio_contacts, producer_contacts);
+    assert_eq!(*producer_entity.seldom.radio_contacts, *producer_contacts);
     assert_eq!(producer_entity.seldom.tether.partner(), Some(first));
     assert!(
         sim.production

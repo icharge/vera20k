@@ -9,6 +9,7 @@ use crate::rules::rule_policy::TeamLimitScope;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::components::DriveCoord;
 use crate::sim::intern::InternedId;
+use crate::sim::movement::ground_pose::foot_set_location_marked;
 use crate::sim::team_script_vm::{
     TeamScriptAction, TeamScriptDefinition, TeamScriptMember, TeamTaskForceDefinition,
     TeamTaskForceEntry, TeamTypeDefinition,
@@ -401,7 +402,7 @@ fn team(
         sim.team_script_vm.mark_member_team_leaving_map(actor);
     }
     if !head {
-        sim.team_remove_member(id, actor, true, rules, &mut FrameEffects::default());
+        sim.team_remove_member_for_test(id, actor, true, rules);
     }
     id
 }
@@ -766,13 +767,7 @@ fn infantry_ai_enables_empty_team_map_action() {
     );
     let unvisited_team = add_infantry_map_event_team(&mut sim, &rules, unvisited);
     sim.run_team_ai_pass(&rules, Some(&registry), &mut FrameEffects::default());
-    sim.team_remove_member(
-        unvisited_team,
-        unvisited,
-        true,
-        &rules,
-        &mut FrameEffects::default(),
-    );
+    sim.team_remove_member_for_test(unvisited_team, unvisited, true, &rules);
     sim.run_team_ai_pass(&rules, Some(&registry), &mut FrameEffects::default());
     assert!(sim.team_script_vm.team(unvisited_team).is_none());
     assert!(!sim.trigger_runtime.globals_set.contains(&7));
@@ -787,7 +782,7 @@ fn infantry_ai_enables_empty_team_map_action() {
     assert!(!sim.trigger_runtime.globals_set.contains(&7));
     sim.infantry_action_turn(actor, &rules, Some(&registry), &mut FrameEffects::default())
         .unwrap();
-    sim.team_remove_member(id, actor, true, &rules, &mut FrameEffects::default());
+    sim.team_remove_member_for_test(id, actor, true, &rules);
     sim.run_team_ai_pass(&rules, Some(&registry), &mut FrameEffects::default());
     assert!(
         sim.trigger_runtime.globals_set.contains(&7),
@@ -1038,7 +1033,22 @@ fn an_infantryman_entering_a_bio_reactor_raises_its_entered_by_event() {
         Some(reactor)
     );
     // A supplied arrival on the reactor's cell through the shared Foot writer.
-    sim.foot_set_location_marked(
+    foot_set_location_marked(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
         infantry,
         DriveCoord {
             x: 16 * 256 + 128,
@@ -1047,7 +1057,6 @@ fn an_infantryman_entering_a_bio_reactor_raises_its_entered_by_event() {
         },
         &rules,
         Some(&registry),
-        &mut FrameEffects::default(),
     );
     sim.per_cell_process(
         infantry,
@@ -1096,7 +1105,22 @@ fn arrive_at_building(
         .unwrap()
         .navigation
         .set_nav_com_for_test(Some(crate::sim::components::NavTargetRef::object(building)));
-    sim.foot_set_location_marked(
+    foot_set_location_marked(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
         infantry,
         DriveCoord {
             x: i32::from(rx) * 256 + 128,
@@ -1105,7 +1129,6 @@ fn arrive_at_building(
         },
         rules,
         Some(registry),
-        &mut FrameEffects::default(),
     );
     sim.per_cell_process(
         infantry,

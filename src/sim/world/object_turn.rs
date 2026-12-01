@@ -8,24 +8,51 @@ use super::{Simulation, techno_ai};
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::aircraft::carryall::carryall_carry_cargo;
+use crate::sim::aircraft::emit_aircraft_trailer;
+use crate::sim::aircraft::remove_aircraft_off_map;
+use crate::sim::ares_firestorm::FirestormHouses;
 use crate::sim::ares_tiberium::ares_foot_tiberium_heal;
 use crate::sim::cloak_disguise::update_unit_disguise;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::module_motion_active;
+use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::limpet::wrap_drone_stage;
+use crate::sim::movement::assign_null_destination;
+use crate::sim::movement::begin_track_end_continuation;
+use crate::sim::movement::complete_pending_order;
+use crate::sim::movement::foot_idle_scatter;
+use crate::sim::movement::foot_mark::foot_mark_put;
+use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::locomotor_owner::try_end_piggyback;
 use crate::sim::movement::path_batch::finish_batched_path_searches;
+use crate::sim::movement::run_walk_boundary;
+use crate::sim::movement::teleport_movement::teleport_warp_out;
 use crate::sim::movement::{self, teleport_movement};
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::superweapon::SuperWeapons;
+use crate::sim::trigger_runtime::dispatch_airborne_cell_tag_event;
+use crate::sim::vision::FogState;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::client_world;
+use crate::sim::world::crash::aircraft_crash_smoke;
+use crate::sim::world::follow_ups::has_world_follow_ups;
+use crate::sim::world::idle_sleep::sleep_after_turn;
 use crate::sim::world::lifecycle::lose_projectile_targets;
 use crate::sim::world::playfield_membership::promote_balloon_playfield_membership_before_process;
 #[cfg(debug_assertions)]
 use crate::sim::world::quiet_units::check_quiet;
 use crate::sim::world::shroud_refresh::fog_viewers;
+use crate::sim::world::shroud_refresh::refresh_high_flying_sight_before_process;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_frame_upkeep::install_fixture_path_grid;
 use crate::sim::world::sim_house_ownership::owner_is_human;
+use crate::sim::world::sim_object_admission::next_live_object;
 use crate::sim::world::steady_ai::mark_resting_after_pass;
 use crate::sim::world::techno_ai::batched_scan_objects;
 use crate::sim::world::techno_ai::batched_scans;
@@ -170,109 +197,104 @@ fn frozen_for_movement(
             .is_some_and(|object| object.kratos_freeze().frozen())
 }
 
-impl Simulation {
-    /// InfantryAI51BCB2..51BDCF, after the complete FootAI visit: an idle
-    /// Infantry standing in an ordinary Building scatters through the one
-    /// Infantry51D0D0 owner. This is also the first no-rally barracks exit.
-    ///
-    /// Original joined construction controls reach51BDC9 on frames269/486;
-    /// Scatter's51D385 draw precedes its synchronous Walk Process51D478.
-    /// Evidence: basic-factory-output-idle-prerequisite-research, original
-    /// construction/no-rally and planning-header controls (gamemd).
-    fn scatter_idle_infantry_from_building(
-        &mut self,
-        stable_id: u64,
-        rules: &RuleSet,
-        registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        effects: &mut super::FrameEffects<'_>,
-    ) -> Result<bool, String> {
-        use crate::sim::mission::MissionType;
-        use crate::sim::movement::ScatterFlags;
+/// InfantryAI51BCB2..51BDCF, after the complete FootAI visit: an idle
+/// Infantry standing in an ordinary Building scatters through the one
+/// Infantry51D0D0 owner. This is also the first no-rally barracks exit.
+///
+/// Original joined construction controls reach51BDC9 on frames269/486;
+/// Scatter's51D385 draw precedes its synchronous Walk Process51D478.
+/// Evidence: basic-factory-output-idle-prerequisite-research, original
+/// construction/no-rally and planning-header controls (gamemd).
+///
+/// The Scatter ends the check: left for the caller
+/// ([`super::CallFollowUp::Scatter`]), which makes it when its
+/// call returns.
+fn scatter_idle_infantry_from_building(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    ares_firestorm: &FirestormHouses,
+    stable_id: u64,
+    rules: &RuleSet,
+) -> Result<(), String> {
+    use crate::sim::mission::MissionType;
+    use crate::sim::movement::ScatterFlags;
 
-        let Some(infantry) = self.substrate.entities.get(stable_id) else {
-            return Ok(false);
-        };
-        if infantry.category() != EntityCategory::Infantry
-            || !infantry.lifecycle.object_alive()
-            || infantry.lifecycle.in_limbo()
-            || !matches!(
-                infantry.mission.effective().known(),
-                Some(MissionType::Guard | MissionType::AreaGuard)
-            )
-        {
-            return Ok(false);
-        }
-        let Some(terrain) = self.resolved_terrain.as_ref() else {
-            return Ok(false);
-        };
-        let coord = movement::ground_pose::position_world_coord(&infantry.position);
-        let Some(building_id) = ground_building_in_cell(
-            &self.substrate.occupancy,
-            self.resolved_terrain.as_ref(),
-            infantry,
-        ) else {
-            return Ok(false);
-        };
-        let Some(building) = self.substrate.entities.get(building_id) else {
-            return Err("InfantryAI ground Building has a retired identity".into());
-        };
-        let Some(object) = self.object_type(building.type_ref(), rules) else {
-            return Err("InfantryAI ground Building has no type".into());
-        };
-        if object.invisible_in_game || (object.gate && building.is_open_gate()) {
-            return Ok(false);
-        }
-        // Ares 3.0 InfantryClass_Update 10014DB0 (hook 0x51BD4C): an `IsPassable`
-        // building is ignored (0x51BD7D); a `Firestorm.Wall` one takes the
-        // stock FirestormWall branch (0x51BD56) in place of `FirestormWall=`:
-        // only while its owner's firestorm is up does the man scatter.
-        if rules.ares() {
-            if object.building_type_ext().is_passable {
-                return Ok(false);
-            }
-            if object.building_type_ext().firestorm_wall {
-                if !self.ares_firestorm.is_active(building.owner()) {
-                    return Ok(false);
-                }
-            } else if object.laser_fence {
-                return Ok(false);
-            }
-        }
-        // RESIDUAL: specialized fence state. This prefix compares LaserFence+618
-        // with8/12 and reads its owner's Firestorm+1FA. Their runtime
-        // owners are absent. Such types retain the prior no-Scatter behavior
-        // until those separate mechanisms establish the required state.
-        // Stock GAPILE and all ordinary barracks have both type flags false.
-        // (While Ares plays, its firestorm arm above takes this place; the
-        // hook leaves the stock `FirestormWall=` flag unread.)
-        if !rules.ares() && (object.laser_fence || object.firestorm_wall) {
-            return Ok(false);
-        }
-        let slaves = crate::sim::slave_deposit::SlaveDepositQuery {
-            entities: &self.substrate.entities,
-            occupancy: &self.substrate.occupancy,
-            terrain,
-            rules,
-            interner: &self.interner,
-        };
-        // SlaveOwner+2DC, its manager+2D8 and this ground
-        // Building must match before the shared6B0880 deposit predicate.
-        if slaves.master(stable_id) == Some(building_id) {
-            let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
-            let queried = movement::ground_pose::query_object_cell(&cells, coord);
-            if slaves.admits(stable_id, building_id, queried) {
-                return Ok(false);
-            }
-        }
-        self.scatter(
-            stable_id,
-            None,
-            ScatterFlags::new(true, true),
-            rules,
-            registry,
-            effects,
+    let Some(infantry) = entities.get(stable_id) else {
+        return Ok(());
+    };
+    if infantry.category() != EntityCategory::Infantry
+        || !infantry.lifecycle.object_alive()
+        || infantry.lifecycle.in_limbo()
+        || !matches!(
+            infantry.mission.effective().known(),
+            Some(MissionType::Guard | MissionType::AreaGuard)
         )
+    {
+        return Ok(());
     }
+    let Some(terrain) = resolved_terrain else {
+        return Ok(());
+    };
+    let coord = movement::ground_pose::position_world_coord(&infantry.position);
+    let Some(building_id) = ground_building_in_cell(occupancy, resolved_terrain, infantry) else {
+        return Ok(());
+    };
+    let Some(building) = entities.get(building_id) else {
+        return Err("InfantryAI ground Building has a retired identity".into());
+    };
+    let Some(object) = interner.object_type(building.type_ref(), rules) else {
+        return Err("InfantryAI ground Building has no type".into());
+    };
+    if object.invisible_in_game || (object.gate && building.is_open_gate()) {
+        return Ok(());
+    }
+    // Ares 3.0 InfantryClass_Update 10014DB0 (hook 0x51BD4C): an `IsPassable`
+    // building is ignored (0x51BD7D); a `Firestorm.Wall` one takes the
+    // stock FirestormWall branch (0x51BD56) in place of `FirestormWall=`:
+    // only while its owner's firestorm is up does the man scatter.
+    if rules.ares() {
+        if object.building_type_ext().is_passable {
+            return Ok(());
+        }
+        if object.building_type_ext().firestorm_wall {
+            if !ares_firestorm.is_active(building.owner()) {
+                return Ok(());
+            }
+        } else if object.laser_fence {
+            return Ok(());
+        }
+    }
+    // RESIDUAL: specialized fence state. This prefix compares LaserFence+618
+    // with8/12 and reads its owner's Firestorm+1FA. Their runtime
+    // owners are absent. Such types retain the prior no-Scatter behavior
+    // until those separate mechanisms establish the required state.
+    // Stock GAPILE and all ordinary barracks have both type flags false.
+    // (While Ares plays, its firestorm arm above takes this place; the
+    // hook leaves the stock `FirestormWall=` flag unread.)
+    if !rules.ares() && (object.laser_fence || object.firestorm_wall) {
+        return Ok(());
+    }
+    let slaves = crate::sim::slave_deposit::SlaveDepositQuery {
+        entities,
+        occupancy,
+        terrain,
+        rules,
+        interner,
+    };
+    // SlaveOwner+2DC, its manager+2D8 and this ground
+    // Building must match before the shared6B0880 deposit predicate.
+    if slaves.master(stable_id) == Some(building_id) {
+        let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
+        let queried = movement::ground_pose::query_object_cell(&cells, coord);
+        if slaves.admits(stable_id, building_id, queried) {
+            return Ok(());
+        }
+    }
+    call_follow_ups.scatter(stable_id, None, ScatterFlags::new(true, true));
+    Ok(())
 }
 
 /// The first ground Building in the cell under `infantry`'s physical
@@ -364,7 +386,21 @@ impl Simulation {
                 .process_ground_locomotor_one(stable_id, rules, overlay_registry, &mut ctx.effects)
                 .map(LocomotorProcess::from_ground),
             LocomotorKind::Hover => {
-                self.complete_pending_order(stable_id, rules, &mut ctx.effects);
+                complete_pending_order(
+                    &mut self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.substrate.voxel_anims,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    self.overlay_grid.as_ref(),
+                    stable_id,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, &mut ctx.effects);
                 self.process_hover_locomotor(stable_id, rules, overlay_registry, &mut ctx.effects)
                     .map(|hover| LocomotorProcess {
                         admitted: true,
@@ -381,7 +417,21 @@ impl Simulation {
                 Ok(self.process_rocket_locomotor(stable_id, rules, &mut ctx.effects))
             }
             LocomotorKind::Tunnel => {
-                self.complete_pending_order(stable_id, rules, &mut ctx.effects);
+                complete_pending_order(
+                    &mut self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.substrate.voxel_anims,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    self.overlay_grid.as_ref(),
+                    stable_id,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, &mut ctx.effects);
                 let tunnel = self.process_tunnel_locomotor(
                     stable_id,
                     rules,
@@ -413,7 +463,21 @@ impl Simulation {
             return Ok(LocomotorProcess::admitted());
         }
         let mut process = LocomotorProcess::admitted();
-        self.complete_pending_order(stable_id, rules, effects);
+        complete_pending_order(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            stable_id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         let jumpjet = self
             .substrate
             .entities
@@ -495,7 +559,21 @@ impl Simulation {
                 ..LocomotorProcess::default()
             });
         }
-        self.complete_pending_order(stable_id, rules, &mut ctx.effects);
+        complete_pending_order(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            stable_id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, &mut ctx.effects);
         let sim = self;
         let mut process = LocomotorProcess::admitted();
         let teleport_armed = sim
@@ -530,7 +608,29 @@ impl Simulation {
                 rules,
             );
             // `0x00719442`: the departure WarpOut at its Location.
-            sim.teleport_warp_out(stable_id, rules);
+            teleport_warp_out(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &mut sim.alpha_shapes,
+                stable_id,
+                rules,
+            );
             // 0x007195BF..0x007195CF: a parasite is ejected (ExitUnit, no
             // suppression).
             if let Some(eater) = sim
@@ -547,7 +647,20 @@ impl Simulation {
             // infantryman's sub-cell bit stays: his Mark reaches no receiver,
             // and the window calls none of its own.
             // ChronoOut plays at the old Location (`0x0071962C`).
-            sim.foot_mark_remove(stable_id, rules, overlay_registry, &mut ctx.effects);
+            foot_mark_remove(
+                sim.playfield_bounds(),
+                &mut sim.substrate,
+                &sim.interner,
+                &mut sim.lifecycle_test_events,
+                &mut sim.zone_grid,
+                &mut sim.path_grid,
+                &sim.structure_navigation_cells,
+                &mut sim.resolved_terrain,
+                &mut sim.overlay_grid,
+                stable_id,
+                rules,
+                overlay_registry,
+            );
             Self::teleport_warp_sound(
                 &mut sim.interner,
                 &sim.substrate,
@@ -560,15 +673,61 @@ impl Simulation {
         }
         sim.process_teleport(stable_id, rules, ctx);
         if teleport_relocating {
-            sim.foot_mark_put(stable_id, rules, overlay_registry, &mut ctx.effects);
+            foot_mark_put(
+                sim.playfield_bounds(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &sim.fog,
+                &mut sim.lifecycle_test_events,
+                &mut sim.houses,
+                &mut sim.zone_grid,
+                &mut sim.path_grid,
+                &sim.structure_navigation_cells,
+                &mut sim.resolved_terrain,
+                &mut sim.overlay_grid,
+                &mut sim.power_states,
+                &sim.trigger_runtime,
+                stable_id,
+                rules,
+                overlay_registry,
+            );
         }
         // Teleport Process's warp step (`0x007192F0`), after the relocation.
         // Its `vt+0x480(NULL, 1)` is the owner's class setter
-        // (`Simulation::assign_null_destination`), which reaches the
+        // (`crate::sim::movement::track_path::assign_null_destination`), which reaches the
         // Teleport's own Stop_Moving through Foot's null arm.
         if teleport_reached {
             // 0x007197B4: vt+0x480(NULL, 1) before Stop_Moving.
-            sim.assign_null_destination(stable_id, rules, overlay_registry, &mut ctx.effects);
+            assign_null_destination(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &sim.team_script_vm,
+                &sim.houses,
+                sim.zone_grid.as_ref(),
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                sim.overlay_grid.as_ref(),
+                &sim.ares_firestorm,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
+                stable_id,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
         }
         if teleport_relocating {
             // 0x00719710: ChronoIn at the new Location.
@@ -615,9 +774,58 @@ impl Simulation {
             // 0x0071973C: vt+0x480(NULL, 1). A Teleporter still in radio
             // contact gets a Drive here, which the FootClass::AI tail ends
             // again.
-            sim.assign_null_destination(stable_id, rules, overlay_registry, &mut ctx.effects);
+            assign_null_destination(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &sim.team_script_vm,
+                &sim.houses,
+                sim.zone_grid.as_ref(),
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                sim.overlay_grid.as_ref(),
+                &sim.ares_firestorm,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
+                stable_id,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
             // 0x00719742..0x00719791: the arrival WarpOut at the Location.
-            sim.teleport_warp_out(stable_id, rules);
+            teleport_warp_out(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &mut sim.alpha_shapes,
+                stable_id,
+                rules,
+            );
         }
         Ok(process)
     }
@@ -730,7 +938,21 @@ impl Simulation {
             );
             return Ok(GroundLocomotorOutcome::default());
         }
-        self.complete_pending_order(stable_id, rules, effects);
+        complete_pending_order(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            stable_id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         // Walk75AC80..75AC93 keeps the walking controller installed for its
         // whole Process, including arrival and new-destination callbacks.
         // One post-order read answers the two guards the corridor would
@@ -964,15 +1186,23 @@ impl Simulation {
             if retry || !invocation.active_gate {
                 break;
             }
-            if !sim
-                .begin_track_end_continuation(
-                    invocation.entity_id,
-                    invocation.family,
-                    rules,
-                    effects,
-                )
-                .map_err(|cause| frame_error(sim, cause))?
-            {
+            let continued = begin_track_end_continuation(
+                &mut sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                invocation.entity_id,
+                invocation.family,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, effects);
+            if !continued.map_err(|cause| frame_error(sim, cause))? {
                 break;
             }
             pending_movement.reenter_mover(
@@ -993,7 +1223,27 @@ impl Simulation {
                 sim.run_completed_walk_step(id, head, rules, overlay_registry, effects)?;
         }
         if let Some((id, coord)) = pending_movement.take_walk_boundary() {
-            sim.run_walk_boundary(id, coord, rules, overlay_registry, effects);
+            run_walk_boundary(
+                sim.playfield_bounds(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &sim.fog,
+                &mut sim.lifecycle_test_events,
+                &mut sim.houses,
+                &mut sim.zone_grid,
+                &mut sim.path_grid,
+                &sim.structure_navigation_cells,
+                &mut sim.resolved_terrain,
+                &mut sim.overlay_grid,
+                &mut sim.power_states,
+                &sim.trigger_runtime,
+                id,
+                coord,
+                rules,
+                overlay_registry,
+            );
             pending_movement.record_track_movement(1);
         }
 
@@ -1017,52 +1267,99 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut super::FrameEffects<'_>,
     ) {
-        let sim = self;
-        // Foot AI 4DAB3C..4DABB1: a DropAsBomb object starting to fall plays
-        // its type's VoiceFalling at its Location, before the sinking/crash
-        // edges and looping-sound position update (PlayAt7509E0, ungated).
-        // A quiet unit has no fall edge.
-        if !quiet
-            && let Some(entity) = sim.substrate.entities.get_mut_if(
-                stable_id,
-                crate::sim::game_entity::GameEntity::falling_edge_pending,
-            )
-            && entity.observe_falling_edge()
-            && let Some(voice) = sim
-                .interner
-                .object_type(entity.type_ref(), rules)
-                .and_then(|object| object.voice_falling.as_deref())
-        {
-            let event = super::SimSoundEvent::voc_at_location(
-                rules.sound_name(voice),
-                entity,
-                sim.resolved_terrain.as_ref(),
-            );
-            sim.sound_events.emit(event);
-        }
-        Self::sinking_edge_sounds(
-            &sim.interner,
-            &mut sim.substrate,
-            &mut sim.sound_events,
+        foot_edge_sounds(
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.sound_events,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            &self.super_weapons,
             stable_id,
+            quiet,
             rules,
-        );
-        Self::crash_edge_sounds(
-            &sim.interner,
-            &mut sim.substrate,
-            &mut sim.sound_events,
-            &sim.session,
-            &sim.houses,
-            stable_id,
-            rules,
-        );
-        // Foot4DADF0 ->750D40 uses the coordinate BEFORE those callbacks
-        // and Unit's subsequent hull lowering. Finish PlayAt/Release first.
-        if let Some(entity) = sim.substrate.entities.get(stable_id) {
-            effects.update_looping_sound(sim, rules, stable_id, Self::movement_sound_world(entity));
-        }
+            effects,
+        )
     }
+}
 
+/// FootClass::AI's sound steps after the move sound, in native order.
+/// `quiet`: the object is quiet now (`world::quiet_units`).
+fn foot_edge_sounds(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    super_weapons: &SuperWeapons,
+    stable_id: u64,
+    quiet: bool,
+    rules: &RuleSet,
+    effects: &mut super::FrameEffects<'_>,
+) {
+    // Foot AI 4DAB3C..4DABB1: a DropAsBomb object starting to fall plays
+    // its type's VoiceFalling at its Location, before the sinking/crash
+    // edges and looping-sound position update (PlayAt7509E0, ungated).
+    // A quiet unit has no fall edge.
+    if !quiet
+        && let Some(entity) = substrate.entities.get_mut_if(
+            stable_id,
+            crate::sim::game_entity::GameEntity::falling_edge_pending,
+        )
+        && entity.observe_falling_edge()
+        && let Some(voice) = interner
+            .object_type(entity.type_ref(), rules)
+            .and_then(|object| object.voice_falling.as_deref())
+    {
+        let event = super::SimSoundEvent::voc_at_location(rules.sound_name(voice), entity, terrain);
+        sounds.emit(event);
+    }
+    crate::sim::world::Simulation::sinking_edge_sounds(
+        interner,
+        &mut *substrate,
+        &mut *sounds,
+        stable_id,
+        rules,
+    );
+    crate::sim::world::Simulation::crash_edge_sounds(
+        interner,
+        &mut *substrate,
+        &mut *sounds,
+        session,
+        houses,
+        stable_id,
+        rules,
+    );
+    // Foot4DADF0 ->750D40 uses the coordinate BEFORE those callbacks
+    // and Unit's subsequent hull lowering. Finish PlayAt/Release first.
+    if let Some(entity) = substrate.entities.get(stable_id) {
+        effects.update_looping_sound(
+            || {
+                client_world(
+                    session,
+                    interner,
+                    houses,
+                    alliances,
+                    fog,
+                    terrain,
+                    &substrate.entities,
+                    &*sounds,
+                    super_weapons,
+                )
+            },
+            rules,
+            stable_id,
+            crate::sim::world::Simulation::movement_sound_world(entity),
+        );
+    }
+}
+
+impl Simulation {
     /// FootClass::AI's pending entry, then the eater's ParasiteClass AI.
     /// `quiet`: the object is quiet now (`world::quiet_units`), and has
     /// neither.
@@ -1087,6 +1384,7 @@ impl Simulation {
             .is_some_and(|entity| !entity.is_warping_in() && entity.pending_entry().is_some())
         {
             crate::sim::docking::building_dock::try_pending_entry(sim, rules, stable_id, effects);
+            sim.apply_call_follow_ups(rules, effects);
         }
         // FootClass::AI tail 0x004DAEE1..0x004DAEF3, after the piggyback swap:
         // an infected Foot runs its eater's ParasiteClass AI in its own turn.
@@ -1120,7 +1418,33 @@ impl Simulation {
         let scanned = match self.answer_batched_path_searches(
             rules,
             (objects, |world: &Simulation, index: usize| {
-                scans.as_ref()?.answer(world, index)
+                scans.as_ref()?.answer(
+                    world.playfield_bounds(),
+                    world.playfield_size_height(),
+                    &world.substrate.logic,
+                    &world.substrate.display,
+                    &world.substrate.occupancy,
+                    &world.substrate.raw_cell_occupation,
+                    &world.substrate.entities,
+                    &world.substrate.voxel_anims,
+                    &world.interner,
+                    &world.type_tech_levels,
+                    &world.terrain_objects,
+                    &world.session,
+                    &world.scenario_rng,
+                    &world.fog,
+                    &world.house_alliances,
+                    &world.active_wave_links,
+                    &world.team_script_vm,
+                    &world.houses,
+                    world.zone_grid.as_ref(),
+                    world.path_grid.as_deref(),
+                    world.resolved_terrain.as_ref(),
+                    world.overlay_grid.as_ref(),
+                    &world.power_states,
+                    &world.planning,
+                    index,
+                )
             }),
         ) {
             Some(scanned) => scanned,
@@ -1130,7 +1454,33 @@ impl Simulation {
                     crate::sim::frame_profile::area(crate::sim::frame_profile::phase::TARGETING);
                 let world = &*self;
                 crate::sim::parallel::filter_map_indices(objects, |index| {
-                    scans.as_ref()?.answer(world, index)
+                    scans.as_ref()?.answer(
+                        world.playfield_bounds(),
+                        world.playfield_size_height(),
+                        &world.substrate.logic,
+                        &world.substrate.display,
+                        &world.substrate.occupancy,
+                        &world.substrate.raw_cell_occupation,
+                        &world.substrate.entities,
+                        &world.substrate.voxel_anims,
+                        &world.interner,
+                        &world.type_tech_levels,
+                        &world.terrain_objects,
+                        &world.session,
+                        &world.scenario_rng,
+                        &world.fog,
+                        &world.house_alliances,
+                        &world.active_wave_links,
+                        &world.team_script_vm,
+                        &world.houses,
+                        world.zone_grid.as_ref(),
+                        world.path_grid.as_deref(),
+                        world.resolved_terrain.as_ref(),
+                        world.overlay_grid.as_ref(),
+                        &world.power_states,
+                        &world.planning,
+                        index,
+                    )
                 })
             }
         };
@@ -1186,14 +1536,25 @@ impl Simulation {
         // visits find their types through handles (VERA-only, answers
         // unchanged).
         self.interner.cover_types(rules);
-        let walked = self.try_for_each_live_object::<super::FrameAdvanceError>(|sim, stable_id| {
+        // A failed visit stops the pass before the next object; the writes
+        // of the visits before it remain (this is not a rollback).
+        let mut walked = Ok(());
+        let mut walk = super::sim_object_admission::LiveObjectWalk::default();
+        while let Some(stable_id) =
+            next_live_object(&self.substrate.logic, &self.substrate.entities, &mut walk)
+        {
+            #[cfg(any(test, feature = "test-support"))]
+            let _draw_context = crate::sim::rng::observe_logic_object(stable_id);
             // The slot's visit, and everything it calls, draws from its
             // object's own stream (`world::turn_streams`).
-            enter_turn_stream(&mut sim.scenario_rng, *sim.turn_streams, stable_id);
-            let visited = visit_live_object(sim, stable_id, rules, &mut object_ctx, &mut outcome);
-            leave_turn_stream(&mut sim.scenario_rng, *sim.turn_streams, stable_id);
-            visited
-        });
+            enter_turn_stream(&mut self.scenario_rng, *self.turn_streams, stable_id);
+            let visited = visit_live_object(self, stable_id, rules, &mut object_ctx, &mut outcome);
+            leave_turn_stream(&mut self.scenario_rng, *self.turn_streams, stable_id);
+            if let Err(error) = visited {
+                walked = Err(error);
+                break;
+            }
+        }
         self.fog.settle_plane_writes();
         self.reveal_viewers.end();
         self.civilian_house_memo.end();
@@ -1240,6 +1601,12 @@ fn visit_live_object(
         super::idle_sleep::SleepVisit::Check(check) => Some(check),
     };
     let turn = sim.advance_live_object_turn(stable_id, rules, object_ctx)?;
+    // What the turn's anims and discoveries left for the world lands at the
+    // end of the turn, before its sleep is asked
+    // ([`Simulation::apply_world_follow_ups`]).
+    if has_world_follow_ups(&sim.substrate.anims, &sim.substrate.discovery_follow_ups) {
+        sim.apply_world_follow_ups(rules, &mut object_ctx.effects);
+    }
     if let Some(check) = check {
         sim.finish_sleep_check(stable_id, *check);
     }
@@ -1247,7 +1614,29 @@ fn visit_live_object(
     // owner note must be the power this turn ran under. The quiet
     // and steady marks are asked after the pass
     // (`mark_resting_after_pass`).
-    sim.sleep_after_turn(stable_id, rules);
+    sleep_after_turn(
+        &sim.substrate.occupancy,
+        &mut sim.substrate.entities,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &sim.object_custom_sounds,
+        &sim.team_script_vm,
+        &sim.houses,
+        &sim.idle_sleep,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        &sim.power_states,
+        &sim.planning,
+        &sim.trigger_runtime,
+        &sim.ext_modules,
+        stable_id,
+        rules,
+    );
     #[cfg(feature = "debug-tools")]
     if let Some(before) = debug_before
         && let Some(entity) = sim.substrate.entities.get_mut(stable_id)
@@ -1357,7 +1746,21 @@ impl Simulation {
         if !foot && entity.locomotor.is_none() {
             if entity.lifecycle.object_alive() {
                 // Only Units go quiet.
-                sim.foot_edge_sounds(stable_id, false, rules, &mut object_ctx.effects);
+                foot_edge_sounds(
+                    &mut sim.substrate,
+                    &sim.interner,
+                    &sim.session,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &mut sim.sound_events,
+                    &sim.houses,
+                    sim.resolved_terrain.as_ref(),
+                    &sim.super_weapons,
+                    stable_id,
+                    false,
+                    rules,
+                    &mut object_ctx.effects,
+                );
                 sim.foot_pending_entry_and_parasite(
                     stable_id,
                     false,
@@ -1464,11 +1867,40 @@ impl Simulation {
                 stable_id,
                 rules,
             );
-            sim.refresh_high_flying_sight_before_process(stable_id, rules, &mut object_ctx.effects);
-            sim.dispatch_airborne_cell_tag_event(
+            refresh_high_flying_sight_before_process(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &sim.substrate.occupancy,
+                &mut sim.substrate.entities,
+                &mut sim.substrate.discovery_follow_ups,
+                &sim.interner,
+                &sim.session,
+                &mut sim.fog,
+                &sim.house_alliances,
+                &mut sim.houses,
+                &mut sim.reveal_viewers,
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &mut sim.dirty_cells,
+                &mut sim.power_states,
+                &sim.trigger_runtime,
+                stable_id,
+                rules,
+                &mut object_ctx.effects,
+            );
+            dispatch_airborne_cell_tag_event(
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.interner,
+                sim.resolved_terrain.as_ref(),
+                &sim.trigger_runtime,
+                sim.session.binary_frame(),
                 stable_id,
                 super::UninitContext::new(rules).with_effects(&mut object_ctx.effects),
             );
+            // Its raise runs before Process, as natively.
+            sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
         }
 
         // Foot4DA80C captures +538 before locomotor Process. The sound tail
@@ -1610,10 +2042,14 @@ impl Simulation {
         sim.foot_edge_sounds(stable_id, quiet(sim), rules, &mut object_ctx.effects);
 
         // FootClass::AI 0x004DADF5..0x004DAE59: the64-frame idle Scatter.
-        match sim.foot_idle_scatter(stable_id, rules, overlay_registry, &mut object_ctx.effects) {
-            Ok(changed) => outcome.bridge_state_changed |= changed,
-            Err(cause) => log::debug!("Foot {stable_id} did not idle-scatter: {cause}"),
-        }
+        foot_idle_scatter(
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            stable_id,
+        );
+        sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
         // FootClass::AI 0x004DAE5F..0x004DAEC3: the active IPiggyback ends
         // when its Is_Ok_To_End allows.
         try_end_piggyback(
@@ -1686,13 +2122,35 @@ impl Simulation {
         // Aircraft414ED0..414F42 emits after sinking, before the off-map
         // removal below. Its independent child survives that removal.
         if category == Some(EntityCategory::Aircraft) {
-            sim.emit_aircraft_trailer(stable_id, rules, &mut object_ctx.effects)
-                .map_err(|cause| super::FrameAdvanceError {
-                    tick: sim.session.tick(),
-                    binary_frame: sim.session.binary_frame(),
-                    entity_id: stable_id,
-                    cause,
-                })?;
+            emit_aircraft_trailer(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &mut sim.alpha_shapes,
+                stable_id,
+                rules,
+            )
+            .map_err(|cause| super::FrameAdvanceError {
+                tick: sim.session.tick(),
+                binary_frame: sim.session.binary_frame(),
+                entity_id: stable_id,
+                cause,
+            })?;
         }
         // Infantry51BDE7..51BF80 follows the Foot tail: rate-zero fire
         // cancellation, its second Ready/Commence, Fear, firing51BF59,
@@ -1715,19 +2173,23 @@ impl Simulation {
             //51BCA4..51BDCF follows the entire FootAI, including Process and
             // its tails. A successful Scatter invokes Process a second time
             // synchronously, before the Infantry Ready/Commence/fire suffix.
-            outcome.bridge_state_changed |= sim
-                .scatter_idle_infantry_from_building(
-                    stable_id,
-                    rules,
-                    overlay_registry,
-                    &mut object_ctx.effects,
-                )
-                .map_err(|cause| super::FrameAdvanceError {
-                    tick: sim.session.tick(),
-                    binary_frame: sim.session.binary_frame(),
-                    entity_id: stable_id,
-                    cause,
-                })?;
+            scatter_idle_infantry_from_building(
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.interner,
+                sim.resolved_terrain.as_ref(),
+                &sim.ares_firestorm,
+                stable_id,
+                rules,
+            )
+            .map_err(|cause| super::FrameAdvanceError {
+                tick: sim.session.tick(),
+                binary_frame: sim.session.binary_frame(),
+                entity_id: stable_id,
+                cause,
+            })?;
+            sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
             let receipt = sim
                 .infantry_action_turn(stable_id, rules, overlay_registry, &mut object_ctx.effects)
                 .map_err(|cause| super::FrameAdvanceError {
@@ -1750,7 +2212,20 @@ impl Simulation {
         // AircraftClass::AI after FootClass::AI: past the map's edge the
         // aircraft may be removed (`0x00414F47..0x00414FDE`), ending its AI.
         if category == Some(EntityCategory::Aircraft) {
-            if sim.remove_aircraft_off_map(stable_id, rules, &mut object_ctx.effects) {
+            if remove_aircraft_off_map(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.team_script_vm,
+                sim.resolved_terrain.as_ref(),
+                stable_id,
+                rules,
+            ) {
+                sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
                 return Ok(outcome);
             }
             // Aircraft414FDF..415046 follows removal, before its Ready/Commence.
@@ -1822,9 +2297,51 @@ impl Simulation {
             );
         }
         if category == Some(EntityCategory::Aircraft) {
-            sim.aircraft_crash_smoke(stable_id, rules);
+            aircraft_crash_smoke(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.houses,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &mut sim.alpha_shapes,
+                stable_id,
+                rules,
+            );
             // Aircraft415136..415184, the last block of AircraftClass::AI.
-            sim.carryall_carry_cargo(stable_id, rules, overlay_registry, &mut object_ctx.effects);
+            carryall_carry_cargo(
+                sim.playfield_bounds(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &sim.fog,
+                &mut sim.lifecycle_test_events,
+                &mut sim.houses,
+                &mut sim.zone_grid,
+                &mut sim.path_grid,
+                &sim.structure_navigation_cells,
+                &mut sim.resolved_terrain,
+                &mut sim.overlay_grid,
+                &mut sim.power_states,
+                &sim.trigger_runtime,
+                stable_id,
+                rules,
+                overlay_registry,
+            );
         }
         Ok(outcome)
     }

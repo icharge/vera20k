@@ -17,6 +17,7 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::rng::SimRng;
 use crate::sim::world::Simulation;
+use crate::sim::world::lifecycle::logic_objects::retire_particle;
 use crate::sim::world::particle_rng;
 use crate::util::native_x87::{MaskedX87Chop53 as X87, MaskedX87Ordering, NativeF32Bits};
 use glam::IVec3;
@@ -101,7 +102,16 @@ pub(super) fn tick_system(sim: &mut Simulation, rules: &RuleSet, id: u64) {
     };
     //62EDE0 freezes the reverse walk's initial index: newly appended children
     //wait for their next AI visit; parent removal follows both births/fades.
-    super::system_ai::move_or_destroy_children(sim, rules, id, count, |sim, p| {
+    let mut index = count;
+    while let Some(p) = super::system_ai::next_marked_child(
+        &mut sim.substrate.particle_systems,
+        sim.resolved_terrain.as_ref(),
+        &sim.shared_cell_dummy,
+        sim.session.binary_frame(),
+        rules,
+        id,
+        &mut index,
+    ) {
         let pt = rules.particle_type(p.type_id);
         if let Some(next) = pt.next_particle {
             let radius = pt.radius >> 3;
@@ -116,7 +126,17 @@ pub(super) fn tick_system(sim: &mut Simulation, rules: &RuleSet, id: u64) {
             for sign in [1i32, -1] {
                 let coords =
                     offset_coords(p.coords, dx.wrapping_mul(sign), dy.wrapping_mul(sign), 0);
-                let mut child = Particle::new(next, coords, IVec3::ZERO, rules, sim);
+                let mut child = Particle::new(
+                    next,
+                    coords,
+                    IVec3::ZERO,
+                    rules,
+                    &mut sim.substrate,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    sim.resolved_terrain.as_ref(),
+                    &mut sim.alpha_shapes,
+                );
                 //62EF3B/62EFA0..62F003: constructor draw then one fade draw.
                 child.velocity = p.velocity;
                 child.translucency =
@@ -139,9 +159,14 @@ pub(super) fn tick_system(sim: &mut Simulation, rules: &RuleSet, id: u64) {
             .get_mut(id)
             .and_then(|sys| sys.remove_expired_child(p.stable_id()))
         {
-            sim.retire_particle(particle, rules);
+            retire_particle(
+                &mut sim.substrate.call_follow_ups,
+                &mut sim.substrate.particle_systems,
+                particle,
+            );
+            sim.apply_call_follow_ups(rules, &mut crate::sim::world::FrameEffects::default());
         }
-    });
+    }
 
     //62F047: Smoke ignores Spawns and ParticleCap. Offset draws precede
     //the HoldsWhat lookup, even when the type index is absent. The owner's
@@ -184,7 +209,17 @@ pub(super) fn tick_system(sim: &mut Simulation, rules: &RuleSet, id: u64) {
             .next_raw_modulo_signed(radius as u32);
         if let Some(holds) = pst.holds_what {
             let coords = offset_coords(coords, dx, dy, 10);
-            let mut p = Particle::new(holds, coords, target_coords, rules, sim);
+            let mut p = Particle::new(
+                holds,
+                coords,
+                target_coords,
+                rules,
+                &mut sim.substrate,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                sim.resolved_terrain.as_ref(),
+                &mut sim.alpha_shapes,
+            );
             if X87::compare(
                 X87::load_f32(timer),
                 X87::load_f32(pst.spawn_translucency_cutoff),

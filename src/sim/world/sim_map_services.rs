@@ -25,28 +25,37 @@ use super::Simulation;
 use super::UninitContext;
 use super::building_working_sound;
 use super::dispatch_smudge_inline;
-use super::lifecycle;
 use super::turret_rotate_sound;
 use crate::sim::anim_class::AnimStore;
 use crate::sim::anim_class::anim_absolute_coord;
 use crate::sim::bomb::bomb_ticking_coord;
 use crate::sim::bridge_state::BridgeRuntimeState;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::light_sources::LightingSources;
 use crate::sim::light_sources::publish_global_lighting;
+use crate::sim::native_identity::NativeUniqueIdCursor;
+use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
+use crate::sim::power_system::PowerStates;
 use crate::sim::superweapon::lightning_storm::LightningStorm;
 use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
+use crate::sim::vision::RevealViewers;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::DiscoveryFollowUps;
 use crate::sim::world::FrameContinuation;
+use crate::sim::world::StableIdCursor;
 use crate::sim::world::building_working_sound::working_sound_owner_coord;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::lifecycle::update_techno_discovery_from_shroud;
 use crate::sim::world::shroud_refresh::human_player_client_set;
+use crate::sim::world::shroud_refresh::reveal_uncached_object_sight;
 use crate::sim::world::sim_navigation_rebuild::finish_terrain_navigation_changes;
 use crate::sim::world::sim_navigation_rebuild::rebuild_zone_grid_full;
 
@@ -68,55 +77,120 @@ impl Simulation {
             dirty_cells.mark_cell(cell);
         }
     }
+}
 
-    /// Commit an AnimClass smudge at its producer boundary, using the live
-    /// world map, resource, occupation and dirty-state authorities.
-    pub(crate) fn commit_smudge_request_inline(
-        &mut self,
-        rules: &RuleSet,
-        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        request: crate::sim::combat::SmudgeSpawnRequest,
+/// Commit an AnimClass smudge at its producer boundary, using the live
+/// world map, resource, occupation and dirty-state authorities.
+pub(crate) fn commit_smudge_request_inline(
+    object_placement_scope_depth: u32,
+    next_stable_object_id: &mut StableIdCursor,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    terrain_objects: &TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    binary_frame: u32,
+    rules: &RuleSet,
+    overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+    request: crate::sim::combat::SmudgeSpawnRequest,
+) {
+    if let Some(id) = place_smudge_request(
+        object_placement_scope_depth,
+        &mut *next_stable_object_id,
+        occupancy,
+        raw_occupation,
+        entities,
+        terrain_objects,
+        ore_growth_config,
+        &mut *ore_growth_state,
+        &mut *rng,
+        &mut *native_unique_ids_slot,
+        &mut *resolved_terrain,
+        &mut *overlay_grid,
+        &mut *smudge_grid_slot,
+        &mut *dirty_cells,
+        binary_frame,
+        rules,
+        overlay_registry,
+        request,
     ) {
-        let binary_frame = self.session.binary_frame();
-        let spread_enabled = self.ore_growth_config.spreads();
-        let priority = object_placement_scope_active(*self.object_placement_scope_depth);
-        let mut construction = crate::sim::smudge_grid::SmudgeConstruction::new(
-            &mut self.substrate.next_stable_object_id,
-            &self.substrate.entities,
-            &mut self.native_unique_ids,
-            priority,
-        );
-        let result = dispatch_smudge_inline(
-            &request,
-            rules,
-            overlay_registry,
-            &self.substrate.occupancy,
-            &self.substrate.raw_cell_occupation,
-            &mut self.scenario_rng,
-            self.overlay_grid.as_mut(),
-            self.resolved_terrain.as_mut(),
-            self.smudge_grid.as_mut(),
-            &mut self.ore_growth_state,
-            self.terrain_objects.spawning_cells(),
-            self.terrain_objects.cell_index(),
-            binary_frame,
-            spread_enabled,
-            &mut self.dirty_cells,
-            &mut construction,
-        );
-        if let Some(id) = construction.constructed_id() {
-            // Full SmudgeCtor6B4A50 retires after its Mark/Place, before the
-            // producer can make another RNG draw or construct the next object.
-            self.uninit_with_context(id, lifecycle::UninitContext::new(rules));
-        }
-        Self::flush_smudge_dirty(&mut self.smudge_grid, &mut self.dirty_cells);
-        if let Err(error) = result {
-            // Safe refusal of this optional mark on native-invalid input;
-            // preserve its earlier constructor/scorch effects and stop it.
-            log::error!("Smudge placement stopped: {error}");
-        }
+        // Full SmudgeCtor6B4A50 retires after its Mark/Place, before the
+        // producer can make another RNG draw or construct the next object:
+        // its world caller applies the UnInit when this returns.
+        call_follow_ups.push(super::CallFollowUp::Teardown(super::Teardown::UnInit {
+            id,
+            effects: false,
+        }));
     }
+}
 
+/// The Mark and Place of [`commit_smudge_request_inline`], and the
+/// smudge object it constructed, for its producer to retire.
+pub(crate) fn place_smudge_request(
+    object_placement_scope_depth: u32,
+    next_stable_object_id: &mut StableIdCursor,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    terrain_objects: &TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    binary_frame: u32,
+    rules: &RuleSet,
+    overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+    request: crate::sim::combat::SmudgeSpawnRequest,
+) -> Option<u64> {
+    let spread_enabled = ore_growth_config.spreads();
+    let priority = object_placement_scope_active(object_placement_scope_depth);
+    let mut construction = crate::sim::smudge_grid::SmudgeConstruction::new(
+        &mut *next_stable_object_id,
+        entities,
+        &mut *native_unique_ids_slot,
+        priority,
+    );
+    let result = dispatch_smudge_inline(
+        &request,
+        rules,
+        overlay_registry,
+        occupancy,
+        raw_occupation,
+        &mut *rng,
+        overlay_grid.as_mut(),
+        resolved_terrain.as_mut(),
+        smudge_grid_slot.as_mut(),
+        &mut *ore_growth_state,
+        terrain_objects.spawning_cells(),
+        terrain_objects.cell_index(),
+        binary_frame,
+        spread_enabled,
+        &mut *dirty_cells,
+        &mut construction,
+    );
+    let constructed = construction.constructed_id();
+    crate::sim::world::Simulation::flush_smudge_dirty(&mut *smudge_grid_slot, &mut *dirty_cells);
+    if let Err(error) = result {
+        // Safe refusal of this optional mark on native-invalid input;
+        // preserve its earlier constructor/scorch effects and stop it.
+        log::error!("Smudge placement stopped: {error}");
+    }
+    constructed
+}
+
+impl Simulation {
     /// Execute59 at6DE313 uses +90 as a waypoint, not the +44 tail or an
     /// amount, and reduces around it ([`Self::reduce_tiberium_in_radius`]).
     pub(crate) fn trigger_reduce_tiberium_at_waypoint(
@@ -436,7 +510,6 @@ impl Simulation {
         &mut self,
         rules: &RuleSet,
         overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
     ) -> Result<(), FrameAdvanceError> {
         let native_growth_ready = !rules.tiberium_types.is_empty()
             && self.ore_growth_state.native_tiberium_state().classes.len()
@@ -449,7 +522,7 @@ impl Simulation {
                 .unwrap()
                 .pending_dirty_cells()
                 .len();
-            self.tick_native_growth_driver(rules, registry, effects)
+            self.tick_native_growth_driver(rules, registry)
                 .map_err(|error| {
                     FrameAdvanceError::new(
                         self.session.tick(),
@@ -458,7 +531,7 @@ impl Simulation {
                         error.to_string(),
                     )
                 })?;
-            self.tick_native_spread_driver(rules, registry, effects)
+            self.tick_native_spread_driver(rules, registry)
                 .map_err(|error| {
                     FrameAdvanceError::new(
                         self.session.tick(),
@@ -540,7 +613,7 @@ pub(crate) fn publish_tiberium_cells(
     object_placement_scope_depth: u32,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -682,152 +755,242 @@ impl Simulation {
     /// returns to `TriggerAction__Execute @ 0x006DD8B0`. Rust performs every
     /// corresponding owned update synchronously here, so later actions and
     /// the same master frame observe one coherent authority. `context`
-    /// carries the trigger's rules, overlay table and frame effects into the
-    /// See callbacks, whose discoveries may Grand_Open a building.
+    /// carries the trigger's rules into the See callbacks; a discovery they
+    /// make leaves its due Tag event or Grand_Opening to the world
+    /// ([`crate::sim::world::DiscoveryFollowUp`]).
     pub fn change_visible_map_area(
         &mut self,
         raw_local_size: [i32; 4],
-        mut context: UninitContext<'_>,
+        context: UninitContext<'_>,
     ) -> bool {
-        let (Some(current), Some(size_height)) =
-            (*self.playfield_bounds, *self.playfield_size_height)
-        else {
-            // A live scenario always has MapClass Size authority. Headless
-            // fixtures without a map must not invent a rectangular fallback.
-            return false;
-        };
-        let bounds = crate::sim::cell_rect::PlayfieldBounds::from_raw_local_size(
-            current.base,
-            size_height,
+        change_visible_map_area(
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.playfield_bounds,
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &mut self.substrate.discovery_follow_ups,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &self.house_alliances,
+            &mut self.houses,
+            &mut self.reveal_viewers,
+            &mut self.zone_grid,
+            &mut self.path_grid,
+            &mut self.resolved_terrain,
+            self.bridge_state.as_ref(),
+            self.overlay_grid.as_ref(),
+            &mut self.playfield_revision,
+            &mut self.dirty_cells,
+            &mut self.power_states,
+            &self.trigger_runtime,
             raw_local_size,
-        );
-        *self.playfield_bounds = Some(bounds);
-        // FUN_006E21E0 runs the complete radar-surface rebuild on every
-        // execution. Do not deduplicate equal normalized writers.
-        *self.playfield_revision = self.playfield_revision.wrapping_add(1);
+            context,
+        )
+    }
+}
 
-        // `MapClass::Set_Clipped_LocalSize @ 0x00567230` exact-recomputes the
-        // canonical TechnoClass+0x3D5 byte for every represented Techno. This
-        // must precede later action consumers and may both demote and promote;
-        // ordinary per-cell movement's writer is deliberately only 0 -> 1.
-        // RESIDUAL: native stores, gates and Sees one object at a time
-        // (0x0056730E..0x00567351); VERA gates every object and stores every
-        // byte before the first See. They differ only if a See's discovery
-        // springs a Tag that changes a later object's owner, IsAlive or Limbo
-        // within the same action.
-        let membership_updates = self
-            .substrate
-            .entities
-            .iter_sorted()
-            .map(|(stable_id, entity)| {
-                let member = crate::sim::cell_rect::cell_is_in_playfield_height_aware(
-                    (
-                        i32::from(entity.position.rx()),
-                        i32::from(entity.position.ry()),
-                    ),
-                    Some(bounds),
-                    self.resolved_terrain.as_ref(),
-                );
-                // 0x00567314..0x00567347: a 0 -> 1 flip, an owner passing
-                // IsHumanPlayer 0x0050B6F0, not a Building, IsAlive (+0x90)
-                // and not InLimbo (+0x81). No Health test, so an infantry
-                // corpse still Sees; a dying SHP wreck does not, since its
-                // native UnInit already cleared IsAlive (`is_active`). The
-                // clients are those on which 0x0050B6F0 passes.
-                let see = !entity.in_playfield()
-                    && member
-                    && entity.category() != EntityCategory::Structure
-                    && entity.is_active()
-                    && !entity.lifecycle.in_limbo();
-                let clients = if see {
-                    human_player_client_set(
-                        &self.session,
-                        &self.houses,
-                        &self.reveal_viewers,
-                        entity.owner(),
-                    )
-                } else {
-                    super::HumanPlayerClients::None
-                };
-                (stable_id, member, clients)
-            })
-            .collect::<Vec<_>>();
-        // Set_Clipped_LocalSize's exact store (`0x0056730E`).
-        for &(stable_id, member, _) in &membership_updates {
-            if let Some(entity) = self.substrate.entities.get_mut(stable_id) {
-                entity.in_playfield.store(member);
-            }
+/// Apply YR trigger action 0x28's mutable visible-map-area authority.
+///
+/// `FUN_006E21E0` writes LocalSize, normalizes it, recalculates all cells,
+/// rebuilds zone connectivity/all levels, and refreshes radar before it
+/// returns to `TriggerAction__Execute @ 0x006DD8B0`. Rust performs every
+/// corresponding owned update synchronously here, so later actions and
+/// the same master frame observe one coherent authority. `context`
+/// carries the trigger's rules into the See callbacks; a discovery they
+/// make leaves its due Tag event or Grand_Opening to the world
+/// ([`crate::sim::world::DiscoveryFollowUp`]).
+pub fn change_visible_map_area(
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    playfield_bounds: &mut Option<crate::sim::cell_rect::PlayfieldBounds>,
+    occupancy: &OccupancyGrid,
+    entities: &mut EntityStore,
+    discovery_follow_ups: &mut DiscoveryFollowUps,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    houses: &mut Houses,
+    reveal_viewers: &mut RevealViewers,
+    zone_grid_slot: &mut Option<ZoneGrid>,
+    path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    bridge_state: Option<&BridgeRuntimeState>,
+    overlays: Option<&OverlayGrid>,
+    playfield_revision: &mut u64,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
+    raw_local_size: [i32; 4],
+    mut context: UninitContext<'_>,
+) -> bool {
+    let (Some(current), Some(size_height)) = (*playfield_bounds, playfield_size_height) else {
+        // A live scenario always has MapClass Size authority. Headless
+        // fixtures without a map must not invent a rectangular fallback.
+        return false;
+    };
+    let bounds = crate::sim::cell_rect::PlayfieldBounds::from_raw_local_size(
+        current.base,
+        size_height,
+        raw_local_size,
+    );
+    *playfield_bounds = Some(bounds);
+    // FUN_006E21E0 runs the complete radar-surface rebuild on every
+    // execution. Do not deduplicate equal normalized writers.
+    *playfield_revision = playfield_revision.wrapping_add(1);
+
+    // `MapClass::Set_Clipped_LocalSize @ 0x00567230` exact-recomputes the
+    // canonical TechnoClass+0x3D5 byte for every represented Techno. This
+    // must precede later action consumers and may both demote and promote;
+    // ordinary per-cell movement's writer is deliberately only 0 -> 1.
+    // RESIDUAL: native stores, gates and Sees one object at a time
+    // (0x0056730E..0x00567351); VERA gates every object and stores every
+    // byte before the first See. They differ only if a See's discovery
+    // springs a Tag that changes a later object's owner, IsAlive or Limbo
+    // within the same action.
+    let membership_updates = entities
+        .iter_sorted()
+        .map(|(stable_id, entity)| {
+            let member = crate::sim::cell_rect::cell_is_in_playfield_height_aware(
+                (
+                    i32::from(entity.position.rx()),
+                    i32::from(entity.position.ry()),
+                ),
+                Some(bounds),
+                resolved_terrain.as_ref(),
+            );
+            // 0x00567314..0x00567347: a 0 -> 1 flip, an owner passing
+            // IsHumanPlayer 0x0050B6F0, not a Building, IsAlive (+0x90)
+            // and not InLimbo (+0x81). No Health test, so an infantry
+            // corpse still Sees; a dying SHP wreck does not, since its
+            // native UnInit already cleared IsAlive (`is_active`). The
+            // clients are those on which 0x0050B6F0 passes.
+            let see = !entity.in_playfield()
+                && member
+                && entity.category() != EntityCategory::Structure
+                && entity.is_active()
+                && !entity.lifecycle.in_limbo();
+            let clients = if see {
+                human_player_client_set(session, &*houses, &*reveal_viewers, entity.owner())
+            } else {
+                super::HumanPlayerClients::None
+            };
+            (stable_id, member, clients)
+        })
+        .collect::<Vec<_>>();
+    // Set_Clipped_LocalSize's exact store (`0x0056730E`).
+    for &(stable_id, member, _) in &membership_updates {
+        if let Some(entity) = entities.get_mut(stable_id) {
+            entity.in_playfield.store(member);
         }
-        // The false->true callback is Object See(0, 0) (vt+0x120 at
-        // 0x00567351): Aircraft 0x0041ADF0 or Techno 0x0070ADC0. A network
-        // game's 0x0050B6F0 passes only on the owner's own client
-        // (0x0050B716), so See writes only that map, as Display See's
-        // projection does (`refresh_techno_shroud`); other modes keep one
-        // shared reveal. It commits before this action returns.
-        let network = self.session.execution_topology().is_lockstep();
-        for (stable_id, _, clients) in membership_updates {
-            if network {
-                for &client in clients.iter() {
-                    self.reveal_uncached_object_sight(
-                        stable_id,
-                        false,
-                        false,
-                        Some(client),
-                        context.reborrow(),
-                    );
-                }
-            } else if !clients.is_empty() {
-                self.reveal_uncached_object_sight(
+    }
+    // The false->true callback is Object See(0, 0) (vt+0x120 at
+    // 0x00567351): Aircraft 0x0041ADF0 or Techno 0x0070ADC0. A network
+    // game's 0x0050B6F0 passes only on the owner's own client
+    // (0x0050B716), so See writes only that map, as Display See's
+    // projection does (`refresh_techno_shroud`); other modes keep one
+    // shared reveal. It commits before this action returns.
+    let network = session.execution_topology().is_lockstep();
+    for (stable_id, _, clients) in membership_updates {
+        if network {
+            for &client in clients.iter() {
+                reveal_uncached_object_sight(
+                    *playfield_bounds,
+                    playfield_size_height,
+                    object_placement_scope_depth,
+                    occupancy,
+                    entities,
+                    discovery_follow_ups,
+                    interner,
+                    session,
+                    fog,
+                    alliances,
+                    houses,
+                    reveal_viewers,
+                    &*path_grid_slot,
+                    &*resolved_terrain,
+                    dirty_cells,
+                    power_states,
+                    triggers,
                     stable_id,
                     false,
                     false,
-                    None,
+                    Some(client),
                     context.reborrow(),
                 );
             }
-        }
-
-        if let Some(terrain) = self.resolved_terrain.as_mut() {
-            terrain.recalc_playfield_attributes(bounds);
-        }
-
-        // Rebuild from the retained structure-blocked PathGrid. PathGrid does
-        // not cache the outside flag; ZoneGrid does, so a full rebuild covers
-        // native connectivity plus every retained hierarchy level without
-        // discarding dynamic building blockers.
-        if let Some(path_grid) = (*self.path_grid).clone() {
-            rebuild_zone_grid_full(
-                self.playfield_bounds(),
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                self.resolved_terrain.as_ref(),
-                self.bridge_state.as_ref(),
-                self.overlay_grid.as_ref(),
-                path_grid,
+        } else if !clients.is_empty() {
+            reveal_uncached_object_sight(
+                *playfield_bounds,
+                playfield_size_height,
+                object_placement_scope_depth,
+                occupancy,
+                entities,
+                discovery_follow_ups,
+                interner,
+                session,
+                fog,
+                alliances,
+                houses,
+                reveal_viewers,
+                &*path_grid_slot,
+                &*resolved_terrain,
+                dirty_cells,
+                power_states,
+                triggers,
+                stable_id,
+                false,
+                false,
+                None,
+                context.reborrow(),
             );
         }
-
-        // Native calls RefreshRadar after the cell/zone rebuild. The distinct
-        // playfield revision is the global geometry invalidation seam; the
-        // presentation-acknowledged dirty-cell batch remains cell-local.
-        // Action40's final reverse BuildingClass array walk
-        // (6E225C..6E227C) calls virtual+4A0(1) synchronously. The radar
-        // geometry follows the revision; its simulation discovery prelude
-        // must finish here even when no object AI follows this action.
-        for index in (0..self.substrate.entities.building_registry_len()).rev() {
-            if let Some(id) = self.substrate.entities.building_registry_at(index) {
-                update_techno_discovery_from_shroud(
-                    &mut self.substrate.entities,
-                    &self.session,
-                    &self.fog,
-                    self.resolved_terrain.as_ref(),
-                    id,
-                );
-            }
-        }
-        true
     }
 
+    if let Some(terrain) = resolved_terrain.as_mut() {
+        terrain.recalc_playfield_attributes(bounds);
+    }
+
+    // Rebuild from the retained structure-blocked PathGrid. PathGrid does
+    // not cache the outside flag; ZoneGrid does, so a full rebuild covers
+    // native connectivity plus every retained hierarchy level without
+    // discarding dynamic building blockers.
+    if let Some(path_grid) = (*path_grid_slot).clone() {
+        rebuild_zone_grid_full(
+            *playfield_bounds,
+            &mut *zone_grid_slot,
+            &mut *path_grid_slot,
+            resolved_terrain.as_ref(),
+            bridge_state,
+            overlays,
+            path_grid,
+        );
+    }
+
+    // Native calls RefreshRadar after the cell/zone rebuild. The distinct
+    // playfield revision is the global geometry invalidation seam; the
+    // presentation-acknowledged dirty-cell batch remains cell-local.
+    // Action40's final reverse BuildingClass array walk
+    // (6E225C..6E227C) calls virtual+4A0(1) synchronously. The radar
+    // geometry follows the revision; its simulation discovery prelude
+    // must finish here even when no object AI follows this action.
+    for index in (0..entities.building_registry_len()).rev() {
+        if let Some(id) = entities.building_registry_at(index) {
+            update_techno_discovery_from_shroud(
+                &mut *entities,
+                session,
+                &*fog,
+                resolved_terrain.as_ref(),
+                id,
+            );
+        }
+    }
+    true
+}
+
+impl Simulation {
     pub(super) fn poll_triggers_for_master_frame(
         &mut self,
         rules: &RuleSet,
@@ -836,7 +999,7 @@ impl Simulation {
     ) {
         // YR LogicClass::Update polls scenario triggers before the live-object walk.
         let effects = self.advance_triggers(rules, overlay_registry, frame_effects);
-        publish_trigger_effects(&mut self.trigger_effects, effects);
+        self.trigger_effects.emit_all(effects);
     }
 
     /// Commit synchronous Tag outcomes to the existing frame-output boundary.
@@ -846,18 +1009,8 @@ impl Simulation {
         &mut self,
         effects: impl IntoIterator<Item = TriggerEffect>,
     ) {
-        publish_trigger_effects(&mut self.trigger_effects, effects)
+        self.trigger_effects.emit_all(effects)
     }
-}
-
-/// Commit synchronous Tag outcomes to the existing frame-output boundary.
-/// Object callbacks and the master-frame poll share this single queue; a
-/// single effect comes as a one-element array.
-pub(crate) fn publish_trigger_effects(
-    trigger_effects: &mut Vec<TriggerEffect>,
-    effects: impl IntoIterator<Item = TriggerEffect>,
-) {
-    trigger_effects.extend(effects);
 }
 
 impl Simulation {
@@ -866,18 +1019,8 @@ impl Simulation {
     /// fixture replay and trigger tests drain them directly.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn drain_trigger_effects(&mut self) -> Vec<TriggerEffect> {
-        drain_trigger_effects(&mut self.trigger_effects)
+        self.trigger_effects.take_for_test()
     }
-}
-
-/// Drain app-owned outcomes after their authoritative trigger actions ran.
-/// Production consumes trigger effects through `SimFrameOutput`; only
-/// fixture replay and trigger tests drain them directly.
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn drain_trigger_effects(
-    trigger_effects: &mut Vec<TriggerEffect>,
-) -> Vec<TriggerEffect> {
-    std::mem::take(&mut *trigger_effects)
 }
 
 impl Simulation {

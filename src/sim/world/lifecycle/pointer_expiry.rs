@@ -30,6 +30,8 @@ use crate::sim::particles::ParticleSystemStore;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::smudge_grid::SmudgeGrid;
+use crate::sim::spawn_manager::SpawnManagerStore;
+use crate::sim::temporal::temporal_pointer_expired;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::ObjectSubstrate;
@@ -57,9 +59,11 @@ impl Simulation {
     /// `0x007258D0` broadcast skips entities; the listener's fields are the truth.
     pub(in crate::sim::world) fn entity_expiry_holds(
         listener: &GameEntity,
+        listener_id: u64,
+        spawn_managers: &SpawnManagerStore,
         mut name: impl FnMut(u64),
     ) -> bool {
-        let _ = Self::entity_expiry_names(listener, |id| {
+        let _ = Self::entity_expiry_names(listener, listener_id, spawn_managers, |id| {
             name(id);
             ControlFlow::Continue(())
         });
@@ -69,6 +73,8 @@ impl Simulation {
     /// The ids [`Self::entity_expiry_holds`] names, to `name` until it breaks.
     fn entity_expiry_names(
         listener: &GameEntity,
+        listener_id: u64,
+        spawn_managers: &SpawnManagerStore,
         mut name: impl FnMut(u64) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         listener.held_anims().try_for_each(&mut name)?;
@@ -148,10 +154,15 @@ impl Simulation {
             .try_for_each(&mut name)?;
         // The SpawnManager, CaptureManager and TemporalClass forwards act on
         // the listener's own expiry and on the ids they hold.
-        if let Some(manager) = &listener.spawn_manager {
+        if let Some(manager) = spawn_managers.get(listener_id) {
             manager.expiry_names().try_for_each(&mut name)?;
         }
-        if let Some(manager) = &listener.capture_manager {
+        // A fixture or a not-yet-mirrored cache may still name an id the store
+        // no longer has; naming extra ids only widens the listener index.
+        if let Some(manager) = listener.spawn_manager() {
+            manager.expiry_names().try_for_each(&mut name)?;
+        }
+        if let Some(manager) = listener.capture_manager() {
             manager.victims().try_for_each(&mut name)?;
         }
         listener
@@ -175,10 +186,11 @@ impl Simulation {
         listener: &GameEntity,
         listener_id: u64,
         expired_id: u64,
+        spawn_managers: &SpawnManagerStore,
     ) -> bool {
         listener_id == expired_id
             || Self::entity_expiry_reaches_all(listener)
-            || Self::entity_expiry_names(listener, |id| {
+            || Self::entity_expiry_names(listener, listener_id, spawn_managers, |id| {
                 if id == expired_id {
                     ControlFlow::Break(())
                 } else {
@@ -973,7 +985,7 @@ impl Simulation {
         // `TechnoClass::PointerExpired @ 0x0070785F..0x0070792A` (and the
         // death arm of `ReceiveDamage @ 0x0070206A`): both halves of a drain
         // link drop when either object expires.
-        crate::sim::credit_income::clear_drain_links_on_expiry(self, expired_id, context.rules);
+        self.clear_drain_links_on_expiry(expired_id, context.rules);
         self.broadcast_pointer_expired(expired_id, PointerExpiryControl::Uninit, context);
     }
 
@@ -1166,6 +1178,7 @@ impl Simulation {
     /// the generic Object/bomb/factory/team broadcast. This dispatches the
     /// Bullet, Parasite and Ares EMP-holder subsets; Building receivers stay at their existing boundaries,
     /// including their distinct ordinary-UnInit versus scalar slot handling.
+    #[cfg(test)]
     pub(crate) fn notify_anim_pointer_expired(&mut self, expired_id: u64) {
         notify_anim_pointer_expired(
             &mut self.substrate,
@@ -1245,6 +1258,7 @@ fn expiry_listener_index<'w>(
     terrain_objects: &'w mut TerrainObjectStore,
     projectiles: &'w mut ProjectileStore,
     waves: &'w mut WaveStore,
+    spawn_managers: &'w SpawnManagerStore,
     expiry_listeners: &'w mut ExpiryListeners,
 ) -> (&'w mut ExpiryListeners, ListenerStores<'w>) {
     (
@@ -1256,6 +1270,7 @@ fn expiry_listener_index<'w>(
             projectiles: &mut *projectiles,
             waves: &mut *waves,
             terrain: &mut *terrain_objects,
+            spawn_managers: &*spawn_managers,
         },
     )
 }
@@ -1294,7 +1309,7 @@ impl Simulation {
         // unless the object is removed: a cloaking planter keeps its credit.
         let announce_to_bombs = !context.rules.ares() || control == PointerExpiryControl::Uninit;
         if announce_to_bombs {
-            Self::bomb_planter_expired(&mut self.substrate, &self.bombs, expired_id);
+            Self::bomb_planter_expired(&mut self.substrate, &mut self.bombs, expired_id);
         }
         // The three listener families below compare the expired object with
         // what they hold and write only on a match. A team holds Technos and
@@ -1510,6 +1525,7 @@ impl Simulation {
             &mut self.terrain_objects,
             &mut self.projectiles,
             &mut self.waves,
+            &self.substrate.spawn_managers,
             &mut self.expiry_listeners,
         );
         let acting = index.reached_by(stores, expired_id);
@@ -1521,6 +1537,7 @@ impl Simulation {
                 &mut self.terrain_objects,
                 &mut self.projectiles,
                 &mut self.waves,
+                &self.substrate.spawn_managers,
                 &mut self.expiry_listeners,
             );
             assert_eq!(
@@ -1597,6 +1614,7 @@ impl Simulation {
                                 listener,
                                 listener_id,
                                 expired_id,
+                                &self.substrate.spawn_managers,
                             );
                             true
                         })
@@ -1734,26 +1752,25 @@ impl Simulation {
                 if control == PointerExpiryControl::Uninit
                     && self
                         .substrate
-                        .entities
-                        .get(listener_id)
-                        .and_then(|entity| entity.capture_manager.as_ref())
+                        .capture_manager(listener_id)
                         .is_some_and(|manager| manager.victims().any(|victim| victim == expired_id))
-                    && let Some(manager) = self
-                        .substrate
-                        .entities
-                        .get_mut(listener_id)
-                        .and_then(|entity| entity.capture_manager.as_mut())
                 {
-                    manager.pointer_expired(expired_id);
+                    self.substrate
+                        .update_capture_manager(listener_id, |manager| {
+                            manager.pointer_expired(expired_id);
+                        });
                 }
                 // The TemporalClass forward (`0x00707B34` -> `0x0071AB60`)
                 // follows, outside the control test like the SpawnManager's.
-                self.temporal_pointer_expired(
+                temporal_pointer_expired(
+                    &mut self.substrate,
+                    &mut self.houses,
+                    &mut self.power_states,
                     listener_id,
                     expired_id,
                     context.rules(),
-                    context.effects(),
                 );
+                self.apply_call_follow_ups(context.rules(), context.effects());
                 self.airstrike_pointer_expired(
                     listener_id,
                     expired_id,
@@ -1916,12 +1933,12 @@ impl Simulation {
                     "the expiry of {expired_id} changed wave {listener_id}, which the expiry \
                      index passes over"
                 );
-                if owner_cleared && self.active_wave_links.get(&expired_id) == Some(&listener_id) {
+                if owner_cleared {
                     // TechnoClass keeps the Wave link through the dying/deferred
                     // interval. Once the exact owner pointer expires, retaining
                     // this Rust projection would serialize a link whose Wave
                     // owner is now null.
-                    self.active_wave_links.remove(&expired_id);
+                    self.active_wave_links.unlink(expired_id, listener_id);
                 }
             } else {
                 // The one roster kind with no callback: a smudge's

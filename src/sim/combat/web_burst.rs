@@ -2,6 +2,7 @@
 //! (docs/ts-webs.md), which a detonation runs instead of area damage.
 
 use super::*;
+use crate::sim::particles::spawn::spawn_particle_in_system;
 use crate::sim::particles::spawn::spawn_particle_system;
 
 /// Firestorm 2.0 `BulletClass::Detonate` 0x004465B0, the Webby branch
@@ -24,7 +25,7 @@ use crate::sim::particles::spawn::spawn_particle_system;
 ///   warhead, no source)` (`0x00446803`) before the next cell is visited, so
 ///   each man's web draw follows his own cell's particle in the Scenario
 ///   stream. The Infantry receiver's web arm does the rest
-///   ([`Simulation::infantry_take_web`]).
+///   ([`crate::sim::infantry::infantry_take_web`]).
 ///
 /// Residuals: off-map cells are skipped (Firestorm visits its dummy cell
 /// and spawns the particle system there); Firestorm passes no house to the
@@ -114,7 +115,17 @@ pub(super) fn commit_web_burst(
                     rules,
                 )
             {
-                world.spawn_particle_in_system(system, point, point, rules);
+                spawn_particle_in_system(
+                    &mut world.substrate,
+                    &mut world.scenario_rng,
+                    &mut world.native_unique_ids,
+                    world.resolved_terrain.as_ref(),
+                    &mut world.alpha_shapes,
+                    system,
+                    point,
+                    point,
+                    rules,
+                );
             }
             let layer = if deck {
                 crate::sim::movement::locomotor::MovementLayer::Bridge

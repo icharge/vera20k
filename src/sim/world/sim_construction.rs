@@ -2,7 +2,6 @@
 //! resolution, the RNG stream accessors and entity and object store access.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 use crate::map::resolved_terrain::RealCellBridgeFlags0x1180;
 use crate::map::resolved_terrain::SharedCellDummy;
@@ -26,6 +25,7 @@ use super::ChangedLooks;
 use super::DEFAULT_SIM_SEED;
 use super::FrameChannel;
 use super::LoadObjectLifecycle;
+use super::NavigationRequests;
 use super::ObjectSubstrate;
 use super::Simulation;
 use super::SyncedWorld;
@@ -286,14 +286,14 @@ impl Simulation {
             lifecycle_outputs: Forked::new(FrameChannel::default()),
             unit_voice_visit_interest: Default::default(),
             mission_spawned_entities: Forked::new(false),
-            ice_zones_stale: Forked::new(false),
+            navigation_requests: Forked::new(NavigationRequests::default()),
             ownership_changed_since_output: Forked::new(false),
             frame_overlay_updates: Forked::new(Vec::new()),
             frame_overlay_removals: Forked::new(Vec::new()),
             terminal_score_snapshot: Default::default(),
             lifecycle_test_events: Default::default(),
             receiver_fixture: Default::default(),
-            trigger_effects: Forked::new(Vec::new()),
+            trigger_effects: Forked::new(FrameChannel::default()),
             revision: Forked::new(0),
             frame_step_trace: Default::default(),
             house_ai_activation_order_test_trace: Default::default(),
@@ -305,7 +305,7 @@ impl Simulation {
             projectiles: Forked::new(crate::sim::projectile::ProjectileStore::new()),
             warhead_anim_runtime: Default::default(),
             waves: Forked::new(crate::sim::wave::WaveStore::new()),
-            active_wave_links: Forked::new(BTreeMap::new()),
+            active_wave_links: Forked::new(Default::default()),
             object_custom_sounds: Forked::new(BTreeMap::new()),
             bale_events: Default::default(),
             bunker_wall_events: Default::default(),
@@ -313,7 +313,7 @@ impl Simulation {
             houses: Forked::new(crate::sim::houses::Houses::default()),
             zone_grid: Forked::new(None),
             path_grid: Forked::new(None),
-            structure_navigation_cells: Forked::new(BTreeSet::new()),
+            structure_navigation_cells: Forked::new(Default::default()),
             resolved_terrain: Forked::new(None),
             shared_cell_dummy: Forked::new(SharedCellDummy::fresh()),
             native_local_cell_cursor: Forked::new(None),
@@ -347,7 +347,7 @@ impl Simulation {
             ares_chrono_warps: Default::default(),
             ares_firestorm: Default::default(),
             ares_tunnels: Default::default(),
-            ion_blasts: Forked::new(Vec::new()),
+            ion_blasts: Forked::new(Default::default()),
             alpha_shapes: Default::default(),
             terrain_speed_config: Forked::new(terrain_speed::TerrainSpeedConfig::default()),
             input_delay_ticks: Forked::new(u64::from(
@@ -392,7 +392,7 @@ impl Simulation {
     } // bridge collapse/debris/explosion
     /// Particle/smoke/gas/fire lifetime/offset/dir/insert draws: Scenario's,
     /// or while presentation particles are made or run
-    /// (`Simulation::present_particles`), their own stream, so the shared one
+    /// (`crate::sim::particles::spawn::begin_presenting_particles`), their own stream, so the shared one
     /// stays as the other games have it.
     #[cfg(test)]
     pub(crate) fn particle_rng(&mut self) -> &mut SimRng {
@@ -402,7 +402,7 @@ impl Simulation {
 
 /// Particle/smoke/gas/fire lifetime/offset/dir/insert draws: Scenario's,
 /// or while presentation particles are made or run
-/// (`Simulation::present_particles`), their own stream, so the shared one
+/// (`crate::sim::particles::spawn::begin_presenting_particles`), their own stream, so the shared one
 /// stays as the other games have it.
 pub(crate) fn particle_rng<'w>(
     particle_systems: &'w mut ParticleSystemStore,

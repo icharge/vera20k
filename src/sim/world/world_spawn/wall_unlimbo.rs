@@ -73,7 +73,22 @@ impl Simulation {
         //receiver, including its foundation/query order and scope admission.
         if !matches!(
             super::super::object_entry::classify_object(
-                self,
+                self.playfield_bounds(),
+                self.object_placement_scope_depth(),
+                &self.substrate.occupancy,
+                &self.substrate.raw_cell_occupation,
+                &self.substrate.entities,
+                &self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.debug_tools,
+                &self.fog,
+                &self.house_alliances,
+                &self.team_script_vm,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                self.overlay_grid.as_ref(),
+                &self.ares_firestorm,
                 rules,
                 CellObjectMember::Entity(id),
                 cell,
@@ -102,7 +117,22 @@ impl Simulation {
         //4407A0 repeats449440 AFTER sale, separately from Overlay's Track test.
         if !matches!(
             super::super::object_entry::classify_object(
-                self,
+                self.playfield_bounds(),
+                self.object_placement_scope_depth(),
+                &self.substrate.occupancy,
+                &self.substrate.raw_cell_occupation,
+                &self.substrate.entities,
+                &self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.debug_tools,
+                &self.fog,
+                &self.house_alliances,
+                &self.team_script_vm,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                self.overlay_grid.as_ref(),
+                &self.ares_firestorm,
                 rules,
                 CellObjectMember::Entity(id),
                 cells.lookup_world(coord.x, coord.y),
@@ -176,7 +206,6 @@ impl Simulation {
                 rules,
                 registry,
                 crate::sim::overlay_mark_host::OverlayRecalc::Immediate,
-                effects.reborrow(),
             ),
             &request,
         ) {
@@ -220,12 +249,19 @@ impl Simulation {
             .as_mut()
             .unwrap()
             .set_wall_owner(rx, ry, owner);
-        crate::sim::radio::transmit_to_contact(
-            self,
+        crate::sim::radio::transmit_object_message_to_contact(
+            &mut self.substrate,
+            &self.interner,
+            &self.house_alliances,
+            &self.houses,
+            &self.ares_tunnels,
+            &self.terrain_objects,
+            self.resolved_terrain.as_ref(),
+            self.session.binary_frame(),
+            &mut self.lifecycle_test_events,
             id,
             crate::sim::radio::RadioMessage::Break,
             rules,
-            effects,
         );
         let mut context = UninitContext::new(rules).with_effects(effects);
         //44082D/440856 reread type/owner for the final0/final1 pair. No live
@@ -331,7 +367,22 @@ impl Simulation {
         let cell = cells.lookup_world(coord.x, coord.y);
         if !matches!(
             super::super::object_entry::classify_object(
-                self,
+                self.playfield_bounds(),
+                self.object_placement_scope_depth(),
+                &self.substrate.occupancy,
+                &self.substrate.raw_cell_occupation,
+                &self.substrate.entities,
+                &self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.debug_tools,
+                &self.fog,
+                &self.house_alliances,
+                &self.team_script_vm,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                self.overlay_grid.as_ref(),
+                &self.ares_firestorm,
                 rules,
                 CellObjectMember::Entity(id),
                 cell,

@@ -1,7 +1,7 @@
 <img src="docs/images/new-conscirpt-hero-image.png" alt="Ảnh bìa VERA20K" width="100%">
 
 <p align="center" dir="ltr">
-  <strong>Tiếng Việt</strong> · <a href="README.sv.md" lang="sv">Svenska</a> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="README.zh-TW.md" lang="zh-TW">繁體中文</a> · <a href="README.de.md" lang="de">Deutsch</a> · <a href="README.ar.md" lang="ar" dir="rtl">العربية</a> · <a href="README.es.md" lang="es">Español</a> · <a href="README.ja.md" lang="ja">日本語</a> · <a href="README.ru.md" lang="ru">Русский</a> · <a href="README.th.md" lang="th">ไทย</a> · <a href="README.tr.md" lang="tr">Türkçe</a> · <a href="README.md" lang="en">English</a>
+  <strong>Tiếng Việt</strong> · <a href="README.sv.md" lang="sv">Svenska</a> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="README.zh-TW.md" lang="zh-TW">繁體中文</a> · <a href="README.de.md" lang="de">Deutsch</a> · <a href="README.ar.md" lang="ar" dir="rtl">العربية</a> · <a href="README.es.md" lang="es">Español</a> · <a href="README.ja.md" lang="ja">日本語</a> · <a href="README.ko.md" lang="ko">한국어</a> · <a href="README.ru.md" lang="ru">Русский</a> · <a href="README.th.md" lang="th">ไทย</a> · <a href="README.tr.md" lang="tr">Türkçe</a> · <a href="README.md" lang="en">English</a>
 </p>
 <p align="center" dir="ltr">
   <a href="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml?query=branch%3Amain" title="Lần chạy gần nhất của bài kiểm thử thư viện trên Linux (chạy thủ công)"><img src="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml/badge.svg?branch=main" alt="Kiểm thử thư viện trên Linux" height="23" align="middle"></a>
@@ -33,12 +33,9 @@ Gặp khó khăn? Xem [trang trợ giúp](https://vera20k.org/help) (tiếng Anh
 
 Chơi trên Nintendo Switch? Hãy thử [bản homebrew không chính thức](https://gitee.com/chumenzuoguai/vera20k-switch/releases) của chumenzuoguai.
 
-## Mục tiêu dự án
+## Tình trạng
 
-1. Giữ nguyên lối chơi, hình ảnh và không khí của Red Alert 2: Yuri's Revenge gốc.
-2. Hỗ trợ những trận đánh lớn hơn trên bản đồ 500×500 với tối đa **20.000 đơn vị**, **120 ô người chơi** trong chế độ Skirmish ngoại tuyến và **30 ô** khi chơi qua mạng LAN hoặc Internet.
-3. Đưa vào các tính năng RTS quen thuộc và cả một số tính năng chưa từng có.
-4. Client chơi mạng tích hợp sẵn
+Chế độ Skirmish và các trận qua LAN hoặc Internet đã chơi được. VERA20K còn có những tính năng mà bản gốc chưa từng có, như lệnh đội hình, biến dạng địa hình và chế độ RA2. Mod và bản đồ cũng có thể thêm mã riêng bằng [mô-đun Wasm](docs/wasm-modules/guide.md). Các chiến dịch vẫn chưa xong. Tiếp theo, chúng tôi muốn làm xong chúng, giúp các trận lớn chạy tốt trên máy tính cũ và thêm chế độ chơi và tính năng mới. Chúng tôi cũng muốn sửa lỗi, cải thiện trình tạo bản đồ ngẫu nhiên và làm giao diện tốt hơn, nhất là cho phần chơi nhiều người.
 
 ## Đóng góp
 

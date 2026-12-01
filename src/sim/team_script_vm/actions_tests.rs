@@ -10,6 +10,8 @@ use crate::sim::combat::TargetKind;
 use crate::sim::house_state::HouseState;
 use crate::sim::house_threat::house_threat_at_cell;
 use crate::sim::runtime::{SimResources, SimRuntime};
+use crate::sim::team_script_vm::orders::team_member_assign_target;
+use crate::sim::team_script_vm::orders::team_member_set_destination;
 use crate::sim::team_script_vm::reinforcements::create_team;
 use crate::sim::team_script_vm::team_ai::due_patrol_leaders;
 use crate::sim::team_script_vm::team_ai::team_update_period;
@@ -17,7 +19,9 @@ use crate::sim::team_script_vm::{
     TeamScriptAction, TeamScriptDefinition, TeamScriptVm, TeamTaskForceDefinition,
     TeamTaskForceEntry, TeamTypeDefinition, member_type_identity,
 };
+use crate::sim::tesla_charging::acquire_adjacent_tesla_coil;
 use crate::sim::trigger_runtime::install_team_ai_registry;
+use crate::sim::world::answer_batched_direct_scans;
 use crate::sim::world::batch_target_scans;
 #[cfg(test)]
 use crate::sim::world::batched_scans_used;
@@ -211,11 +215,23 @@ fn coordinate_attack_resolves_a_cell_focus_to_its_terrain_object() {
     };
     let sim = &mut runtime.simulation;
     let rules = &runtime.resources.rules;
-    sim.team_assign_mission_target(
+    team_assign_mission_target(
+        sim.playfield_bounds(),
+        &sim.substrate.occupancy,
+        &mut sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &mut sim.team_script_vm,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
         team,
         Some(TeamTarget::Cell { x: 25, y: 20 }),
         &rules,
-        &mut FrameEffects::default(),
     );
     let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
     sim.team_coordinate_attack(team, &rules, &mut FrameEffects::default());
@@ -269,7 +285,24 @@ fn wall_sale_detach_clears_only_matching_team_target_fields() {
         let team = sim
             .team_script_vm
             .create_team(receiver, script, vec![id], 0);
-        sim.team_assign_mission_target(team, target, &rules, &mut FrameEffects::default());
+        team_assign_mission_target(
+            sim.playfield_bounds(),
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.house_alliances,
+            &mut sim.team_script_vm,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            team,
+            target,
+            &rules,
+        );
         let state = sim.team_script_vm.teams.get_mut(&team).unwrap();
         state.focus = focus;
         state.zone = sold;
@@ -354,7 +387,23 @@ fn tesla_charger_team_recalls_an_automatic_target_but_keeps_an_explicit_attack()
         let source = sim
             .spawn_object("SHK", "Americans", 11, 12, 0, &rules)
             .unwrap();
-        assert!(sim.acquire_adjacent_tesla_coil(source, &rules, &mut FrameEffects::default()));
+        assert!(acquire_adjacent_tesla_coil(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.house_alliances,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            source,
+            &rules
+        ));
+        sim.apply_call_follow_ups_for_test(&rules);
         if !automatic {
             sim.assign_target_represented(
                 source,
@@ -561,25 +610,57 @@ fn patrol_clears_a_lost_target_then_returns_to_the_waypoint_on_the_next_visit() 
         state.cursor = 0;
         state.advance_pending = false;
     }
-    sim.team_assign_mission_target(
+    team_assign_mission_target(
+        sim.playfield_bounds(),
+        &sim.substrate.occupancy,
+        &mut sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &mut sim.team_script_vm,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
         team,
         Some(TeamTarget::Object(old)),
         &rules,
-        &mut FrameEffects::default(),
     );
     for &member in &members {
-        sim.team_member_assign_target(
+        team_member_assign_target(
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.house_alliances,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
             member,
             TeamTarget::Object(old),
             &rules,
-            &mut FrameEffects::default(),
         );
-        sim.team_member_set_destination(
+        sim.apply_call_follow_ups_for_test(&rules);
+        team_member_set_destination(
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.house_alliances,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
             member,
             Some(TeamTarget::Object(old)),
             &rules,
-            &mut FrameEffects::default(),
         );
+        sim.apply_call_follow_ups_for_test(&rules);
     }
     sim.session
         .set_binary_frame_for_test(rules.general.patrol_scan_frames() as u32);
@@ -685,7 +766,24 @@ fn batched_scans_spread_the_patrol_scans_over_the_period() {
             let mut effects = FrameEffects::default();
             for &team in &teams {
                 let waypoint = Some(TeamTarget::Cell { x: 30, y: 20 });
-                sim.team_assign_mission_target(team, waypoint, &rules, &mut effects);
+                team_assign_mission_target(
+                    sim.playfield_bounds(),
+                    &sim.substrate.occupancy,
+                    &mut sim.substrate.entities,
+                    &mut sim.substrate.call_follow_ups,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.house_alliances,
+                    &mut sim.team_script_vm,
+                    &sim.houses,
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    team,
+                    waypoint,
+                    &rules,
+                );
             }
             sim.run_team_ai_pass(&rules, None, &mut effects);
             for (scanned, &team) in scans.iter_mut().zip(&teams) {
@@ -754,7 +852,35 @@ fn a_patrol_takes_its_batched_answer_while_its_leader_stands() {
             )
             .unwrap();
             if answered {
-                sim.answer_batched_direct_scans(&[leader], ScanMission::Guard, &rules, None);
+                answer_batched_direct_scans(
+                    sim.playfield_bounds(),
+                    sim.playfield_size_height(),
+                    &sim.substrate.display,
+                    &sim.substrate.occupancy,
+                    &sim.substrate.raw_cell_occupation,
+                    &sim.substrate.entities,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.type_tech_levels,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.scenario_rng,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &sim.active_wave_links,
+                    &sim.team_script_vm,
+                    &sim.houses,
+                    &mut sim.scan_batch,
+                    sim.zone_grid.as_ref(),
+                    sim.path_grid.as_deref(),
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    &sim.power_states,
+                    &[leader],
+                    ScanMission::Guard,
+                    &rules,
+                    None,
+                );
             }
             change(&mut sim, team, leader);
             sim.team_step_script(team, &rules, None, &mut FrameEffects::default());
@@ -1014,21 +1140,9 @@ fn a_member_leaving_inside_a_placement_scope_skips_idle_mode() {
         entity.mission.set_current_for_test(hunt, 0);
     }
     sim.with_object_placement_scope(|sim| {
-        sim.team_remove_member(
-            team,
-            members[0],
-            false,
-            &rules,
-            &mut FrameEffects::default(),
-        );
+        sim.team_remove_member_for_test(team, members[0], false, &rules);
     });
-    sim.team_remove_member(
-        team,
-        members[1],
-        false,
-        &rules,
-        &mut FrameEffects::default(),
-    );
+    sim.team_remove_member_for_test(team, members[1], false, &rules);
     let queued = |id| sim.substrate.entities.get(id).unwrap().mission.queued();
     assert_eq!(queued(members[0]), MissionId::NONE, "inside the scope");
     assert_ne!(queued(members[1]), MissionId::NONE, "outside the scope");
@@ -1532,15 +1646,27 @@ fn script59_building_gate_and_retained_ammo_route_match_original_controls() {
         }
         if input["count"] == 0 {
             for &member in &members {
-                sim.team_remove_member(team, member, false, &rules, &mut FrameEffects::default());
+                sim.team_remove_member_for_test(team, member, false, &rules);
             }
         }
         if !first {
-            sim.team_assign_mission_target(
+            team_assign_mission_target(
+                sim.playfield_bounds(),
+                &sim.substrate.occupancy,
+                &mut sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &mut sim.team_script_vm,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
                 team,
                 Some(TeamTarget::Object(buildings[0])),
                 &rules,
-                &mut FrameEffects::default(),
             );
             // Changed waypoint now contains no building. A repeated visit
             // must retain the old target without running the first query.

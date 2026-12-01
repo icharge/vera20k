@@ -53,33 +53,45 @@ use crate::sim::components::BaleDepositEvent;
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::locomotor::MovementLayer;
-use crate::sim::radio::{self, RadioMessage};
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
 
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
+use crate::sim::ares_firestorm::FirestormHouses;
 use crate::sim::ares_tiberium_storage::ares_deposit_tiberium;
 use crate::sim::ares_tiberium_storage::give_tiberium;
+use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::building_art::clear_building_anim_slot;
+use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::mission_host_promote;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::authority::mission_ready_to_commence;
+use crate::sim::movement::navcom::locomotor_stop_moving;
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::pathfinding::PathGrid;
+use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
+use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::ExpiryListeners;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::SimSoundEvent;
+use crate::sim::world::gated::DebugTools;
+use crate::sim::world::gated::LifecycleTestEvents;
 
 /// The type whose model a harvester shows while its unload latch
 /// (Unit+0x6D1) is set: the type's `UnloadingClass=`, which raising the latch
@@ -127,7 +139,33 @@ pub(crate) fn mission_unload(
     if entity.seldom.radio_contacts.is_empty() {
         sim.unit_enter_idle_mode(id, rules, false, effects);
         set_unload_latch(&mut sim.interner, &mut sim.substrate, rules, id, false);
-        stop_if_moving(sim, rules, id, effects);
+        stop_if_moving(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.scenario_rng,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &sim.trigger_runtime,
+            rules,
+            id,
+        );
+        sim.apply_call_follow_ups(rules, effects);
         commence_if_ready(
             &sim.substrate.occupancy,
             &mut sim.substrate.entities,
@@ -167,10 +205,7 @@ pub(crate) fn mission_unload(
         return 5;
     }
     // C 0x0073DFBD: the first pass arms the stage and the latch.
-    let unloading = entity
-        .miner
-        .as_ref()
-        .is_some_and(|miner| miner.unload_active);
+    let unloading = entity.miner().is_some_and(|miner| miner.unload_active);
     if !unloading {
         if let Some(entity) = sim.substrate.entities.get_mut(id) {
             entity.restart_native_stage(0, now as i32, 1);
@@ -182,26 +217,77 @@ pub(crate) fn mission_unload(
             sim.resolved_terrain.as_ref(),
             id,
         ) {
-            crate::sim::world::building_anim::start_refinery_unload(sim, rules, building);
+            crate::sim::world::building_anim::start_refinery_unload(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.building_upgrade_art_names,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.fog,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.expiry_listeners,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &sim.power_states,
+                &mut sim.alpha_shapes,
+                rules,
+                building,
+            );
         }
         set_status(&mut sim.substrate, id, UNLOAD_DUMPING);
         return epilogue(&mut sim.scenario_rng, &sim.substrate, rules, id);
     }
     match entity.mission.handler_state() {
-        UNLOAD_DUMPING => unload_dumping(sim, rules, id, effects),
-        UNLOAD_FINISHING => unload_finishing(sim, rules, id, effects),
+        UNLOAD_DUMPING => unload_dumping(sim, rules, id),
+        UNLOAD_FINISHING => {
+            let delay = unload_finishing(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &sim.team_script_vm,
+                &sim.houses,
+                sim.zone_grid.as_ref(),
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                sim.overlay_grid.as_ref(),
+                &sim.ares_firestorm,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
+                rules,
+                id,
+            );
+            sim.apply_call_follow_ups(rules, effects);
+            delay
+        }
         _ => epilogue(&mut sim.scenario_rng, &sim.substrate, rules, id),
     }
 }
 
 /// E 0x0073E2BF: the dump state, re-reading the building west of the miner
 /// on every dispatch.
-fn unload_dumping(
-    sim: &mut Simulation,
-    rules: &RuleSet,
-    id: u64,
-    effects: &mut FrameEffects<'_>,
-) -> i32 {
+fn unload_dumping(sim: &mut Simulation, rules: &RuleSet, id: u64) -> i32 {
     let now = sim.session.binary_frame();
     let Some(building) = unload_building(
         &sim.substrate.occupancy,
@@ -210,7 +296,20 @@ fn unload_dumping(
         id,
     ) else {
         // 0x0073E311..0x0073E350: no building → OVER_OUT, Queue(Harvest, 1).
-        radio::transmit_to_contact(sim, id, RadioMessage::Break, rules, effects);
+        crate::sim::radio::transmit_object_message_to_contact(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.house_alliances,
+            &sim.houses,
+            &sim.ares_tunnels,
+            &sim.terrain_objects,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            &mut sim.lifecycle_test_events,
+            id,
+            crate::sim::radio::RadioMessage::Break,
+            rules,
+        );
         let _ = mission_queue_exact(
             &sim.substrate.occupancy,
             &mut sim.substrate.entities,
@@ -234,13 +333,37 @@ fn unload_dumping(
     // 0x0073E355..0x0073E374: `HarvesterDumpRate × 900 <= Value`. The
     // integer stage crosses at ceil(rate × 900) (`GeneralRules`).
     if stage >= i32::from(rules.general.harvester_dump_frames) {
-        crate::sim::world::building_anim::begin_refinery_unload_gate(sim, rules, building);
+        crate::sim::world::building_anim::begin_refinery_unload_gate(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &sim.power_states,
+            &mut sim.alpha_shapes,
+            rules,
+            building,
+        );
         let drained = sim
             .substrate
-            .entities
-            .get_mut(id)
-            .and_then(|entity| entity.miner.as_mut())
-            .and_then(|miner| drain_first_slot(&mut miner.cargo));
+            .update_miner(id, |miner| drain_first_slot(&mut miner.cargo))
+            .flatten();
         if let Some((slot, bales)) = drained {
             pay_refinery_owner(
                 &sim.substrate.entities,
@@ -266,7 +389,33 @@ fn unload_dumping(
         } else {
             // 0x0073E4DC..0x0073E534: empty → ProductionAnim, state 4,
             // SpecialAnim destroyed.
-            crate::sim::world::building_anim::end_refinery_unload_empty(sim, rules, building);
+            crate::sim::world::building_anim::end_refinery_unload_empty(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.building_upgrade_art_names,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.fog,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.expiry_listeners,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &sim.power_states,
+                &mut sim.alpha_shapes,
+                rules,
+                building,
+            );
             set_status(&mut sim.substrate, id, UNLOAD_FINISHING);
             #[cfg(any(test, feature = "test-support"))]
             sim.bale_events.push(BaleDepositEvent {
@@ -280,7 +429,33 @@ fn unload_dumping(
     // X 0x0073E539..0x0073E5AC: a new order (NavCom and a queued mission
     // other than Harvest) ends the unload early, gate or not.
     if new_order_pending(&sim.substrate.entities, id) {
-        crate::sim::world::building_anim::end_refinery_unload_empty(sim, rules, building);
+        crate::sim::world::building_anim::end_refinery_unload_empty(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &sim.power_states,
+            &mut sim.alpha_shapes,
+            rules,
+            building,
+        );
         set_status(&mut sim.substrate, id, UNLOAD_FINISHING);
     }
     1
@@ -289,46 +464,95 @@ fn unload_dumping(
 /// F 0x0073E17F: wait out the refinery's ProductionAnim, drop the latch and
 /// hand back to Harvest (or to the new order).
 fn unload_finishing(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlays: Option<&OverlayGrid>,
+    ares_firestorm: &FirestormHouses,
+    ares_tunnels: &AresTunnels,
+    triggers: &TriggerRuntime,
     rules: &RuleSet,
     id: u64,
-    effects: &mut FrameEffects<'_>,
 ) -> i32 {
-    let now = sim.session.binary_frame();
+    let now = session.binary_frame();
     if let Some(building) = unload_building(
-        &sim.substrate.occupancy,
-        &sim.substrate.entities,
-        sim.resolved_terrain.as_ref(),
+        &substrate.occupancy,
+        &substrate.entities,
+        resolved_terrain.as_ref(),
         id,
-    ) && let Some(building) = sim.substrate.entities.get(building)
-        && sim
+    ) && let Some(building) = substrate.entities.get(building)
+        && interner
             .object_type(building.type_ref(), rules)
             .is_some_and(|object| object.refinery)
         && building.building_art.anim_slots()[8].is_some()
     {
         return 1;
     }
-    set_unload_latch(&mut sim.interner, &mut sim.substrate, rules, id, false);
-    if new_order_pending(&sim.substrate.entities, id) {
-        stop_if_moving(sim, rules, id, effects);
+    set_unload_latch(&mut *interner, &mut *substrate, rules, id, false);
+    if new_order_pending(&substrate.entities, id) {
+        stop_if_moving(
+            playfield_bounds,
+            playfield_size_height,
+            object_placement_scope_depth,
+            &mut *substrate,
+            &mut *interner,
+            terrain_objects,
+            session,
+            debug_tools,
+            &mut *rng,
+            fog,
+            alliances,
+            &mut *lifecycle_test_events,
+            &mut *sounds,
+            teams,
+            houses,
+            zone_grid,
+            path_grid_slot,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlays,
+            ares_firestorm,
+            triggers,
+            rules,
+            id,
+        );
+        // Sim-scale deviation (notes wait for the world caller): the stop's
+        // notes (a Fly, Jumpjet or Tunnel stop's, mods only) apply after the
+        // Commence below (F 0x0073E17F).
         commence_if_ready(
-            &sim.substrate.occupancy,
-            &mut sim.substrate.entities,
-            &sim.interner,
-            &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
+            &substrate.occupancy,
+            &mut substrate.entities,
+            &*interner,
+            houses,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
             rules,
             id,
         );
     } else {
         let _ = mission_queue_exact(
-            &sim.substrate.occupancy,
-            &mut sim.substrate.entities,
-            &sim.interner,
-            &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
+            &substrate.occupancy,
+            &mut substrate.entities,
+            &*interner,
+            houses,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
             id,
             MissionId::from_known(MissionType::Harvest),
             0,
@@ -341,20 +565,33 @@ fn unload_finishing(
         // Teleport (the Unit setter's Teleporter arm) and warps, and the
         // warp's Per_Cell release drops the contact. Native reading; no row.
         if mission_ready_to_commence(
-            &sim.substrate.occupancy,
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
+            &substrate.occupancy,
+            &substrate.entities,
+            &*interner,
+            houses,
+            resolved_terrain.as_ref(),
+            session.binary_frame(),
             id,
             rules,
         ) {
-            radio::transmit_to_contact(sim, id, RadioMessage::Break, rules, effects);
-            let _ = sim.substrate.mission_commence_exact(id, now);
+            crate::sim::radio::transmit_object_message_to_contact(
+                &mut *substrate,
+                &*interner,
+                alliances,
+                houses,
+                ares_tunnels,
+                terrain_objects,
+                resolved_terrain.as_ref(),
+                session.binary_frame(),
+                &mut *lifecycle_test_events,
+                id,
+                crate::sim::radio::RadioMessage::Break,
+                rules,
+            );
+            let _ = substrate.mission_commence_exact(id, now);
         }
     }
-    epilogue(&mut sim.scenario_rng, &sim.substrate, rules, id)
+    epilogue(&mut *rng, &*substrate, rules, id)
 }
 
 /// Unit `Per_Cell_Process(2)` after Ready/Commence (`0x0073ACD7..0x0073AD48`)
@@ -369,19 +606,26 @@ fn unload_finishing(
 /// queued Enter first. Evidence: tools/spatial_oracle/refinery_dock.json
 /// `per_cell_release` rows.
 pub(crate) fn per_cell_release_dock_contact(
-    sim: &mut Simulation,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    ares_tunnels: &AresTunnels,
+    binary_frame: u32,
     rules: &RuleSet,
     id: u64,
-    effects: &mut FrameEffects<'_>,
 ) {
     let unload = MissionId::from_known(MissionType::Unload);
     let enter = MissionId::from_known(MissionType::Enter);
     // The Harvester arm, then the Weeder arm; each reads Contacts[0] afresh.
     for weeder in [false, true] {
-        let Some(entity) = sim.substrate.entities.get(id) else {
+        let Some(entity) = substrate.entities.get(id) else {
             return;
         };
-        let armed = sim
+        let armed = interner
             .object_type(entity.type_ref(), rules)
             .is_some_and(|object| {
                 if weeder {
@@ -393,18 +637,15 @@ pub(crate) fn per_cell_release_dock_contact(
             && entity.mission.effective() != unload
             && entity.mission.current() != enter
             && entity.mission.queued() != enter
-            && !entity
-                .miner
-                .as_ref()
-                .is_some_and(|miner| miner.unload_active);
+            && !entity.miner().is_some_and(|miner| miner.unload_active);
         let dock = armed
             && entity
                 .seldom
                 .radio_contacts
                 .slot(0)
-                .and_then(|contact| sim.substrate.entities.get(contact))
+                .and_then(|contact| substrate.entities.get(contact))
                 .filter(|contact| contact.category() == EntityCategory::Structure)
-                .and_then(|contact| sim.object_type(contact.type_ref(), rules))
+                .and_then(|contact| interner.object_type(contact.type_ref(), rules))
                 .is_some_and(|building| {
                     if weeder {
                         building.weeder
@@ -413,7 +654,20 @@ pub(crate) fn per_cell_release_dock_contact(
                     }
                 });
         if dock {
-            radio::transmit_to_contact(sim, id, RadioMessage::Break, rules, effects);
+            crate::sim::radio::transmit_object_message_to_contact(
+                &mut *substrate,
+                interner,
+                alliances,
+                houses,
+                ares_tunnels,
+                terrain_objects,
+                terrain,
+                binary_frame,
+                &mut *lifecycle_test_events,
+                id,
+                crate::sim::radio::RadioMessage::Break,
+                rules,
+            );
         }
     }
 }
@@ -440,12 +694,10 @@ fn set_unload_latch(
                 .and_then(|object| object.unloading_class.clone())
         })
         .map(|name| interner.intern(&name));
+    substrate.update_miner(id, |miner| miner.unload_active = true);
     let Some(entity) = substrate.entities.get_mut(id) else {
         return;
     };
-    if let Some(miner) = entity.miner.as_mut() {
-        miner.unload_active = true;
-    }
     entity.seldom.display_type_override.image = image;
 }
 
@@ -453,15 +705,14 @@ fn set_unload_latch(
 /// ticking at its rate until Mission_Harvest re-arms it. Returns whether the
 /// latch was set.
 pub(crate) fn clear_unload_latch(substrate: &mut ObjectSubstrate, id: u64) -> bool {
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some(was_set) = substrate.update_miner(id, |miner| {
+        std::mem::replace(&mut miner.unload_active, false)
+    }) else {
         return false;
     };
-    let Some(miner) = entity.miner.as_mut() else {
-        return false;
-    };
-    let was_set = miner.unload_active;
-    miner.unload_active = false;
-    entity.seldom.display_type_override.image = None;
+    if let Some(entity) = substrate.entities.get_mut(id) {
+        entity.seldom.display_type_override.image = None;
+    }
     was_set
 }
 
@@ -555,11 +806,60 @@ fn new_order_pending(entities: &EntityStore, id: u64) -> bool {
 }
 
 /// `vt+0x500` when the locomotor still moves (`0x0073DF1C` / `0x0073E22C`).
-fn stop_if_moving(sim: &mut Simulation, rules: &RuleSet, id: u64, effects: &mut FrameEffects<'_>) {
-    if let Some(entity) = sim.entities().get(id)
+fn stop_if_moving(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlays: Option<&OverlayGrid>,
+    ares_firestorm: &FirestormHouses,
+    triggers: &TriggerRuntime,
+    rules: &RuleSet,
+    id: u64,
+) {
+    if let Some(entity) = substrate.entities.get(id)
         && crate::sim::movement::motion_query::is_moving(entity).unwrap_or(false)
-        && let Err(cause) =
-            sim.locomotor_stop_moving(id, rules, Some(rules.overlay_registry()), effects)
+        && let Err(cause) = locomotor_stop_moving(
+            playfield_bounds,
+            playfield_size_height,
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            terrain_objects,
+            session,
+            debug_tools,
+            rng,
+            fog,
+            alliances,
+            lifecycle_test_events,
+            sounds,
+            teams,
+            houses,
+            zone_grid,
+            path_grid_slot,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlays,
+            ares_firestorm,
+            triggers,
+            id,
+            rules,
+        )
     {
         log::warn!("Harvester {id} could not stop: {cause}");
     }

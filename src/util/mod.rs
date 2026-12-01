@@ -32,6 +32,7 @@ pub mod fixed_math;
 pub mod flh_transform;
 pub mod fnv;
 pub mod folder_picker;
+pub mod gzip;
 pub mod forked;
 pub mod import_status;
 pub mod ini_roots;
@@ -62,6 +63,7 @@ pub mod rect;
 pub mod retail_pointer_sort;
 pub mod retail_trig;
 pub mod save_codec;
+pub mod save_storage;
 pub(crate) mod sha1;
 pub mod sha256;
 pub mod synced;
@@ -81,6 +83,7 @@ pub mod native_affine;
 // Platform services retain the standard-library types on native targets.
 pub mod file_system;
 pub mod sync;
+pub mod mappic;
 pub mod thread_stack;
 pub mod time;
 

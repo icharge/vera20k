@@ -98,9 +98,11 @@ use crate::sim::components::NavTargetRef;
 use crate::sim::ext_modules::held::ext_module_image;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
+use crate::sim::world::engage_check;
 use crate::sim::world::entity_display_layer;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::object_seen_by;
+use crate::sim::world::target_check;
 
 /// `Relation` values (appendix 8.3, enum 9).
 const RELATION_SELF: i64 = 0;
@@ -246,7 +248,7 @@ impl Reader<'_> {
                 let raw = f32::from_bits(entity.veterancy.raw().bits());
                 (f64::from(raw) * 100.0) as i64
             }
-            "Storage" => match entity.miner.as_ref() {
+            "Storage" => match entity.miner() {
                 Some(miner) => miner.cargo().len() as i64,
                 None => entity.seldom.slave.cargo().len() as i64,
             },
@@ -333,17 +335,29 @@ impl Reader<'_> {
                 entity.category() == EntityCategory::Structure && entity.in_construction_bstate(),
             ),
             "Parasite" => entity.parasite.eater().map_or(0, |eater| eater as i64),
-            "Cloaked" => i64::from(
-                entity
-                    .cloak
-                    .as_ref()
-                    .is_some_and(|cloak| cloak.is_fully_cloaked()),
-            ),
+            "Cloaked" => i64::from(entity.cloak().is_some_and(|cloak| cloak.is_fully_cloaked())),
             "NearbyEnemyCount" => self.nearby_enemy_count(entity, |other| Some(other.owner())),
             "TargetInRange" | "CanFireAtTarget" => match entity.attack_target.target() {
                 None => 0,
                 Some(target) => {
-                    let (in_range, can_fire) = self.sim.target_check(self.rules, id, target);
+                    let (in_range, can_fire) = target_check(
+                        &self.sim.substrate.occupancy,
+                        &self.sim.substrate.entities,
+                        &self.sim.substrate.voxel_anims,
+                        &self.sim.interner,
+                        &self.sim.terrain_objects,
+                        &self.sim.session,
+                        &self.sim.fog,
+                        &self.sim.house_alliances,
+                        &self.sim.active_wave_links,
+                        &self.sim.houses,
+                        self.sim.resolved_terrain.as_ref(),
+                        self.sim.overlay_grid.as_ref(),
+                        &self.sim.power_states,
+                        self.rules,
+                        id,
+                        target,
+                    );
                     i64::from(if name == "TargetInRange" {
                         in_range
                     } else {
@@ -441,6 +455,36 @@ impl Reader<'_> {
             ),
             Err(status) => (0, status),
         })
+    }
+
+    /// `ProductionQueued` (appendix 7.7, 0.3.0) of TechnoType `id` for the
+    /// viewpoint house: the copies of it its factory of that kind
+    /// (`FactoryRegistry::owner_view`) holds, the one in production
+    /// included; 0 without a factory. A direct `get` has no viewpoint and
+    /// answers `Unsupported`.
+    pub(super) fn production_queued(&self, id: u32, view: View) -> Result<(i64, Status), Invalid> {
+        let object = i32::try_from(id)
+            .ok()
+            .and_then(|id| techno_type(self.rules, id))
+            .ok_or_else(|| Invalid(format!("no TechnoType {id}")))?;
+        let house = match self.viewpoint(view) {
+            Ok(house) => house,
+            Err(status) => return Ok((0, status)),
+        };
+        let category = crate::sim::production::category_for_object(object);
+        let (Some(type_id), Some(factory)) = (
+            self.sim.interner.get(&object.id),
+            self.sim.production.factories().owner_view(house, category),
+        ) else {
+            return Ok((0, Status::Ok));
+        };
+        let active = factory.object.is_some_and(|held| held.type_id == type_id);
+        let queued = factory
+            .queue
+            .iter()
+            .filter(|e| e.type_id == type_id)
+            .count();
+        Ok((i64::from(active) + queued as i64, Status::Ok))
     }
 
     /// `find` over types (scope 3), by type ID: a wildcard type
@@ -552,7 +596,24 @@ impl Reader<'_> {
         if self.sim.entities().get(shooter).is_none() {
             return (0, Status::Gone);
         }
-        let (error, no_damage, in_range) = self.sim.engage_check(self.rules, shooter, target);
+        let (error, no_damage, in_range) = engage_check(
+            &self.sim.substrate.occupancy,
+            &self.sim.substrate.entities,
+            &self.sim.substrate.voxel_anims,
+            &self.sim.interner,
+            &self.sim.terrain_objects,
+            &self.sim.session,
+            &self.sim.fog,
+            &self.sim.house_alliances,
+            &self.sim.active_wave_links,
+            &self.sim.houses,
+            self.sim.resolved_terrain.as_ref(),
+            self.sim.overlay_grid.as_ref(),
+            &self.sim.power_states,
+            self.rules,
+            shooter,
+            target,
+        );
         let value = match error {
             FireError::Illegal | FireError::Cant => ENGAGE_ILLEGAL,
             _ if no_damage => ENGAGE_NO_DAMAGE,

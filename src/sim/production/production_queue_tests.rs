@@ -1022,6 +1022,7 @@ fn human_mobile_completion_retains_identity_until_next_frame_place() {
                 &mut sim.production,
                 &sim.session,
                 &sim.debug_tools,
+                &sim.ext_modules,
                 &mut sim.houses,
             );
 
@@ -1862,6 +1863,7 @@ fn build_time_inputs_read_owner_power_and_matching_factories() {
             &sim.interner,
             &sim.houses,
             &sim.power_states,
+            sim.production.live_rules(),
             &rules,
             owner,
             obj,
@@ -1931,6 +1933,7 @@ fn wall_build_time_inputs_carry_the_wall_coefficient() {
         &sim.interner,
         &sim.houses,
         &sim.power_states,
+        sim.production.live_rules(),
         &rules,
         americans,
         wall,
@@ -1947,6 +1950,7 @@ fn wall_build_time_inputs_carry_the_wall_coefficient() {
             &sim.interner,
             &sim.houses,
             &sim.power_states,
+            sim.production.live_rules(),
             &rules,
             americans,
             tower
@@ -2526,7 +2530,15 @@ fn only_a_busy_airfield_refuses_its_type() {
     let owner = sim.interner.intern("Americans");
     let factory = |sim: &Simulation, name: &str, skip_gate: bool| {
         super::find_factory(
-            sim,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.production,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            &sim.trigger_runtime,
+            &sim.ext_modules,
             &rules,
             owner,
             rules.object(name).unwrap(),
@@ -2824,7 +2836,23 @@ fn a_producer_without_weapons_factory_takes_the_generic_exit_arm() {
         )
         .unwrap();
         let dock = crate::sim::docking::building_dock::building_dock_cell(
-            &sim,
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.occupancy,
+            &sim.substrate.raw_cell_occupation,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
             1,
             product,
             (0, 0),

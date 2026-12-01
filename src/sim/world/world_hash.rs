@@ -56,7 +56,7 @@ use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
-use crate::sim::wave::WaveStore;
+use crate::sim::wave::{ActiveWaveLinks, WaveStore};
 use crate::sim::world::bridge_orchestrator::PendingBridgeCells;
 use crate::sim::world::ice::CrackedIce;
 use crate::sim::world::ice::hash_ice_cracks;
@@ -917,13 +917,9 @@ fn hash_projectiles(
     }
 }
 
-fn hash_waves(
-    waves: &WaveStore,
-    active_wave_links: &std::collections::BTreeMap<u64, u64>,
-    hasher: &mut impl Hasher,
-) {
+fn hash_waves(waves: &WaveStore, active_wave_links: &ActiveWaveLinks, hasher: &mut impl Hasher) {
     active_wave_links.len().hash(hasher);
-    for (&owner_id, &wave_id) in active_wave_links {
+    for (owner_id, wave_id) in active_wave_links.iter() {
         owner_id.hash(hasher);
         wave_id.hash(hasher);
     }
@@ -1230,6 +1226,12 @@ fn hash_production(
     production.hash_primary_factories(hasher);
     production.next_enqueue_order().hash(hasher);
     hash_factory_registry(production, hasher); // P5b: the authoritative factory registry
+    // A Wasm module's in-match production rules (RFC 0001 0.3.0); none in
+    // stock play, which keeps its hash.
+    if !production.live_rules().is_empty() {
+        b"live-production-rules-v1".hash(hasher);
+        production.live_rules().hash(hasher);
+    }
 
     // Live ore/gem identity and quantity are folded by `hash_overlay_grid`.
     ore_growth_config.hash_enabled(hasher);

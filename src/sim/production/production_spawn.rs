@@ -12,15 +12,22 @@ use crate::sim::find_nearby_cell::{NearbyArgs, NearbyFootprint, PassabilityArgs}
 use crate::sim::world::FrameEffects;
 use crate::sim::world::Simulation;
 
+use crate::sim::ares_firestorm::FirestormHouses;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
+use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::houses::Houses;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::vision::FogState;
 use crate::sim::world::entity_object_type;
+use crate::sim::world::gated::DebugTools;
 
 /// The arm of `BuildingClass::ExitObject_Main @ 0x00443C60` that releases a
 /// produced Unit or Infantry. The producer's BuildingType alone picks it
@@ -84,21 +91,53 @@ pub(super) struct DockExit {
 /// `None` is the empty dock Cell, on which both arms answer 0
 /// (`0x00445696`).
 pub(super) fn dock_exit(
-    sim: &Simulation,
+    playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    interner: &crate::sim::intern::StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    ares_firestorm: &FirestormHouses,
     rules: &RuleSet,
     producer_id: u64,
     mover: u64,
     offered: (i16, i16),
 ) -> Option<DockExit> {
     let cell = crate::sim::docking::building_dock::building_dock_cell(
-        sim,
+        playfield_bounds,
+        playfield_size_height,
+        object_placement_scope_depth,
+        occupancy,
+        raw_occupation,
+        entities,
+        interner,
+        terrain_objects,
+        session,
+        debug_tools,
+        fog,
+        alliances,
+        teams,
+        houses,
+        terrain,
+        overlays,
+        ares_firestorm,
         producer_id,
         mover,
         offered,
         rules,
     )?;
-    let producer = sim.substrate.entities.get(producer_id)?;
-    let producer_type = entity_object_type(&sim.interner, producer, rules)?;
+    let producer = entities.get(producer_id)?;
+    let producer_type = entity_object_type(interner, producer, rules)?;
     let (coordinate, facing) =
         dock_exit_coordinate_and_facing(producer, producer_type, (cell.0 as i16, cell.1 as i16));
     Some(DockExit {
@@ -163,25 +202,65 @@ fn dock_exit_coordinate_and_facing(
 /// producer to its product, through the shared radio owners, which own the
 /// reciprocal contacts, flags and their cleanup. No class test precedes
 /// them, and their answers are ignored.
-pub fn mark_war_factory_spawn_contact(
-    sim: &mut Simulation,
-    rules: &RuleSet,
+pub(crate) fn mark_war_factory_spawn_contact(
+    substrate: &mut crate::sim::world::ObjectSubstrate,
+    interner: &crate::sim::intern::StringInterner,
+    alliances: &crate::sim::house_diplomacy::HouseAlliances,
+    houses: &crate::sim::houses::Houses,
+    ares_tunnels: &crate::sim::ares_tunnel::AresTunnels,
+    terrain_objects: &crate::sim::terrain_object::TerrainObjectStore,
+    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    binary_frame: u32,
+    lifecycle_test_events: &mut crate::sim::world::gated::LifecycleTestEvents,
     producer_id: u64,
     produced_id: u64,
-    effects: &mut FrameEffects<'_>,
+    rules: &RuleSet,
 ) {
     for message in [
         crate::sim::radio::RadioMessage::Hello,
         crate::sim::radio::RadioMessage::Tether,
     ] {
-        crate::sim::radio::transmit(
-            sim,
+        crate::sim::radio::transmit_object_message(
+            substrate,
+            interner,
+            alliances,
+            houses,
+            ares_tunnels,
+            terrain_objects,
+            terrain,
+            binary_frame,
+            lifecycle_test_events,
             producer_id,
             produced_id,
             message,
             crate::sim::radio::RadioPayload::default(),
             rules,
-            effects,
+        );
+    }
+}
+
+impl Simulation {
+    /// [`mark_war_factory_spawn_contact`] for fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mark_war_factory_spawn_contact_for_test(
+        &mut self,
+        rules: &RuleSet,
+        producer_id: u64,
+        produced_id: u64,
+    ) {
+        mark_war_factory_spawn_contact(
+            &mut self.substrate,
+            &self.interner,
+            &self.house_alliances,
+            &self.houses,
+            &self.ares_tunnels,
+            &self.terrain_objects,
+            self.resolved_terrain.as_ref(),
+            self.session.binary_frame(),
+            &mut self.lifecycle_test_events,
+            producer_id,
+            produced_id,
+            rules,
         );
     }
 }

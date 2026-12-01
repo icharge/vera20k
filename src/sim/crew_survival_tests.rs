@@ -9,6 +9,7 @@ use crate::rules::ini_parser::IniFile;
 
 use crate::sim::combat::{EntityDamageEvent, RAD_NO_ATTACKER, ReceiverCallFlags};
 use crate::sim::house_state::HouseState;
+use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::passenger::{PassengerCargo, PassengerRole};
 use crate::sim::rng::SimRng;
 use crate::sim::trigger_runtime::attach_object_trigger_tag;
@@ -1013,12 +1014,7 @@ fn a_crewed_vehicle_rolls_crew_escape_then_places_its_crewman() {
         ] {
             let mut sim = sim_with_houses(seed);
             let mcv = spawn(&mut sim, &rules, "AMCV", owner, 10, 10);
-            sim.foot_mark_remove(
-                mcv,
-                &rules,
-                None,
-                &mut crate::sim::world::FrameEffects::default(),
-            );
+            sim.foot_mark_remove_for_test(mcv, &rules, None);
             let before = sim.substrate.entities.keys_sorted();
             let mut replay = sim.scenario_rng.clone();
             sim.spawn_vehicle_crew(
@@ -1090,7 +1086,7 @@ fn hijacked_vehicle_returns_its_captor_without_an_escape_roll() {
         .record(captor);
     assert!(!rules.object("APC").unwrap().crewed);
     assert!(rules.object("APC").unwrap().passengers > 0);
-    sim.foot_mark_remove(unit, &rules, None, &mut FrameEffects::default());
+    sim.foot_mark_remove_for_test(unit, &rules, None);
     let before = sim.substrate.entities.keys_sorted();
     let mut expected_rng = sim.scenario_rng.clone();
     expected_rng.next_u32(); // Infantry construction, no CrewEscape/GetCrew draw.
@@ -1193,12 +1189,7 @@ fn a_crewman_leaving_a_bridge_deck_keeps_the_vehicle_coordinate() {
             unit.position.set_sub_x_for_test(sub_x);
             unit.position.set_sub_y_for_test(sub_y);
         }
-        sim.foot_mark_remove(
-            mcv,
-            &rules,
-            None,
-            &mut crate::sim::world::FrameEffects::default(),
-        );
+        sim.foot_mark_remove_for_test(mcv, &rules, None);
         let before = sim.substrate.entities.keys_sorted();
         let mut replay = sim.scenario_rng.clone();
         sim.spawn_vehicle_crew(
@@ -1243,12 +1234,7 @@ fn prevent_escape_and_passenger_capacity_skip_the_crew_draw() {
     let mcv = spawn(&mut sim, &rules, "AMCV", "Americans", 10, 10);
     let ifv = spawn(&mut sim, &rules, "IFV", "Americans", 20, 10);
     for (id, prevent) in [(mcv, true), (ifv, false)] {
-        sim.foot_mark_remove(
-            id,
-            &rules,
-            None,
-            &mut crate::sim::world::FrameEffects::default(),
-        );
+        sim.foot_mark_remove_for_test(id, &rules, None);
         let before = sim.scenario_rng.state();
         sim.spawn_vehicle_crew(
             &rules,
@@ -1964,13 +1950,14 @@ fn selection_ejects_partner_passenger(power_loss: bool) {
         };
         assert!(sim.apply_command("AlliedHuman", &select, Some(&rules)));
         sim.session.set_binary_frame_for_test(15);
-        assert!(sim.update_ares_powered_by(actor, &rules, None, &mut effects));
+        assert!(sim.update_ares_powered_by(actor, &rules, &mut effects));
         assert!(sim.entities().get(actor).unwrap().deactivated.is_offline());
     } else {
         assert!(sim.techno_select(
             actor,
             crate::sim::world::UninitContext::new(&rules).with_effects(&mut effects),
         ));
+        sim.apply_call_follow_ups(&rules, &mut effects);
     }
     let selected = |sim: &Simulation, id: u64| {
         sim.substrate
@@ -2007,14 +1994,91 @@ fn selection_ejects_partner_passenger(power_loss: bool) {
         .seldom
         .selection
         .set_selected_for_test(false);
+    let mut effects = crate::sim::world::FrameEffects::default().with_local_planning(&mut boundary);
     assert!(sim.techno_select(
         passenger,
-        crate::sim::world::UninitContext::new(&rules).with_effects(
-            &mut crate::sim::world::FrameEffects::default().with_local_planning(&mut boundary)
-        ),
+        crate::sim::world::UninitContext::new(&rules).with_effects(&mut effects),
     ));
+    sim.apply_call_follow_ups(&rules, &mut effects);
     assert!(selected(&sim, escapee_partner));
     assert!(passenger_spoke(&sim));
+}
+
+/// `TechnoClass::Select @ 0x006FBFA0`: the object's Tag hears event 33
+/// (`0x006FBFE4`) before VoiceSelect (`0x006FC018`), so a Selected-by-player
+/// Trigger's EVA speech (TAction 21) is asked for before the voice. Select
+/// leaves both for its caller ([`crate::sim::world::CallFollowUp::SelectTail`]).
+#[test]
+fn select_raises_its_tag_event_before_its_voice() {
+    let mut ini = IniFile::from_str(RULES);
+    ini.merge(&IniFile::from_str("[E1]\nVoiceSelect=CrewReady\n"));
+    let rules = RuleSet::from_ini_with_fixed_art_and_sounds_for_test(
+        &ini,
+        &IniFile::from_str(ART),
+        &["CrewReady"],
+    )
+    .unwrap();
+    let mut sim = sim_on_arena(1, &rules);
+    intern_rule_type_ids(&mut sim.interner, &rules);
+    sim.resolve_type_handles(&rules);
+    let owner = sim.interner.intern("AlliedHuman");
+    sim.session.set_current_house_for_test(Some(owner));
+    let actor = spawn(&mut sim, &rules, "E1", "AlliedHuman", 20, 10);
+    let map = crate::map::map_file::MapFile::from_bytes(
+        b"[Map]\nSize=0,0,32,32\nLocalSize=0,0,32,32\n\
+          [IsoMapPack5]\n1=DwALABwBAAIA/////wAAABEAAA==\n\
+          [Triggers]\nSPEAK=AlliedHuman,<none>,Speak,0,1,1,1,0\n\
+          [Events]\nSPEAK=1,33,0,0\n\
+          [Actions]\nSPEAK=1,21,0,3,0,0,0,0,A\n\
+          [Tags]\nSPEAK_TAG=0,Speak,SPEAK\n",
+    )
+    .unwrap();
+    initialize_trigger_definitions(
+        &sim.session,
+        &mut sim.trigger_runtime,
+        &map,
+        &crate::rules::team_ai_ini::TeamAiIniRegistry::default(),
+        None,
+        None,
+        None,
+    );
+    classify_map_triggers(
+        &sim.interner,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.houses,
+        &mut sim.trigger_runtime,
+        &rules,
+    );
+    attach_object_trigger_tag(
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.trigger_runtime,
+        actor,
+        Some("SPEAK_TAG"),
+    );
+    sim.sound_events.clear_for_test();
+
+    let mut effects = crate::sim::world::FrameEffects::default();
+    assert!(sim.techno_select(
+        actor,
+        crate::sim::world::UninitContext::new(&rules).with_effects(&mut effects),
+    ));
+    sim.apply_call_follow_ups(&rules, &mut effects);
+    let heard: Vec<&str> = sim
+        .sound_events
+        .iter()
+        .filter_map(|event| match event {
+            crate::sim::world::SimSoundEvent::TriggerEva { index: 3 } => Some("speech"),
+            crate::sim::world::SimSoundEvent::UnitVoiceRequested { owner, .. }
+                if *owner == actor =>
+            {
+                Some("voice")
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heard, ["speech", "voice"]);
 }
 
 /// Retail `rulesmd.ini` and `artmd.ini` (the local `ini/`): the stock crew
@@ -2899,14 +2963,33 @@ fn ares_fatal_aircraft_parachutes_crew_and_honors_explicit_no_crash() {
         Some(&overlays),
         &mut Default::default()
     ));
-    assert!(sim.foot_mark_remove(plane, &rules, Some(&overlays), &mut Default::default()));
+    assert!(sim.foot_mark_remove_for_test(plane, &rules, Some(&overlays)));
     sim.substrate
         .entities
         .get_mut(plane)
         .unwrap()
         .position
         .set_exact_z_leptons_for_test(Some(500));
-    assert!(sim.foot_mark_put(plane, &rules, Some(&overlays), &mut Default::default()));
+    assert!(foot_mark_put(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        plane,
+        &rules,
+        Some(&overlays)
+    ));
     assert!(
         crate::sim::movement::ground_pose::position_world_coord(
             &sim.entities().get(plane).unwrap().position

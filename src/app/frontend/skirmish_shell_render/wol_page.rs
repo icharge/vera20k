@@ -453,13 +453,11 @@ impl SurrenderDraw {
             batch.draw_with_buffer_ui_passthrough(pass, &atlas.texture, buffer, *count);
         }
         for (scissor, buffer) in &self.texts {
-            let Some((buffer, count)) = buffer else {
+            let (Some((buffer, count)), Some(clip)) = (buffer, scissor.within(width, height))
+            else {
                 continue;
             };
-            let Some(scissor) = scissor.within(width, height) else {
-                continue;
-            };
-            pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
+            pass.set_scissor_rect(clip.x, clip.y, clip.w, clip.h);
             batch.draw_with_buffer_ui_passthrough(pass, renderer.bit_font.atlas(), buffer, *count);
         }
         pass.set_scissor_rect(0, 0, width, height);

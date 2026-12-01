@@ -7,8 +7,10 @@ use super::*;
 use crate::rules::ini_parser::IniFile;
 use crate::sim::anim_class::anim_absolute_coord;
 use crate::sim::building_art::clear_building_anim_slot;
+use crate::sim::building_art::set_building_anim_slot;
 use crate::sim::house_state::HouseState;
 use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::movement::run_walk_boundary;
 use crate::sim::radar_jammer::update_ares_radar_jammer;
 use crate::sim::world::SimSoundEvent;
 use crate::sim::world::building_operational_state;
@@ -1110,9 +1112,38 @@ fn a_warped_buildings_slot_anims_freeze() {
     let mut sim = sim(9);
     let plant = spawn(&mut sim, &rules, "GAPOWR", "Americans", 12, 10);
     let cleg = spawn(&mut sim, &rules, "CLEG", "Russians", 10, 10);
-    let anim = sim
-        .set_building_anim_slot(plant, 3, false, false, 0, &rules)
-        .expect("ActiveAnim");
+    let anim = set_building_anim_slot(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        plant,
+        3,
+        false,
+        false,
+        0,
+        &rules,
+    )
+    .expect("ActiveAnim");
     let mut now = sim.session.binary_frame();
     let mut play = |sim: &mut Simulation, anim: u64| {
         for _ in 0..30 {
@@ -1155,9 +1186,38 @@ fn a_warped_buildings_slot_anims_freeze() {
         plant,
         3,
     );
-    let created = sim
-        .set_building_anim_slot(plant, 3, false, false, 0, &rules)
-        .expect("ActiveAnim");
+    let created = set_building_anim_slot(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        plant,
+        3,
+        false,
+        false,
+        0,
+        &rules,
+    )
+    .expect("ActiveAnim");
     assert!(!sim.anim(created).unwrap().draw_runtime().forced_translucent);
     let start = sim.anim(created).unwrap().runtime().current_frame;
     assert_eq!(play(&mut sim, created), start, "created frozen");
@@ -1268,7 +1328,18 @@ fn house_cleanup_leaves_a_warped_bridge_hut_offline_when_it_survives_c4() {
         Some(cleg),
         "the ordinary shot starts the warp: fire={:?}, mission={:?}, target={:?}",
         crate::sim::combat::fire_error_world::FireSubject {
-            world: &sim,
+            occupancy: &sim.substrate.occupancy,
+            entities: &sim.substrate.entities,
+            voxel_anims: &sim.substrate.voxel_anims,
+            interner: &sim.interner,
+            terrain_objects: &sim.terrain_objects,
+            session: &sim.session,
+            alliances: &sim.house_alliances,
+            active_wave_links: &sim.active_wave_links,
+            houses: &sim.houses,
+            terrain: sim.resolved_terrain.as_ref(),
+            overlays: sim.overlay_grid.as_ref(),
+            power_states: &sim.power_states,
             rules: &rules,
             fog: None,
             firer: entity(&sim, cleg),
@@ -1923,7 +1994,35 @@ fn erasing_a_bunkered_tank_clears_its_bunker() {
         tank,
         &rules,
     );
-    crate::sim::docking::bunker_link::emit_bunker_wall_anim(&mut sim, bunker, true, &rules);
+    crate::sim::docking::bunker_link::emit_bunker_wall_anim(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.bunker_wall_events,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        bunker,
+        true,
+        &rules,
+    );
     assert_eq!(entity(&sim, bunker).bunker.occupant(), Some(tank));
     assert_eq!(
         entity(&sim, tank).bunker.link(),
@@ -2350,8 +2449,7 @@ fn a_warped_object_runs_none_of_its_ai_phases() {
             gi,
             crate::sim::movement::infantry_action::DO_READY,
             false,
-            &rules,
-            &mut crate::sim::world::FrameEffects::default()
+            &rules
         )
         .unwrap()
     );
@@ -2450,7 +2548,29 @@ fn only_a_temporal_scanner_acquires_a_warped_enemy() {
             crate::sim::combat::ScanMission::Guard,
             None,
             crate::sim::combat::line_of_fire::LineOfFireInputs::default(),
-            Some(crate::sim::combat::greatest_threat::ScanWorld { world: sim }),
+            Some(crate::sim::combat::greatest_threat::ScanWorld {
+                playfield_bounds: sim.playfield_bounds(),
+                playfield_size_height: sim.playfield_size_height(),
+                display: &sim.substrate.display,
+                occupancy: &sim.substrate.occupancy,
+                raw_occupation: &sim.substrate.raw_cell_occupation,
+                entities: &sim.substrate.entities,
+                voxel_anims: &sim.substrate.voxel_anims,
+                interner: &sim.interner,
+                type_tech_levels: &sim.type_tech_levels,
+                terrain_objects: &sim.terrain_objects,
+                session: &sim.session,
+                rng: &sim.scenario_rng,
+                alliances: &sim.house_alliances,
+                active_wave_links: &sim.active_wave_links,
+                teams: &sim.team_script_vm,
+                houses: &sim.houses,
+                zone_grid: sim.zone_grid.as_ref(),
+                path_grid: sim.path_grid.as_deref(),
+                terrain: sim.resolved_terrain.as_ref(),
+                overlays: sim.overlay_grid.as_ref(),
+                power_states: &sim.power_states,
+            }),
             None,
         )
         .object()
@@ -2764,12 +2884,26 @@ fn a_warped_building_cannot_be_captured() {
             .unwrap()
             .walk_destination()
             .expect("Capture command installed its native building coordinate");
-        sim.run_walk_boundary(
+        run_walk_boundary(
+            sim.playfield_bounds(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.session,
+            &sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.houses,
+            &mut sim.zone_grid,
+            &mut sim.path_grid,
+            &sim.structure_navigation_cells,
+            &mut sim.resolved_terrain,
+            &mut sim.overlay_grid,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
             engineer,
             head,
             &rules,
             None,
-            &mut crate::sim::world::FrameEffects::default(),
         );
         sim.substrate
             .entities
@@ -2843,7 +2977,20 @@ fn a_warped_transport_admits_no_one() {
         }
     }
     let admits = |sim: &Simulation, carrier: u64| {
-        crate::sim::passenger::can_enter_transport(sim, &rules, gi, carrier)
+        crate::sim::passenger::can_enter_transport(
+            sim.playfield_bounds(),
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.house_alliances,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            &sim.ares_tunnels,
+            &rules,
+            gi,
+            carrier,
+        )
     };
     assert!(admits(&sim, fortress));
     assert!(admits(&sim, reactor));

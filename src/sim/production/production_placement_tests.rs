@@ -751,8 +751,7 @@ fn a_prime_acquires_a_placed_pillbox_before_construction_commences() {
         sim.entities()
             .get(prime)
             .unwrap()
-            .capture_manager
-            .as_ref()
+            .capture_manager()
             .unwrap()
             .count(),
         1
@@ -1955,7 +1954,6 @@ fn placement_command_rejects_marked_ground_mobiles_until_they_are_unmarked() {
                 blocker_id,
                 crate::sim::world::InfantryDeathSequence::Die1,
                 &rules,
-                &mut crate::sim::world::FrameEffects::default(),
             );
         }
 
@@ -2307,7 +2305,26 @@ fn gsi_04_07_command_places_authoritative_owned_wall_without_entity() {
     // Completed clears held, HouseAbandon removes the matching queued copy
     // first and retains the empty Factory; no successor Begin runs.
     let wall = rules.object("GAWALL").unwrap();
-    assert!(super::can_build::find_factory(&sim, &rules, owner, wall, true, false, true).is_some());
+    assert!(
+        super::can_build::find_factory(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.production,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            &sim.trigger_runtime,
+            &sim.ext_modules,
+            &rules,
+            owner,
+            wall,
+            true,
+            false,
+            true
+        )
+        .is_some()
+    );
     assert!(super::production_tech::strip_keeps(
         &sim.substrate.entities,
         &sim.interner,
@@ -3211,7 +3228,18 @@ fn placement_preview_keeps_shared_dummy_unchanged_across_unallocated_foundation_
     // Simulation admission still uses the canonical native lookup and retains
     // its final failed coordinate for subsequent gameplay consumers.
     assert!(!crate::sim::build_site::can_place_building_at(
-        &sim,
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate.occupancy,
+        &sim.substrate.raw_cell_occupation,
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
         &rules,
         None,
         rules.object("GAPOWR").unwrap(),
@@ -3257,7 +3285,18 @@ fn place_ready_building_rejects_native_gap_restamp_cells() {
     ready_building(&mut sim, &rules, "Americans", "GAPOWR");
     sim.install_resolved_terrain_for_new_map(resolved_clear_grid_with_override(64, 64, |_| {}));
     assert!(crate::sim::build_site::can_place_building_at(
-        &sim,
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate.occupancy,
+        &sim.substrate.raw_cell_occupation,
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
         &rules,
         None,
         rules.object("GAPOWR").unwrap(),
@@ -3530,7 +3569,15 @@ fn spawn_routing_prefers_active_producer_when_available() {
     sim.production.set_primary_factory_for_test(5);
 
     let producer = super::find_factory(
-        &sim,
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.type_tech_levels,
+        &sim.production,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.houses,
+        &sim.trigger_runtime,
+        &sim.ext_modules,
         &rules,
         americans,
         rules.object("MTNK").unwrap(),
@@ -4015,8 +4062,7 @@ fn a_placed_slave_refinery_waits_out_its_build_up_in_the_deployed_state() {
     let entity = sim.substrate.entities.get(refinery).unwrap();
     assert!(entity.building_up(), "placed buildings build up");
     let manager = entity
-        .slave_manager
-        .as_ref()
+        .slave_manager()
         .expect("Enslaves= builds the manager");
     assert_eq!(manager.state(), ManagerState::Deployed);
     assert_eq!(manager.frame(), i32::MAX);

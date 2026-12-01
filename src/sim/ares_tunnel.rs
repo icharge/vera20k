@@ -34,6 +34,7 @@ use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::MissionType;
+use crate::sim::team_script_vm::leave_team;
 use crate::sim::world::{
     ConcealOutcome, FrameEffects, PlacementEvidence, RevealRequest, SimSoundEvent, Simulation,
     UninitContext,
@@ -239,14 +240,21 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) -> bool {
-        if crate::sim::radio::transmit(
-            self,
+        if crate::sim::radio::transmit_object_message(
+            &mut self.substrate,
+            &self.interner,
+            &self.house_alliances,
+            &self.houses,
+            &self.ares_tunnels,
+            &self.terrain_objects,
+            self.resolved_terrain.as_ref(),
+            self.session.binary_frame(),
+            &mut self.lifecycle_test_events,
             foot,
             building,
             crate::sim::radio::RadioMessage::CanEnter,
             crate::sim::radio::RadioPayload::default(),
             rules,
-            effects,
         ) != crate::sim::radio::RadioResponse::Roger
         {
             return false;
@@ -404,7 +412,18 @@ impl Simulation {
             return;
         }
         while let Some(foot) = self.ares_tunnels.pop(owner, tunnel) {
-            self.leave_team(foot, false, rules, context.effects());
+            leave_team(
+                self.object_placement_scope_depth(),
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.session,
+                &mut self.team_script_vm,
+                &self.houses,
+                &mut self.trigger_runtime,
+                foot,
+                false,
+            );
+            self.apply_call_follow_ups(rules, context.effects());
             self.record_kill_and_uninit(foot, killer, context.reborrow());
         }
     }

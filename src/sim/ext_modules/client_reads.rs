@@ -752,7 +752,8 @@ pub fn lookup(view: &ClientView<'_>, kind: i32, name: &str) -> Result<(i32, Stat
         NAME_PROPERTY => found(property_id(name)),
         NAME_ACTION_KIND => found(action_kind_id(name)),
         _ => lookup_name(
-            view.sim(),
+            &view.runtime.simulation.trigger_runtime,
+            &view.runtime.simulation.ext_modules,
             &view.runtime.resources.rules,
             module_source(view.source),
             kind,
@@ -780,7 +781,13 @@ pub fn name_of(view: &ClientView<'_>, kind: i32, id: i32) -> Result<(String, Sta
         NAME_ACTION_KIND => action_kind_name(id)
             .map(named)
             .ok_or_else(|| Invalid(format!("unknown action kind {id}"))),
-        _ => name_of_id(view.sim(), &view.runtime.resources.rules, kind, id),
+        _ => name_of_id(
+            &view.runtime.simulation.trigger_runtime,
+            &view.runtime.simulation.ext_modules,
+            &view.runtime.resources.rules,
+            kind,
+            id,
+        ),
     }
 }
 
@@ -800,9 +807,9 @@ pub fn has_kind(view: &ClientView<'_>, table: i32, id: i32) -> bool {
                 || crate::sim::ext_modules::has_kind(rules, table, id)
         }
         TABLE_NODE_KIND => (node_kind::TEXT..=node_kind::BAR).contains(&id),
-        TABLE_CLIENT_EVENT => (client_event::CLICK..=client_event::SIM_EVENT).contains(&id),
+        TABLE_CLIENT_EVENT => (client_event::CLICK..=client_event::PLACEMENT_ENDED).contains(&id),
         TABLE_CLIENT_ACTION => {
-            (client_action::PLAY_SOUND..=client_action::REGISTER_HOTKEY).contains(&id)
+            (client_action::PLAY_SOUND..=client_action::BEGIN_PLACEMENT).contains(&id)
                 && id != client_action::HOME_CAMERA
         }
         _ => crate::sim::ext_modules::has_kind(rules, table, id),

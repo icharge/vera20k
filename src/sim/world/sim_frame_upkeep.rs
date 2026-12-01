@@ -21,13 +21,41 @@ use super::SimSoundEvent;
 use super::Simulation;
 use super::WAKE_DRAW_FLAGS;
 use super::wake_anchor_for;
+use crate::map::resolved_terrain::NativeAllocatedCellCursor;
+use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
+use crate::sim::anim_class::spawn_anim_at_world;
+use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
+use crate::sim::native_identity::NativeUniqueIdCursor;
+use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
+use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::power_system::PowerStates;
+use crate::sim::projectile::ProjectileStore;
+use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::superweapon::SuperWeapons;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::trigger_runtime::TriggerRuntime;
+use crate::sim::vision::FogState;
+use crate::sim::vision::RevealViewers;
+use crate::sim::wave::WaveStore;
+use crate::sim::world::AlphaShapes;
+use crate::sim::world::DiscoveryFollowUps;
 use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::gated::HouseAiActivationOrderTestTrace;
+use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::shroud_refresh::refresh_sight_sources;
+use crate::sim::world::shroud_refresh::reset_shroud_for_owner;
+use crate::sim::world::shroud_refresh::reveal_map_for_owner;
 use crate::sim::world::sim_house_ownership::building_services_require_discovery;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_map_services::trace_house_ai_activation_order;
@@ -87,58 +115,153 @@ fn house_has_spy_sat_provider(
     false
 }
 
-impl Simulation {
-    /// HouseClass::Update_SpySat508F60, reached inside its own House's
-    /// dirty-radar suffix (4F850A). The receiver clears +5779 at508F67,
-    /// before the Map callback and its possible discovery/dirty writes.
-    /// Source: original gamemd instructions; map/latch/cue owners are shared.
-    pub(super) fn assess_house_spy_sat(&mut self, owner: InternedId, rules: &RuleSet) {
-        self.power_states.house_mut(owner).skip_radar_recheck();
-        let active = house_has_spy_sat_provider(
-            &self.substrate.entities,
-            &self.interner,
-            &self.session,
-            &self.houses,
-            owner,
-            rules,
-        );
-        if self.houses[&owner].spy_sat_active() != active {
-            //509064/509012 call Map while577A still has its OLD value.
-            if active {
-                self.reveal_map_for_owner(owner, rules);
-            } else {
-                self.reset_shroud_for_owner(owner, rules);
-            }
-            if let Some(house) = self.houses.get_mut(&owner) {
-                house.record_spy_sat(active);
-                // House509069/509017 stores577A after the Map callback;
-                //509090/50903F then requests the current PlayerPtr's cue.
-                // Native750920 receives center8192, volume1f and NULL handle.
-                // Other map callers (crates/infiltration) do not reach this
-                // aggregate edge. Source: tools/input_oracle/spy_sat_audio.md.
-                if self.session.current_house() == Some(owner) {
-                    let sound = if active {
-                        &rules.general.spy_sat_activation_sound
-                    } else {
-                        &rules.general.spy_sat_deactivation_sound
-                    };
-                    if let Some(sound_id) = sound {
-                        self.sound_events.emit(SimSoundEvent::VocCentered {
-                            sound_id: rules.sound_name(sound_id),
-                        });
-                    }
+/// HouseClass::Update_SpySat508F60, reached inside its own House's
+/// dirty-radar suffix (4F850A). The receiver clears +5779 at508F67,
+/// before the Map callback and its possible discovery/dirty writes.
+/// Source: original gamemd instructions; map/latch/cue owners are shared.
+pub(super) fn assess_house_spy_sat(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    houses: &mut Houses,
+    reveal_viewers: &RevealViewers,
+    path_grid_slot: &Option<std::sync::Arc<crate::sim::pathfinding::PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    native_allocated_cell_cursor_slot: &mut Option<NativeAllocatedCellCursor>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
+    owner: InternedId,
+    rules: &RuleSet,
+) {
+    power_states.house_mut(owner).skip_radar_recheck();
+    let active = house_has_spy_sat_provider(
+        &substrate.entities,
+        interner,
+        session,
+        &*houses,
+        owner,
+        rules,
+    );
+    if houses[&owner].spy_sat_active() != active {
+        //509064/509012 call Map while577A still has its OLD value.
+        if active {
+            reveal_map_for_owner(
+                playfield_bounds,
+                playfield_size_height,
+                object_placement_scope_depth,
+                substrate,
+                interner,
+                session,
+                fog,
+                alliances,
+                houses,
+                reveal_viewers,
+                path_grid_slot,
+                resolved_terrain,
+                native_allocated_cell_cursor_slot,
+                dirty_cells,
+                power_states,
+                triggers,
+                owner,
+                rules,
+            );
+        } else {
+            reset_shroud_for_owner(
+                playfield_bounds,
+                playfield_size_height,
+                object_placement_scope_depth,
+                substrate,
+                interner,
+                session,
+                fog,
+                alliances,
+                houses,
+                reveal_viewers,
+                path_grid_slot,
+                resolved_terrain,
+                native_allocated_cell_cursor_slot,
+                dirty_cells,
+                power_states,
+                triggers,
+                owner,
+                rules,
+            );
+        }
+        if let Some(house) = houses.get_mut(&owner) {
+            house.record_spy_sat(active);
+            // House509069/509017 stores577A after the Map callback;
+            //509090/50903F then requests the current PlayerPtr's cue.
+            // Native750920 receives center8192, volume1f and NULL handle.
+            // Other map callers (crates/infiltration) do not reach this
+            // aggregate edge. Source: tools/input_oracle/spy_sat_audio.md.
+            if session.current_house() == Some(owner) {
+                let sound = if active {
+                    &rules.general.spy_sat_activation_sound
+                } else {
+                    &rules.general.spy_sat_deactivation_sound
+                };
+                if let Some(sound_id) = sound {
+                    sounds.emit(SimSoundEvent::VocCentered {
+                        sound_id: rules.sound_name(sound_id),
+                    });
                 }
             }
         }
     }
+}
 
-    /// Raw entity fixtures bypass lifecycle dirty writers and the House rung;
-    /// explicitly assess their supplied providers through the same SpySat owner.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn reconcile_active_vision_structures(&mut self, rules: &RuleSet) {
-        for owner in self.houses.order().to_vec() {
-            self.assess_house_spy_sat(owner, rules);
-        }
+/// Raw entity fixtures bypass lifecycle dirty writers and the House rung;
+/// explicitly assess their supplied providers through the same SpySat owner.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn reconcile_active_vision_structures(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    houses: &mut Houses,
+    reveal_viewers: &RevealViewers,
+    path_grid_slot: &Option<std::sync::Arc<crate::sim::pathfinding::PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    native_allocated_cell_cursor_slot: &mut Option<NativeAllocatedCellCursor>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
+    rules: &RuleSet,
+) {
+    for owner in houses.order().to_vec() {
+        assess_house_spy_sat(
+            playfield_bounds,
+            playfield_size_height,
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            session,
+            fog,
+            alliances,
+            sounds,
+            houses,
+            reveal_viewers,
+            path_grid_slot,
+            resolved_terrain,
+            native_allocated_cell_cursor_slot,
+            dirty_cells,
+            power_states,
+            triggers,
+            owner,
+            rules,
+        );
     }
 }
 
@@ -185,62 +308,96 @@ pub(super) fn update_house_anger_and_activation(
     }
 }
 
-impl Simulation {
-    /// The per-frame fog pass: ends last frame's sight and marks the retained
-    /// footprints again ([`Self::refresh_sight_sources`]). It reveals and
-    /// releases no source sight or Gap Generator deposits:
-    /// footprints open, move and close only at their native events
-    /// ([`crate::sim::vision`] lists them).
-    pub(super) fn refresh_fog(&mut self, config: &vision::VisionConfig, rules: &RuleSet) {
-        self.refresh_sight_sources(config, rules);
+/// The per-frame fog pass: ends last frame's sight and marks the retained
+/// footprints again ([`crate::sim::world::object_sight::refresh_sight_sources`]). It reveals and
+/// releases no source sight or Gap Generator deposits:
+/// footprints open, move and close only at their native events
+/// ([`crate::sim::vision`] lists them).
+pub(super) fn refresh_fog(
+    object_placement_scope_depth: u32,
+    occupancy: &OccupancyGrid,
+    entities: &mut EntityStore,
+    discovery_follow_ups: &mut DiscoveryFollowUps,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    houses: &mut Houses,
+    reveal_viewers: &mut RevealViewers,
+    path_grid_slot: &Option<std::sync::Arc<crate::sim::pathfinding::PathGrid>>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    triggers: &TriggerRuntime,
+    config: &vision::VisionConfig,
+    rules: &RuleSet,
+) {
+    refresh_sight_sources(
+        object_placement_scope_depth,
+        occupancy,
+        entities,
+        discovery_follow_ups,
+        interner,
+        session,
+        fog,
+        alliances,
+        houses,
+        reveal_viewers,
+        path_grid_slot,
+        terrain,
+        dirty_cells,
+        power_states,
+        triggers,
+        config,
+        rules,
+    );
 
-        // Gap events publish their retained cell counters synchronously; a
-        // view refresh neither reclassifies nor replays an active generator.
+    // Gap events publish their retained cell counters synchronously; a
+    // view refresh neither reclassifies nor replays an active generator.
 
-        // Diagnostic: log fog grid stats on first tick to debug coverage issues.
-        if self.session.tick() == 1 {
+    // Diagnostic: log fog grid stats on first tick to debug coverage issues.
+    if session.tick() == 1 {
+        log::info!(
+            "Fog grid: {}x{}, {} owners",
+            fog.width(),
+            fog.height(),
+            fog.by_owner().len()
+        );
+        for (owner, vis) in fog.by_owner().iter() {
+            let total = vis.width() as u32 * vis.height() as u32;
+            let visible_count = vis.cells_raw().iter().filter(|c| **c & 0x02 != 0).count();
+            let revealed_count = vis.cells_raw().iter().filter(|c| **c & 0x01 != 0).count();
             log::info!(
-                "Fog grid: {}x{}, {} owners",
-                self.fog.width(),
-                self.fog.height(),
-                self.fog.by_owner().len()
+                "  Owner '{}': {}/{} visible, {}/{} revealed",
+                owner,
+                visible_count,
+                total,
+                revealed_count,
+                total
             );
-            for (owner, vis) in self.fog.by_owner().iter() {
-                let total = vis.width() as u32 * vis.height() as u32;
-                let visible_count = vis.cells_raw().iter().filter(|c| **c & 0x02 != 0).count();
-                let revealed_count = vis.cells_raw().iter().filter(|c| **c & 0x01 != 0).count();
-                log::info!(
-                    "  Owner '{}': {}/{} visible, {}/{} revealed",
-                    owner,
-                    visible_count,
-                    total,
-                    revealed_count,
-                    total
-                );
-            }
-            use std::collections::BTreeMap as DiagMap;
-            let mut entity_stats: DiagMap<String, (u32, u16, u16, u16, u16)> = DiagMap::new();
-            for entity in self.substrate.entities.values() {
-                let entry = entity_stats
-                    .entry(self.interner.resolve(entity.owner()).to_string())
-                    .or_insert((0, u16::MAX, u16::MAX, 0, 0));
-                entry.0 += 1;
-                entry.1 = entry.1.min(entity.position.rx());
-                entry.2 = entry.2.min(entity.position.ry());
-                entry.3 = entry.3.max(entity.position.rx());
-                entry.4 = entry.4.max(entity.position.ry());
-            }
-            for (owner, (count, min_rx, min_ry, max_rx, max_ry)) in &entity_stats {
-                log::info!(
-                    "  Entities '{}': {} units, rx={}..{}, ry={}..{}",
-                    owner,
-                    count,
-                    min_rx,
-                    max_rx,
-                    min_ry,
-                    max_ry
-                );
-            }
+        }
+        use std::collections::BTreeMap as DiagMap;
+        let mut entity_stats: DiagMap<String, (u32, u16, u16, u16, u16)> = DiagMap::new();
+        for entity in entities.values() {
+            let entry = entity_stats
+                .entry(interner.resolve(entity.owner()).to_string())
+                .or_insert((0, u16::MAX, u16::MAX, 0, 0));
+            entry.0 += 1;
+            entry.1 = entry.1.min(entity.position.rx());
+            entry.2 = entry.2.min(entity.position.ry());
+            entry.3 = entry.3.max(entity.position.rx());
+            entry.4 = entry.4.max(entity.position.ry());
+        }
+        for (owner, (count, min_rx, min_ry, max_rx, max_ry)) in &entity_stats {
+            log::info!(
+                "  Entities '{}': {} units, rx={}..{}, ry={}..{}",
+                owner,
+                count,
+                min_rx,
+                max_rx,
+                min_ry,
+                max_ry
+            );
         }
     }
 }
@@ -368,81 +525,121 @@ impl Simulation {
             *self.mission_spawned_entities = true;
         }
     }
+}
 
-    /// The Drive, Hover and Ship locomotors each spawn `Rules->Wake`
-    /// (Rules+0x94) from their own process; [`wake_anchor_for`] holds the
-    /// three gates. All three build `AnimClass(Wake, Location, 0, 1, 0x600,
-    /// 0, 0)` at the unit's exact `Location` (`+0x9C`), not the cell centre,
-    /// so each wake stays where the hull was and the trail forms behind it as
-    /// the unit advances. The Location keeps its Z: the Anim's Unlimbo
-    /// (`0x005F4EC0`) stores it through `AnimTypeClass` vt+0x6C (`0x0041CF80`,
-    /// unchanged) and `SetLocation` (`0x005F6940`), so a Hover's wake starts
-    /// at its hovering hull, not on the water below.
-    ///
-    /// RESIDUAL: this one pass builds every wake after movement, where Drive
-    /// (`0x004B078C..0x004B0823`), Hover (`0x00514A21..0x00514AC3`) and Ship
-    /// (`0x0069FE97..0x0069FEEB`) build theirs inside each unit's Process. A
-    /// wake draws no random number, so three things differ, none visible:
-    /// its creation order (its AbstractClass ID) relative to objects made
-    /// later in the same frame; the gate (alive, moving now, cell, bridge)
-    /// is read after the whole LogicVector, not in the unit's own Process;
-    /// and its first AI comes a frame late, since a native wake made
-    /// mid-walk joins that frame's walk.
-    pub(crate) fn spawn_wakes_for_frame(
-        &mut self,
-        rules: &RuleSet,
-        tube_turns: &std::collections::BTreeSet<u64>,
-    ) {
-        if !self.session.binary_frame().is_multiple_of(10)
-            && !self.session.binary_frame().is_multiple_of(8)
-        {
-            return;
-        }
-        let binary_frame = self.session.binary_frame();
-        let terrain = self.resolved_terrain.as_ref();
-        let rules_context =
-            crate::sim::movement::SpeedRules::new(rules, &self.interner, &self.houses);
-        let wake_positions: Vec<crate::sim::anim_class::AnimWorldCoord> = self
-            .substrate
-            .entities
-            .values()
-            .filter_map(|entity| {
-                // Unit AI 7363A4 and Infantry AI 51BAB8 took TubeMovement
-                // in place of their locomotor, even on the exit turn.
-                if tube_turns.contains(&entity.stable_id()) {
-                    return None;
-                }
-                let underwater = self
-                    .object_type(entity.type_ref(), rules)
-                    .is_some_and(|object| object.underwater);
-                wake_anchor_for(entity, rules_context, underwater, terrain, binary_frame)
-            })
-            .collect();
-        if wake_positions.is_empty() {
-            return;
-        }
-        // `new AnimClass(Wake, &coord, 0, 1, 0x600, 0, 0)`: delay 0, one
-        // loop, draw flags 0x600, no ZAdjust, not reversed. Going through the
-        // AnimClass constructor puts the wake on the sorted ground layer with
-        // its art `YSortAdjust=-288`, so it sorts under the hull instead of
-        // over it.
-        let wake_name = self.interner.intern(&rules.general.wake.name);
-        for world in wake_positions {
-            let (rx, ry, sub_x, sub_y, level) = world.to_cell_sub_z();
-            let descriptor = AnimClassSpawnDescriptor {
-                loop_count: 1,
-                draw_flags: WAKE_DRAW_FLAGS,
-                ..AnimClassSpawnDescriptor::new(wake_name, rx, ry, sub_x, sub_y, level)
-            };
-            if let Err(error) = self.spawn_anim_at_world(rules, descriptor, world) {
-                log::debug!(
-                    "wake [{}] did not construct: {error}",
-                    rules.general.wake.name
-                );
+/// The Drive, Hover and Ship locomotors each spawn `Rules->Wake`
+/// (Rules+0x94) from their own process; [`wake_anchor_for`] holds the
+/// three gates. All three build `AnimClass(Wake, Location, 0, 1, 0x600,
+/// 0, 0)` at the unit's exact `Location` (`+0x9C`), not the cell centre,
+/// so each wake stays where the hull was and the trail forms behind it as
+/// the unit advances. The Location keeps its Z: the Anim's Unlimbo
+/// (`0x005F4EC0`) stores it through `AnimTypeClass` vt+0x6C (`0x0041CF80`,
+/// unchanged) and `SetLocation` (`0x005F6940`), so a Hover's wake starts
+/// at its hovering hull, not on the water below.
+///
+/// RESIDUAL: this one pass builds every wake after movement, where Drive
+/// (`0x004B078C..0x004B0823`), Hover (`0x00514A21..0x00514AC3`) and Ship
+/// (`0x0069FE97..0x0069FEEB`) build theirs inside each unit's Process. A
+/// wake draws no random number, so three things differ, none visible:
+/// its creation order (its AbstractClass ID) relative to objects made
+/// later in the same frame; the gate (alive, moving now, cell, bridge)
+/// is read after the whole LogicVector, not in the unit's own Process;
+/// and its first AI comes a frame late, since a native wake made
+/// mid-walk joins that frame's walk.
+pub(crate) fn spawn_wakes_for_frame(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    rules: &RuleSet,
+    tube_turns: &std::collections::BTreeSet<u64>,
+) {
+    if !session.binary_frame().is_multiple_of(10) && !session.binary_frame().is_multiple_of(8) {
+        return;
+    }
+    let binary_frame = session.binary_frame();
+    let terrain = resolved_terrain.as_ref();
+    let rules_context = crate::sim::movement::SpeedRules::new(rules, &*interner, houses);
+    let wake_positions: Vec<crate::sim::anim_class::AnimWorldCoord> = substrate
+        .entities
+        .values()
+        .filter_map(|entity| {
+            // Unit AI 7363A4 and Infantry AI 51BAB8 took TubeMovement
+            // in place of their locomotor, even on the exit turn.
+            if tube_turns.contains(&entity.stable_id()) {
+                return None;
             }
+            let underwater = interner
+                .object_type(entity.type_ref(), rules)
+                .is_some_and(|object| object.underwater);
+            wake_anchor_for(entity, rules_context, underwater, terrain, binary_frame)
+        })
+        .collect();
+    if wake_positions.is_empty() {
+        return;
+    }
+    // `new AnimClass(Wake, &coord, 0, 1, 0x600, 0, 0)`: delay 0, one
+    // loop, draw flags 0x600, no ZAdjust, not reversed. Going through the
+    // AnimClass constructor puts the wake on the sorted ground layer with
+    // its art `YSortAdjust=-288`, so it sorts under the hull instead of
+    // over it.
+    let wake_name = interner.intern(&rules.general.wake.name);
+    for world in wake_positions {
+        let (rx, ry, sub_x, sub_y, level) = world.to_cell_sub_z();
+        let descriptor = AnimClassSpawnDescriptor {
+            loop_count: 1,
+            draw_flags: WAKE_DRAW_FLAGS,
+            ..AnimClassSpawnDescriptor::new(wake_name, rx, ry, sub_x, sub_y, level)
+        };
+        if let Err(error) = spawn_anim_at_world(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            alpha_shapes,
+            rules,
+            descriptor,
+            world,
+        ) {
+            log::debug!(
+                "wake [{}] did not construct: {error}",
+                rules.general.wake.name
+            );
         }
     }
+}
 
+impl Simulation {
     /// A frame reads only the canonical `path_grid`. A fixture that builds its
     /// grid beside the simulation seeds it here once; after that the installed
     /// grid (and any republish of it) wins over the fixture's copy.

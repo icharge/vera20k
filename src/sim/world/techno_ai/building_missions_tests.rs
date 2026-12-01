@@ -362,7 +362,7 @@ fn mission_attack_matches_the_original() {
         entity.body_facing.snap(away, FRAME);
         let mut cloak = crate::sim::cloak_disguise::CloakRuntime::new(FRAME as i32);
         cloak.set_state_for_test(2);
-        entity.cloak = Some(Box::new(cloak));
+        entity.install_cloak(Some(Box::new(cloak)));
 
         let (returns, fire_calls) = with_building_fire_stub(None, || {
             with_draws(&mut sim, row, |sim| {
@@ -407,7 +407,7 @@ fn mission_attack_matches_the_original() {
             "{name} Set_Desired"
         );
         assert_eq!(
-            entity.cloak.as_ref().unwrap().state(),
+            entity.cloak().unwrap().state(),
             if called(row, "uncloak") { 3 } else { 2 },
             "{name} StartUncloaking"
         );
@@ -490,7 +490,24 @@ fn set_target_matches_the_original() {
             "{name}"
         );
         assert_eq!(
-            sim.building_admits_target(building, requested, &rules),
+            building_admits_target(
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.fog,
+                &sim.house_alliances,
+                &sim.active_wave_links,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                &sim.power_states,
+                building,
+                requested,
+                &rules
+            ),
             row["target"].is_string() || requested.is_none(),
             "{name} admission"
         );
@@ -756,7 +773,25 @@ fn the_update_tail_drops_a_target_out_of_range() {
     let rules = rules(".016", 20);
     let (mut sim, building, target) = fixture(&rules, "DEF", (15, 5));
     aim_at(&mut sim, building, target);
-    range_drop(&mut sim, building, &rules, &mut ObjectAiCtx::default());
+    range_drop(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        &sim.power_states,
+        building,
+        &rules,
+    );
+    sim.apply_call_follow_ups_for_test(&rules);
     assert!(
         sim.substrate
             .entities
@@ -769,7 +804,25 @@ fn the_update_tail_drops_a_target_out_of_range() {
 
     let (mut sim, building, target) = fixture(&rules, "DEF", (8, 5));
     aim_at(&mut sim, building, target);
-    range_drop(&mut sim, building, &rules, &mut ObjectAiCtx::default());
+    range_drop(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        &sim.power_states,
+        building,
+        &rules,
+    );
+    sim.apply_call_follow_ups_for_test(&rules);
     assert!(
         sim.substrate
             .entities

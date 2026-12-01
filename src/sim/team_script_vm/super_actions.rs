@@ -56,8 +56,10 @@ use crate::sim::intern::StringInterner;
 use crate::sim::power_system::PowerStates;
 use crate::sim::superweapon::SuperWeapons;
 use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::team_script_vm::actions::team_assign_mission_target;
 use crate::sim::team_script_vm::actions::team_find_target_building;
 use crate::sim::team_script_vm::actions::team_leader;
+use crate::sim::team_script_vm::actions::team_quarry_threat;
 use crate::sim::team_script_vm::team_ai::team_target_cell_of_coord;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -220,9 +222,33 @@ impl Simulation {
                         argument,
                     )
                     .map(TeamTarget::Object),
-                    ChronoshiftTarget::Quarry(quarry) => self
-                        .team_quarry_threat(team_id, leader, quarry, rules, registry)
-                        .map(TeamTarget::from),
+                    ChronoshiftTarget::Quarry(quarry) => team_quarry_threat(
+                        self.playfield_bounds(),
+                        self.playfield_size_height(),
+                        &mut self.substrate,
+                        &self.interner,
+                        &self.type_tech_levels,
+                        &self.terrain_objects,
+                        &self.session,
+                        &mut self.scenario_rng,
+                        &self.fog,
+                        &self.house_alliances,
+                        &self.active_wave_links,
+                        &self.team_script_vm,
+                        &self.houses,
+                        &mut self.scan_batch,
+                        self.zone_grid.as_ref(),
+                        self.path_grid.as_deref(),
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        &self.power_states,
+                        team_id,
+                        leader,
+                        quarry,
+                        rules,
+                        registry,
+                    )
+                    .map(TeamTarget::from),
                 };
                 if let Some(target) = target
                     && let Some(centre) = team_centre_cell(
@@ -257,7 +283,25 @@ impl Simulation {
                         registry,
                         frame_effects,
                     );
-                    self.team_assign_mission_target(team_id, Some(target), rules, frame_effects);
+                    team_assign_mission_target(
+                        self.playfield_bounds(),
+                        &self.substrate.occupancy,
+                        &mut self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &mut self.team_script_vm,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        team_id,
+                        Some(target),
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                 }
             }
             Some((_, _, SuperStep::Finish)) | None => {}

@@ -32,12 +32,14 @@ use crate::sim::cell_rect::PlayfieldBounds;
 #[cfg(feature = "debug-tools")]
 use crate::sim::cheats::debug_flags_for;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::foot_mark::unit_mark_up_raw_cleared;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::movement::locomotor_owner::locomotor_occupation_cleared;
+use crate::sim::movement::scatter_cell_contacts;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::occupancy::{CellObjectMember, RawCellKey};
@@ -45,12 +47,13 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::Simulation;
 use crate::sim::world::cell_objects;
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::map_cell_in_bounds;
-use crate::sim::world::{FrameEffects, Simulation};
 
 /// CellClass+0x140 bit tested beside `0x400` by both the overlay and the
 /// terrain arms: a high bridge over the cell.
@@ -114,6 +117,40 @@ impl LiftedUnit {
     }
 }
 
+impl Simulation {
+    /// [`can_place_building_at`] for a test outside the simulation, for no
+    /// house, on the canonical cells.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn can_place_building_at_for_test(
+        &self,
+        rules: &RuleSet,
+        ty: &ObjectType,
+        origin: (i16, i16),
+    ) -> bool {
+        can_place_building_at(
+            self.playfield_bounds(),
+            self.object_placement_scope_depth(),
+            &self.substrate.occupancy,
+            &self.substrate.raw_cell_occupation,
+            &self.substrate.entities,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            rules,
+            Some(rules.overlay_registry()),
+            ty,
+            origin,
+            None,
+            None,
+            None,
+        )
+    }
+}
+
 /// `BuildingTypeClass::CanPlaceAt @ 0x00464AC0`: a `PlaceAnywhere=` type
 /// stands anywhere (`0x00464AC0..0x00464ACC`); otherwise
 /// `TechnoTypeClass::CanPlaceAt @ 0x00716150` walks the foundation list from
@@ -126,8 +163,19 @@ impl LiftedUnit {
 /// its isolated query through this same walk and every nested Cell decision.
 /// `lifted` reads the map as it stands while that Unit is lifted for the
 /// test ([`LiftedUnit`]).
-pub fn can_place_building_at(
-    sim: &Simulation,
+pub(crate) fn can_place_building_at(
+    playfield_bounds: Option<PlayfieldBounds>,
+    object_placement_scope_depth: u32,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    houses: &Houses,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
     rules: &RuleSet,
     registry: Option<&OverlayTypeRegistry>,
     ty: &ObjectType,
@@ -142,7 +190,7 @@ pub fn can_place_building_at(
     if origin == (0, 0) {
         return false;
     }
-    let Some(terrain) = sim.resolved_terrain.as_ref() else {
+    let Some(terrain) = resolved_terrain else {
         return false;
     };
     let canonical = NativeCellQuery::canonical(terrain);
@@ -153,18 +201,18 @@ pub fn can_place_building_at(
     for (dx, dy) in ty.foundation.cell_offsets() {
         let cell = cells.lookup((origin.0.wrapping_add(dx), origin.1.wrapping_add(dy)));
         if is_clear_to_build(
-            sim.playfield_bounds(),
-            sim.object_placement_scope_depth(),
-            &sim.substrate.occupancy,
-            &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.terrain_objects,
-            &sim.session,
-            &sim.debug_tools,
-            &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            playfield_bounds,
+            object_placement_scope_depth,
+            occupancy,
+            raw_occupation,
+            entities,
+            interner,
+            terrain_objects,
+            session,
+            debug_tools,
+            houses,
+            resolved_terrain,
+            overlays,
             rules,
             registry,
             cell,
@@ -330,15 +378,26 @@ pub(crate) enum Flush {
 /// `0x0045EF9D..0x0045EFDF`), its cell is scattered
 /// (`CellClass::Scatter_Objects @ 0x00481670` with a null source, forced, on
 /// the ground list). The scan stops at the first blocker. A receiver error
-/// (malformed live state) is logged and leaves that cell's occupants in place.
+/// (malformed live state) is logged and leaves that receiver in place.
+/// Sim-scale deviation (notes wait for the world caller): the Scatters apply
+/// after the scan, in cell order, where gamemd makes each before it reads
+/// the next cell; a Scatter changes only its own cell's units, which the scan
+/// has passed.
 pub(crate) fn flush_for_placement(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    overlays: Option<&OverlayGrid>,
     rules: &RuleSet,
-    registry: Option<&OverlayTypeRegistry>,
     ty: &ObjectType,
     origin: (i16, i16),
     house: InternedId,
-    effects: &mut FrameEffects<'_>,
 ) -> Flush {
     if origin == (0, 0) {
         return Flush::Clear;
@@ -352,48 +411,32 @@ pub(crate) fn flush_for_placement(
     let mut scattered = false;
     for (dx, dy) in ty.foundation.cell_offsets() {
         let cell = (origin.0.wrapping_add(dx), origin.1.wrapping_add(dy));
-        if !map_cell_in_bounds(sim.playfield_bounds(), sim.playfield_size_height(), cell) {
+        if !map_cell_in_bounds(playfield_bounds, playfield_size_height, cell) {
             continue;
         }
         let (Ok(rx), Ok(ry)) = (u16::try_from(cell.0), u16::try_from(cell.1)) else {
             continue;
         };
-        let overlay = sim
-            .overlay_grid
-            .as_ref()
-            .and_then(|grid| grid.cell(rx, ry).overlay_id);
+        let overlay = overlays.and_then(|grid| grid.cell(rx, ry).overlay_id);
         if overlay.is_some_and(|overlay| !(wall_tower && overlay == OVERLAY_GAWALL)) {
             return Flush::Blocked;
         }
-        let Some(first) = cell_objects(
-            &sim.substrate.occupancy,
-            &sim.terrain_objects,
-            (rx, ry),
-            MovementLayer::Ground,
-        )
-        .next() else {
+        let Some(first) =
+            cell_objects(occupancy, terrain_objects, (rx, ry), MovementLayer::Ground).next()
+        else {
             continue;
         };
         let CellObjectMember::Entity(id) = first else {
             return Flush::Blocked;
         };
-        let Some(object) = sim.substrate.entities.get(id) else {
+        let Some(object) = entities.get(id) else {
             continue;
         };
-        let allied = sim
-            .house_alliances
-            .is_allied(&sim.interner, object.owner(), house);
+        let allied = alliances.is_allied(interner, object.owner(), house);
         if object.category() == EntityCategory::Structure {
             // Flush45EF68..45EF7B skips this host, then scans the remaining
             // foundation cells. Overlay admission above still applies.
-            if can_install_building_upgrade(
-                &sim.substrate.entities,
-                &sim.interner,
-                id,
-                ty,
-                house,
-                rules,
-            ) {
+            if can_install_building_upgrade(entities, interner, id, ty, house, rules) {
                 continue;
             }
             return Flush::Blocked;
@@ -411,9 +454,17 @@ pub(crate) fn flush_for_placement(
         {
             continue;
         }
-        if let Err(cause) = sim.scatter_cell_contacts(cell, false, true, rules, registry, effects) {
-            log::debug!("site cell {cell:?} did not scatter: {cause}");
-        }
+        scatter_cell_contacts(
+            occupancy,
+            entities,
+            &mut *call_follow_ups,
+            interner,
+            houses,
+            cell,
+            false,
+            true,
+            rules,
+        );
     }
     if scattered {
         Flush::Scattered

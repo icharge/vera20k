@@ -23,8 +23,10 @@ use crate::rules::mission_data::MissionType;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::components::{DriveCoord, FootPathQueue, NavTargetRef};
 use crate::sim::mission::MissionId;
+use crate::sim::movement::begin_track_end_continuation;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::movement::current_speed_for_test;
+use crate::sim::movement::force_track;
 use crate::sim::movement::path_batch::batch_path_searches;
 use crate::sim::movement::path_batch::finish_batched_path_searches;
 use crate::sim::movement::{FindPathResult, FootPathOutcome};
@@ -346,18 +348,11 @@ fn near_native_rows_stop_through_the_continuation_null_setter() {
         sim.session.set_binary_frame_for_test(101);
         // 0x4D4044 Unit +0x500 = 0x4D55C0 (locomotor Stop), then the
         // 0x4D404A tail, which returns for a Chebyshev-1 target.
-        sim.foot_stop_driver(
-            id,
-            &rules,
-            Some(&registry),
-            &mut crate::sim::world::FrameEffects::default(),
-        )
-        .unwrap();
+        sim.foot_stop_driver(id, &rules).unwrap();
         sim.finish_find_path_failure(
             id,
             DriveCoord::cell(11, 10, 0),
             &rules,
-            Some(&registry),
             &mut crate::sim::world::FrameEffects::default(),
         )
         .unwrap();
@@ -405,13 +400,19 @@ fn post_warp_rows_refuse_the_own_cell_search() {
             .path_runtime_mut()
             .set_blocked_timer_for_test(crate::sim::timer::CdTimer::started(40, 6));
         let own = crate::sim::movement::ground_pose::position_world_coord(&e.position);
-        assert!(sim.force_track(
+        assert!(force_track(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            &mut sim.substrate,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
             id,
             -1,
             own,
             crate::rules::ruleset::RuleSet::empty_for_test(),
-            None,
-            &mut crate::sim::world::FrameEffects::default()
+            None
         ));
         sim.session.set_binary_frame_for_test(101);
         let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
@@ -674,7 +675,7 @@ fn assert_stopped_for_enter(sim: &Simulation, miner: u64) {
 #[test]
 fn a_teleporter_its_redirect_stops_takes_its_last_step_without_a_destination() {
     use crate::sim::movement::track_process::TrackFamily;
-    let (mut sim, rules, registry, miner) = teleporter_bound_for_its_refinery((14, 10));
+    let (mut sim, rules, _, miner) = teleporter_bound_for_its_refinery((14, 10));
 
     assert_eq!(process_drive(&mut sim, miner, &rules), Ok(false));
 
@@ -700,7 +701,7 @@ fn a_teleporter_its_redirect_stops_takes_its_last_step_without_a_destination() {
 #[test]
 fn a_teleporter_its_redirect_stops_waits_behind_a_moving_tank_without_a_destination() {
     use crate::sim::movement::track_process::TrackFamily;
-    let (mut sim, rules, registry, miner) = teleporter_behind_a_moving_tank();
+    let (mut sim, rules, _, miner) = teleporter_behind_a_moving_tank();
 
     assert_eq!(process_drive(&mut sim, miner, &rules), Ok(false));
 
@@ -731,7 +732,7 @@ fn a_teleporter_its_redirect_stops_waits_behind_a_moving_tank_without_a_destinat
 /// set, so the redirect's NavCom stays for the queued Enter.
 #[test]
 fn batched_the_teleporter_ladder_waits_and_keeps_the_redirect_navcom() {
-    let (mut sim, rules, registry, miner) = teleporter_behind_a_moving_tank();
+    let (mut sim, rules, _, miner) = teleporter_behind_a_moving_tank();
     batch_path_searches(&mut sim.path_batch);
 
     for frame in 100..103 {
@@ -926,13 +927,19 @@ fn forced_track_end_requests_its_own_cell_in_the_same_process() {
         y: 11 * 256,
         z: 0,
     };
-    assert!(sim.force_track(
+    assert!(force_track(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        &mut sim.substrate,
+        &sim.path_grid,
+        &sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        sim.overlay_grid.as_ref(),
         id,
         0x47,
         head,
         crate::rules::ruleset::RuleSet::empty_for_test(),
-        None,
-        &mut crate::sim::world::FrameEffects::default()
+        None
     ));
     for frame in 101..300 {
         visit(&mut sim, &rules, &registry, id, frame);
@@ -1107,20 +1114,28 @@ fn after_active_rows_gate_the_same_call_continuation() {
                 0,
             );
             miner.set_unload_active_for_test(true);
-            e.miner = Some(Box::new(miner));
+            e.install_miner(Box::new(miner));
         }
         e.navigation
             .set_nav_com_for_test(navcom.map(|(target, _)| target));
         let aborted = int(input, "active_return", 0) & 0xFF != 0;
         let continued = !aborted
-            && sim
-                .begin_track_end_continuation(
-                    id,
-                    family,
-                    &rules,
-                    &mut crate::sim::world::FrameEffects::default(),
-                )
-                .unwrap();
+            && begin_track_end_continuation(
+                &mut sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                id,
+                family,
+                &rules,
+            )
+            .unwrap();
         let events = row["events"].as_array().unwrap();
         let native_fresh = events
             .iter()
@@ -1226,12 +1241,7 @@ fn null_destination_mid_track_stops_the_tank_at_its_track_end() {
         let (head, frame) = drive_to_first_head(&mut sim, &rules, &registry, id);
         match caller {
             "ordered attack" => {
-                sim.assign_null_destination(
-                    id,
-                    &rules,
-                    None,
-                    &mut crate::sim::world::FrameEffects::default(),
-                );
+                sim.assign_null_destination(id, &rules);
             }
             "retaliation" => {
                 let attacker = sim

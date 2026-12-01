@@ -14,6 +14,7 @@ use crate::sim::docking::building_dock;
 use crate::sim::mission::authority::mission_host_promote;
 use crate::sim::mission::state::MissionTestFixture;
 use crate::sim::mission::{MissionDispatchTimer, MissionId};
+use crate::sim::movement::set_unit_null_destination;
 use crate::sim::radio::{self, RadioMessage, RadioPayload};
 use serde_json::{Value, json};
 
@@ -191,7 +192,7 @@ fn fixture(row: &Value) -> Scene {
             .iter()
             .map(|slot| slot.as_str().map(|name| s.id(name)))
             .collect();
-        s.sim
+        *s.sim
             .substrate
             .entities
             .get_mut(s.refinery)
@@ -302,7 +303,7 @@ fn compare(s: &Scene, native: &Value, context: &str) {
         .pending_entry()
         .map(|id| s.name(id))
         .unwrap_or(Value::Null);
-    let storage = e.miner.as_ref().map_or_else(
+    let storage = e.miner().map_or_else(
         || json!([0.0, 0.0, 0.0, 0.0]),
         |m| {
             json!([
@@ -339,8 +340,8 @@ fn compare(s: &Scene, native: &Value, context: &str) {
         "stage":[stage.value(),stage.timer().start_frame(),stage.timer().duration(),stage.rate()],
         "stage_changed":stage_raw["changed"],"stage_step":stage_raw["increment"],
         "facing":{"desired":e.body_facing.destination(),"start":e.body_facing.start_word(),"timer_start":e.body_facing.timer_start_frame().map_or(-1,|n|n as i32),"duration":e.body_facing.timer_duration()},
-        "unloading":u8::from(e.miner.as_ref().is_some_and(|m|m.unload_active())),
-        "harvesting":u8::from(e.miner.as_ref().is_some_and(|m|m.harvesting())),
+        "unloading":u8::from(e.miner().is_some_and(|m|m.unload_active())),
+        "harvesting":u8::from(e.miner().is_some_and(|m|m.harvesting())),
         "storage":storage,"balance":house.economy().credits(),"score":house.economy().score(),
         "scenario_rng":{"disabled":view.disabled,"index_a":view.index_a,"index_b":view.index_b,"state":view.words}
     });
@@ -484,13 +485,24 @@ fn step(s: &mut Scene, step: &Value, context: &str) {
             let type_ref = s.sim.substrate.entities.get(s.miner).unwrap().type_ref();
             let dock_types = &s.sim.interner.object_type(type_ref, &s.rules).unwrap().dock;
             let found = crate::sim::miner::miner_system::find_docking_bay(
-                &mut s.sim,
+                s.sim.playfield_bounds(),
+                s.sim.playfield_size_height(),
+                &mut s.sim.substrate,
+                &s.sim.interner,
+                &s.sim.production,
+                &s.sim.terrain_objects,
+                &s.sim.session,
+                &s.sim.house_alliances,
+                &mut s.sim.lifecycle_test_events,
+                &s.sim.houses,
+                s.sim.zone_grid.as_ref(),
+                s.sim.resolved_terrain.as_ref(),
+                &s.sim.ares_tunnels,
                 &s.rules,
                 s.miner,
                 dock_types,
                 op["wide"] == 1,
                 op["bypass"] == 1,
-                &mut crate::sim::world::FrameEffects::default(),
             );
             assert_eq!(
                 found.map_or(Value::Null, |id| s.name(id)),
@@ -600,11 +612,32 @@ fn step(s: &mut Scene, step: &Value, context: &str) {
                 None,
                 crate::sim::occupancy::CellListInsertion::PrependNonBuilding,
             );
-            s.sim.set_unit_null_destination(
+            set_unit_null_destination(
+                s.sim.playfield_bounds(),
+                s.sim.playfield_size_height(),
+                s.sim.object_placement_scope_depth(),
+                &mut s.sim.substrate,
+                &mut s.sim.interner,
+                &s.sim.terrain_objects,
+                &s.sim.session,
+                &s.sim.debug_tools,
+                &mut s.sim.scenario_rng,
+                &s.sim.fog,
+                &s.sim.house_alliances,
+                &mut s.sim.lifecycle_test_events,
+                &mut s.sim.sound_events,
+                &s.sim.team_script_vm,
+                &s.sim.houses,
+                s.sim.zone_grid.as_ref(),
+                &s.sim.path_grid,
+                &s.sim.resolved_terrain,
+                &s.sim.shared_cell_dummy,
+                s.sim.overlay_grid.as_ref(),
+                &s.sim.ares_firestorm,
+                &s.sim.ares_tunnels,
+                &s.sim.trigger_runtime,
                 s.miner,
                 &s.rules,
-                Some(registry()),
-                &mut crate::sim::world::FrameEffects::default(),
             );
             s.sim
                 .per_cell_process(

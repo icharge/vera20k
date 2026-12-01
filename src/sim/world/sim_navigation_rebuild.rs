@@ -38,6 +38,41 @@ use crate::sim::world::lifecycle::classify_object;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::sim_construction::resolve_rule_animation_lists;
 
+/// Derived cache: the marked-structure movement cells last published into
+/// the path grid. Source of truth is the marked structures themselves
+/// (`navigation::structure_movement_cells`). A full navigation rebuild
+/// resets it; synchronous Mark/Recalc publication updates affected cells.
+/// Frame-end structure publication reconciles the union of this set and
+/// the current one, skipping cells already current.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StructureNavigationCells(BTreeSet<(u16, u16)>);
+
+impl StructureNavigationCells {
+    /// A full navigation rebuild's cells.
+    fn reset(&mut self, cells: BTreeSet<(u16, u16)>) {
+        self.0 = cells;
+    }
+
+    /// Whether `cell` was last published as a structure's.
+    pub(crate) fn contains(&self, cell: (u16, u16)) -> bool {
+        self.0.contains(&cell)
+    }
+
+    /// `cell` published as a structure's, or as no longer one.
+    fn publish(&mut self, cell: (u16, u16), blocked: bool) {
+        if blocked {
+            self.0.insert(cell);
+        } else {
+            self.0.remove(&cell);
+        }
+    }
+
+    /// The cells last published.
+    pub(super) fn cells(&self) -> &BTreeSet<(u16, u16)> {
+        &self.0
+    }
+}
+
 impl Simulation {
     /// Restore externally-derived cache fields after validated snapshot
     /// identity fixup and substrate re-registration.
@@ -283,7 +318,7 @@ pub fn rebuild_dynamic_navigation(
     interner: &StringInterner,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlays: Option<&OverlayGrid>,
@@ -300,7 +335,7 @@ pub fn rebuild_dynamic_navigation(
     }
     .rebuild_dynamic(terrain, bridge_state, entities, interner, rules);
     match result {
-        Ok(cells) => *structure_navigation_cells = cells,
+        Ok(cells) => structure_navigation_cells.reset(cells),
         Err(error) => {
             log::error!("Navigation restoration refused: {error}");
             return false;
@@ -319,7 +354,7 @@ fn publish_structure_navigation(
     interner: &StringInterner,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlays: Option<&OverlayGrid>,
@@ -331,7 +366,7 @@ fn publish_structure_navigation(
     let current: BTreeSet<_> =
         navigation::structure_movement_cells(entities, interner, rules, terrain).collect();
     let candidates: Vec<_> = current
-        .union(&*structure_navigation_cells)
+        .union(structure_navigation_cells.cells())
         .copied()
         .collect();
     publish_recalculated_cells_with_presence(
@@ -350,6 +385,42 @@ fn publish_structure_navigation(
     );
 }
 
+/// What the frame's end owes navigation ([`finalize_frame_overlays_and_navigation`]),
+/// left as data by the owners whose changes it reads: a zone and path rebuild
+/// after the land changed (an ice run's Recalc_Ice) or a bridge changed state,
+/// and a structure-footprint republish after a structure was destroyed (its
+/// Mark(REMOVE) already published its own cells). Applied once when the frame
+/// completes, which also reports the bridge and structure changes in the
+/// tick's result. Derived frame output, never saved or hashed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NavigationRequests {
+    pub(super) land: bool,
+    pub(super) bridges: bool,
+    pub(super) structures: bool,
+}
+
+impl NavigationRequests {
+    /// An ice run's Recalc_Ice changed land: rebuild zones and paths.
+    pub(crate) fn land_changed(&mut self) {
+        self.land = true;
+    }
+
+    /// A bridge changed state: rebuild zones and paths.
+    pub(crate) fn bridge_changed(&mut self) {
+        self.bridges = true;
+    }
+
+    /// A structure was destroyed: republish structure footprints.
+    pub(crate) fn structure_left(&mut self) {
+        self.structures = true;
+    }
+
+    /// The frame's requests, leaving none.
+    pub(super) fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
+}
+
 /// Finalize mutable overlay identity, passability, and canonical navigation
 /// before the frame hash is latched.
 ///
@@ -366,7 +437,7 @@ pub(super) fn finalize_frame_overlays_and_navigation(
     frame_overlay_removals: &mut Vec<(u16, u16)>,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -484,7 +555,7 @@ pub(crate) fn publish_recalculated_cells(
     interner: &StringInterner,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     terrain: Option<&ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlays: Option<&OverlayGrid>,
@@ -525,7 +596,7 @@ fn publish_recalculated_cells_with_presence(
     interner: &StringInterner,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlays: Option<&OverlayGrid>,
@@ -571,11 +642,7 @@ fn publish_recalculated_cells_with_presence(
             );
             return;
         }
-        if structure_blocked {
-            structure_navigation_cells.insert(coord);
-        } else {
-            structure_navigation_cells.remove(&coord);
-        }
+        structure_navigation_cells.publish(coord, structure_blocked);
     }
 }
 
@@ -661,7 +728,7 @@ pub(super) fn finish_terrain_navigation_changes(
     object_placement_scope_depth: u32,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -808,7 +875,7 @@ pub(crate) fn publish_cell_and_assign_orphaned_zone(
     interner: &StringInterner,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     bridge_state: Option<&BridgeRuntimeState>,
     overlays: Option<&OverlayGrid>,

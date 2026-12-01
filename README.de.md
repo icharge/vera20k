@@ -1,7 +1,7 @@
 <img src="docs/images/new-conscirpt-hero-image.png" alt="VERA20K Titelbild" width="100%">
 
 <p align="center" dir="ltr">
-  <a href="README.vi.md" lang="vi">Tiếng Việt</a> · <a href="README.sv.md" lang="sv">Svenska</a> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="README.zh-TW.md" lang="zh-TW">繁體中文</a> · <strong>Deutsch</strong> · <a href="README.ar.md" lang="ar" dir="rtl">العربية</a> · <a href="README.es.md" lang="es">Español</a> · <a href="README.ja.md" lang="ja">日本語</a> · <a href="README.ru.md" lang="ru">Русский</a> · <a href="README.th.md" lang="th">ไทย</a> · <a href="README.tr.md" lang="tr">Türkçe</a> · <a href="README.md" lang="en">English</a>
+  <a href="README.vi.md" lang="vi">Tiếng Việt</a> · <a href="README.sv.md" lang="sv">Svenska</a> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="README.zh-TW.md" lang="zh-TW">繁體中文</a> · <strong>Deutsch</strong> · <a href="README.ar.md" lang="ar" dir="rtl">العربية</a> · <a href="README.es.md" lang="es">Español</a> · <a href="README.ja.md" lang="ja">日本語</a> · <a href="README.ko.md" lang="ko">한국어</a> · <a href="README.ru.md" lang="ru">Русский</a> · <a href="README.th.md" lang="th">ไทย</a> · <a href="README.tr.md" lang="tr">Türkçe</a> · <a href="README.md" lang="en">English</a>
 </p>
 <p align="center" dir="ltr">
   <a href="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml?query=branch%3Amain" title="Letzter Testlauf der Bibliothek unter Linux (manuell gestartet)"><img src="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml/badge.svg?branch=main" alt="Bibliothekstests unter Linux" height="23" align="middle"></a>
@@ -34,12 +34,9 @@ Kommst du nicht weiter? Schau auf der [Hilfeseite](https://vera20k.org/de/help) 
 
 Spielst du auf einer Nintendo Switch? Probier die inoffizielle [Homebrew-Portierung](https://gitee.com/chumenzuoguai/vera20k-switch/releases) von chumenzuoguai aus.
 
-## Projektziele
+## Aktueller Stand
 
-1. Spielmechanik, Grafik und Atmosphäre des ursprünglichen Red Alert 2: Yuri's Revenge bewahren.
-2. Größere Schlachten auf 500×500-Karten ermöglichen, mit bis zu **20.000 Einheiten**, **120 Spielerplätzen** in Offline-Gefechten und **30** in LAN- und Online-Partien.
-3. Bekannte RTS-Funktionen integrieren und einige, die es noch nie gab.
-4. Integrierter Mehrspieler-Client
+Gefechte, LAN- und Online-Partien funktionieren, und VERA20K hat schon Funktionen, die das Original nie hatte, etwa Formationsbefehle, Geländeverformung und einen RA2-Modus. Mods und Karten können außerdem mit [Wasm-Modulen](docs/wasm-modules/guide.md) eigenen Code mitbringen. Die Kampagnen sind noch nicht fertig. Als Nächstes wollen wir sie fertigstellen, große Schlachten auch auf älteren PCs flüssig laufen lassen und neue Spielmodi und Funktionen einbauen. Außerdem wollen wir Fehler beheben, den Zufallskartengenerator verbessern und die Oberfläche überarbeiten, vor allem für den Mehrspielermodus.
 
 ## Mitmachen
 

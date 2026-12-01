@@ -33,6 +33,7 @@ use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::ExtModules;
 use crate::sim::ext_modules::ext_module_forbids;
 use crate::sim::ext_modules::module_refuses_production;
+use crate::sim::ext_modules::{ext_module_ignores_prerequisites, module_grants_production};
 use crate::sim::house_state::HouseState;
 use crate::sim::house_tracking::HouseTracking;
 use crate::sim::houses::Houses;
@@ -154,7 +155,14 @@ pub(crate) fn can_build(
     {
         return CanBuild::No;
     }
-    if skip_tech {
+    // VERA extension, RFC 0001 0.3.0: a module's `IgnorePrerequisites` on
+    // this house, or a `ProductionAllowed` answer of 2 for this type, skips
+    // the technology, country and prerequisite gates below as the trainer's
+    // Tech All does, after the bans and refusals above, keeping the limits.
+    if skip_tech
+        || ext_module_ignores_prerequisites(houses, ext_modules, owner)
+        || module_grants_production(houses, triggers, rules, owner, obj)
+    {
         return build_limit(
             entities,
             interner,
@@ -288,6 +296,13 @@ pub(crate) fn buildable_by_player(
     ) == CanBuild::No
     {
         return false;
+    }
+    // RFC 0001 0.3.0: past CanBuild, a module's `IgnorePrerequisites` or
+    // `ProductionAllowed` grant also lifts the player's prerequisites.
+    if ext_module_ignores_prerequisites(houses, ext_modules, owner)
+        || module_grants_production(houses, triggers, rules, owner, obj)
+    {
+        return true;
     }
     let Some(house) = houses.get(&owner) else {
         return false;
@@ -1084,22 +1099,94 @@ fn captured_vehicle_thief_count(
     }
 }
 
+impl Simulation {
+    /// [`object_find_factory`] for the client, which holds the world.
+    pub fn object_find_factory(
+        &self,
+        rules: &RuleSet,
+        object_id: u64,
+        skip_busy_airfield: bool,
+        require_online: bool,
+    ) -> Option<u64> {
+        object_find_factory(
+            &self.substrate.entities,
+            &self.interner,
+            &self.type_tech_levels,
+            &self.production,
+            &self.session,
+            &self.debug_tools,
+            &self.houses,
+            &self.trigger_runtime,
+            &self.ext_modules,
+            rules,
+            object_id,
+            skip_busy_airfield,
+            require_online,
+        )
+    }
+
+    /// [`find_factory`] for the client, which holds the world.
+    pub fn find_factory(
+        &self,
+        rules: &RuleSet,
+        owner: InternedId,
+        obj: &ObjectType,
+        skip_busy_airfield: bool,
+        require_online: bool,
+        require_can_build: bool,
+    ) -> Option<u64> {
+        find_factory(
+            &self.substrate.entities,
+            &self.interner,
+            &self.type_tech_levels,
+            &self.production,
+            &self.session,
+            &self.debug_tools,
+            &self.houses,
+            &self.trigger_runtime,
+            &self.ext_modules,
+            rules,
+            owner,
+            obj,
+            skip_busy_airfield,
+            require_online,
+            require_can_build,
+        )
+    }
+}
+
 /// ObjectClass::FindFactory5F5C20 resolves this object's actual type and owner,
 /// then calls TypeFindFactory5F7900 without the CanBuild gate. Both the ready
 /// cameo6AB31A and the PLACE receiver4FB1DA use (0,0); mobile delivery uses
 /// (0,1), with an aircraft-only (1,1) retry. Source: cameo_order.md's retained
 /// ready-building histories and the existing factory output oracle.
-pub fn object_find_factory(
-    sim: &Simulation,
+pub(crate) fn object_find_factory(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    production: &ProductionState,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    houses: &Houses,
+    triggers: &TriggerRuntime,
+    ext_modules: &ExtModules,
     rules: &RuleSet,
     object_id: u64,
     skip_busy_airfield: bool,
     require_online: bool,
 ) -> Option<u64> {
-    let object = sim.entities().get(object_id)?;
-    let object_type = entity_object_type(&sim.interner, object, rules)?;
+    let object = entities.get(object_id)?;
+    let object_type = entity_object_type(interner, object, rules)?;
     find_factory(
-        sim,
+        entities,
+        interner,
+        type_tech_levels,
+        production,
+        session,
+        debug_tools,
+        houses,
+        triggers,
+        ext_modules,
         rules,
         object.owner(),
         object_type,
@@ -1163,8 +1250,16 @@ pub fn ares_object_factory(sim: &Simulation, rules: &RuleSet, object_id: u64) ->
 /// eligible primary wins; without one, return the last eligible building.
 /// Human PLACE4FB1DA retains this transient identity through its radio/release
 /// path. Existing null-test callers consume this same result.
-pub fn find_factory(
-    sim: &Simulation,
+pub(crate) fn find_factory(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    production: &ProductionState,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    houses: &Houses,
+    triggers: &TriggerRuntime,
+    ext_modules: &ExtModules,
     rules: &RuleSet,
     owner: InternedId,
     obj: &ObjectType,
@@ -1173,15 +1268,15 @@ pub fn find_factory(
     require_can_build: bool,
 ) -> Option<u64> {
     query_factory(
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.type_tech_levels,
-        &sim.production,
-        &sim.session,
-        &sim.debug_tools,
-        &sim.houses,
-        &sim.trigger_runtime,
-        &sim.ext_modules,
+        entities,
+        interner,
+        type_tech_levels,
+        production,
+        session,
+        debug_tools,
+        houses,
+        triggers,
+        ext_modules,
         rules,
         owner,
         obj,

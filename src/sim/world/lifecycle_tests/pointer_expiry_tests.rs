@@ -772,16 +772,7 @@ fn infantry_target_expiry_clears_firing_action_before_target() {
         );
         insert_entity(&mut sim, 2, EntityCategory::Unit);
         let _ = sim.try_reveal_entity(2, request(9, 11, PlacementEvidence::MarkSucceeded));
-        assert!(
-            sim.infantry_do_action(
-                1,
-                doing,
-                true,
-                &rules,
-                &mut crate::sim::world::FrameEffects::default()
-            )
-            .unwrap()
-        );
+        assert!(sim.infantry_do_action(1, doing, true, &rules).unwrap());
         let listener = sim.substrate.entities.get_mut(1).unwrap();
         listener
             .attack_target
@@ -1388,6 +1379,35 @@ fn gsi_05_03_duplicate_uninit_repeats_direct_expiry_and_queue_but_finalizes_once
         })
         .expect("repeat Limbo reached Conceal's InLimbo return");
     assert!(direct < direct_listener && direct_listener < conceal_return);
+    let alive_clear = repeated_events
+        .iter()
+        .position(|event| *event == LifecycleTestEvent::UninitAliveCleared { stable_id: 1 })
+        .expect("repeat UnInit clears Alive");
+    let queued = repeated_events
+        .iter()
+        .position(|event| *event == LifecycleTestEvent::PendingDeleteQueued { stable_id: 1 })
+        .expect("repeat UnInit queues deletion");
+    assert!(conceal_return < alive_clear && alive_clear < queued);
+    assert_eq!(
+        repeated_events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                LifecycleTestEvent::UninitAliveCleared { stable_id: 1 }
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(
+        repeated_events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                LifecycleTestEvent::PendingDeleteQueued { stable_id: 1 }
+            ))
+            .count(),
+        1
+    );
     assert_eq!(
         repeated_events
             .iter()

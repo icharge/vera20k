@@ -171,7 +171,30 @@ fn the_launch_matches_native() {
         let sw_type = charge_super(&mut sim, russians, FORCE_SHIELD);
         let frame = sim.session.binary_frame();
         assert!(launch(
-            &mut sim,
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &mut sim.super_weapons,
+            &mut sim.alpha_shapes,
             &rules,
             russians,
             cell.0,
@@ -381,8 +404,31 @@ fn a_grant_keeps_the_countdown_and_releases_the_anim() {
     let (rules, mut sim, _) = world_with(rules, 64, &[]);
     let russians = sim.interner.intern("Russians");
     let sw_type = sim.interner.intern(FORCE_SHIELD);
-    let anim = super::super::spawn_super_anim(&mut sim, &rules, "FORCSHLD", [10368, 10368, 5])
-        .expect("FORCSHLD constructs");
+    let anim = super::super::spawn_super_anim(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &mut sim.alpha_shapes,
+        &rules,
+        "FORCSHLD",
+        [10368, 10368, 5],
+    )
+    .expect("FORCSHLD constructs");
     let mut instance = SuperWeaponInstance::new(sw_type, russians, 0);
     instance.arm_fade(100, [10368, 10368, 416]);
     instance.placement_anim = Some(anim);

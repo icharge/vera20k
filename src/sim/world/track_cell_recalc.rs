@@ -3,7 +3,7 @@
 //! cells in bridge theaters. Unsupported constructors remain an explicit
 //! runtime Recalc gap; the caller retains the preceding list/raw writes.
 
-use super::{Simulation, navigation::NavigationCaches};
+use super::navigation::NavigationCaches;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::sim::cell_rect::PlayfieldBounds;
@@ -11,30 +11,11 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 
-impl Simulation {
-    pub(crate) fn recalculate_track_cell(
-        &mut self,
-        coord: (u16, u16),
-        registry: Option<&OverlayTypeRegistry>,
-    ) {
-        recalculate_track_cell(
-            self.playfield_bounds(),
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            &mut self.overlay_grid,
-            coord,
-            registry,
-        )
-    }
-}
-
 pub(crate) fn recalculate_track_cell(
     playfield_bounds: Option<PlayfieldBounds>,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &crate::sim::world::StructureNavigationCells,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     overlay_grid: &mut Option<OverlayGrid>,
     coord: (u16, u16),
@@ -59,7 +40,7 @@ pub(crate) fn recalculate_track_cell(
     };
     // Building Mark publishes its movement blockers synchronously. A Foot's
     // Recalc keeps that presence at the real receiver, including foundation aliases.
-    let structure_blocked = structure_navigation_cells.contains(&coord);
+    let structure_blocked = structure_navigation_cells.contains(coord);
     let terrain = resolved_terrain.as_mut().unwrap();
     let outcome =
         match terrain.recalc_resident_bridge_cell(index, overlay, -1, registry, playfield_bounds) {

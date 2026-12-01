@@ -403,18 +403,98 @@ mod tests {
         let (mut sim, mut rules, _) = world();
         sim.session.set_binary_frame_for_test(7);
         let initial = sim.session.shroud_growth_timer();
-        sim.tick_shroud_growth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         assert_eq!(sim.session.shroud_growth_timer(), initial);
         rules.general.shroud_grow = true;
         rules.general.shroud_rate = crate::util::native_x87::NativeF64Bits::POSITIVE_ZERO;
-        sim.tick_shroud_growth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         assert_eq!(sim.session.shroud_growth_timer(), initial);
         rules.general.shroud_rate =
             crate::util::native_x87::NativeF64Bits::from_bits(f64::NAN.to_bits());
-        sim.tick_shroud_growth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         assert_eq!(sim.session.shroud_growth_timer(), initial);
         rules.general.shroud_rate = crate::rules::ruleset::default_shroud_rate();
-        sim.tick_shroud_growth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::tick_shroud_growth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         assert_eq!(
             sim.session.shroud_growth_timer(),
             crate::sim::timer::CdTimer::started(7, 3600)
@@ -607,7 +687,32 @@ mod tests {
                 z: 0,
             });
         sim.reveal_entity_with_rules(scout, &rules);
-        sim.tick_fog_regrowth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.anims,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_outputs,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.native_allocated_cell_cursor,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         assert!(
             !sim.fog.is_object_fogged(viewer, building),
             "live scout protects the building"
@@ -616,10 +721,60 @@ mod tests {
         assert!(deadline > 0);
         sim.techno_limbo_with_context(scout, UninitContext::new(&rules));
         sim.session.set_binary_frame_for_test(deadline as u32 - 1);
-        sim.tick_fog_regrowth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.anims,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_outputs,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.native_allocated_cell_cursor,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         assert!(!sim.fog.is_object_fogged(viewer, building));
         sim.session.set_binary_frame_for_test(deadline as u32);
-        sim.tick_fog_regrowth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.display,
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.anims,
+            &mut sim.substrate.discovery_follow_ups,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &mut sim.session,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_outputs,
+            &mut sim.houses,
+            &mut sim.reveal_viewers,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &mut sim.native_allocated_cell_cursor,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &sim.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         // RegrowFog4ACC50 removes one frontier at a time: the old sight's
         // outer ring fogs first, then the next period consumes its new edge.
         assert!(sim.fog.is_cell_object_fogged(viewer, (8, 12), None));
@@ -627,7 +782,32 @@ mod tests {
         for period in 2..=5 {
             sim.session
                 .set_binary_frame_for_test((period * deadline) as u32);
-            sim.tick_fog_regrowth(UninitContext::new(&rules));
+            crate::sim::world::shroud_refresh::tick_fog_regrowth(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &sim.substrate.display,
+                &sim.substrate.occupancy,
+                &mut sim.substrate.entities,
+                &sim.substrate.anims,
+                &mut sim.substrate.discovery_follow_ups,
+                &sim.interner,
+                &sim.type_tech_levels,
+                &sim.terrain_objects,
+                &mut sim.session,
+                &mut sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_outputs,
+                &mut sim.houses,
+                &mut sim.reveal_viewers,
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &mut sim.native_allocated_cell_cursor,
+                &mut sim.dirty_cells,
+                &mut sim.power_states,
+                &sim.trigger_runtime,
+                UninitContext::new(&rules),
+            );
         }
         assert!(sim.fog.is_object_fogged(viewer, building));
         assert_eq!(sim.session.fog_regrow_timer().start_frame(), 5 * deadline);
@@ -682,10 +862,94 @@ mod tests {
         let (mut second, _, _, _, _) = make_peer();
         second.session.set_current_house_for_test(Some(remote));
         assert_eq!(first.state_hash(), second.state_hash());
-        first.initialize_fog_of_war(UninitContext::new(&rules));
-        second.initialize_fog_of_war(UninitContext::new(&rules));
-        first.tick_fog_regrowth(UninitContext::new(&rules));
-        second.tick_fog_regrowth(UninitContext::new(&rules));
+        crate::sim::world::shroud_refresh::initialize_fog_of_war(
+            first.playfield_bounds(),
+            first.playfield_size_height(),
+            &first.substrate.occupancy,
+            &mut first.substrate.entities,
+            &first.substrate.anims,
+            &first.interner,
+            &first.type_tech_levels,
+            &first.terrain_objects,
+            &first.session,
+            &mut first.fog,
+            &mut first.lifecycle_outputs,
+            &first.houses,
+            &first.reveal_viewers,
+            first.resolved_terrain.as_ref(),
+            &mut first.native_allocated_cell_cursor,
+            UninitContext::new(&rules),
+        );
+        crate::sim::world::shroud_refresh::initialize_fog_of_war(
+            second.playfield_bounds(),
+            second.playfield_size_height(),
+            &second.substrate.occupancy,
+            &mut second.substrate.entities,
+            &second.substrate.anims,
+            &second.interner,
+            &second.type_tech_levels,
+            &second.terrain_objects,
+            &second.session,
+            &mut second.fog,
+            &mut second.lifecycle_outputs,
+            &second.houses,
+            &second.reveal_viewers,
+            second.resolved_terrain.as_ref(),
+            &mut second.native_allocated_cell_cursor,
+            UninitContext::new(&rules),
+        );
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            first.playfield_bounds(),
+            first.playfield_size_height(),
+            first.object_placement_scope_depth(),
+            &first.substrate.display,
+            &first.substrate.occupancy,
+            &mut first.substrate.entities,
+            &first.substrate.anims,
+            &mut first.substrate.discovery_follow_ups,
+            &first.interner,
+            &first.type_tech_levels,
+            &first.terrain_objects,
+            &mut first.session,
+            &mut first.fog,
+            &first.house_alliances,
+            &mut first.lifecycle_outputs,
+            &mut first.houses,
+            &mut first.reveal_viewers,
+            &first.path_grid,
+            &first.resolved_terrain,
+            &mut first.native_allocated_cell_cursor,
+            &mut first.dirty_cells,
+            &mut first.power_states,
+            &first.trigger_runtime,
+            UninitContext::new(&rules),
+        );
+        crate::sim::world::shroud_refresh::tick_fog_regrowth(
+            second.playfield_bounds(),
+            second.playfield_size_height(),
+            second.object_placement_scope_depth(),
+            &second.substrate.display,
+            &second.substrate.occupancy,
+            &mut second.substrate.entities,
+            &second.substrate.anims,
+            &mut second.substrate.discovery_follow_ups,
+            &second.interner,
+            &second.type_tech_levels,
+            &second.terrain_objects,
+            &mut second.session,
+            &mut second.fog,
+            &second.house_alliances,
+            &mut second.lifecycle_outputs,
+            &mut second.houses,
+            &mut second.reveal_viewers,
+            &second.path_grid,
+            &second.resolved_terrain,
+            &mut second.native_allocated_cell_cursor,
+            &mut second.dirty_cells,
+            &mut second.power_states,
+            &second.trigger_runtime,
+            UninitContext::new(&rules),
+        );
         assert!(!first.fog.is_object_fogged(viewer, building));
         assert!(first.fog.is_object_fogged(remote, building));
         // These are the complete fog owner and timer hashes. Other owners

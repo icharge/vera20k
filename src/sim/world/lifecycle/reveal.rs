@@ -27,6 +27,7 @@ use crate::sim::house_threat::spatial_threat_after_unlimbo;
 use crate::sim::house_tracking::phobos_tracking_before_unlimbo;
 use crate::sim::light_sources::light_building;
 use crate::sim::particles::spawn::construct_natural_particle_system;
+use crate::sim::sensor_lifecycle::add_unit_sensors_at_current;
 use crate::sim::world::alpha_shape::unlimbo_alpha_shape;
 use crate::sim::world::fog_objects::freeze_building_in_fog;
 use crate::sim::world::house_base::recalculate_house_base_geometry;
@@ -37,6 +38,7 @@ use crate::sim::world::lifecycle::placement::reveal_position_is_in_playfield;
 use crate::sim::world::playfield_membership::entity_playfield_membership_mode_one;
 use crate::sim::world::playfield_membership::establish_entity_playfield_membership_on_unlimbo;
 use crate::sim::world::shroud_refresh::fog_viewers;
+use crate::sim::world::shroud_refresh::reveal_object_sight_on_unlimbo;
 use crate::sim::world::sim_house_ownership::append_live_build_const;
 use crate::sim::world::sim_house_ownership::house_added_to_game;
 use crate::sim::world::spotlight::construct_spotlight;
@@ -246,14 +248,26 @@ impl Simulation {
         let Some(position) = current_reveal_position(&self.substrate.entities, stable_id) else {
             return RevealOutcome::Failed(RevealFailure::MissingObject);
         };
-        self.try_reveal_entity(
+        let outcome = self.try_reveal_entity(
             stable_id,
             RevealRequest {
                 position,
                 placement: PlacementEvidence::MarkSucceeded,
                 logic_eligible: true,
             },
-        )
+        );
+        // What its sight left for the world lands with it: callers reveal
+        // between frames.
+        if crate::sim::world::follow_ups::has_world_follow_ups(
+            &self.substrate.anims,
+            &self.substrate.discovery_follow_ups,
+        ) {
+            self.apply_world_follow_ups(
+                crate::rules::ruleset::RuleSet::empty_for_test(),
+                &mut crate::sim::world::FrameEffects::default(),
+            );
+        }
+        outcome
     }
 
     /// [`Self::reveal`] for an entity, with the rules context the type-reading
@@ -264,7 +278,14 @@ impl Simulation {
         stable_id: u64,
         rules: &RuleSet,
     ) -> RevealOutcome {
-        self.reveal_entity_with_context(stable_id, UninitContext::new(rules))
+        let outcome = self.reveal_entity_with_context(stable_id, UninitContext::new(rules));
+        if crate::sim::world::follow_ups::has_world_follow_ups(
+            &self.substrate.anims,
+            &self.substrate.discovery_follow_ups,
+        ) {
+            self.apply_world_follow_ups(rules, &mut crate::sim::world::FrameEffects::default());
+        }
+        outcome
     }
 
     /// A nested Reveal retains the enclosing frame and receiver authorities.
@@ -430,7 +451,27 @@ impl Simulation {
         //6F6D27/6F6D61: source sight and Cell ground-frame border run
         //synchronously before Added_To_Game and the ordinary discovery tail.
         if techno_alive_on_entry {
-            self.reveal_object_sight_on_unlimbo(stable_id, context.reborrow());
+            reveal_object_sight_on_unlimbo(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.discovery_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &self.house_alliances,
+                &mut self.houses,
+                &self.reveal_viewers,
+                &self.path_grid,
+                &self.resolved_terrain,
+                &mut self.dirty_cells,
+                &mut self.power_states,
+                &self.trigger_runtime,
+                stable_id,
+                context.reborrow(),
+            );
         }
         // `TechnoClass::Unlimbo` calls Added_To_Game once placement succeeded
         // (`0x006F6D8F`), behind its alive gate (`0x006F6D04`: a dead Techno
@@ -670,7 +711,20 @@ impl Simulation {
         // arm (`0x004DE8DE..0x004DE909`), which sets byte +0x80 on a
         // building not owned by the local player in each stamped cell, has
         // no port; the field is not identified.
-        self.add_unit_sensors_at_current(stable_id, context.rules(), context.registry());
+        add_unit_sensors_at_current(
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &mut self.lifecycle_outputs,
+            &self.houses,
+            stable_id,
+            context.rules(),
+            context.registry(),
+        );
+        self.apply_call_follow_ups(context.rules(), context.effects());
         // Unit737BBE..737BD2 / Aircraft414403..414417 snap Secondary after
         // Foot success, including dead-Techno success. The Techno body snap
         // above has its own alive gate and precedes idle. Diagnostic callers

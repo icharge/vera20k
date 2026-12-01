@@ -3,6 +3,7 @@ use crate::sim::movement::{DriveLocomotionRuntime, ShipLocomotionRuntime};
 use crate::util::save_codec;
 
 use crate::sim::mission::authority::mission_ready_to_commence;
+use crate::sim::movement::navcom::locomotor_stop_moving;
 use crate::sim::world::house_return_cell;
 use crate::sim::world::intern_rule_type_ids;
 use crate::sim::world::rng_state;
@@ -1220,7 +1221,7 @@ fn per_cell_promotes_queued_mission_before_tail_without_dispatching_handler() {
         ));
         let mut miner = Miner::new(MinerKind::War, &MinerConfig::default(), 0);
         miner.set_unload_active_for_test(unload_active);
-        entity.miner = Some(Box::new(miner));
+        entity.install_miner(Box::new(miner));
         entity.mission.apply_test_fixture(MissionTestFixture {
             current: MissionId::from_known(MissionType::Move),
             suspended: MissionId::NONE,
@@ -1720,7 +1721,7 @@ fn per_cell_factory_clearance_starts_a_slave_miners_hunt() {
     let slave_type = sim.intern("SLAV");
     let unit = sim.substrate.entities.get_mut(1).unwrap();
     unit.set_archive_target(Some(TargetKind::Cell(12, 10)));
-    unit.slave_manager = Some(Box::new(SlaveManager::new(slave_type, [None; 0], 0, 0, 0)));
+    unit.install_slave_manager(Box::new(SlaveManager::new(slave_type, [None; 0], 0, 0, 0)));
     sim.per_cell_process(
         1,
         super::super::PerCellReason::Arrival,
@@ -1737,7 +1738,7 @@ fn per_cell_factory_clearance_starts_a_slave_miners_hunt() {
     );
     let unit = sim.substrate.entities.get(1).unwrap();
     assert_eq!(
-        unit.slave_manager.as_ref().unwrap().state(),
+        unit.slave_manager().unwrap().state(),
         ManagerState::Scanning
     );
     assert_eq!(unit.navigation.nav_com(), None, "no archive destination");
@@ -1963,7 +1964,7 @@ fn per_cell_factory_harvester_queue_uses_live_readiness_and_preserves_miner_stat
                     crate::sim::occupancy::OccupancyGrid::rebuild(&sim.substrate.entities);
             }
             let unit = sim.substrate.entities.get_mut(1).unwrap();
-            unit.miner = Some(Box::new(Miner::new(
+            unit.install_miner(Box::new(Miner::new(
                 MinerKind::War,
                 &MinerConfig::default(),
                 0,
@@ -1980,7 +1981,7 @@ fn per_cell_factory_harvester_queue_uses_live_readiness_and_preserves_miner_stat
                 ai_counter: 11,
                 dispatch_timer: MissionDispatchTimer::from_raw(3, 90),
             });
-            let miner = serde_json::to_value(&unit.miner).unwrap();
+            let miner = serde_json::to_value(unit.miner()).unwrap();
             let lifecycle = unit.lifecycle;
             let position = unit.position;
             let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
@@ -2008,7 +2009,7 @@ fn per_cell_factory_harvester_queue_uses_live_readiness_and_preserves_miner_stat
                 assert_eq!(unit.mission.handler_state(), 0);
                 assert_eq!(unit.mission.mission_start_frame(), 57);
             }
-            assert_eq!(serde_json::to_value(&unit.miner).unwrap(), miner);
+            assert_eq!(serde_json::to_value(unit.miner()).unwrap(), miner);
             assert_eq!(unit.lifecycle, lifecycle);
             assert_eq!(
                 serde_json::to_value(unit.position).unwrap(),
@@ -3103,11 +3104,11 @@ fn the_unit_guard_pick_follows_house_iq_team_and_type() {
         let unit = sim.substrate.entities.get_mut(id).unwrap();
         match link {
             "slave" => {
-                unit.seldom.slave =
+                *unit.seldom.slave =
                     crate::sim::slave_manager::SlaveLink::for_test(Some(id + 1), vec![]);
             }
             "slave_manager" => {
-                unit.slave_manager = Some(Box::new(crate::sim::slave_manager::SlaveManager::new(
+                unit.install_slave_manager(Box::new(crate::sim::slave_manager::SlaveManager::new(
                     slave_type,
                     [],
                     0,
@@ -3973,8 +3974,33 @@ fn train_stop_reaches_the_linked_car_only_with_a_committed_head() {
         loco.store_track_head(TrackFamily::Drive, Some(car_head));
         loco.store_track_destination(TrackFamily::Drive, Some(dest));
         sim.substrate.entities.insert(car);
-        sim.locomotor_stop_moving(1, &retail.rules, None, &mut FrameEffects::default())
-            .unwrap();
+        locomotor_stop_moving(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.scenario_rng,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &sim.trigger_runtime,
+            1,
+            &retail.rules,
+        )
+        .unwrap();
         let loco = sim
             .substrate
             .entities
@@ -4095,7 +4121,7 @@ fn terminal_idle_checks_a_move_that_is_still_queued() {
     let actor = sim.substrate.entities.get_mut(1).unwrap();
     let mut miner = Miner::new(MinerKind::War, &MinerConfig::default(), 0);
     miner.set_unload_active_for_test(true);
-    actor.miner = Some(Box::new(miner));
+    actor.install_miner(Box::new(miner));
     actor.mission.apply_test_fixture(MissionTestFixture {
         current: MissionId::NONE,
         queued: MissionId::from_known(MissionType::Move),

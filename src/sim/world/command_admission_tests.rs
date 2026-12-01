@@ -95,7 +95,28 @@ fn campaign_large_move_batch_reaches_every_actor_after_snapshot() {
         resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
         // This test covers delivery, not the formation algorithm: ask its
         // production owner for the destinations the entire batch should get.
-        sim.adjust_staged_megamission_destinations(&mut expected, &rules, None);
+        adjust_staged_megamission_destinations(
+            sim.playfield_bounds(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.occupancy,
+            &sim.substrate.raw_cell_occupation,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &mut expected,
+            &rules,
+            None,
+        );
         let destinations: Vec<_> = expected
             .iter()
             .map(|command| {
@@ -781,7 +802,7 @@ fn group_move_spreads_only_units_that_can_receive_the_order() {
             );
         }
         if enslave_second {
-            sim.entity_mut_for_test(units[1]).unwrap().seldom.slave =
+            *sim.entity_mut_for_test(units[1]).unwrap().seldom.slave =
                 crate::sim::slave_manager::SlaveLink::for_test(Some(units[0]), Vec::new());
         }
         let observed = RefCell::new(Vec::new());
@@ -1291,6 +1312,39 @@ fn synchronized_tail_admits_human_or_player_controlled_houses_only() {
         );
         assert_eq!(sim.session.game_options().game_speed, 5);
     }
+}
+
+/// GAMESPEED stores the speed before any House check (`0x004C794E`), then
+/// names its House, if it has one (`0x004C7954..0x004C796A`).
+#[test]
+fn a_game_speed_event_names_its_house_if_it_has_one() {
+    let mut sim = Simulation::new();
+    let human = sim.interner.intern("Human");
+    sim.houses
+        .register(HouseState::new(human, 0, None, true, 0, 10));
+    for (owner, speed) in [("Human", 4), ("Unregistered", 5)] {
+        assert!(
+            sim.apply_command_with_overlays(
+                crate::sim::command::CommandSender::Player(None),
+                owner,
+                &Command::LiveGameSpeed { speed },
+                RuleSet::empty_for_test(),
+                None,
+                &mut FrameEffects::default()
+            )
+            .is_ok()
+        );
+    }
+    assert_eq!(sim.session.game_options().game_speed, 5);
+    let named: Vec<_> = sim
+        .take_sound_events_for_test()
+        .into_iter()
+        .filter_map(|event| match event {
+            crate::sim::world::SimSoundEvent::GameSpeedChanged { house } => Some(house),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, [human]);
 }
 
 #[test]
@@ -1928,6 +1982,91 @@ fn a_repair_order_obeys_click_repairable_at_the_receiver() {
     assert!(!sim.entities().get(4).unwrap().building.repairing.is_on());
 }
 
+/// Source: `BuildingClass::CanSell @ 0x004494C0` reads `Unsellable=`
+/// (`Type+0x1579`); `EventClass::Execute 0x004C6F12` (the SELL receiver) does
+/// not recheck it. The sell cursor's producer does, so a SELL command
+/// delivered without it — a replayed record, a synchronized record, a
+/// delegated FullControl command or a captured object — must be refused by
+/// the receiver too. A sellable building still takes the order.
+#[test]
+fn a_sell_order_obeys_unsellable_at_the_receiver() {
+    let mut rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+        "[BuildingTypes]\n0=NOSELL\n1=CANSELL\n\
+         [NOSELL]\nStrength=1000\nUnsellable=yes\n\
+         [CANSELL]\nStrength=1000\nUnsellable=no\n",
+    ))
+    .unwrap();
+    // Give both a Buildup so `Sell_Back` itself would take the order; the
+    // only difference the receiver sees is `Unsellable=`.
+    rules.set_buildup_control_for_test("NOSELL", [0, 25, 2]);
+    rules.set_buildup_control_for_test("CANSELL", [0, 25, 2]);
+    let name = "Americans";
+    let mut sim = Simulation::new();
+    let owner = sim.interner.intern(name);
+    sim.houses
+        .register(HouseState::new(owner, 0, None, true, 0, 10));
+    for (id, kind) in [(1, "NOSELL"), (2, "CANSELL")] {
+        let kind = sim.interner.intern(kind);
+        sim.substrate.entities.insert(
+            crate::sim::game_entity::GameEntity::new_at_frame_zero_for_test(
+                id,
+                12,
+                12,
+                0,
+                0,
+                owner,
+                crate::sim::combat::Health::new(1000),
+                kind,
+                EntityCategory::Structure,
+                0,
+                5,
+                false,
+            ),
+        );
+    }
+    let selling = |sim: &Simulation, id| {
+        sim.entities().get(id).is_some_and(|building| {
+            building.mission.effective().known() == Some(crate::sim::mission::MissionType::Selling)
+        })
+    };
+    // The command reaches the receiver directly, with no cursor admission.
+    assert!(!sim.apply_command(name, &Command::SellBuilding { entity_id: 1 }, Some(&rules)));
+    assert!(!selling(&sim, 1));
+    assert!(sim.apply_command(name, &Command::SellBuilding { entity_id: 2 }, Some(&rules)));
+    assert!(selling(&sim, 2));
+}
+
+/// A ground click sends SELL for an `UndeploysInto=` building without asking
+/// `Unsellable=` (`BuildingClass::Active_Click_With_Cell`,
+/// `0x004437AD..0x004437F0`), so retail `YAREFN` (`Unsellable=yes`,
+/// `UndeploysInto=SMIN`) still packs up through the receiver.
+#[test]
+fn a_deployed_slave_miner_still_packs_up_through_the_sell_receiver() {
+    let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+        return;
+    };
+    let mut rules = retail.rules;
+    assert!(rules.object("YAREFN").unwrap().unsellable);
+    // This INI fixture loads no SHPs: a Buildup binding lets `Sell_Back` take
+    // the order (`+0x6E9`).
+    rules.set_buildup_control_for_test("YAREFN", [0, 29, 1]);
+    let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 0x4437AD);
+    sim.resolve_type_handles(&rules);
+    let yard = sim
+        .spawn_object("YAREFN", "Americans", 12, 12, 0, &rules)
+        .unwrap();
+    let sale = Command::SellBuilding { entity_id: yard };
+    assert!(sim.apply_command("Americans", &sale, Some(&rules)));
+    let mission = sim
+        .entities()
+        .get(yard)
+        .unwrap()
+        .mission
+        .effective()
+        .known();
+    assert_eq!(mission, Some(crate::sim::mission::MissionType::Selling));
+}
+
 /// `TechnoClass::IsControllable @ 0x00700C40` (vt+0xA0) is false for an
 /// enslaved object (`SlaveOwner +0x2DC`), which is why the click producers
 /// drop one. A command that reaches the receiver anyway — a replayed native
@@ -1945,7 +2084,7 @@ fn an_enslaved_unit_refuses_its_own_orders_and_bunker_ejection() {
     let enslaved = sim
         .spawn_object("ENGINEER", "Americans", 10, 8, 0, &rules)
         .unwrap();
-    sim.entity_mut_for_test(enslaved).unwrap().seldom.slave =
+    *sim.entity_mut_for_test(enslaved).unwrap().seldom.slave =
         crate::sim::slave_manager::SlaveLink::for_test(Some(free), Vec::new());
     // EjectBunker names the bunker but issues the order to its occupant.
     let bunker_type = sim.interner.intern("GAPOWR");

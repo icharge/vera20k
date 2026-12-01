@@ -13,15 +13,20 @@ use super::lifecycle::UninitContext;
 use crate::map::resolved_terrain::NativeCellQuery;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::AnimWorldCoord;
+use crate::sim::anim_class::spawn_named_anim;
 use crate::sim::components::DriveCoord;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::StringInterner;
+use crate::sim::movement::foot_mark::foot_mark_put;
+use crate::sim::movement::foot_mark::foot_mark_remove;
+use crate::sim::movement::ground_pose::foot_set_location_marked;
 use crate::sim::movement::ground_pose::position_world_coord;
 use crate::sim::movement::rocket_movement::{self, RocketHost};
 use crate::sim::projectile::ProjectileCoord;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::lifecycle::logic_objects::destroy_unfired_projectile;
 use crate::sim::world::sim_map_services::map_cell_in_bounds;
 use crate::sim::world::sim_object_admission::construct_projectile;
 use crate::util::retail_trig::TrigTable;
@@ -88,12 +93,26 @@ impl RocketHost for RocketProcessHost<'_> {
     fn set_location(&mut self, coord: [i32; 3]) {
         // A marked rocket takes 0x004DB810's Mark(UP)/Mark(DOWN) pair.
         let [x, y, z] = coord;
-        self.sim.foot_set_location_marked(
+        foot_set_location_marked(
+            self.sim.playfield_bounds(),
+            self.sim.object_placement_scope_depth(),
+            &mut self.sim.substrate,
+            &self.sim.interner,
+            &self.sim.session,
+            &self.sim.fog,
+            &mut self.sim.lifecycle_test_events,
+            &mut self.sim.houses,
+            &mut self.sim.zone_grid,
+            &mut self.sim.path_grid,
+            &self.sim.structure_navigation_cells,
+            &mut self.sim.resolved_terrain,
+            &mut self.sim.overlay_grid,
+            &mut self.sim.power_states,
+            &self.sim.trigger_runtime,
             self.id,
             DriveCoord { x, y, z },
             self.rules,
             Some(self.rules.overlay_registry()),
-            &mut self.frame_effects,
         );
     }
     fn height(&self) -> i32 {
@@ -124,18 +143,40 @@ impl RocketHost for RocketProcessHost<'_> {
     }
     fn mark(&mut self, put: bool) {
         if put {
-            self.sim.foot_mark_put(
+            foot_mark_put(
+                self.sim.playfield_bounds(),
+                self.sim.object_placement_scope_depth(),
+                &mut self.sim.substrate,
+                &self.sim.interner,
+                &self.sim.session,
+                &self.sim.fog,
+                &mut self.sim.lifecycle_test_events,
+                &mut self.sim.houses,
+                &mut self.sim.zone_grid,
+                &mut self.sim.path_grid,
+                &self.sim.structure_navigation_cells,
+                &mut self.sim.resolved_terrain,
+                &mut self.sim.overlay_grid,
+                &mut self.sim.power_states,
+                &self.sim.trigger_runtime,
                 self.id,
                 self.rules,
                 Some(self.rules.overlay_registry()),
-                &mut self.frame_effects,
             );
         } else {
-            self.sim.foot_mark_remove(
+            foot_mark_remove(
+                self.sim.playfield_bounds(),
+                &mut self.sim.substrate,
+                &self.sim.interner,
+                &mut self.sim.lifecycle_test_events,
+                &mut self.sim.zone_grid,
+                &mut self.sim.path_grid,
+                &self.sim.structure_navigation_cells,
+                &mut self.sim.resolved_terrain,
+                &mut self.sim.overlay_grid,
                 self.id,
                 self.rules,
                 Some(self.rules.overlay_registry()),
-                &mut self.frame_effects,
             );
         }
     }
@@ -181,7 +222,26 @@ impl RocketHost for RocketProcessHost<'_> {
     }
     fn anim(&mut self, name: &str, coord: [i32; 3], delay: i32, z_adjust: i32) {
         let [x, y, z] = coord;
-        self.sim.spawn_named_anim(
+        spawn_named_anim(
+            self.sim.object_placement_scope_depth(),
+            &mut self.sim.substrate,
+            &mut self.sim.interner,
+            &mut self.sim.terrain_objects,
+            &self.sim.ore_growth_config,
+            &mut self.sim.ore_growth_state,
+            &self.sim.session,
+            &mut self.sim.scenario_rng,
+            &mut self.sim.native_unique_ids,
+            &mut self.sim.lifecycle_test_events,
+            &mut self.sim.sound_events,
+            &mut self.sim.projectiles,
+            &mut self.sim.waves,
+            &mut self.sim.resolved_terrain,
+            &self.sim.shared_cell_dummy,
+            &mut self.sim.overlay_grid,
+            &mut self.sim.smudge_grid,
+            &mut self.sim.dirty_cells,
+            &mut self.sim.alpha_shapes,
             self.rules,
             name,
             AnimWorldCoord { x, y, z },
@@ -242,7 +302,31 @@ impl RocketHost for RocketProcessHost<'_> {
             coordinate,
             false,
         ) {
-            super::damage_consequences::admit_explosion_effect(self.sim, self.rules, effect);
+            super::damage_consequences::admit_explosion_effect(
+                self.sim.object_placement_scope_depth(),
+                &mut self.sim.substrate,
+                &mut self.sim.interner,
+                &mut self.sim.terrain_objects,
+                &self.sim.ore_growth_config,
+                &mut self.sim.ore_growth_state,
+                &self.sim.session,
+                &mut self.sim.scenario_rng,
+                &mut self.sim.native_unique_ids,
+                &mut self.sim.lifecycle_test_events,
+                &mut self.sim.sound_events,
+                &mut self.sim.projectiles,
+                &mut self.sim.waves,
+                &mut self.sim.houses,
+                &self.sim.effect_anims,
+                &mut self.sim.resolved_terrain,
+                &self.sim.shared_cell_dummy,
+                &mut self.sim.overlay_grid,
+                &mut self.sim.smudge_grid,
+                &mut self.sim.dirty_cells,
+                &mut self.sim.alpha_shapes,
+                self.rules,
+                effect,
+            );
         }
     }
     fn combat_light(&mut self, damage: i32, warhead: &str, coord: [i32; 3]) {
@@ -334,8 +418,15 @@ impl RocketHost for RocketProcessHost<'_> {
             &mut self.frame_effects,
         );
         // UnInit (vtable +0xF8) of the never-Fired Bullet.
+        destroy_unfired_projectile(
+            &self.sim.substrate.display,
+            &mut self.sim.substrate.call_follow_ups,
+            &mut self.sim.substrate.pending_delete,
+            &self.sim.projectiles,
+            bullet_id,
+        );
         self.sim
-            .destroy_unfired_projectile(bullet_id, self.rules, &mut self.frame_effects);
+            .apply_call_follow_ups(self.rules, &mut self.frame_effects);
     }
     fn uninit(&mut self) {
         self.sim.uninit_with_context(
@@ -559,7 +650,7 @@ pub(super) mod retail_tests {
                 .substrate
                 .entities
                 .get(v3)
-                .and_then(|e| e.spawn_manager.as_ref())
+                .and_then(|e| e.spawn_manager())
                 .and_then(|m| m.slots()[0].spawn())
                 .expect("the V3 builds its missile");
             let mut seen_anims: BTreeSet<_> = sim.anims().map(|(&id, _)| id).collect();
@@ -899,7 +990,7 @@ pub(super) mod retail_tests {
                 .substrate
                 .entities
                 .get(dred)
-                .and_then(|e| e.spawn_manager.as_ref())
+                .and_then(|e| e.spawn_manager())
                 .map(|m| m.slots().to_vec())
                 .unwrap_or_default();
             for (slot, missile) in slots
@@ -1068,7 +1159,7 @@ pub(super) mod retail_tests {
                 .substrate
                 .entities
                 .get(carrier)
-                .and_then(|e| e.spawn_manager.as_ref())
+                .and_then(|e| e.spawn_manager())
                 .map(|m| m.slots().to_vec())
                 .unwrap_or_default();
             states.resize(slots.len(), Vec::new());
@@ -1276,7 +1367,7 @@ pub(super) mod retail_tests {
             .substrate
             .entities
             .get(v3)
-            .and_then(|e| e.spawn_manager.as_ref())
+            .and_then(|e| e.spawn_manager())
             .and_then(|m| m.slots()[0].spawn())
             .expect("the V3 builds its missile");
         let mut seen_anims: BTreeSet<_> = sim.anims().map(|(&id, _)| id).collect();
@@ -1309,7 +1400,7 @@ pub(super) mod retail_tests {
                 .substrate
                 .entities
                 .get(v3)
-                .and_then(|e| e.spawn_manager.as_ref())
+                .and_then(|e| e.spawn_manager())
                 .map(|m| m.slots()[0].clone())
                 .expect("the V3's slot");
             assert_eq!(

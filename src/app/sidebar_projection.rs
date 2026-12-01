@@ -1089,10 +1089,7 @@ impl SidebarModel {
                         !rules.ares_form()
                             || object.entity_id.is_none_or(|id| {
                                 !building(id)
-                                    || crate::sim::production::object_find_factory(
-                                        sim, rules, id, true, true,
-                                    )
-                                    .is_some()
+                                    || sim.object_find_factory(rules, id, true, true).is_some()
                             })
                     });
                 let predicted = self.cameo_strips().request_stage(id).unwrap_or(0);
@@ -1209,12 +1206,15 @@ impl SidebarModel {
                         sim.interner().resolve(owner),
                     );
                     if available >= pending_production_affordability(cost, max_ahead)
-                        && crate::sim::production::find_factory(
-                            sim, rules, owner, object, true, false, false,
-                        )
-                        .is_some()
+                        && sim
+                            .find_factory(rules, owner, object, true, false, false)
+                            .is_some()
                     {
-                        let mut duration = crate::sim::production::type_build_time(object, rules);
+                        let mut duration = crate::sim::production::type_build_time(
+                            object,
+                            rules,
+                            sim.production().live_rules(),
+                        );
                         // Select6AB8B6..6AB8DA: Building Wall's coefficient
                         // follows the shared type vt+88 duration. The actual
                         // Time_To_Build has its own later wall arm6F4917.

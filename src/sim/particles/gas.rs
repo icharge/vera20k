@@ -23,6 +23,7 @@ use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::CellObjectMember;
 use crate::sim::particles::spawn::spawn_particle_system;
 use crate::sim::projectile::ProjectileStore;
+use crate::sim::rng::SimRng;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::wave::WaveStore;
@@ -30,6 +31,7 @@ use crate::sim::world::AlphaShapes;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::cell_objects;
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::logic_objects::retire_particle;
 use crate::sim::world::particle_rng;
 use crate::sim::world::{Simulation, UninitContext};
 use crate::util::native_x87::{MaskedX87Chop53 as X87, NativeF32Bits, adjust_for_z_standard};
@@ -77,44 +79,62 @@ pub(crate) fn initialize_gas_cloud_system(
     Some(id)
 }
 
-impl Simulation {
-    /// ParticleSystem62E430: construct the explicit ParticleType and append.
-    /// +C4 is DynamicVector capacity, not ParticleSystemType.ParticleCap.
-    ///
-    /// RESIDUAL: gamemd's gas spawners (`0x00425032`, `0x00518416`,
-    /// `0x005185AD`, `0x0074D0EF`) pass the cloud global `0x00A8ED78` to
-    /// `0x0062E430` with no null test, so once the cloud has retired the next
-    /// gas particle crashes gamemd at `0x0062E462`. VERA builds a new cloud
-    /// instead. The cloud retires only if a mod or map gives `[GasCloudSys]` a
-    /// `Lifetime=`; retail leaves it at -1, so stock play never gets here.
-    pub(crate) fn spawn_gas_particle(
-        &mut self,
-        kind: ParticleTypeId,
-        coords: IVec3,
-        rules: &RuleSet,
-    ) -> Option<u64> {
-        let system = initialize_gas_cloud_system(
-            &mut self.substrate,
-            &self.interner,
-            &mut self.terrain_objects,
-            &mut self.native_unique_ids,
-            &mut self.lifecycle_test_events,
-            &mut self.projectiles,
-            &mut self.waves,
-            self.resolved_terrain.as_ref(),
-            self.smudge_grid.as_ref(),
-            &mut self.alpha_shapes,
-            rules,
-        )?;
-        let particle = Particle::new(kind, coords, IVec3::ZERO, rules, self);
-        let id = particle.stable_id();
-        self.substrate
-            .particle_systems
-            .get_mut(system)?
-            .particles
-            .push(particle);
-        Some(id)
-    }
+/// ParticleSystem62E430: construct the explicit ParticleType and append.
+/// +C4 is DynamicVector capacity, not ParticleSystemType.ParticleCap.
+///
+/// RESIDUAL: gamemd's gas spawners (`0x00425032`, `0x00518416`,
+/// `0x005185AD`, `0x0074D0EF`) pass the cloud global `0x00A8ED78` to
+/// `0x0062E430` with no null test, so once the cloud has retired the next
+/// gas particle crashes gamemd at `0x0062E462`. VERA builds a new cloud
+/// instead. The cloud retires only if a mod or map gives `[GasCloudSys]` a
+/// `Lifetime=`; retail leaves it at -1, so stock play never gets here.
+pub(crate) fn spawn_gas_particle(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    terrain: Option<&ResolvedTerrainGrid>,
+    smudge_grid: Option<&SmudgeGrid>,
+    alpha_shapes: &mut AlphaShapes,
+    kind: ParticleTypeId,
+    coords: IVec3,
+    rules: &RuleSet,
+) -> Option<u64> {
+    let system = initialize_gas_cloud_system(
+        &mut *substrate,
+        interner,
+        &mut *terrain_objects,
+        &mut *native_unique_ids_slot,
+        &mut *lifecycle_test_events,
+        &mut *projectiles,
+        &mut *waves,
+        terrain,
+        smudge_grid,
+        &mut *alpha_shapes,
+        rules,
+    )?;
+    let particle = Particle::new(
+        kind,
+        coords,
+        IVec3::ZERO,
+        rules,
+        substrate,
+        rng,
+        native_unique_ids_slot,
+        terrain,
+        alpha_shapes,
+    );
+    let id = particle.stable_id();
+    substrate
+        .particle_systems
+        .get_mut(system)?
+        .particles
+        .push(particle);
+    Some(id)
 }
 
 /// SystemAI62E6D0, and Firestorm 2.0 `ParticleSystemClass::AI_Web`
@@ -156,7 +176,16 @@ pub(super) fn tick_system(
             }
             // A web's hits run in this system's frame, as Gas's do.
             ParticleBehavesLike::Web => {
-                super::web::tick_particle(&mut p, sim, rules, context.reborrow());
+                super::web::tick_particle(
+                    &mut p,
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &mut sim.substrate.call_follow_ups,
+                    &mut sim.interner,
+                    &sim.terrain_objects,
+                    rules,
+                );
+                sim.apply_call_follow_ups(rules, context.effects());
                 super::system_ai::finish_lifetime(&mut p);
             }
             _ => super::system_ai::tick_particle(&mut p, sim, rules, owner_house, owner_entity),
@@ -174,11 +203,30 @@ pub(super) fn tick_system(
     else {
         return;
     };
-    super::system_ai::move_or_destroy_children(sim, rules, system, count, |sim, p| {
+    let mut index = count;
+    while let Some(p) = super::system_ai::next_marked_child(
+        &mut sim.substrate.particle_systems,
+        sim.resolved_terrain.as_ref(),
+        &sim.shared_cell_dummy,
+        sim.session.binary_frame(),
+        rules,
+        system,
+        &mut index,
+    ) {
         let pt = rules.particle_type(p.type_id);
         if let Some(next) = pt.next_particle {
             let coords = offset(p.coords, pt.next_particle_offset);
-            let mut child = Particle::new(next, coords, IVec3::ZERO, rules, sim);
+            let mut child = Particle::new(
+                next,
+                coords,
+                IVec3::ZERO,
+                rules,
+                &mut sim.substrate,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                sim.resolved_terrain.as_ref(),
+                &mut sim.alpha_shapes,
+            );
             //62E7EB..62E811 copies E4 and C0/C4/C8, not translucency
             //or CC/D0/D4. The constructor still takes its lifetime draw.
             child.velocity = p.velocity;
@@ -196,9 +244,14 @@ pub(super) fn tick_system(
             .get_mut(system)
             .and_then(|sys| sys.remove_expired_child(p.stable_id()));
         if let Some(parent) = parent {
-            sim.retire_particle(parent, rules);
+            retire_particle(
+                &mut sim.substrate.call_follow_ups,
+                &mut sim.substrate.particle_systems,
+                parent,
+            );
+            sim.apply_call_follow_ups(rules, &mut crate::sim::world::FrameEffects::default());
         }
-    });
+    }
 }
 
 /// Complete Gas body; the dispatcher separately owns its word-EC tail.

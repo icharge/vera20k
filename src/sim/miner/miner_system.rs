@@ -21,22 +21,26 @@ use crate::sim::miner::{CargoBale, Miner, MinerState};
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::locomotor::MovementLayer;
-use crate::sim::radio::{self, RadioMessage, RadioPayload, RadioResponse};
+use crate::sim::radio::{RadioMessage, RadioPayload, RadioResponse};
 use crate::sim::world::FrameEffects;
 use crate::sim::world::Simulation;
 
 use crate::sim::intern::InternedId;
 
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
 use crate::sim::find_nearby_cell::techno_nearby_location;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::mission_queue_exact;
+use crate::sim::movement::assign_null_destination;
 use crate::sim::movement::ground_pose::{object_get_coords, object_world_z_leptons};
+use crate::sim::movement::set_unit_null_destination;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::ore_growth::OreGrowthConfig;
@@ -44,10 +48,12 @@ use crate::sim::ore_growth::OreGrowthState;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
+use crate::sim::production::ProductionState;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::util::native_x87::{X87Chop53, sqrt_approx_f32};
 
 /// Native too-far test: `ftol(Sqrt_Approx(d²)) > threshold_cells * 256` is far;
@@ -171,7 +177,7 @@ pub(super) fn build_miner_snapshot(entities: &EntityStore, id: u64) -> Option<Mi
     if !entity.is_harvester() {
         return None;
     }
-    let miner = entity.miner.as_ref()?;
+    let miner = entity.miner()?;
     let cursor = MinerState::from_cursor(entity.mission.handler_state());
     debug_assert!(
         cursor.is_some(),
@@ -197,15 +203,14 @@ pub(super) fn build_miner_snapshot(entities: &EntityStore, id: u64) -> Option<Mi
 /// `0x0073E714..0x0073EE68`). The snapshot's working copy of the miner moves
 /// back; its dispatch ends here.
 pub(super) fn commit_miner_snapshot(substrate: &mut ObjectSubstrate, snap: MinerSnapshot) {
-    let Some(entity) = substrate.entities.get_mut(snap.entity_id) else {
+    if substrate.entities.get(snap.entity_id).is_none() {
         return;
-    };
-    // The record's own box takes the working copy back; no allocation.
-    match entity.miner.as_deref_mut() {
-        Some(miner) => *miner = snap.miner,
-        None => entity.miner = Some(Box::new(snap.miner)),
     }
-    entity.mission.set_handler_state(snap.state.cursor());
+    // The owner takes the working copy back onto its record and cache.
+    substrate.install_miner_record(snap.entity_id, snap.miner);
+    if let Some(entity) = substrate.entities.get_mut(snap.entity_id) {
+        entity.mission.set_handler_state(snap.state.cursor());
+    }
 }
 
 /// Whether the unit's mission is Harvest, as `UnitClass::AI` asks it at
@@ -222,18 +227,17 @@ pub(crate) fn native_mission_is_harvest(entity: &crate::sim::game_entity::GameEn
 /// and nothing reads the byte in between, so this clear covers them.
 pub(crate) fn unit_ai_clear_harvesting(substrate: &mut ObjectSubstrate, id: u64) {
     // A quiet unit is not harvesting (`world::quiet_units`).
-    if !substrate.entities.is_quiet(id)
-        && let Some(miner) = substrate
-            .entities
-            .get_mut_if(id, |entity| {
-                !entity.death.is_dying()
-                    && entity.category() == EntityCategory::Unit
-                    && !native_mission_is_harvest(entity)
-                    && entity.miner.as_ref().is_some_and(|miner| miner.harvesting)
-            })
-            .and_then(|entity| entity.miner.as_mut())
-    {
-        miner.harvesting = false;
+    if substrate.entities.is_quiet(id) {
+        return;
+    }
+    let clears = substrate.entities.get(id).is_some_and(|entity| {
+        !entity.death.is_dying()
+            && entity.category() == EntityCategory::Unit
+            && !native_mission_is_harvest(entity)
+            && entity.miner().is_some_and(|miner| miner.harvesting)
+    });
+    if clears {
+        substrate.update_miner(id, |miner| miner.harvesting = false);
     }
 }
 
@@ -305,7 +309,20 @@ pub(crate) fn unit_ai_nudge_off_refinery_pad(
         return;
     };
     if in_contact {
-        radio::transmit_to_contact(sim, id, RadioMessage::Break, rules, frame_effects);
+        crate::sim::radio::transmit_object_message_to_contact(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.house_alliances,
+            &sim.houses,
+            &sim.ares_tunnels,
+            &sim.terrain_objects,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            &mut sim.lifecycle_test_events,
+            id,
+            crate::sim::radio::RadioMessage::Break,
+            rules,
+        );
     }
     drive_off_refinery(sim, rules, id, refinery, frame_effects);
     let now = sim.session.binary_frame();
@@ -475,7 +492,34 @@ fn harvest_looking(
                 .is_some_and(|loco| loco.active_kind() == LocomotorKind::Teleport)
     });
     if teleport_with_nav {
-        sim.set_unit_null_destination(id, rules, Some(rules.overlay_registry()), frame_effects);
+        set_unit_null_destination(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.scenario_rng,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            id,
+            rules,
+        );
+        sim.apply_call_follow_ups(rules, frame_effects);
     }
     // Ares 3.0 1004D640 (hooks 0x73E772/0x73E851): Harvester.LongScan.
     let range = super::ore_scan::scan_cells(super::ore_scan::harvester_value(
@@ -709,13 +753,8 @@ pub(crate) fn harvest_ore_tick_for_test(
         overlay_registry,
         &mut snap,
     );
-    if let Some(entity) = substrate.entities.get_mut(id) {
-        // The record's own box takes the working copy back; no allocation.
-        match entity.miner.as_deref_mut() {
-            Some(miner) => *miner = snap.miner,
-            None => entity.miner = Some(Box::new(snap.miner)),
-        }
-    }
+    // The owner takes the working copy back onto its record and cache.
+    substrate.install_miner_record(id, snap.miner);
     result.expect("valid Tiberium image in harvest fixture")
 }
 
@@ -849,13 +888,24 @@ fn handle_return(
     };
     let dock_types = &requester_type.dock;
     let narrow = find_docking_bay(
-        sim,
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.production,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &sim.houses,
+        sim.zone_grid.as_ref(),
+        sim.resolved_terrain.as_ref(),
+        &sim.ares_tunnels,
         rules,
         snap.entity_id,
         dock_types,
         false,
         false,
-        frame_effects,
     );
     if driving {
         if narrow.is_none() {
@@ -884,27 +934,45 @@ fn handle_return(
             bay,
             too_far,
         ) == Some(false)
-        && radio::transmit(
-            sim,
+        && crate::sim::radio::transmit_object_message(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.house_alliances,
+            &sim.houses,
+            &sim.ares_tunnels,
+            &sim.terrain_objects,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            &mut sim.lifecycle_test_events,
             id,
             bay,
             RadioMessage::Hello,
             RadioPayload::default(),
             rules,
-            frame_effects,
         ) == RadioResponse::Roger
     {
         snap.state = MinerState::Dock;
         return;
     }
     let Some(bay) = find_docking_bay(
-        sim,
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.production,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &sim.houses,
+        sim.zone_grid.as_ref(),
+        sim.resolved_terrain.as_ref(),
+        &sim.ares_tunnels,
         rules,
         snap.entity_id,
         dock_types,
         true,
         true,
-        frame_effects,
     ) else {
         return;
     };
@@ -945,7 +1013,34 @@ fn handle_return(
             );
         }
         None => {
-            sim.assign_null_destination(id, rules, Some(rules.overlay_registry()), frame_effects);
+            assign_null_destination(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &sim.team_script_vm,
+                &sim.houses,
+                sim.zone_grid.as_ref(),
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                sim.overlay_grid.as_ref(),
+                &sim.ares_firestorm,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
+                id,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, frame_effects);
         }
     }
 }
@@ -1258,29 +1353,51 @@ pub(crate) fn extract_bale(
 /// its wide pass. They are distinct: a wide scan without that context still
 /// runs ordinary CAN_LOAD capacity admission.
 pub(crate) fn find_docking_bay(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    production: &ProductionState,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    ares_tunnels: &AresTunnels,
     rules: &RuleSet,
     requester: u64,
     dock_types: &[String],
     wide: bool,
     ignore_dock_capacity: bool,
-    frame_effects: &mut FrameEffects<'_>,
 ) -> Option<u64> {
     let mut result: Option<u64> = None;
     let mut best = -1_i64;
     for dock_type in dock_types {
         if let Some((found, nearest)) = scan_docking_type(
-            sim,
+            playfield_bounds,
+            playfield_size_height,
+            substrate,
+            interner,
+            production,
+            terrain_objects,
+            session,
+            alliances,
+            lifecycle_test_events,
+            houses,
+            zone_grid,
+            terrain,
+            ares_tunnels,
             rules,
             requester,
             dock_type,
             wide,
             ignore_dock_capacity,
-            frame_effects,
         ) && (result.is_none()
             || nearest < best
             || best == -1
-            || sim.production.is_primary_factory(found))
+            || production.is_primary_factory(found))
         {
             result = Some(found);
             best = nearest;
@@ -1294,20 +1411,42 @@ pub(crate) fn find_docking_bay(
 /// is the damaged computer miner's retreat
 /// (`sim::combat::unit_damage_response`).
 pub(crate) fn find_docking_bay_of_type(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    production: &ProductionState,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    ares_tunnels: &AresTunnels,
     rules: &RuleSet,
     requester: u64,
     dock_type: &str,
-    frame_effects: &mut FrameEffects<'_>,
 ) -> Option<u64> {
     scan_docking_type(
-        sim,
+        playfield_bounds,
+        playfield_size_height,
+        substrate,
+        interner,
+        production,
+        terrain_objects,
+        session,
+        alliances,
+        lifecycle_test_events,
+        houses,
+        zone_grid,
+        terrain,
+        ares_tunnels,
         rules,
         requester,
         dock_type,
         false,
         false,
-        frame_effects,
     )
     .map(|(dock, _)| dock)
 }
@@ -1343,17 +1482,28 @@ pub(crate) fn find_docking_bay_of_type(
 ///   nearer (signed `JL`, so ties keep the earlier building) or when it is a
 ///   primary factory (`TechnoClass+0x3D3`, 0x004DF004).
 fn scan_docking_type(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    production: &ProductionState,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    ares_tunnels: &AresTunnels,
     rules: &RuleSet,
     requester: u64,
     dock_type: &str,
     wide: bool,
     ignore_dock_capacity: bool,
-    frame_effects: &mut FrameEffects<'_>,
 ) -> Option<(u64, i64)> {
     let (owner, own_x, own_y, aircraft) = {
-        let entity = sim.substrate.entities.get(requester)?;
-        let coords = object_get_coords(entity, sim.resolved_terrain.as_ref());
+        let entity = substrate.entities.get(requester)?;
+        let coords = object_get_coords(entity, terrain);
         (
             entity.owner(),
             coords.x,
@@ -1363,9 +1513,8 @@ fn scan_docking_type(
     };
     // `0x004DEE9B..0x004DEEAC`: a type of which the house tracks no
     // instance (`+0x5500`, `JZ`) finds nothing, whatever the list holds.
-    let type_ref = sim.interner.get(dock_type)?;
-    if sim
-        .houses
+    let type_ref = interner.get(dock_type)?;
+    if houses
         .get(&owner)?
         .tracking()
         .owned_count(EntityCategory::Structure, type_ref)
@@ -1375,19 +1524,14 @@ fn scan_docking_type(
     }
     // CAN_LOAD runs synchronously; retain the House's native scan order
     // without holding its projection across radio owner calls.
-    let buildings = sim
-        .houses
-        .get(&owner)?
-        .base_projection()
-        .buildings()
-        .to_vec();
+    let buildings = houses.get(&owner)?.base_projection().buildings().to_vec();
     let mut found: Option<u64> = None;
     let mut nearest = -1_i64;
     for &sid in &buildings {
-        let Some(entity) = sim.substrate.entities.get(sid) else {
+        let Some(entity) = substrate.entities.get(sid) else {
             continue;
         };
-        let e_type = sim.interner.resolve(entity.type_ref());
+        let e_type = interner.resolve(entity.type_ref());
         if !e_type.eq_ignore_ascii_case(dock_type) || entity.lifecycle.in_limbo() {
             continue;
         }
@@ -1402,15 +1546,15 @@ fn scan_docking_type(
         // `BuildingClass::GetCoords @ 0x00447AC0`: foundation centre, the
         // point the zone gate and the distance measure to, and the same point
         // the state-2 too-far test measures to.
-        let centre = object_get_coords(entity, sim.resolved_terrain.as_ref());
+        let centre = object_get_coords(entity, terrain);
         if !aircraft
             && !dock_zone_reachable(
-                sim.playfield_bounds(),
-                sim.playfield_size_height(),
-                &sim.substrate.entities,
-                &sim.interner,
-                sim.zone_grid.as_ref(),
-                sim.resolved_terrain.as_ref(),
+                playfield_bounds,
+                playfield_size_height,
+                &substrate.entities,
+                interner,
+                zone_grid,
+                terrain,
                 rules,
                 requester,
                 centre,
@@ -1418,14 +1562,21 @@ fn scan_docking_type(
         {
             continue;
         }
-        if crate::sim::radio::transmit(
-            sim,
+        if crate::sim::radio::transmit_object_message(
+            &mut *substrate,
+            interner,
+            alliances,
+            houses,
+            ares_tunnels,
+            terrain_objects,
+            terrain,
+            session.binary_frame(),
+            &mut *lifecycle_test_events,
             requester,
             sid,
             crate::sim::radio::RadioMessage::CanEnter,
             crate::sim::radio::RadioPayload::docking_query(ignore_dock_capacity),
             rules,
-            frame_effects,
         ) != crate::sim::radio::RadioResponse::Roger
         {
             continue;
@@ -1434,9 +1585,9 @@ fn scan_docking_type(
             [own_x, own_y],
             [centre.x, centre.y],
             rules.ares(),
-            sim.session.map_exceeds_original_size(),
+            session.map_exceeds_original_size(),
         );
-        if nearest == -1 || distance < nearest || sim.production.is_primary_factory(sid) {
+        if nearest == -1 || distance < nearest || production.is_primary_factory(sid) {
             found = Some(sid);
             nearest = distance;
         }

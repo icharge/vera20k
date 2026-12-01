@@ -4,7 +4,9 @@
 
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::ares_firestorm::FirestormHouses;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::command::{
     ArchiveRecord, BUILDING_OFF_LINE_OPCODE, BUILDING_ON_LINE_OPCODE, BuildingOnLineRecord,
@@ -16,17 +18,31 @@ use crate::sim::command::{
 };
 use crate::sim::control_authority::CommandCapability;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::MissionType;
 use crate::sim::movement::ground_pose::object_navigation_cell;
+use crate::sim::movement::infantry_action::infantry_cheer;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::pathfinding::PathGrid;
+use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::production::ProductionState;
+use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::superweapon::SuperWeapons;
+use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::trigger_runtime::TriggerRuntime;
+use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::frame_effects::client_world;
+use crate::sim::world::gated::DebugTools;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::sim_map_services::cell_grid;
 use crate::sim::world::sim_state_access::control_scope_for_source;
 use crate::sim::world::world_commands::admission::admitted_grant_source_owner;
@@ -39,43 +55,108 @@ use crate::sim::world::{FrameEffects, SimSoundEvent, Simulation};
 use crate::sim::{combat, production};
 use std::borrow::Cow;
 
-impl Simulation {
-    /// HouseClass::Cheer50C8C0, original gamemd. Trigger113 and Event2D
-    /// share this owner. Capture the initial Techno count; re-read each live
-    /// ordinal and delegate admission to virtual388/Infantry522C00. There is
-    /// no House-level selected, alive, limbo, health or local-player test.
-    /// Building7E3EBC/Unit7F5C70 slot388 targets41BF90 (RET4/no effect).
-    /// Source: tools/input_oracle/house_cheer.md; existing infantry_cheer.json.
-    pub(crate) fn house_cheer(
-        &mut self,
-        owner: crate::sim::intern::InternedId,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let count = self.substrate.entities.techno_registry_len();
-        for ordinal in 0..count {
-            let Some(id) = self.substrate.entities.techno_registry_at(ordinal) else {
-                continue;
-            };
-            if self
-                .substrate
-                .entities
-                .get(id)
-                .is_some_and(|entity| entity.owner() == owner)
-            {
-                self.infantry_cheer(id, false, rules, effects);
-            }
-        }
-        //50C905/50C90B: centered cue follows every member callback, even
-        //when the registry is empty or every infantry refuses the action.
-        if let Some(sound_id) = rules.general.cheer_sound() {
-            self.sound_events.emit(SimSoundEvent::VocCentered {
-                sound_id: rules.sound_name(sound_id),
-            });
-            effects.flush_sound(self, rules);
+/// HouseClass::Cheer50C8C0, original gamemd. Trigger113 and Event2D
+/// share this owner. Capture the initial Techno count; re-read each live
+/// ordinal and delegate admission to virtual388/Infantry522C00. There is
+/// no House-level selected, alive, limbo, health or local-player test.
+/// Building7E3EBC/Unit7F5C70 slot388 targets41BF90 (RET4/no effect).
+/// Source: tools/input_oracle/house_cheer.md; existing infantry_cheer.json.
+pub(crate) fn house_cheer(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlays: Option<&OverlayGrid>,
+    super_weapons: &SuperWeapons,
+    ares_firestorm: &FirestormHouses,
+    triggers: &TriggerRuntime,
+    owner: crate::sim::intern::InternedId,
+    rules: &RuleSet,
+    effects: &mut FrameEffects<'_>,
+) {
+    let count = substrate.entities.techno_registry_len();
+    for ordinal in 0..count {
+        let Some(id) = substrate.entities.techno_registry_at(ordinal) else {
+            continue;
+        };
+        if substrate
+            .entities
+            .get(id)
+            .is_some_and(|entity| entity.owner() == owner)
+        {
+            infantry_cheer(
+                playfield_bounds,
+                playfield_size_height,
+                object_placement_scope_depth,
+                &mut *substrate,
+                &mut *interner,
+                terrain_objects,
+                session,
+                debug_tools,
+                &mut *rng,
+                fog,
+                alliances,
+                &mut *lifecycle_test_events,
+                &mut *sounds,
+                teams,
+                houses,
+                zone_grid,
+                path_grid_slot,
+                resolved_terrain,
+                shared_cell_dummy,
+                overlays,
+                ares_firestorm,
+                triggers,
+                id,
+                false,
+                rules,
+            );
         }
     }
+    // Sim-scale deviation (notes wait for the world caller): what each
+    // member's Do_Action (51D6F0) leaves applies after this cue, where
+    // gamemd makes it inside that member's callback.
+    //50C905/50C90B: centered cue follows every member callback, even
+    //when the registry is empty or every infantry refuses the action.
+    if let Some(sound_id) = rules.general.cheer_sound() {
+        sounds.emit(SimSoundEvent::VocCentered {
+            sound_id: rules.sound_name(sound_id),
+        });
+        effects.flush_sound(
+            || {
+                client_world(
+                    session,
+                    &*interner,
+                    houses,
+                    alliances,
+                    fog,
+                    resolved_terrain.as_ref(),
+                    &substrate.entities,
+                    &*sounds,
+                    super_weapons,
+                )
+            },
+            rules,
+        );
+    }
+}
 
+impl Simulation {
     /// 730F5C..730F6C -> shared EventCtor4C66C0. The payload is unused.
     /// Stock writes the House index. Scoped matches retain the issuing seat.
     pub fn encode_cheer_record(
@@ -200,7 +281,7 @@ pub fn encode_detonate_record(
     houses: &Houses,
     carrier: u64,
 ) -> Option<CommandRecord> {
-    let house = entities.get(carrier)?.bomb.as_ref()?.house();
+    let house = entities.get(carrier)?.bomb()?.house();
     let typed = crate::sim::command::DetonateRecord {
         house_id: subject_command_sender(session, houses, house, CommandCapability::Tactical)?,
         frame: session.binary_frame() as i32,
@@ -945,7 +1026,7 @@ pub fn area_guard_key_command(
     let ordinary = local_techno_controllable(entities, interner, session, houses, id, rules)
         && local_techno_is_active(entities, interner, session, houses, id, rules);
     let mut miner = actor.category() == EntityCategory::Unit
-        && (actor.slave_manager.is_some() || actor.is_harvester());
+        && (actor.slave_manager().is_some() || actor.is_harvester());
     // NPATCH (NPExt bug-fix changelog item 10, issue #2955): the native
     // Guard730D60 miner fallback carries no ownership test, and the
     // MEGAMISSION executor (Queue 0x004C73B9) rechecks neither owner nor

@@ -7,16 +7,21 @@
 //! its ReceiveDamage calls are recorded as the native stubs record theirs.
 
 use super::fire::{FireHit, FireWorld, OwnerFacts, OwnerSweep, wobble_target};
+use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
+use crate::sim::entity_store::EntityStore;
+use crate::sim::intern::StringInterner;
 use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::CellObjectMember;
 use crate::sim::particles::spawn::spawn_particle_system;
 use crate::sim::rng::SimRng;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::Simulation;
 use crate::sim::world::intern_rule_type_ids;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::set_logic_order_for_test;
-use crate::sim::world::{Simulation, UninitContext};
 use glam::IVec3;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -38,7 +43,17 @@ struct Replay<'a> {
 }
 
 impl FireWorld for Replay<'_> {
-    fn owner(&mut self, _: &Simulation, _: &RuleSet, owner: Option<u64>) -> Option<OwnerFacts> {
+    fn owner(
+        &mut self,
+        _entities: &EntityStore,
+        _voxel_anims: &VoxelAnimStore,
+        _interner: &StringInterner,
+        _terrain_objects: &TerrainObjectStore,
+        _terrain: Option<&ResolvedTerrainGrid>,
+        _binary_frame: u32,
+        _: &RuleSet,
+        owner: Option<u64>,
+    ) -> Option<OwnerFacts> {
         assert!(owner.is_some(), "FireAt's system keeps its owner");
         let script = &self.case["script"][self.visit - 1];
         let alive = script["alive"].as_bool().unwrap();
@@ -182,7 +197,8 @@ fn fire_system_matches_native_sweep_spawns_particles_and_damage_to_retirement() 
                 .is_some_and(|system| system.in_logic_vector())
             {
                 super::fire::tick_system_with(&mut sim, rules, id, &mut world);
-                super::system_ai::finish_system_visit(&mut sim, id, UninitContext::new(rules));
+                super::system_ai::finish_system_visit(&mut sim.substrate, id);
+                sim.apply_call_follow_ups_for_test(rules);
             }
             assert_eq!(
                 world.swept,

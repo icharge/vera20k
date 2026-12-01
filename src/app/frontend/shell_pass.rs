@@ -284,16 +284,14 @@ fn encode_composition(
             batch.draw_chrome(&mut pass, draw.texture, buffer, *count, smooth_art);
         }
     }
-    for (draw, buffer) in text.iter().zip(&text_buffers) {
-        let Some((buffer, count)) = buffer.as_ref() else {
-            continue;
-        };
-        let Some(scissor) = draw.scissor.within(gpu.config.width, gpu.config.height) else {
-            continue;
-        };
-        pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
-        batch.draw_with_buffer_passthrough(&mut pass, renderer.bit_font.atlas(), buffer, *count);
-    }
+    crate::render::shell_text::draw_clipped(
+        &mut pass,
+        batch,
+        renderer.bit_font.atlas(),
+        text,
+        &text_buffers,
+        (gpu.config.width, gpu.config.height),
+    );
     drop(pass);
     let presenter = &renderer.shell_surface_presenter;
     presenter.stage_cursor_free_composition(
@@ -432,7 +430,10 @@ fn copy_demo_world_left_of_sidebar(
         return None;
     }
     let gpu = &renderer.gpu;
-    let layout = crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style);
+    // Only the styles that play a battle reach here, and they lay the menu
+    // out their own way: the wide option is Classic's.
+    let layout =
+        crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style, false);
     let modern = renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
     let all = i32::try_from(destination.width()).unwrap_or(i32::MAX);
     let (page, column) = match area {

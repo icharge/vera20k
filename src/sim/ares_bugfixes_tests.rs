@@ -5,11 +5,13 @@
 use crate::map::entities::EntityCategory;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::command::Command;
 use crate::sim::components::DriveCoord;
 use crate::sim::crew_survival::building_survivor_count;
 use crate::sim::deploy::can_deploy_slash_unload;
 use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::movement::teleport_movement::teleport_move_to;
 use crate::sim::world::{FrameEffects, Simulation, UninitContext};
 
 const RULES: &str = "\
@@ -147,9 +149,31 @@ fn a_refused_make_infantry_anim_ends_with_its_infantryman() {
     let type_id = sim.interner.intern("GENDEATH");
     let descriptor =
         crate::sim::components::AnimClassSpawnDescriptor::new(type_id, rx, ry, sub_x, sub_y, level);
-    let anim = sim
-        .spawn_anim_at_world(&rules, descriptor, world)
-        .expect("the MakeInfantry anim");
+    let anim = spawn_anim_at_world(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &mut sim.alpha_shapes,
+        &rules,
+        descriptor,
+        world,
+    )
+    .expect("the MakeInfantry anim");
     let russians = sim.interner.get("Russians").unwrap();
     sim.substrate.set_anim_owner_house(anim, russians);
     let before = sim.substrate.entities.keys_sorted();
@@ -513,7 +537,36 @@ fn an_unpowered_teleporter_refuses_a_move() {
         z: 0,
     };
     assert_eq!(
-        sim.teleport_move_to(cleg, to, &rules, false, None, &mut FrameEffects::default()),
+        teleport_move_to(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.scenario_rng,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            cleg,
+            to,
+            &rules,
+            false,
+            None
+        ),
         Ok(false)
     );
     assert_eq!(

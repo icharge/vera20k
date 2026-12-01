@@ -97,7 +97,34 @@ fn a_network_game_builds_no_behind_anim_for_the_local_players_lamp() {
         }
         hide(&mut sim.substrate.hidden_occupation, true, (10, 10));
         hide(&mut sim.substrate.hidden_occupation, true, (10, 10));
-        behind_indicator_step(&mut sim, lamp, &rules);
+        behind_indicator_step(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &sim.power_states,
+            &mut sim.alpha_shapes,
+            lamp,
+            &rules,
+        );
         let lamp = sim.substrate.entities.get(lamp).unwrap();
         assert!(lamp.seldom.discovery.owned_by_current_house());
         assert_eq!(lamp.behind_anim().is_some(), takes_anim, "{mode:?}");
@@ -139,10 +166,64 @@ fn a_tank_behind_a_building_takes_the_behind_anim_until_it_leaves() {
         .expect("retail MTNK spawns");
     let behind = |sim: &Simulation| sim.substrate.entities.get(tank).unwrap().behind_anim();
 
-    behind_indicator_step(&mut sim, tank, &rules);
+    behind_indicator_step(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        tank,
+        &rules,
+    );
     assert_eq!(behind(&sim), None, "an open Cell");
     hide(&mut sim.substrate.hidden_occupation, true, (10, 10));
-    behind_indicator_step(&mut sim, tank, &rules);
+    behind_indicator_step(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        tank,
+        &rules,
+    );
     let anim = behind(&sim).expect("the Behind anim");
     let object = sim.anim(anim).unwrap();
     assert_eq!(object.owner_entity(), Some(tank));
@@ -151,10 +232,64 @@ fn a_tank_behind_a_building_takes_the_behind_anim_until_it_leaves() {
             .resolve(object.type_id())
             .eq_ignore_ascii_case("BEHIND")
     );
-    behind_indicator_step(&mut sim, tank, &rules);
+    behind_indicator_step(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        tank,
+        &rules,
+    );
     assert_eq!(behind(&sim), Some(anim), "one anim");
     hide(&mut sim.substrate.hidden_occupation, false, (10, 10));
-    behind_indicator_step(&mut sim, tank, &rules);
+    behind_indicator_step(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        tank,
+        &rules,
+    );
     assert_eq!(behind(&sim), None);
     assert!(sim.substrate.pending_delete.contains_object(&anim));
 
@@ -163,7 +298,34 @@ fn a_tank_behind_a_building_takes_the_behind_anim_until_it_leaves() {
         .spawn_object("ORCA", "Americans", 14, 10, 0, &rules)
         .expect("retail ORCA spawns");
     hide(&mut sim.substrate.hidden_occupation, true, (14, 10));
-    behind_indicator_step(&mut sim, orca, &rules);
+    behind_indicator_step(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        orca,
+        &rules,
+    );
     assert_eq!(
         sim.substrate.entities.get(orca).unwrap().behind_anim(),
         None
@@ -187,7 +349,34 @@ fn a_tank_behind_a_building_takes_the_behind_anim_until_it_leaves() {
     // GASPYSAT has no section of its own (its Image GASPST says False).
     assert!(!rules.object("GAPOWR").unwrap().can_be_hidden);
     assert!(rules.object("GASPYSAT").unwrap().can_be_hidden);
-    behind_indicator_step(&mut sim, power, &rules);
+    behind_indicator_step(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        power,
+        &rules,
+    );
     assert_eq!(
         sim.substrate.entities.get(power).unwrap().behind_anim(),
         None
@@ -201,7 +390,34 @@ fn a_tank_behind_a_building_takes_the_behind_anim_until_it_leaves() {
     hide(&mut sim.substrate.hidden_occupation, true, (24, 10));
     hide(&mut sim.substrate.hidden_occupation, true, (24, 10));
     assert!(sim.substrate.cell_hides_objects(24, 10));
-    behind_indicator_step(&mut sim, pillbox, &rules);
+    behind_indicator_step(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        pillbox,
+        &rules,
+    );
     assert!(
         sim.substrate
             .entities
@@ -394,7 +610,6 @@ fn a_dead_medic_lets_go_of_an_enemy_on_its_corpse_visit() {
             id,
             crate::sim::world::InfantryDeathSequence::Die1,
             &rules,
-            &mut crate::sim::world::FrameEffects::default(),
         );
         sim.object_ai_visit_one(id, Some(&rules), &mut ObjectAiCtx::default());
         let corpse = sim.substrate.entities.get(id).unwrap();
@@ -428,7 +643,21 @@ fn wave_context_keeps_terrain_object_coordinates_until_pointer_expiry() {
         ),
     );
     assert_eq!(
-        sim.wave_update_context(
+        wave_update_context(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.active_wave_links,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.power_states,
             sim.waves.get(3).unwrap(),
             crate::rules::ruleset::RuleSet::empty_for_test(),
         )
@@ -443,7 +672,21 @@ fn wave_context_keeps_terrain_object_coordinates_until_pointer_expiry() {
     tree.set_health_for_test(0);
     tree.set_lifecycle_for_test(TerrainObjectLifecycle::Limbo);
     assert_eq!(
-        sim.wave_update_context(
+        wave_update_context(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.active_wave_links,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.power_states,
             sim.waves.get(3).unwrap(),
             crate::rules::ruleset::RuleSet::empty_for_test(),
         )
@@ -452,7 +695,21 @@ fn wave_context_keeps_terrain_object_coordinates_until_pointer_expiry() {
     );
     sim.waves.pointer_expired(3, 2);
     assert_eq!(
-        sim.wave_update_context(
+        wave_update_context(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.active_wave_links,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.power_states,
             sim.waves.get(3).unwrap(),
             crate::rules::ruleset::RuleSet::empty_for_test(),
         )
@@ -587,7 +844,7 @@ fn a_plain_active_unit_skips_absent_common_managers() {
 fn a_slave_manager_stays_untouched_until_its_update_is_due() {
     let mut sim = Simulation::new();
     let mut entity = GameEntity::test_default(1, "TEST", "Americans", 5, 5);
-    entity.slave_manager = Some(Box::new(crate::sim::slave_manager::SlaveManager::new(
+    entity.install_slave_manager(Box::new(crate::sim::slave_manager::SlaveManager::new(
         sim.interner.intern("SLAVE"),
         [],
         0,
@@ -621,8 +878,7 @@ fn a_slave_manager_stays_untouched_until_its_update_is_due() {
             .entities
             .get(1)
             .unwrap()
-            .slave_manager
-            .as_ref()
+            .slave_manager()
             .unwrap()
             .ai_timer()
             .start_frame(),
@@ -1773,7 +2029,23 @@ fn a_computer_object_drops_an_allied_target() {
         .unwrap()
         .berserk
         .set_active_for_test(true);
-    allied_target_drop_step(&mut sim, 1, &rules);
+    allied_target_drop_step(
+        sim.playfield_bounds(),
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.type_tech_levels,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        1,
+        &rules,
+    );
+    sim.apply_call_follow_ups_for_test(&rules);
     assert!(held(&sim), "a berserk object keeps it");
 
     sim.substrate
@@ -1782,7 +2054,23 @@ fn a_computer_object_drops_an_allied_target() {
         .unwrap()
         .berserk
         .set_active_for_test(false);
-    allied_target_drop_step(&mut sim, 1, &rules);
+    allied_target_drop_step(
+        sim.playfield_bounds(),
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.type_tech_levels,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        1,
+        &rules,
+    );
+    sim.apply_call_follow_ups_for_test(&rules);
     assert!(!held(&sim), "a computer house drops it");
 
     aim(&mut sim);
@@ -1790,7 +2078,23 @@ fn a_computer_object_drops_an_allied_target() {
         .get_mut(&soviet)
         .unwrap()
         .set_is_human_for_test(true);
-    allied_target_drop_step(&mut sim, 1, &rules);
+    allied_target_drop_step(
+        sim.playfield_bounds(),
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.type_tech_levels,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        1,
+        &rules,
+    );
+    sim.apply_call_follow_ups_for_test(&rules);
     assert!(held(&sim), "a human house keeps it");
 }
 
@@ -1841,7 +2145,23 @@ fn ares_computer_healer_keeps_allies_and_drops_enemies() {
             .unwrap()
             .attack_target
             .set_for_test(Some(TargetKind::Entity(2)));
-        allied_target_drop_step(&mut sim, 1, &rules);
+        allied_target_drop_step(
+            sim.playfield_bounds(),
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.house_alliances,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            1,
+            &rules,
+        );
+        sim.apply_call_follow_ups_for_test(&rules);
         assert_eq!(
             target_of(&sim.substrate.entities, 1).is_some(),
             kept,
@@ -1891,11 +2211,20 @@ fn a_berserk_object_calms_down_when_its_time_runs_out() {
         actor.berserk.set_timer_for_test(2);
         let step = |sim: &mut Simulation| {
             berserk_step(
-                sim,
+                &mut sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
                 1,
                 &rules,
-                &mut crate::sim::world::FrameEffects::default(),
             );
+            sim.apply_call_follow_ups_for_test(&rules);
             let actor = sim.substrate.entities.get(1).unwrap();
             (
                 actor.berserk.is_active(),
@@ -1956,7 +2285,23 @@ fn common_ai_target_drops_run_the_infantry_class_effects() {
             .set_directions_for_test(vec![0, 1, 2]);
         actor.navigation.path_replay_mut().set_cursor_for_test(0);
         if allied {
-            allied_target_drop_step(&mut sim, 1, &rules);
+            allied_target_drop_step(
+                sim.playfield_bounds(),
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.type_tech_levels,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                1,
+                &rules,
+            );
+            sim.apply_call_follow_ups_for_test(&rules);
         } else {
             // The supplied target is still in limbo, hence ILLEGAL on
             // the no-range query, as the native pointer gate requires.
@@ -1974,11 +2319,48 @@ fn common_ai_target_drops_run_the_infantry_class_effects() {
                 Some(target),
             );
             assert!(matches!(
-                target_scan::fire_error_at(&sim, &rules, 1, Some(target), weapon, false),
+                target_scan::fire_error_at(
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &sim.active_wave_links,
+                    &sim.houses,
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    &sim.power_states,
+                    &rules,
+                    1,
+                    Some(target),
+                    weapon,
+                    false
+                ),
                 crate::sim::combat::fire_error::FireError::Illegal
                     | crate::sim::combat::fire_error::FireError::Cant
             ));
-            illegal_target_drop_step(&mut sim, 1, &rules);
+            illegal_target_drop_step(
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.fog,
+                &sim.house_alliances,
+                &sim.active_wave_links,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                &sim.power_states,
+                1,
+                &rules,
+            );
+            sim.apply_call_follow_ups_for_test(&rules);
         }
         let actor = sim.substrate.entities.get(1).unwrap();
         assert!(actor.attack_target.target().is_none());
@@ -2497,11 +2879,20 @@ fn an_aircraft_drops_a_target_in_the_air() {
         let kept = |altitude: i32| {
             let mut sim = pair(altitude);
             let dropped = drop_airborne_target_step(
-                &mut sim,
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
                 1,
                 RuleSet::empty_for_test(),
-                &mut FrameEffects::empty(),
             );
+            sim.apply_call_follow_ups_for_test(RuleSet::empty_for_test());
             assert_eq!(dropped, target_of(&sim.substrate.entities, 1).is_none());
             !dropped
         };
@@ -2543,7 +2934,11 @@ fn an_aircraft_asks_its_own_house_before_dropping_a_cloaked_target() {
         }
         let mut cloak = crate::sim::cloak_disguise::CloakRuntime::new(0);
         cloak.set_state_for_test(2);
-        sim.substrate.entities.get_mut(2).unwrap().cloak = Some(Box::new(cloak));
+        sim.substrate
+            .entities
+            .get_mut(2)
+            .unwrap()
+            .install_cloak(Some(Box::new(cloak)));
         sim.substrate
             .entities
             .get_mut(1)
@@ -2555,11 +2950,21 @@ fn an_aircraft_asks_its_own_house_before_dropping_a_cloaked_target() {
             [other.to_ascii_uppercase()].into(),
         )]);
         drop_unsensed_cloaked_target_step(
-            &mut sim,
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
             1,
             RuleSet::empty_for_test(),
-            &mut FrameEffects::empty(),
         );
+        sim.apply_call_follow_ups_for_test(RuleSet::empty_for_test());
         target_of(&sim.substrate.entities, 1).is_some()
     };
     assert!(kept("Americans", "Russians"));
@@ -2600,7 +3005,11 @@ fn a_natural_attacker_lets_go_of_an_unnatural_target_on_the_sixteenth_frame() {
         if cloaked {
             let mut cloak = crate::sim::cloak_disguise::CloakRuntime::new(0);
             cloak.set_state_for_test(2);
-            sim.substrate.entities.get_mut(2).unwrap().cloak = Some(Box::new(cloak));
+            sim.substrate
+                .entities
+                .get_mut(2)
+                .unwrap()
+                .install_cloak(Some(Box::new(cloak)));
         }
         let dog = sim.substrate.entities.get_mut(1).unwrap();
         dog.attack_target.set_for_test(Some(TargetKind::Entity(2)));

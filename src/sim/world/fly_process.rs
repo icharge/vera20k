@@ -18,7 +18,7 @@
 //! [`fly_map_edge`] replays; aircraft_crash.py the dead fall.
 //!
 //! The spin step (`0x004CE5A0`, [`Simulation::fly_spin_step`]) turns a Fly
-//! that Power_Off (`0x004CFD20`, [`Simulation::fly_power_off`]) set spinning.
+//! that Power_Off (`0x004CFD20`, [`crate::sim::world::fly_orders::fly_power_off`]) set spinning.
 //! Stock play powers off no aircraft: EMPulseClass's constructor
 //! (`0x004C52B0`) has no caller or pointer in the executable (rulesmd's
 //! `[EMPuls]` says it is disabled in code). Ares EMP's Deactivate powers
@@ -42,16 +42,20 @@ use crate::sim::movement::fly_height::{ARRIVAL_STOP, ARRIVAL_THREE_QUARTERS};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::sim::aircraft::aircraft_may_leave_map;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::hunter_seeker::ares_hunter_seeker_detonate;
 use crate::sim::hunter_seeker::ares_hunter_seeker_height;
 use crate::sim::hunter_seeker::ares_hunter_seeker_update_target;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::mission_ready_to_commence;
 use crate::sim::movement::coord_cell;
+use crate::sim::movement::foot_mark::foot_mark_put;
+use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::ground_pose;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::aircraft_move::aircraft_find_attack_cell;
@@ -176,7 +180,7 @@ impl Simulation {
     ///   (`0x004CCBE9..0x004CCC49`);
     /// - the phase transitions while it lives (`0x004CD2A0`,
     ///   [`Self::complete_fly_phase`]);
-    /// - the playfield latch ([`Self::fly_playfield_latch`]).
+    /// - the playfield latch ([`fly_playfield_latch`]).
     ///
     /// Native answers Is_Moving; no caller reads it.
     pub(super) fn fly_process(
@@ -263,7 +267,9 @@ impl Simulation {
             && !state.has_phase_callback()
             && air_movement::current_fly_height(entity, self.resolved_terrain.as_ref()) > 0
         {
-            self.fly_horizontal_step(id, destination, true, rules, registry, frame_effects);
+            self.fly_horizontal_step(id, destination, true, rules, frame_effects);
+            // A Hunter Seeker's detonation lands before its Health is read.
+            self.apply_call_follow_ups(rules, frame_effects);
         }
         if self
             .substrate
@@ -273,7 +279,14 @@ impl Simulation {
         {
             self.complete_fly_phase(id, rules, registry, frame_effects);
         }
-        self.fly_playfield_latch(id, rules, frame_effects);
+        fly_playfield_latch(
+            self.playfield_bounds(),
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            self.resolved_terrain.as_ref(),
+            id,
+        );
+        self.apply_call_follow_ups(rules, frame_effects);
         stats
     }
 }
@@ -402,7 +415,20 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
     ) {
         let frame = self.session.binary_frame();
-        self.foot_mark_remove(id, rules, registry, frame_effects);
+        foot_mark_remove(
+            self.playfield_bounds(),
+            &mut self.substrate,
+            &self.interner,
+            &mut self.lifecycle_test_events,
+            &mut self.zone_grid,
+            &mut self.path_grid,
+            &self.structure_navigation_cells,
+            &mut self.resolved_terrain,
+            &mut self.overlay_grid,
+            id,
+            rules,
+            registry,
+        );
         let Some(entity) = self.substrate.entities.get(id) else {
             return;
         };
@@ -517,7 +543,26 @@ impl Simulation {
             .get(id)
             .is_some_and(|entity| entity.lifecycle.object_alive() && !entity.lifecycle.in_limbo())
         {
-            self.foot_mark_put(id, rules, registry, frame_effects);
+            foot_mark_put(
+                self.playfield_bounds(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &mut self.lifecycle_test_events,
+                &mut self.houses,
+                &mut self.zone_grid,
+                &mut self.path_grid,
+                &self.structure_navigation_cells,
+                &mut self.resolved_terrain,
+                &mut self.overlay_grid,
+                &mut self.power_states,
+                &self.trigger_runtime,
+                id,
+                rules,
+                registry,
+            );
         }
     }
 }
@@ -708,7 +753,6 @@ impl Simulation {
         coord: DriveCoord,
         may_slow: bool,
         rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) -> i32 {
         let frame = self.session.binary_frame();
@@ -881,7 +925,14 @@ impl Simulation {
                             facing.set(secondary, frame);
                         }
                     }
-                    self.ares_hunter_seeker_detonate(id, rules, registry, frame_effects);
+                    ares_hunter_seeker_detonate(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &mut self.interner,
+                        self.resolved_terrain.as_ref(),
+                        id,
+                        rules,
+                    );
                     return 0;
                 }
             }
@@ -965,15 +1016,53 @@ impl Simulation {
         );
         distance
     }
+}
 
-    /// `0x004CD510`, after the phase transitions: a Location in the playfield
-    /// (`MapClass::IsCoordInPlayfield @ 0x005785F0`) sets `+0x3D5`. Outside
-    /// it, a retreating owner (vt+0x184 Retreat) leaves the map: each
-    /// passenger, taken from the head (`CargoClass::RemoveFirstPassenger @
-    /// 0x00473430`), marks its team leaving the map (`+0x82`) and is deleted
-    /// (vt+0x20); the owner's team is marked too, then Stun (vt+0x3A0,
-    /// `FootClass::Stun @ 0x004D5660`) and UnInit (vt+0xF8). Without MapClass
-    /// authority (headless fixtures) nothing happens.
+/// `0x004CD510`, after the phase transitions: a Location in the playfield
+/// (`MapClass::IsCoordInPlayfield @ 0x005785F0`) sets `+0x3D5`. Outside
+/// it, a retreating owner (vt+0x184 Retreat) leaves the map
+/// ([`Simulation::fly_retreat_teardown`]), which is left for the world caller
+/// ([`Teardown::FlyRetreat`](crate::sim::world::Teardown::FlyRetreat)); Process
+/// returns right after this. Without MapClass authority (headless
+/// fixtures) nothing happens.
+fn fly_playfield_latch(
+    playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
+    entities: &mut EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+) {
+    let Some(bounds) = playfield_bounds else {
+        return;
+    };
+    let Some(entity) = entities.get(id) else {
+        return;
+    };
+    let location = ground_pose::object_location(entity, terrain);
+    let retreat = entity.mission.effective() == MissionId::from_known(MissionType::Retreat);
+    if crate::sim::cell_rect::cell_is_in_playfield_leptons(
+        (location.x, location.y, location.z),
+        Some(bounds),
+        terrain,
+    ) {
+        // `0x004CD5F0`.
+        entities.get_mut(id).unwrap().in_playfield.enter();
+        return;
+    }
+    if retreat {
+        call_follow_ups.push(super::CallFollowUp::Teardown(super::Teardown::FlyRetreat {
+            id,
+        }));
+    }
+}
+
+impl Simulation {
+    /// A retreating Fly object past the playfield's edge leaves the map
+    /// (`0x004CD580..0x004CD5E8`): each passenger, taken from the head
+    /// (`CargoClass::RemoveFirstPassenger @ 0x00473430`), marks its team
+    /// leaving the map (`+0x82`) and is deleted (vt+0x20); the owner's team
+    /// is marked too, then Stun (vt+0x3A0, `FootClass::Stun @ 0x004D5660`)
+    /// and UnInit (vt+0xF8).
     ///
     /// Before Team/teardown, a qualifying Civilian passenger sets its own
     /// House's CiviliansEvacuated byte (4CD580..4CD58F), later read by
@@ -983,37 +1072,12 @@ impl Simulation {
     /// UnInits it, which announces the same expiry but removes the object at
     /// the frame's end. Trigger: the same retreat with passengers. Effect:
     /// none observed, as nothing reads a cargo passenger in between.
-    fn fly_playfield_latch(
+    pub(crate) fn fly_retreat_teardown(
         &mut self,
         id: u64,
         rules: &RuleSet,
         frame_effects: &mut FrameEffects<'_>,
     ) {
-        let Some(bounds) = *self.playfield_bounds else {
-            return;
-        };
-        let Some(entity) = self.substrate.entities.get(id) else {
-            return;
-        };
-        let location = ground_pose::object_location(entity, self.resolved_terrain.as_ref());
-        let retreat = entity.mission.effective() == MissionId::from_known(MissionType::Retreat);
-        if crate::sim::cell_rect::cell_is_in_playfield_leptons(
-            (location.x, location.y, location.z),
-            Some(bounds),
-            self.resolved_terrain.as_ref(),
-        ) {
-            // `0x004CD5F0`.
-            self.substrate
-                .entities
-                .get_mut(id)
-                .unwrap()
-                .in_playfield
-                .enter();
-            return;
-        }
-        if !retreat {
-            return;
-        }
         let mut context = super::UninitContext::new(rules).with_effects(frame_effects);
         while let Some((passenger, _)) = self
             .substrate

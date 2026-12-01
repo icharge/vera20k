@@ -164,15 +164,16 @@ impl Simulation {
                 continue;
             };
             crate::sim::superweapon::iron_curtain::curtain_object(
-                self,
+                &mut self.substrate,
+                &mut self.interner,
+                self.session.binary_frame(),
                 rules,
-                overlay_registry,
                 target,
                 category,
                 source_house,
                 new,
-                run.effects(),
             );
+            self.apply_call_follow_ups(rules, run.effects());
             if let Some(victim) = self.substrate.entities.get_mut(target) {
                 ares_write_curtain_timer(victim, self.session.binary_frame(), Some(new), false);
             }

@@ -56,7 +56,12 @@ fn fixture(relative_z: i32) -> (Simulation, RuleSet, u64) {
         crate::sim::world::UninitContext::new(&rules),
     );
     Simulation::close_kill_record(&mut sim.substrate, id);
-    sim.begin_ship_sinking(id, &rules, &mut crate::sim::world::FrameEffects::default());
+    begin_ship_sinking(
+        &mut sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        id,
+    );
+    sim.apply_call_follow_ups_for_test(&rules);
     (sim, rules, id)
 }
 
@@ -509,7 +514,18 @@ fn retained_health_one_ship_is_illegal_as_firer_and_target() {
     resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
     let query = |sim: &Simulation| {
         FireSubject {
-            world: sim,
+            occupancy: &sim.substrate.occupancy,
+            entities: &sim.substrate.entities,
+            voxel_anims: &sim.substrate.voxel_anims,
+            interner: &sim.interner,
+            terrain_objects: &sim.terrain_objects,
+            session: &sim.session,
+            alliances: &sim.house_alliances,
+            active_wave_links: &sim.active_wave_links,
+            houses: &sim.houses,
+            terrain: sim.resolved_terrain.as_ref(),
+            overlays: sim.overlay_grid.as_ref(),
+            power_states: &sim.power_states,
             rules: &rules,
             fog: None,
             firer: sim.substrate.entities.get(firer_id).unwrap(),

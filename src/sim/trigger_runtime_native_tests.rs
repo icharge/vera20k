@@ -1713,8 +1713,10 @@ fn fresh_line_marker_writer_and_arrival_consumers_match_original_sparse_cells() 
             ),
         );
         let mut terrain = sim.resolved_terrain.take().unwrap();
-        let bounds =
-            crate::sim::scenario_bootstrap::NativeStartBounds::from_session(&sim, &terrain);
+        let bounds = crate::sim::scenario_bootstrap::NativeStartBounds::from_session(
+            sim.session(),
+            &terrain,
+        );
         sim.trigger_runtime.initialize_cell_trigger_lines(
             bounds,
             &mut terrain,
@@ -3716,7 +3718,7 @@ fn team_member_tag_admission_and_removal_match_original_controls() {
             "{input}: retained attachments/membership through save"
         );
         let (_, remove_draws) = crate::sim::rng::trace_draws(|| {
-            sim.team_remove_member(team, member, false, &rules, &mut FrameEffects::default());
+            sim.team_remove_member_for_test(team, member, false, &rules);
         });
         assert!(add_draws.is_empty() && remove_draws.is_empty(), "{input}");
         let rng_after = &control["member_rng_after"];
@@ -4697,10 +4699,13 @@ pub(super) fn replay_native_histories(rows: impl Iterator<Item = Value>) -> usiz
                             &mut FrameEffects::default(),
                         )));
                     }
-                    "periodic_cell" => sim.dispatch_airborne_cell_tag_event(
-                        periodic_actor.unwrap(),
-                        crate::sim::world::UninitContext::new(&rules),
-                    ),
+                    "periodic_cell" => {
+                        sim.dispatch_airborne_cell_tag_event(
+                            periodic_actor.unwrap(),
+                            crate::sim::world::UninitContext::new(&rules),
+                        );
+                        sim.apply_call_follow_ups(&rules, &mut FrameEffects::default());
+                    }
                     "global" | "local" => {
                         returned = Some(i32::from(
                             crate::sim::world::Simulation::set_trigger_variable(

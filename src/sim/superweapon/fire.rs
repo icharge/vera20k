@@ -41,7 +41,9 @@ use crate::sim::intern::InternedId;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
+use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
 use crate::sim::superweapon::two_stage::next_paid_super_weapon_selection;
+use crate::sim::world::FrameChannel;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::{SimSoundEvent, Simulation};
@@ -206,7 +208,16 @@ impl Simulation {
         }
         if ares
             && sw.kind == SuperWeaponKind::UnitDelivery
-            && !super::unit_delivery::admits(self, rules, owner, sw, cell)
+            && !super::unit_delivery::admits(
+                self.playfield_bounds(),
+                &self.interner,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                rules,
+                owner,
+                sw,
+                cell,
+            )
         {
             return false;
         }
@@ -346,14 +357,22 @@ impl Simulation {
                     sw,
                     cell,
                 )
-            }) || !click_fire_admission(self, owner, sw_type_id, sw, ares)
-                || !super::money::admit(
-                    &mut self.sound_events,
-                    &self.houses,
-                    owner,
-                    payment.0,
-                    payment.1,
-                ))
+            }) || !click_fire_admission(
+                &mut self.sound_events,
+                &mut self.super_weapons,
+                &self.lightning_storm,
+                &self.psychic_dominator,
+                owner,
+                sw_type_id,
+                sw,
+                ares,
+            ) || !super::money::admit(
+                &mut self.sound_events,
+                &self.houses,
+                owner,
+                payment.0,
+                payment.1,
+            ))
         {
             return false;
         }
@@ -541,23 +560,59 @@ fn click_fire(
             // type here too. Its money step never settles: Fire_SW refuses a
             // charge-drain type with Money.Amount before this click.
             if launched_by == Some(LaunchRoute::Ares) {
-                super::ares_presentation::on_launch(sim, rules, owner, sw_type_id, cell);
-                super::raise_ares_activation_events(
-                    sim,
+                super::ares_presentation::on_launch(
+                    sim.object_placement_scope_depth(),
+                    &mut sim.substrate,
+                    &mut sim.interner,
+                    &mut sim.terrain_objects,
+                    &sim.ore_growth_config,
+                    &mut sim.ore_growth_state,
+                    &sim.session,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    &sim.house_alliances,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.sound_events,
+                    &mut sim.projectiles,
+                    &mut sim.waves,
+                    &mut sim.houses,
+                    &mut sim.resolved_terrain,
+                    &sim.shared_cell_dummy,
+                    &mut sim.overlay_grid,
+                    &mut sim.smudge_grid,
+                    &mut sim.dirty_cells,
+                    &sim.super_weapons,
+                    &mut sim.alpha_shapes,
                     rules,
                     owner,
                     sw_type_id,
                     cell,
-                    overlay_registry,
-                    frame_effects,
                 );
+                super::raise_ares_activation_events(
+                    &mut sim.substrate.call_follow_ups,
+                    owner,
+                    sw_type_id,
+                    cell,
+                );
+                sim.apply_call_follow_ups(rules, frame_effects);
             }
         }
         return called_launch;
     }
     // Paid launches passed this same owner before the outer transaction writes.
     let needs_native_admission = !ares || sw.money_amount == 0;
-    if needs_native_admission && !click_fire_admission(sim, owner, sw_type_id, sw, ares) {
+    if needs_native_admission
+        && !click_fire_admission(
+            &mut sim.sound_events,
+            &mut sim.super_weapons,
+            &sim.lightning_storm,
+            &sim.psychic_dominator,
+            owner,
+            sw_type_id,
+            sw,
+            ares,
+        )
+    {
         return false;
     }
     if ares
@@ -620,17 +675,42 @@ fn click_fire(
         }
         // Common Launch10032FDF..10033242 settles first, then constructs
         // animation/sound and finally removes the queued Ready announcement.
-        super::ares_presentation::on_launch(sim, rules, owner, sw_type_id, cell);
-        // Activate10032020 raises its trigger events once Launch returned.
-        super::raise_ares_activation_events(
-            sim,
+        super::ares_presentation::on_launch(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.houses,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &sim.super_weapons,
+            &mut sim.alpha_shapes,
             rules,
             owner,
             sw_type_id,
             cell,
-            overlay_registry,
-            frame_effects,
         );
+        // Activate10032020 raises its trigger events once Launch returned.
+        super::raise_ares_activation_events(
+            &mut sim.substrate.call_follow_ups,
+            owner,
+            sw_type_id,
+            cell,
+        );
+        sim.apply_call_follow_ups(rules, frame_effects);
     }
     // `0x006CBBDE..0x006CBC34`: a type that is neither pairs no anim.
     let one_time = super_instance(&mut sim.super_weapons, owner, sw_type_id)
@@ -659,7 +739,10 @@ fn click_fire(
 /// Pure admission apart from existing type-specific refusal feedback. Reused
 /// before paid paired-Super writes; successful checks neither charge nor pay.
 fn click_fire_admission(
-    sim: &mut Simulation,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    super_weapons: &mut SuperWeapons,
+    lightning_storm: &crate::sim::superweapon::lightning_storm::LightningStorm,
+    psychic_dominator: &PsychicDominatorState,
     owner: InternedId,
     sw_type_id: InternedId,
     sw: &SuperWeaponType,
@@ -668,7 +751,7 @@ fn click_fire_admission(
     if sw.use_charge_drain {
         return false;
     }
-    let Some(instance) = super_instance(&mut sim.super_weapons, owner, sw_type_id) else {
+    let Some(instance) = super_instance(&mut *super_weapons, owner, sw_type_id) else {
         return false;
     };
     if !instance.click_fire_admits() && !sw.post_click {
@@ -676,29 +759,32 @@ fn click_fire_admission(
     }
     // Installed Ares asks the handler's AbortFire (10072AB0) instead.
     if ares && sw.kind == SuperWeaponKind::LightningStorm {
-        return !super::lightning_storm::ares_abort_fire(sim, owner, sw_type_id);
+        return !super::lightning_storm::ares_abort_fire(
+            sounds,
+            lightning_storm,
+            owner,
+            sw_type_id,
+        );
     }
     if sw.kind == SuperWeaponKind::LightningStorm
-        && super::lightning_storm::has_deferment(&sim.lightning_storm)
+        && super::lightning_storm::has_deferment(lightning_storm)
     {
-        sim.sound_events
-            .emit(SimSoundEvent::LightningStormRefused { owner });
+        sounds.emit(SimSoundEvent::LightningStormRefused { owner });
         return false;
     }
     // Installed Ares asks the handler's AbortFire (10070780) instead.
     if ares && sw.kind == SuperWeaponKind::PsychicDominator {
         return !super::psychic_dominator::ares_abort_fire(
-            &mut sim.sound_events,
-            &sim.psychic_dominator,
+            &mut *sounds,
+            psychic_dominator,
             owner,
             sw_type_id,
         );
     }
     if sw.kind == SuperWeaponKind::PsychicDominator
-        && super::psychic_dominator::active(&sim.psychic_dominator)
+        && super::psychic_dominator::active(psychic_dominator)
     {
-        sim.sound_events
-            .emit(SimSoundEvent::PsychicDominatorRefused { owner });
+        sounds.emit(SimSoundEvent::PsychicDominatorRefused { owner });
         return false;
     }
     true
@@ -742,7 +828,28 @@ fn launch(
         let activated = match launch_kind {
             SuperWeaponKind::ChronoSphere => {
                 super::chronosphere::ares_launch_source(
-                    sim,
+                    sim.object_placement_scope_depth(),
+                    &mut sim.substrate,
+                    &mut sim.interner,
+                    &mut sim.terrain_objects,
+                    &sim.ore_growth_config,
+                    &mut sim.ore_growth_state,
+                    &sim.session,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    &sim.house_alliances,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.sound_events,
+                    &mut sim.projectiles,
+                    &mut sim.waves,
+                    &mut sim.houses,
+                    &mut sim.resolved_terrain,
+                    &sim.shared_cell_dummy,
+                    &mut sim.overlay_grid,
+                    &mut sim.smudge_grid,
+                    &mut sim.dirty_cells,
+                    &mut sim.super_weapons,
+                    &mut sim.alpha_shapes,
                     rules,
                     owner,
                     sw_type_id,
@@ -764,7 +871,31 @@ fn launch(
                 super::nuke::ares_launch(sim, rules, owner, sw_type_id, sw, (rx, ry))
             }
             SuperWeaponKind::PsychicReveal => {
-                super::psychic_reveal::ares_launch(sim, rules, owner, sw_type_id, sw, (rx, ry));
+                super::psychic_reveal::ares_launch(
+                    sim.playfield_bounds(),
+                    sim.playfield_size_height(),
+                    sim.object_placement_scope_depth(),
+                    &sim.substrate.occupancy,
+                    &mut sim.substrate.entities,
+                    &mut sim.substrate.discovery_follow_ups,
+                    &sim.interner,
+                    &sim.session,
+                    &mut sim.fog,
+                    &sim.house_alliances,
+                    &mut sim.houses,
+                    &sim.reveal_viewers,
+                    sim.resolved_terrain.as_ref(),
+                    &mut sim.native_allocated_cell_cursor,
+                    &mut sim.dirty_cells,
+                    &mut sim.power_states,
+                    &sim.super_weapons,
+                    &sim.trigger_runtime,
+                    rules,
+                    owner,
+                    sw_type_id,
+                    sw,
+                    (rx, ry),
+                );
                 true
             }
             SuperWeaponKind::PsychicDominator => {
@@ -794,9 +925,27 @@ fn launch(
                 );
                 true
             }
-            SuperWeaponKind::LightningStorm => {
-                super::lightning_storm::ares_launch(sim, rules, owner, sw_type_id, sw, (rx, ry))
-            }
+            SuperWeaponKind::LightningStorm => super::lightning_storm::ares_launch(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &sim.interner,
+                &mut sim.session,
+                &mut sim.scenario_rng,
+                &sim.house_alliances,
+                &mut sim.sound_events,
+                &mut sim.lighting_sources,
+                &mut sim.houses,
+                sim.resolved_terrain.as_ref(),
+                &mut sim.power_states,
+                &sim.super_weapons,
+                &mut sim.lightning_storm,
+                &sim.psychic_dominator,
+                rules,
+                owner,
+                sw_type_id,
+                sw,
+                (rx, ry),
+            ),
             SuperWeaponKind::ParaDrop | SuperWeaponKind::AmerParaDrop => {
                 super::paradrop::ares_launch(
                     sim,
@@ -977,19 +1126,41 @@ fn launch(
             );
         }
         SuperWeaponKind::IronCurtain => {
-            super::iron_curtain::launch(
-                sim,
+            super::iron_curtain::launch(sim, rules, owner, rx, ry, sw_type_id, frame_effects);
+        }
+        SuperWeaponKind::ForceShield => {
+            super::force_shield::launch(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &sim.houses,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &mut sim.power_states,
+                &mut sim.super_weapons,
+                &mut sim.alpha_shapes,
                 rules,
                 owner,
                 rx,
                 ry,
                 sw_type_id,
-                overlay_registry,
                 frame_effects,
             );
-        }
-        SuperWeaponKind::ForceShield => {
-            super::force_shield::launch(sim, rules, owner, rx, ry, sw_type_id, frame_effects);
         }
         SuperWeaponKind::GeneticConverter => {
             super::genetic_converter::launch(
@@ -1004,7 +1175,31 @@ fn launch(
             );
         }
         SuperWeaponKind::PsychicReveal => {
-            super::psychic_reveal::launch(sim, rules, owner, rx, ry, sw_type_id);
+            super::psychic_reveal::launch(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &sim.substrate.occupancy,
+                &mut sim.substrate.entities,
+                &mut sim.substrate.discovery_follow_ups,
+                &sim.interner,
+                &sim.session,
+                &mut sim.fog,
+                &sim.house_alliances,
+                &mut sim.sound_events,
+                &mut sim.houses,
+                &sim.reveal_viewers,
+                sim.resolved_terrain.as_ref(),
+                &mut sim.dirty_cells,
+                &mut sim.power_states,
+                &sim.super_weapons,
+                &sim.trigger_runtime,
+                rules,
+                owner,
+                rx,
+                ry,
+                sw_type_id,
+            );
         }
         SuperWeaponKind::ParaDrop => {
             super::paradrop::launch(
@@ -1031,7 +1226,32 @@ fn launch(
             );
         }
         SuperWeaponKind::ChronoSphere => {
-            super::chronosphere::launch_source(sim, rules, owner, sw_type_id, (rx, ry));
+            super::chronosphere::launch_source(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &mut sim.super_weapons,
+                &mut sim.alpha_shapes,
+                rules,
+                owner,
+                sw_type_id,
+                (rx, ry),
+            );
         }
         SuperWeaponKind::ChronoWarp => {
             super::chronosphere::launch_warp(
@@ -1045,7 +1265,35 @@ fn launch(
             );
         }
         SuperWeaponKind::PsychicDominator => {
-            super::psychic_dominator::launch(sim, rules, owner, sw_type_id, (rx, ry));
+            super::psychic_dominator::launch(
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &mut sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.lighting_sources,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &mut sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                &mut sim.overlay_grid,
+                &mut sim.smudge_grid,
+                &mut sim.dirty_cells,
+                &sim.super_weapons,
+                &sim.lightning_storm,
+                &mut sim.psychic_dominator,
+                &mut sim.alpha_shapes,
+                rules,
+                owner,
+                sw_type_id,
+                (rx, ry),
+            );
         }
         SuperWeaponKind::SpyPlane => {
             super::spy_plane::launch(sim, rules, owner, sw_type_id, (rx, ry), frame_effects);
@@ -1053,7 +1301,15 @@ fn launch(
         // VERA's Tiberian Sun type: Firestorm 2.0 SuperClass::Place case 3
         // (0x60BE21), in every game, Ares or not.
         SuperWeaponKind::IonCannon => {
-            super::ion_cannon::launch(sim, owner, sw_type_id, (rx, ry));
+            super::ion_cannon::launch(
+                &mut sim.sound_events,
+                sim.resolved_terrain.as_ref(),
+                &sim.super_weapons,
+                &mut sim.ion_blasts,
+                owner,
+                sw_type_id,
+                (rx, ry),
+            );
         }
         SuperWeaponKind::GenericWarhead => {
             let activated = super::generic_warhead::launch(
@@ -1082,16 +1338,7 @@ fn launch(
             return activated.then_some(LaunchRoute::Ares);
         }
         SuperWeaponKind::Protect => {
-            super::protect::launch(
-                sim,
-                rules,
-                owner,
-                sw_type_id,
-                sw,
-                (rx, ry),
-                overlay_registry,
-                frame_effects,
-            );
+            super::protect::launch(sim, rules, owner, sw_type_id, sw, (rx, ry), frame_effects);
             super::finish_ares_launch(
                 &sim.interner,
                 &mut sim.sound_events,
@@ -1108,8 +1355,7 @@ fn launch(
         }
         SuperWeaponKind::SonarPulse => {
             super::sonar_pulse::launch(
-                &sim.substrate.occupancy,
-                &mut sim.substrate.entities,
+                &mut sim.substrate,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.house_alliances,

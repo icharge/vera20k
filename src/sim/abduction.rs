@@ -33,12 +33,16 @@
 
 use crate::rules::ruleset::RuleSet;
 use crate::rules::weapon_type::WeaponType;
+use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::movement::assign_null_destination;
+use crate::sim::team_script_vm::team_remove_member;
+use crate::sim::temporal::temporal_clear_linked_list;
 use crate::sim::world::{FrameEffects, Simulation, UninitContext};
 
 impl Simulation {
@@ -82,7 +86,34 @@ impl Simulation {
         if let Some(entity) = self.substrate.entities.get_mut(target) {
             entity.navigation.stop_moving();
         }
-        self.assign_null_destination(target, rules, registry, context.effects());
+        assign_null_destination(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            target,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, context.effects());
         let _ = self.assign_target_represented(target, None, rules, context.effects());
         if let Some(entity) = self.substrate.entities.get_mut(target) {
             entity.set_archive_target(None);
@@ -106,7 +137,19 @@ impl Simulation {
         }
         // TeamClass::LiberateMember (0x006EA870).
         if let Some(team) = self.team_script_vm.team_of(target) {
-            self.team_remove_member(team, target, false, rules, context.effects());
+            team_remove_member(
+                self.object_placement_scope_depth(),
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.session,
+                &mut self.team_script_vm,
+                &self.houses,
+                &mut self.trigger_runtime,
+                team,
+                target,
+                false,
+            );
+            self.apply_call_follow_ups(rules, context.effects());
         }
         if let Some(controller) = self
             .substrate
@@ -125,7 +168,8 @@ impl Simulation {
             .get(target)
             .and_then(|entity| entity.temporal.chain_head())
         {
-            self.temporal_clear_linked_list(head, rules, context.effects());
+            temporal_clear_linked_list(&mut self.substrate, head, rules, context.effects());
+            self.apply_call_follow_ups(rules, context.effects());
         }
         // SpawnManagerClass::KillNodes, then SlaveManagerClass::Killed with
         // the abductor as the killer.
@@ -164,7 +208,30 @@ impl Simulation {
                     z,
                 )
             };
-            if let Err(error) = self.spawn_anim_at_world(rules, descriptor, world) {
+            if let Err(error) = spawn_anim_at_world(
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.resolved_terrain,
+                &self.shared_cell_dummy,
+                &mut self.overlay_grid,
+                &mut self.smudge_grid,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                rules,
+                descriptor,
+                world,
+            ) {
                 log::debug!("Abductor.Anim [{anim}] did not construct: {error}");
             }
         }

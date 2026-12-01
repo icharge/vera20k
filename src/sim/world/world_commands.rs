@@ -16,6 +16,7 @@ use super::Simulation;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::anim_class::spawn_move_flash;
 use crate::sim::ares_tunnel::ares_tunnel_offers_unload;
 use crate::sim::combat;
 #[cfg(test)]
@@ -35,14 +36,17 @@ use crate::sim::control_authority::CommandCapability;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::receive_module_message;
 use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::house_diplomacy::make_enemy;
 use crate::sim::houses::Houses;
 use crate::sim::intern::{InternKey, InternedId, StringInterner};
 use crate::sim::mission::MissionType;
 use crate::sim::mission::retask::commit_stop_miner_guard;
+use crate::sim::movement::assign_null_destination;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::production;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::slave_manager::reset_slave_manager;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::world::ObjectSubstrate;
@@ -106,6 +110,7 @@ pub(crate) use records::encode_selected_production_record;
 pub(crate) use records::encode_sell_wall_at_cell_record;
 #[cfg(test)]
 pub(crate) use records::encode_stop_record;
+pub(crate) use records::house_cheer;
 pub(in crate::sim::world) use records::house_command_record;
 pub(crate) use records::house_record_command;
 pub(in crate::sim::world) use records::superweapon_command_from_record;
@@ -115,7 +120,9 @@ pub(crate) use selection::local_takes_rally_point_with;
 pub(crate) use selection::object_deselect;
 #[cfg(test)]
 pub(crate) use selection::takes_rally_point;
+pub(crate) use selection::techno_select;
 pub(crate) use selection::techno_select_admits;
+pub(crate) use selection::techno_select_voice;
 
 mod admission;
 mod records;
@@ -670,7 +677,6 @@ impl Simulation {
                         granted_source.map(|(source, _)| source),
                         &event,
                         rules,
-                        overlay_registry,
                         frame_effects,
                     ));
                 }
@@ -830,7 +836,20 @@ impl Simulation {
                 // Event6 sends BREAK to every sparse contact (vt28065ACE0
                 // at4C75E0), before NULL destination4C75ED/target4C75F8.
                 // Unlike MEGAMISSION it never clears Foot pending-entry+500.
-                crate::sim::radio::broadcast_break(self, *entity_id, rules, frame_effects);
+                crate::sim::radio::broadcast_object_message(
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.house_alliances,
+                    &self.houses,
+                    &self.ares_tunnels,
+                    &self.terrain_objects,
+                    self.resolved_terrain.as_ref(),
+                    self.session.binary_frame(),
+                    &mut self.lifecycle_test_events,
+                    *entity_id,
+                    crate::sim::radio::RadioMessage::Break,
+                    rules,
+                );
                 // `0x004C75ED`: the class setter's null destination, which
                 // reaches the active locomotor's Stop_Moving (a Teleport's
                 // drops only an armed warp, a moving Jumpjet's re-targets the
@@ -842,7 +861,34 @@ impl Simulation {
                 // TarCom skips the Stop (`0x004D9672`). Building455D50 clears
                 // an eligible rally ArchiveTarget without touching Foot NavCom;
                 // its native matrix is factory_destination.json.
-                self.assign_null_destination(*entity_id, rules, overlay_registry, frame_effects);
+                assign_null_destination(
+                    self.playfield_bounds(),
+                    self.playfield_size_height(),
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.debug_tools,
+                    &mut self.scenario_rng,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &self.team_script_vm,
+                    &self.houses,
+                    self.zone_grid.as_ref(),
+                    &self.path_grid,
+                    &self.resolved_terrain,
+                    &self.shared_cell_dummy,
+                    self.overlay_grid.as_ref(),
+                    &self.ares_firestorm,
+                    &self.ares_tunnels,
+                    &self.trigger_runtime,
+                    *entity_id,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
                 // Event Stop4C75F8 invokes virtual+3C8 AFTER its null
                 // destination4C75ED, including the Infantry class effects.
                 let _ = self.assign_target_represented(*entity_id, None, rules, frame_effects);
@@ -873,12 +919,34 @@ impl Simulation {
                     .and_then(|entity| self.object_type(entity.type_ref(), rules))
                     .is_some_and(|object| object.balloon_hover);
                 if balloon {
-                    self.assign_null_destination(
+                    assign_null_destination(
+                        self.playfield_bounds(),
+                        self.playfield_size_height(),
+                        self.object_placement_scope_depth(),
+                        &mut self.substrate,
+                        &mut self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.debug_tools,
+                        &mut self.scenario_rng,
+                        &self.fog,
+                        &self.house_alliances,
+                        &mut self.lifecycle_test_events,
+                        &mut self.sound_events,
+                        &self.team_script_vm,
+                        &self.houses,
+                        self.zone_grid.as_ref(),
+                        &self.path_grid,
+                        &self.resolved_terrain,
+                        &self.shared_cell_dummy,
+                        self.overlay_grid.as_ref(),
+                        &self.ares_firestorm,
+                        &self.ares_tunnels,
+                        &self.trigger_runtime,
                         *entity_id,
                         rules,
-                        overlay_registry,
-                        frame_effects,
                     );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     let _ = self.assign_target_represented(*entity_id, None, rules, frame_effects);
                 }
                 // `0x004C762A..0x004C7634`: a spawner's manager drops its
@@ -926,7 +994,8 @@ impl Simulation {
                         *entity_id,
                         rules,
                     );
-                    self.reset_slave_manager(*entity_id, rules, frame_effects);
+                    reset_slave_manager(&mut self.substrate, &self.session, *entity_id);
+                    self.apply_call_follow_ups(rules, frame_effects);
                 }
                 Ok(())
             }
@@ -1243,6 +1312,9 @@ impl Simulation {
             // and current Owner+30 must match the signed event House
             // (4C6F2D..4C6F48). A building takes SellBack(-1) at4C6FA2;
             // CanSell belongs to input admission, not this receiver.
+            // VERA refuses a building whose type neither of the player's SELL
+            // producers sends SELL for (`production::player_sell_type_admits`:
+            // an `Unsellable=yes` type, unless it is `UndeploysInto=`).
             // Depot Unit/Aircraft sales at4C6F5A..4C6F96 run only when Ares
             // plays (below); otherwise buildings alone are sold.
             Command::SellBuilding { entity_id } => {
@@ -1265,7 +1337,9 @@ impl Simulation {
                 // 4C6F5A..4C6F96: a Unit or Aircraft with a Building in the
                 // cell of its coordinate takes On_Sold(-1). Ares makes the
                 // player's SellUnit click send it (hook 0x6929FC); a game
-                // without Ares keeps the building-only receiver.
+                // without Ares keeps the building-only receiver. VERA also
+                // asks the SellUnit cursor's type test of that Building and
+                // the unit (`production::player_unit_sale_type_admits`).
                 if rules.ares()
                     && matches!(
                         entity.category(),
@@ -1277,7 +1351,7 @@ impl Simulation {
                         entity,
                         self.resolved_terrain.as_ref(),
                     );
-                    let on_building = u16::try_from(at.x.div_euclid(256))
+                    let building = u16::try_from(at.x.div_euclid(256))
                         .ok()
                         .zip(u16::try_from(at.y.div_euclid(256)).ok())
                         .and_then(|(rx, ry)| {
@@ -1286,18 +1360,34 @@ impl Simulation {
                                 ry,
                                 crate::sim::movement::locomotor::MovementLayer::Ground,
                             )
-                        })
-                        .is_some();
+                        });
                     return CommandRefusal::Other.unless(
-                        on_building
-                            && production::foot_on_sold(
-                                self,
+                        building.is_some_and(|building| {
+                            production::player_unit_sale_type_admits(
+                                &self.substrate.entities,
+                                &self.interner,
                                 rules,
                                 *entity_id,
-                                crate::sim::world::UninitContext::new(rules)
-                                    .with_effects(frame_effects),
-                            ),
+                                building,
+                            )
+                        }) && production::foot_on_sold(
+                            self,
+                            rules,
+                            *entity_id,
+                            crate::sim::world::UninitContext::new(rules)
+                                .with_effects(frame_effects),
+                        ),
                     );
+                }
+                // `command_house_allowed` above still owns the native
+                // owner/authority admission.
+                if !production::player_sell_type_admits(
+                    &self.substrate.entities,
+                    &self.interner,
+                    rules,
+                    *entity_id,
+                ) {
+                    return Err(CommandRefusal::Other);
                 }
                 let order = if command_delegates_yard_redeploy(
                     &self.substrate.entities,
@@ -1388,9 +1478,21 @@ impl Simulation {
             // Reaching the ordinary EventClass-shaped tail must not apply one.
             Command::SetGameSpeed { .. } => Err(CommandRefusal::Other),
             // 0x0D (type 13, `0x004C794B`) stores the setting at the
-            // EventClass tail, before any House check.
+            // EventClass tail, before any House check; then its House, if
+            // any, gets its line (`0x004C7954..0x004C79EF`).
             Command::LiveGameSpeed { speed } => {
-                CommandRefusal::Other.unless(self.session.apply_in_game_speed(*speed))
+                if !self.session.apply_in_game_speed(*speed) {
+                    return Err(CommandRefusal::Other);
+                }
+                if let Some(house) = self
+                    .interner
+                    .key_id(command_owner)
+                    .filter(|house| self.houses.contains_key(house))
+                {
+                    self.sound_events
+                        .emit(crate::sim::world::SimSoundEvent::GameSpeedChanged { house });
+                }
+                Ok(())
             }
             Command::Cheer => {
                 let Some(owner) = self.interner.key_id(command_owner) else {
@@ -1399,7 +1501,35 @@ impl Simulation {
                 if !self.houses.contains_key(&owner) {
                     return Err(CommandRefusal::Other);
                 }
-                self.house_cheer(owner, rules, frame_effects);
+                house_cheer(
+                    self.playfield_bounds(),
+                    self.playfield_size_height(),
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.debug_tools,
+                    &mut self.scenario_rng,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &self.team_script_vm,
+                    &self.houses,
+                    self.zone_grid.as_ref(),
+                    &self.path_grid,
+                    &self.resolved_terrain,
+                    &self.shared_cell_dummy,
+                    self.overlay_grid.as_ref(),
+                    &self.super_weapons,
+                    &self.ares_firestorm,
+                    &self.trigger_runtime,
+                    owner,
+                    rules,
+                    frame_effects,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
                 Ok(())
             }
             // VERA extension: a Wasm client module's message, queued for
@@ -1499,9 +1629,29 @@ impl Simulation {
                 }
                 Ok(())
             }
-            Command::MoveFlash { rx, ry } => {
-                CommandRefusal::Other.unless(self.spawn_move_flash(rules, (*rx, *ry)))
-            }
+            Command::MoveFlash { rx, ry } => CommandRefusal::Other.unless(spawn_move_flash(
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.resolved_terrain,
+                &self.shared_cell_dummy,
+                &mut self.overlay_grid,
+                &mut self.smudge_grid,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                rules,
+                (*rx, *ry),
+            )),
             Command::Ally { house_index } => {
                 // EventClass::Execute 0x004C6DEE..0x004C6E23: no admission
                 // gate; the sender toggles on its own mask, announced.
@@ -1519,7 +1669,32 @@ impl Simulation {
                     owner,
                     other,
                 ) {
-                    self.make_enemy(owner, other, rules, frame_effects, true);
+                    make_enemy(
+                        self.playfield_bounds(),
+                        self.playfield_size_height(),
+                        self.object_placement_scope_depth(),
+                        &mut self.substrate,
+                        &self.interner,
+                        &self.session,
+                        &mut self.fog,
+                        &mut self.house_alliances,
+                        &mut self.sound_events,
+                        &self.projectiles,
+                        &self.team_script_vm,
+                        &mut self.houses,
+                        &mut self.reveal_viewers,
+                        &self.path_grid,
+                        &self.resolved_terrain,
+                        &self.shared_cell_dummy,
+                        &mut self.dirty_cells,
+                        &mut self.power_states,
+                        &self.trigger_runtime,
+                        owner,
+                        other,
+                        rules,
+                        frame_effects,
+                        true,
+                    );
                 } else {
                     self.make_ally(owner, other, rules, overlay_registry, frame_effects, true);
                 }
@@ -2153,7 +2328,7 @@ impl Simulation {
     ///   the queued mission is not Attack; it is not Foot-gated. The funnel
     ///   below runs it for any actor and Stop's own copy
     ///   (0x004C769C-0x004C76AC) for a Unit only (0x004C7655-0x004C765F), both
-    ///   through `Simulation::reset_slave_manager`; the other orders outside
+    ///   through `reset_slave_manager`; the other orders outside
     ///   the funnel do not yet.
     /// * **`TeamClass__Remove_Member`** runs in the MEGAMISSION funnel
     ///   and in its shared prefix; the Event9 DEPLOY route and the dormant
@@ -2194,7 +2369,7 @@ impl Simulation {
 ///   the queued mission is not Attack; it is not Foot-gated. The funnel
 ///   below runs it for any actor and Stop's own copy
 ///   (0x004C769C-0x004C76AC) for a Unit only (0x004C7655-0x004C765F), both
-///   through `Simulation::reset_slave_manager`; the other orders outside
+///   through `reset_slave_manager`; the other orders outside
 ///   the funnel do not yet.
 /// * **`TeamClass__Remove_Member`** runs in the MEGAMISSION funnel
 ///   and in its shared prefix; the Event9 DEPLOY route and the dormant

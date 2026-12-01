@@ -69,13 +69,18 @@ use crate::map::resolved_terrain::NativeCellQuery;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::object_type::ObjectType;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::cell_rect::cell_passability_map;
 use crate::sim::components::DriveCoord;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::module_target_before;
 use crate::sim::find_nearby_cell::techno_nearby_location;
+use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::mega_mission::mega_mission;
+use crate::sim::movement::assign_null_destination;
+use crate::sim::movement::force_track;
 use crate::sim::movement::{ground_pose, target_cell_coord};
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
@@ -83,14 +88,25 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::particles::spawn::spawn_particle_system;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::timer::CdTimer;
+use crate::sim::vision::FogState;
+use crate::sim::world::CallFollowUp;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::FrameChannel;
 use crate::sim::world::house_is_human_player;
+use crate::sim::world::lifecycle::LifecycleOutput;
+use crate::sim::world::release_object_sight_with_context;
+use crate::sim::world::techno_select;
 use crate::sim::world::terrain_cell_level;
+use crate::sim::world::unlimbo_class_entry;
 use crate::sim::world::unregister_non_entity_object;
 use crate::sim::world::{FrameEffects, Simulation, UninitContext};
 use crate::util::direction::DIRECTION_DELTAS;
 use crate::util::direction_tables::{dir_from_facing16, round_facing16_to_8};
+pub(crate) use grapple::reset_parasite_grapple;
 
 #[path = "parasite_grapple.rs"]
 mod grapple;
@@ -354,7 +370,33 @@ impl Simulation {
         let frame = self.session.binary_frame();
         // AttachTo629A989..629A9D4 clears old grapple progress and its
         // dedicated animation before the damage timer and CanInfect query.
-        self.reset_parasite_grapple(owner, rules);
+        reset_parasite_grapple(
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.building_upgrade_art_names,
+            &mut self.terrain_objects,
+            &self.ore_growth_config,
+            &mut self.ore_growth_state,
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &mut self.projectiles,
+            &mut self.waves,
+            &mut self.expiry_listeners,
+            &mut self.resolved_terrain,
+            &self.shared_cell_dummy,
+            &mut self.overlay_grid,
+            &mut self.smudge_grid,
+            &mut self.dirty_cells,
+            &self.power_states,
+            &mut self.alpha_shapes,
+            owner,
+            rules,
+        );
         let Some(state) = self
             .substrate
             .entities
@@ -384,14 +426,21 @@ impl Simulation {
         let victim_coord = ground_pose::position_world_coord(
             &self.substrate.entities.get(victim).unwrap().position,
         );
-        self.force_track(
+        force_track(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            &mut self.substrate,
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
             owner,
             -1,
             victim_coord,
             rules,
             Some(rules.overlay_registry()),
-            effects,
         );
+        self.apply_call_follow_ups(rules, effects);
         let victim_entity = self.substrate.entities.get_mut(victim).unwrap();
         // The eater is a holding any expiry reaches (the pointer-expiry index).
         let _ = victim_entity.note_names();
@@ -440,7 +489,27 @@ impl Simulation {
         // 0x0062AA51: ReReveal(0, 0, 0, 0) takes back the sight the Unlimbo
         // just opened (`0x006F6D27`): the owner stays blind until its next
         // reveal event.
-        self.release_object_sight_with_context(owner, context);
+        release_object_sight_with_context(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &mut self.substrate.discovery_follow_ups,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &self.house_alliances,
+            &mut self.houses,
+            &self.reveal_viewers,
+            &self.path_grid,
+            self.resolved_terrain.as_ref(),
+            &mut self.dirty_cells,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            owner,
+            context,
+        );
         self.parasite_released_owner_orders(owner, false, rules, effects);
     }
 
@@ -475,7 +544,34 @@ impl Simulation {
             }
             // Wasm module `TargetChanged` (`ext_modules::control`).
             self.raise_module_target_changed(rules, effects, owner, before);
-            self.assign_null_destination(owner, rules, Some(rules.overlay_registry()), effects);
+            assign_null_destination(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.debug_tools,
+                &mut self.scenario_rng,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &self.team_script_vm,
+                &self.houses,
+                self.zone_grid.as_ref(),
+                &self.path_grid,
+                &self.resolved_terrain,
+                &self.shared_cell_dummy,
+                self.overlay_grid.as_ref(),
+                &self.ares_firestorm,
+                &self.ares_tunnels,
+                &self.trigger_runtime,
+                owner,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, effects);
         }
         crate::sim::world::enter_idle_mode(
             self,
@@ -485,40 +581,60 @@ impl Simulation {
             effects,
         );
     }
+}
 
-    /// A successful ExitUnit or PointerExpired release re-adds the owner to
-    /// its team to rejoin (`+0x434`, `Add_Member(owner, 0)` at `0x0062A759`
-    /// and `0x0062A3BC`), which asks `Can_Add`.
-    fn parasite_rejoin_team(
-        &mut self,
-        owner: u64,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        if let Some(team) = self.team_script_vm.team_to_rejoin(owner) {
-            self.team_add_member(team, owner, false, rules, effects);
-        }
+/// A successful ExitUnit or PointerExpired release re-adds the owner to
+/// its team to rejoin (`+0x434`, `Add_Member(owner, 0)` at `0x0062A759`
+/// and `0x0062A3BC`), which asks `Can_Add`; the add is left for the world
+/// caller ([`CallFollowUp::TeamAdd`](crate::sim::world::CallFollowUp::TeamAdd)).
+fn parasite_rejoin_team(call_follow_ups: &mut CallFollowUps, teams: &TeamScriptVm, owner: u64) {
+    if let Some(team) = teams.team_to_rejoin(owner) {
+        call_follow_ups.push(crate::sim::world::CallFollowUp::TeamAdd { team, id: owner });
     }
+}
 
-    /// `+0x432` reselect memo, consumed only by successful releases
-    /// (`0x0062A71C`, `0x0062A37F`) for a human player's house
-    /// (`HouseClass::IsHumanPlayer @ 0x0050B6F0`), then Select (vt+0x14C,
-    /// `0x0062A744`/`0x0062A3A7`) with the current voice latch.
-    fn parasite_reselect(&mut self, owner: u64, rules: &RuleSet, effects: &mut FrameEffects<'_>) {
-        let Some(entity) = self.substrate.entities.get(owner) else {
-            return;
-        };
-        if !entity.parasite.limbo_reselect
-            || !house_is_human_player(&self.session, &self.houses, entity.owner())
-        {
-            return;
-        }
-        if let Some(entity) = self.substrate.entities.get_mut(owner) {
-            entity.parasite.limbo_reselect = false;
-        }
-        self.techno_select(owner, UninitContext::new(rules).with_effects(effects));
+/// `+0x432` reselect memo, consumed only by successful releases
+/// (`0x0062A71C`, `0x0062A37F`) for a human player's house
+/// (`HouseClass::IsHumanPlayer @ 0x0050B6F0`), then Select (vt+0x14C,
+/// `0x0062A744`/`0x0062A3A7`) with the current voice latch, whose Tag
+/// event and tail the caller applies when its call returns.
+fn parasite_reselect(
+    entities: &mut EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
+    houses: &Houses,
+    owner: u64,
+    rules: &RuleSet,
+    effects: &mut FrameEffects<'_>,
+) {
+    let Some(entity) = entities.get(owner) else {
+        return;
+    };
+    if !entity.parasite.limbo_reselect || !house_is_human_player(session, houses, entity.owner()) {
+        return;
     }
+    if let Some(entity) = entities.get_mut(owner) {
+        entity.parasite.limbo_reselect = false;
+    }
+    techno_select(
+        entities,
+        call_follow_ups,
+        interner,
+        session,
+        fog,
+        alliances,
+        lifecycle_outputs,
+        houses,
+        owner,
+        UninitContext::new(rules).with_effects(effects),
+    );
+}
 
+impl Simulation {
     /// ParasiteClass AI `0x00629FD0`, run at the tail of the victim's
     /// `FootClass::AI` (`0x004DAEE1..0x004DAEF3`).
     pub(crate) fn parasite_ai_for_victim(
@@ -640,7 +756,30 @@ impl Simulation {
                         z,
                     )
                 };
-                if let Err(error) = self.spawn_anim_at_world(rules, descriptor, world) {
+                if let Err(error) = spawn_anim_at_world(
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &mut self.terrain_objects,
+                    &self.ore_growth_config,
+                    &mut self.ore_growth_state,
+                    &self.session,
+                    &mut self.scenario_rng,
+                    &mut self.native_unique_ids,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &mut self.projectiles,
+                    &mut self.waves,
+                    &mut self.resolved_terrain,
+                    &self.shared_cell_dummy,
+                    &mut self.overlay_grid,
+                    &mut self.smudge_grid,
+                    &mut self.dirty_cells,
+                    &mut self.alpha_shapes,
+                    rules,
+                    descriptor,
+                    world,
+                ) {
                     log::debug!("parasite bite anim [{name}] did not construct: {error}");
                 }
             }
@@ -822,14 +961,58 @@ impl Simulation {
             )
         });
         if placed {
-            self.parasite_reselect(owner, rules, effects);
-            self.parasite_rejoin_team(owner, rules, effects);
+            parasite_reselect(
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_outputs,
+                &self.houses,
+                owner,
+                rules,
+                effects,
+            );
+            self.apply_call_follow_ups(rules, effects);
+            parasite_rejoin_team(
+                &mut self.substrate.call_follow_ups,
+                &self.team_script_vm,
+                owner,
+            );
+            self.apply_call_follow_ups(rules, effects);
             self.parasite_released_owner_orders(owner, true, rules, effects);
             if let Some(entity) = self.substrate.entities.get_mut(owner) {
                 entity.parasite.paralysis = CdTimer::started(frame as i32, rof.wrapping_mul(3));
             }
             // ExitUnit62A7E0..62A84B, before clearing the victim fields.
-            self.reset_parasite_grapple(owner, rules);
+            reset_parasite_grapple(
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &self.building_upgrade_art_names,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.fog,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.expiry_listeners,
+                &mut self.resolved_terrain,
+                &self.shared_cell_dummy,
+                &mut self.overlay_grid,
+                &mut self.smudge_grid,
+                &mut self.dirty_cells,
+                &self.power_states,
+                &mut self.alpha_shapes,
+                owner,
+                rules,
+            );
         } else {
             self.substrate
                 .entities
@@ -947,8 +1130,26 @@ impl Simulation {
             })
         });
         if placed {
-            self.parasite_reselect(owner, rules, effects);
-            self.parasite_rejoin_team(owner, rules, effects);
+            parasite_reselect(
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_outputs,
+                &self.houses,
+                owner,
+                rules,
+                effects,
+            );
+            self.apply_call_follow_ups(rules, effects);
+            parasite_rejoin_team(
+                &mut self.substrate.call_follow_ups,
+                &self.team_script_vm,
+                owner,
+            );
+            self.apply_call_follow_ups(rules, effects);
             self.parasite_released_owner_orders(owner, true, rules, effects);
         } else {
             self.substrate
@@ -1240,9 +1441,30 @@ impl Simulation {
             crate::util::fixed_math::SimFixed::from_num(coord.x.rem_euclid(256)),
             crate::util::fixed_math::SimFixed::from_num(coord.y.rem_euclid(256)),
         );
-        let Some((position, placement)) =
-            self.unlimbo_class_entry(owner, requested, PlacementEvidence::EvaluateMark, rules)
-        else {
+        let Some((position, placement)) = unlimbo_class_entry(
+            self.playfield_bounds(),
+            self.object_placement_scope_depth(),
+            &self.substrate.occupancy,
+            &self.substrate.raw_cell_occupation,
+            &mut self.substrate.entities,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &self.team_script_vm,
+            &self.houses,
+            self.path_grid.as_deref(),
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            owner,
+            requested,
+            PlacementEvidence::EvaluateMark,
+            rules,
+        ) else {
             return false;
         };
         matches!(
@@ -1483,30 +1705,35 @@ impl Simulation {
             state.suppress(frame, raw_damage.wrapping_mul(2).wrapping_sub(threshold));
         }
         if raw_damage < 0 {
-            self.parasite_force_release(eater, FORCED_RELEASE_SUPPRESSION_FRAMES, rules, effects);
+            parasite_force_release(
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                self.session.binary_frame(),
+                eater,
+                FORCED_RELEASE_SUPPRESSION_FRAMES,
+            );
+            self.apply_call_follow_ups(rules, effects);
         }
     }
+}
 
-    /// The forced-release idiom of the repair, heal, Iron Curtain and grinder
-    /// sites: arm the suppression timer, then ExitUnit.
-    pub(crate) fn parasite_force_release(
-        &mut self,
-        eater: u64,
-        suppression: i32,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let frame = self.session.binary_frame();
-        if let Some(state) = self
-            .substrate
-            .entities
-            .get_mut(eater)
-            .and_then(|e| e.parasite.class_mut())
-        {
-            state.suppress(frame, suppression);
-        }
-        self.parasite_exit_unit(eater, rules, effects);
+/// The forced-release idiom of the repair, heal, Iron Curtain and grinder
+/// sites: arm the suppression timer, then ExitUnit.
+pub(crate) fn parasite_force_release(
+    entities: &mut EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    binary_frame: u32,
+    eater: u64,
+    suppression: i32,
+) {
+    let frame = binary_frame;
+    if let Some(state) = entities.get_mut(eater).and_then(|e| e.parasite.class_mut()) {
+        state.suppress(frame, suppression);
     }
+    // ExitUnit is this release's last act: left for the world caller
+    // ([`CallFollowUp::ParasiteExit`]), which makes it when its
+    // call returns.
+    call_follow_ups.push(CallFollowUp::ParasiteExit { owner: eater });
 }
 
 impl crate::sim::world::ObjectSubstrate {

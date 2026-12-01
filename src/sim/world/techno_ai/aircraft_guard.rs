@@ -8,6 +8,7 @@ use super::mission_handlers;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::aircraft::aircraft_find_docking_bay;
 use crate::sim::aircraft::guard_mission::{self, GuardFacts, GuardHost};
 use crate::sim::combat::TargetKind;
 use crate::sim::components::NavTargetRef;
@@ -174,10 +175,7 @@ pub(crate) fn house_nearest_bridge_unit(
         let there = [there.x, there.y, there.z];
         if !house_outside_zones(houses, terrain, owner, there)
             || air_movement::current_fly_height(unit, terrain) < BRIDGE_TARGET_MIN_HEIGHT
-            || unit
-                .cloak
-                .as_ref()
-                .is_some_and(|cloak| cloak.is_fully_cloaked())
+            || unit.cloak().is_some_and(|cloak| cloak.is_fully_cloaked())
         {
             continue;
         }
@@ -226,7 +224,11 @@ impl GuardHost for WorldGuard<'_> {
     }
 
     fn queue(&mut self, mission: MissionType) {
-        crate::sim::aircraft::queue_mission(&mut self.sim.substrate, self.id, mission);
+        crate::sim::mission::authority::queue_mission(
+            &mut self.sim.substrate.entities,
+            self.id,
+            mission,
+        );
     }
 
     fn rate(&mut self) -> i32 {
@@ -267,8 +269,23 @@ impl GuardHost for WorldGuard<'_> {
     }
 
     fn find_dock(&mut self) -> Option<u64> {
-        self.sim
-            .aircraft_find_docking_bay(self.id, self.rules, &mut self.ctx.effects)
+        aircraft_find_docking_bay(
+            self.sim.playfield_bounds(),
+            self.sim.playfield_size_height(),
+            &mut self.sim.substrate,
+            &self.sim.interner,
+            &self.sim.production,
+            &self.sim.terrain_objects,
+            &self.sim.session,
+            &self.sim.house_alliances,
+            &mut self.sim.lifecycle_test_events,
+            &self.sim.houses,
+            self.sim.zone_grid.as_ref(),
+            self.sim.resolved_terrain.as_ref(),
+            &self.sim.ares_tunnels,
+            self.id,
+            self.rules,
+        )
     }
 
     fn assign_dock(&mut self, dock: u64) {

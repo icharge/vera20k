@@ -16,6 +16,7 @@ use crate::sim::aircraft::fire_at::{AircraftShot, FireAtHost};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::intern::StringInterner;
+use crate::sim::movement::scatter_target_cell_from;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::projectile::ProjectileVelocity;
 use crate::sim::terrain_object::TerrainObjectStore;
@@ -215,7 +216,18 @@ impl CombatStrike<'_, '_, '_> {
             Some(&world.house_alliances),
         )?;
         Some(ask(&fire_error_world::FireSubject {
-            world,
+            occupancy: &world.substrate.occupancy,
+            entities: &world.substrate.entities,
+            voxel_anims: &world.substrate.voxel_anims,
+            interner: &world.interner,
+            terrain_objects: &world.terrain_objects,
+            session: &world.session,
+            alliances: &world.house_alliances,
+            active_wave_links: &world.active_wave_links,
+            houses: &world.houses,
+            terrain: world.resolved_terrain.as_ref(),
+            overlays: world.overlay_grid.as_ref(),
+            power_states: &world.power_states,
             rules: self.rules,
             fog: self
                 .fog_enabled
@@ -607,15 +619,21 @@ impl StrikeHost for CombatStrike<'_, '_, '_> {
         let Some(target) = self.target() else {
             return;
         };
-        if let Err(cause) = self.world.scatter_target_cell_from(
+        scatter_target_cell_from(
+            &self.world.substrate.occupancy,
+            &self.world.substrate.entities,
+            &mut self.world.substrate.call_follow_ups,
+            &self.world.substrate.voxel_anims,
+            &self.world.interner,
+            &self.world.terrain_objects,
+            &self.world.houses,
+            &self.world.resolved_terrain,
             id,
             target,
             self.rules,
-            Some(self.rules.overlay_registry()),
-            self.run.effects(),
-        ) {
-            log::debug!("aircraft {id} target cell Scatter failed: {cause}");
-        }
+        );
+        self.world
+            .apply_call_follow_ups(self.rules, self.run.effects());
     }
 
     fn assign_target_destination(&mut self) {

@@ -23,22 +23,33 @@ use super::enter_idle_mode;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::sim::ares_tiberium_storage::ares_storage_added_to_game;
 use crate::sim::ares_tiberium_storage::ares_storage_removed_from_game;
+use crate::sim::ares_transports::ares_kick_out_hospital_armory;
+use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::ares_veterancy::update_ares_academy_membership;
 #[cfg(feature = "phobos")]
 use crate::sim::attach_effect::phobos_attach_effects_on_owner_change;
+use crate::sim::bounty::flush_bounty_display;
+use crate::sim::building_art::enable_building_after_owner_change;
 use crate::sim::cell_neighbors::foot_neighbors_after_owner_change;
 #[cfg(feature = "debug-tools")]
 use crate::sim::cheats::debug_flags_for;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::house_threat::spatial_threat_after_owner_change;
 use crate::sim::house_threat::spatial_threat_before_owner_change;
 #[cfg(feature = "phobos")]
 use crate::sim::house_tracking::phobos_tracking_change_owner;
 use crate::sim::intern::StringInterner;
+use crate::sim::movement::assign_null_destination;
 use crate::sim::production::production_spawn::is_weapons_factory;
 use crate::sim::radar_jammer::clear_registered_jammers;
 use crate::sim::radar_jammer::unjam_all;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::sensor_lifecycle::add_unit_sensors_at_current;
+use crate::sim::sensor_lifecycle::ares_sensor_array_dispatch;
+use crate::sim::sensor_lifecycle::remove_unit_sensors_at_current;
+use crate::sim::team_script_vm::leave_team;
+use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::world::gap_generator::reapply_building_gap_after_owner_change;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::house_base::cost_of;
@@ -46,7 +57,11 @@ use crate::sim::world::house_base::join_house_base_lists;
 use crate::sim::world::house_defeat::local_player_defeated;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::lifecycle::trace_lifecycle_for_test;
+use crate::sim::world::lifecycle::unmark_entity_remove;
 use crate::sim::world::planning::planning_change_owner;
+use crate::sim::world::shroud_refresh::release_object_sight_with_context;
+use crate::sim::world::shroud_refresh::update_object_sight_with_context;
+use crate::sim::world::sim_frame_upkeep::assess_house_spy_sat;
 use crate::sim::world::techno_ai::ares_prism_change_owner;
 use crate::sim::world::world_commands::object_deselect;
 
@@ -271,6 +286,29 @@ impl Simulation {
         }
     }
 
+    /// Building43BEF5..43BF11 compares live Health with the retained AI sample
+    /// after its slot/fire destructors and dirties power without publishing it.
+    pub(in crate::sim) fn invalidate_unsampled_building_power(
+        substrate: &ObjectSubstrate,
+        houses: &Houses,
+        power_states: &mut PowerStates,
+        id: u64,
+        game_active: bool,
+    ) {
+        if !game_active {
+            return;
+        }
+        let Some(owner) = substrate.entities.get(id).and_then(|entity| {
+            entity
+                .building_power_health_sample()
+                .filter(|sample| *sample != entity.health.current())
+                .map(|_| entity.owner())
+        }) else {
+            return;
+        };
+        Self::invalidate_house_power(houses, power_states, owner, false);
+    }
+
     /// BuildingAI440042..44006C samples live health before the common Techno
     /// tail. Repair701410 itself leaves both House dirty bytes untouched.
     pub(in crate::sim) fn sample_building_health_for_house_update(
@@ -385,7 +423,27 @@ impl Simulation {
                 .get_mut(&owner)
                 .expect("represented House power state")
                 .skip_radar_recheck();
-            self.assess_house_spy_sat(owner, rules);
+            assess_house_spy_sat(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &self.house_alliances,
+                &mut self.sound_events,
+                &mut self.houses,
+                &self.reveal_viewers,
+                &self.path_grid,
+                &self.resolved_terrain,
+                &mut self.native_allocated_cell_cursor,
+                &mut self.dirty_cells,
+                &mut self.power_states,
+                &self.trigger_runtime,
+                owner,
+                rules,
+            );
             return;
         }
         let buildings = self.houses[&owner].base_projection().buildings();
@@ -406,12 +464,32 @@ impl Simulation {
         // calls SetAvailable656DF0 here, before this House's defeat gate.
         if radar_assessed && self.session.current_house() == Some(owner) {
             effects.set_tactical_radar_available(
-                self,
+                self.client_world(),
                 rules,
                 power_system::has_active_radar(self.power_states.as_map(), owner),
             );
         }
-        self.assess_house_spy_sat(owner, rules);
+        assess_house_spy_sat(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &self.house_alliances,
+            &mut self.sound_events,
+            &mut self.houses,
+            &self.reveal_viewers,
+            &self.path_grid,
+            &self.resolved_terrain,
+            &mut self.native_allocated_cell_cursor,
+            &mut self.dirty_cells,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            owner,
+            rules,
+        );
     }
 }
 
@@ -682,7 +760,7 @@ impl Simulation {
                 (
                     entity.owner(),
                     entity.category(),
-                    entity.spawn_manager.is_some(),
+                    entity.spawn_manager().is_some(),
                     entity.seldom.type_facts.build_const_eligible(),
                 )
             })
@@ -702,11 +780,37 @@ impl Simulation {
         );
         // FootChangeOwner4DBEFB removes at the current cell before its
         // Techno delegate, including the same-owner refusal at7014A0.
-        self.remove_unit_sensors_at_current(stable_id, rules, registry);
+        remove_unit_sensors_at_current(
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &mut self.lifecycle_outputs,
+            &self.houses,
+            stable_id,
+            rules,
+            registry,
+        );
+        self.apply_call_follow_ups(rules, effects);
         if old_owner == new_owner {
             // Foot4DBFB7 restores the current owner's circle on failure;
             // it does not replace LastMapCoords in this arm.
-            self.add_unit_sensors_at_current(stable_id, rules, registry);
+            add_unit_sensors_at_current(
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &mut self.lifecycle_outputs,
+                &self.houses,
+                stable_id,
+                rules,
+                registry,
+            );
+            self.apply_call_follow_ups(rules, effects);
             return;
         }
         // `BuildingClass::ChangeOwner` first (`0x00448277..0x0044828E`): a
@@ -716,7 +820,14 @@ impl Simulation {
         // Armory's first passenger (BuildingExt::KickOutHospitalArmory
         // 10012920), with the old owner still in place.
         if rules.ares() && category == EntityCategory::Structure {
-            self.ares_kick_out_hospital_armory(stable_id, rules, registry, effects);
+            ares_kick_out_hospital_armory(
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                stable_id,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, effects);
         }
         // It then takes the building out of its Prism network unless it is
         // a `ToAllies` supporter whose network stays allied, and then
@@ -755,7 +866,22 @@ impl Simulation {
         // Ares ChangeOwnership_SensorArrayA10016CA0 (hook448B70) removes an
         // active sensor array for the old owner before the gap removal.
         if rules.ares() && category == EntityCategory::Structure {
-            self.ares_sensor_array_dispatch(stable_id, false, rules, registry);
+            ares_sensor_array_dispatch(
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &mut self.lifecycle_outputs,
+                &self.houses,
+                &self.power_states,
+                stable_id,
+                false,
+                rules,
+                registry,
+            );
+            self.apply_call_follow_ups(rules, effects);
         }
         if category == EntityCategory::Structure {
             //448260: gap removal precedes ordinary sight release and owner
@@ -772,7 +898,27 @@ impl Simulation {
                 &self.resolved_terrain,
                 stable_id,
             );
-            self.release_object_sight_with_context(stable_id, UninitContext::new(rules));
+            release_object_sight_with_context(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.discovery_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &self.house_alliances,
+                &mut self.houses,
+                &self.reveal_viewers,
+                &self.path_grid,
+                self.resolved_terrain.as_ref(),
+                &mut self.dirty_cells,
+                &mut self.power_states,
+                &self.trigger_runtime,
+                stable_id,
+                UninitContext::new(rules),
+            );
             // Original4483A6 clears PrimaryFactory before the old-house
             //teardown.448C69 initializes it after the delegated owner swap.
             self.production.clear_primary_factory(stable_id);
@@ -806,7 +952,14 @@ impl Simulation {
             building.seldom.ares.display_production_to.remove(new_owner);
         }
         // Building4484AF precedes the delegated Techno owner transfer.
-        self.enable_building_after_owner_change(stable_id, rules);
+        enable_building_after_owner_change(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            stable_id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         // `0x00448559..0x004486C8`: the objects docked at a building go along
         // with it or are sent off.
         let taken_along = if category == EntityCategory::Structure {
@@ -817,7 +970,12 @@ impl Simulation {
         // `0x004486DF..0x00448701`: the building's own factory is abandoned
         // for its old owner.
         if category == EntityCategory::Structure {
-            crate::sim::production::detach_building_factory(self, rules, stable_id, effects);
+            crate::sim::production::detach_building_factory(
+                &mut self.substrate.call_follow_ups,
+                &self.production,
+                stable_id,
+            );
+            self.apply_call_follow_ups(rules, effects);
         }
         // gamemd-derived: `BuildingClass::ChangeOwner @ 0x00448260` removes
         // this pointer from the old House BuildConst vector before delegating
@@ -859,7 +1017,21 @@ impl Simulation {
                 &mut self.power_states,
                 stable_id,
             );
-            self.flush_bounty_display(stable_id, rules, effects, true);
+            flush_bounty_display(
+                &mut self.substrate.entities,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &self.house_alliances,
+                &self.sound_events,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                &self.super_weapons,
+                stable_id,
+                rules,
+                effects,
+                true,
+            );
         }
         // Original7014DB/7014E9 dispatch the class target and destination
         // setters, then70151A clears Archive and70156E queues Guard. All run
@@ -878,7 +1050,34 @@ impl Simulation {
                 .object_type(entity.type_ref(), rules)
                 .is_some_and(|object| object.is_simple_deployer);
         let _ = self.assign_target_represented(stable_id, None, rules, effects);
-        self.assign_null_destination(stable_id, rules, Some(rules.overlay_registry()), effects);
+        assign_null_destination(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            stable_id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         if !unit_deploying && let Some(entity) = self.substrate.entities.get_mut(stable_id) {
             entity.set_archive_target(None);
         }
@@ -1020,7 +1219,21 @@ impl Simulation {
         //old House and can dirty its radar as well as its power.
         let mut mark_context = UninitContext::new(rules).with_effects(effects);
         if on_map {
-            self.unmark_entity_remove(stable_id, mark_context.reborrow());
+            unmark_entity_remove(
+                self.playfield_bounds(),
+                &mut self.substrate,
+                &self.interner,
+                &self.session,
+                &mut self.lifecycle_test_events,
+                &mut self.zone_grid,
+                &mut self.path_grid,
+                &mut self.structure_navigation_cells,
+                &mut self.resolved_terrain,
+                self.bridge_state.as_ref(),
+                &mut self.overlay_grid,
+                stable_id,
+                mark_context.reborrow(),
+            );
         }
         // `TechnoClass::ChangeOwner` runs the live-detach targeting sweep next,
         // before the house swap: everything shooting at this object is released
@@ -1047,7 +1260,24 @@ impl Simulation {
         // the sight off every map the old owner's reveal wrote. A building
         // released it at 448BD9 and an object in limbo at its Limbo, so for
         // them the cleared latch makes it a no-op.
-        self.release_object_sight_with_context(
+        release_object_sight_with_context(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &mut self.substrate.discovery_follow_ups,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &self.house_alliances,
+            &mut self.houses,
+            &self.reveal_viewers,
+            &self.path_grid,
+            self.resolved_terrain.as_ref(),
+            &mut self.dirty_cells,
+            &mut self.power_states,
+            &self.trigger_runtime,
             stable_id,
             UninitContext::new(rules).with_effects(effects),
         );
@@ -1232,7 +1462,24 @@ impl Simulation {
             .get(stable_id)
             .is_some_and(|entity| !entity.lifecycle.in_limbo())
         {
-            self.update_object_sight_with_context(
+            update_object_sight_with_context(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.discovery_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &self.house_alliances,
+                &mut self.houses,
+                &self.reveal_viewers,
+                &self.path_grid,
+                self.resolved_terrain.as_ref(),
+                &mut self.dirty_cells,
+                &mut self.power_states,
+                &self.trigger_runtime,
                 stable_id,
                 0,
                 None,
@@ -1243,7 +1490,22 @@ impl Simulation {
             // Ares ChangeOwnership_SensorArrayB10016CD0 (hook448C3E) adds the
             // array for the new owner before448C69's primary factory.
             if rules.ares() {
-                self.ares_sensor_array_dispatch(stable_id, true, rules, registry);
+                ares_sensor_array_dispatch(
+                    &self.substrate.occupancy,
+                    &mut self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.interner,
+                    &self.session,
+                    &mut self.fog,
+                    &mut self.lifecycle_outputs,
+                    &self.houses,
+                    &self.power_states,
+                    stable_id,
+                    true,
+                    rules,
+                    registry,
+                );
+                self.apply_call_follow_ups(rules, effects);
             }
             crate::sim::production::initialize_factory_primary(
                 self.playfield_bounds(),
@@ -1273,7 +1535,18 @@ impl Simulation {
                 .get(&new_owner)
                 .is_some_and(|house| house.is_human())
         {
-            self.leave_team(stable_id, false, rules, effects);
+            leave_team(
+                self.object_placement_scope_depth(),
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.session,
+                &mut self.team_script_vm,
+                &self.houses,
+                &mut self.trigger_runtime,
+                stable_id,
+                false,
+            );
+            self.apply_call_follow_ups(rules, effects);
         }
         foot_neighbors_after_owner_change(
             &mut self.substrate,
@@ -1284,7 +1557,20 @@ impl Simulation {
         );
         // Foot4DBF81 samples the live type, new owner and current cell only
         // after Techno/leave-team/history callbacks. High flight keeps +55C.
-        self.add_unit_sensors_at_current(stable_id, rules, registry);
+        add_unit_sensors_at_current(
+            &self.substrate.occupancy,
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            &self.session,
+            &mut self.fog,
+            &mut self.lifecycle_outputs,
+            &self.houses,
+            stable_id,
+            rules,
+            registry,
+        );
+        self.apply_call_follow_ups(rules, effects);
         reapply_building_gap_after_owner_change(
             &mut self.substrate,
             &self.interner,
@@ -1298,7 +1584,20 @@ impl Simulation {
             stable_id,
             rules,
         );
-        self.relink_docked_after_owner_change(stable_id, &taken_along, rules, effects);
+        relink_docked_after_owner_change(
+            &mut self.substrate,
+            &self.interner,
+            &self.terrain_objects,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            &self.ares_tunnels,
+            self.session.binary_frame(),
+            stable_id,
+            &taken_along,
+            rules,
+        );
         // Building449267/449284: old House then new House, after lists,
         // primary and opening moved. Literal BuildCat0 selects the yard's
         // Building slot; Defense has no extra capture callback.
@@ -1464,45 +1763,59 @@ fn docked_at_dock_coord(
     })
 }
 
-impl Simulation {
-    /// `BuildingClass::ChangeOwner`'s re-link (`0x00449289..0x004492D7`),
-    /// after the owner swap: HELLO (`2`) to each object taken along, then,
-    /// when that object was tethered, the tether set on the building
-    /// (`0x004492B7`) and on the object (`0x004492C3`).
-    fn relink_docked_after_owner_change(
-        &mut self,
-        building: u64,
-        taken: &[(u64, bool)],
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        for &(contact, tethered) in taken {
-            crate::sim::radio::transmit(
-                self,
-                building,
-                contact,
-                crate::sim::radio::RadioMessage::Hello,
-                crate::sim::radio::RadioPayload::default(),
-                rules,
-                effects,
-            );
-            if tethered {
-                if let Some(entity) = self.substrate.entities.get_mut(building) {
-                    entity.seldom.tether.attach(contact);
-                }
-                if let Some(entity) = self.substrate.entities.get_mut(contact) {
-                    entity.seldom.tether.attach(building);
-                }
+/// `BuildingClass::ChangeOwner`'s re-link (`0x00449289..0x004492D7`),
+/// after the owner swap: HELLO (`2`) to each object taken along, then,
+/// when that object was tethered, the tether set on the building
+/// (`0x004492B7`) and on the object (`0x004492C3`).
+fn relink_docked_after_owner_change(
+    substrate: &mut crate::sim::world::ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    ares_tunnels: &AresTunnels,
+    binary_frame: u32,
+    building: u64,
+    taken: &[(u64, bool)],
+    rules: &RuleSet,
+) {
+    for &(contact, tethered) in taken {
+        crate::sim::radio::transmit_object_message(
+            &mut *substrate,
+            interner,
+            alliances,
+            houses,
+            ares_tunnels,
+            terrain_objects,
+            terrain,
+            binary_frame,
+            &mut *lifecycle_test_events,
+            building,
+            contact,
+            crate::sim::radio::RadioMessage::Hello,
+            crate::sim::radio::RadioPayload::default(),
+            rules,
+        );
+        if tethered {
+            if let Some(entity) = substrate.entities.get_mut(building) {
+                entity.seldom.tether.attach(contact);
+            }
+            if let Some(entity) = substrate.entities.get_mut(contact) {
+                entity.seldom.tether.attach(building);
             }
         }
     }
+}
 
+impl Simulation {
     /// The mission half of `TechnoClass::ChangeOwner @ 0x007014A0`, every
     /// class. The early setters/Guard queue are inline before the house swap
     /// in `change_owner_impl`; this consumer handles only the new-house tail:
     /// - `0x007014D5..0x0070151A`: `Assign_Target(0)` (`+0x3C8`),
     ///   `Assign_Destination(0, 1)` (`+0x480` at `0x007014E9`; a Drive/Ship
-    ///   Unit's is the Unit setter, [`Self::assign_null_destination`]), and
+    ///   Unit's is the Unit setter, [`assign_null_destination`](crate::sim::movement::track_path::assign_null_destination)), and
     ///   the ArchiveTarget (`+0x218`) cleared unless a Unit is deploying
     ///   (`0x00746DB0`, the `+0x6E1`/`+0x6E2` latches);
     /// - `0x00701524..0x0070156E`: `Queue_Mission(Guard, commence_now = 1)`
@@ -1566,7 +1879,7 @@ impl Simulation {
     ///   not a WeaponsFactory building ([`Simulation::queue_navigation_list`]).
     ///   Its callers are ExitObject's Infantry post (`0x00444DAC`) and the
     ///   Unit setter's WeaponsFactory arm (`0x00742E28`,
-    ///   `Simulation::unit_factory_exit_arm`).
+    ///   `crate::sim::movement::track_path::unit_factory_exit_arm`).
     /// - `FootClass::Check_Destination_Is_UnitRepair_Dock @ 0x004DBA15` →
     ///   `+0x484(0, !depot-contact)` when NavCom == 0 && TarCom == 0
     ///   (virtual slot; miner reachability unestablished; VERA's
@@ -1632,7 +1945,34 @@ impl Simulation {
         if in_factory_contact {
             return;
         }
-        self.assign_null_destination(stable_id, rules, Some(rules.overlay_registry()), effects);
+        assign_null_destination(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            stable_id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         let _ = self.assign_target_represented(stable_id, None, rules, effects);
         enter_idle_mode(
             self,

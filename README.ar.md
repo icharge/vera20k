@@ -1,7 +1,7 @@
 <img src="docs/images/new-conscirpt-hero-image.png" alt="الصورة الرئيسية لمشروع VERA20K" width="100%">
 
 <p align="center" dir="ltr">
-  <a href="README.vi.md" lang="vi">Tiếng Việt</a> · <a href="README.sv.md" lang="sv">Svenska</a> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="README.zh-TW.md" lang="zh-TW">繁體中文</a> · <a href="README.de.md" lang="de">Deutsch</a> · <strong lang="ar" dir="rtl">العربية</strong> · <a href="README.es.md" lang="es">Español</a> · <a href="README.ja.md" lang="ja">日本語</a> · <a href="README.ru.md" lang="ru">Русский</a> · <a href="README.th.md" lang="th">ไทย</a> · <a href="README.tr.md" lang="tr">Türkçe</a> · <a href="README.md" lang="en">English</a>
+  <a href="README.vi.md" lang="vi">Tiếng Việt</a> · <a href="README.sv.md" lang="sv">Svenska</a> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="README.zh-TW.md" lang="zh-TW">繁體中文</a> · <a href="README.de.md" lang="de">Deutsch</a> · <strong lang="ar" dir="rtl">العربية</strong> · <a href="README.es.md" lang="es">Español</a> · <a href="README.ja.md" lang="ja">日本語</a> · <a href="README.ko.md" lang="ko">한국어</a> · <a href="README.ru.md" lang="ru">Русский</a> · <a href="README.th.md" lang="th">ไทย</a> · <a href="README.tr.md" lang="tr">Türkçe</a> · <a href="README.md" lang="en">English</a>
 </p>
 <p align="center" dir="ltr">
   <a href="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml?query=branch%3Amain" title="آخر تشغيل لاختبارات المكتبة على Linux (تُشغّل يدويًا)"><img src="https://github.com/YuriPlanet/vera20k/actions/workflows/linux.yml/badge.svg?branch=main" alt="اختبارات المكتبة على Linux" height="23" align="middle"></a>
@@ -33,12 +33,9 @@ VERA20K محرك جديد للعبة Red Alert 2: Yuri's Revenge. يُلعب م�
 
 هل تلعب على Nintendo Switch؟ جرّب [نسخة homebrew غير رسمية](https://gitee.com/chumenzuoguai/vera20k-switch/releases) من chumenzuoguai.
 
-## أهداف المشروع
+## الحالة
 
-1. الحفاظ على أسلوب اللعب والمظهر والأجواء في لعبة Red Alert 2: Yuri's Revenge الأصلية.
-2. دعم معارك أكبر على خرائط بحجم 500×500 تضم حتى **20,000 وحدة**، مع ما يصل إلى **120 خانة للاعبين** في المناوشات دون اتصال و**30 خانة** عبر الشبكة المحلية أو الإنترنت.
-3. إضافة ميزات معروفة من ألعاب الاستراتيجية في الوقت الحقيقي (RTS)، وأخرى لم يسبق لها مثيل.
-4. عميل مدمج للعب متعدد اللاعبين
+يعمل طور المناوشات ومباريات الشبكة المحلية والإنترنت، وفي VERA20K بالفعل ميزات لم تكن في اللعبة الأصلية، مثل أوامر التشكيل وتشوّه التضاريس ووضع RA2. ويمكن للتعديلات والخرائط أيضًا إضافة شيفرتها الخاصة عبر [وحدات Wasm](docs/wasm-modules/guide.md). أما الحملات فلم تكتمل بعد. نريد بعد ذلك إكمالها، وجعل المعارك الكبيرة تعمل جيدًا على الأجهزة الأقدم، وإضافة أطوار لعب وميزات جديدة. ونريد أيضًا إصلاح الأخطاء، وتحسين مولّد الخرائط العشوائية، وتطوير الواجهة، خاصةً للعب الجماعي.
 
 ## المساهمة
 

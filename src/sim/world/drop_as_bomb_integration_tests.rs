@@ -4,6 +4,7 @@
 
 use super::{FrameEffects, LifecycleTestEvent, Simulation};
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet, terrain_rules::LandType};
+use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::world::bridge_orchestrator::blow_up_bridge_cell_fallout;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::lifecycle::clear_lifecycle_test_events_for_test;
@@ -71,7 +72,20 @@ fn boarded_transport(sim: &mut Simulation, rules: &RuleSet, kind: &str) -> (u64,
             e.position.ry(),
             e.lifecycle.in_limbo()
         )),
-        crate::sim::passenger::can_enter_transport(sim, rules, passenger, carrier)
+        crate::sim::passenger::can_enter_transport(
+            sim.playfield_bounds(),
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.house_alliances,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            &sim.ares_tunnels,
+            rules,
+            passenger,
+            carrier
+        )
     );
     let grid = path_grid_snapshot(&sim.path_grid).unwrap();
     for _ in 0..240 {
@@ -121,7 +135,7 @@ fn boarded_transport(sim: &mut Simulation, rules: &RuleSet, kind: &str) -> (u64,
 /// Supplied intact-deck scene; the ordinary Mark owner relayers the transport
 /// around its initial Location. Collapse below will use the real producer.
 fn put_on_deck(sim: &mut Simulation, rules: &RuleSet, id: u64, water: bool) {
-    sim.foot_mark_remove(id, rules, None, &mut FrameEffects::default());
+    sim.foot_mark_remove_for_test(id, rules, None);
     let terrain = sim.resolved_terrain.as_mut().unwrap();
     if water {
         // A Water tile under the deck: the Recalc(-1) the landing's
@@ -147,7 +161,26 @@ fn put_on_deck(sim: &mut Simulation, rules: &RuleSet, id: u64, water: bool) {
         z: BRIDGE_DECK_HEIGHT_LEPTONS,
         ..at
     });
-    assert!(sim.foot_mark_put(id, rules, None, &mut FrameEffects::default()));
+    assert!(foot_mark_put(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        id,
+        rules,
+        None
+    ));
     assert_eq!(
         sim.substrate.occupancy.listed_layer(CELL.0, CELL.1, id),
         Some(MovementLayer::Bridge)

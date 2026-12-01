@@ -29,11 +29,19 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::pathfinding::zone_map::ZoneQueryCell;
+use crate::sim::power_system::PowerStates;
 use crate::sim::rng::SimRng;
+use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::wave::ActiveWaveLinks;
+use crate::sim::world::CallFollowUp;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::TypeTechLevels;
+use crate::sim::world::techno_ai::target_scan::greatest_threat_represented;
 
 #[cfg(all(test, tests_sim_world_techno))]
 #[path = "foot_patrol_tests.rs"]
@@ -90,7 +98,30 @@ pub(super) fn mission_patrol(
                 sim.substrate.entities.get(id).unwrap(),
                 sim.resolved_terrain.as_ref(),
             );
-            let candidate = scan(sim, id, rules, ctx, point);
+            let candidate = scan(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.type_tech_levels,
+                &sim.terrain_objects,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &sim.active_wave_links,
+                &sim.team_script_vm,
+                &sim.houses,
+                sim.zone_grid.as_ref(),
+                sim.path_grid.as_deref(),
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                &sim.power_states,
+                id,
+                rules,
+                ctx,
+                point,
+            );
             let weapon = target_scan::select_weapon(
                 &sim.substrate.entities,
                 &sim.interner,
@@ -104,7 +135,30 @@ pub(super) fn mission_patrol(
                 candidate,
             );
             if let Some(candidate) = candidate
-                && qualifies(sim, id, candidate, weapon, None, limit, rules)
+                && qualifies(
+                    sim.playfield_bounds(),
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &sim.active_wave_links,
+                    &sim.team_script_vm,
+                    &sim.houses,
+                    sim.zone_grid.as_ref(),
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    &sim.power_states,
+                    id,
+                    candidate,
+                    weapon,
+                    None,
+                    limit,
+                    rules,
+                )
             {
                 let mut post = object_navigation_cell_identity(
                     &sim.substrate.entities,
@@ -185,15 +239,17 @@ pub(super) fn mission_patrol(
                         .unwrap()
                         .set_archive_target(Some(archive));
                 }
-                destination(sim, id, None, rules, ctx);
-                target(sim, id, Some(candidate), rules, ctx);
+                let _ = sim.assign_destination_represented(id, None, rules, &mut ctx.effects);
+                let _ = sim.assign_target_represented(id, Some(candidate), rules, &mut ctx.effects);
                 set_state(&mut sim.substrate.entities, id, 1);
             } else {
                 let actor = sim.substrate.entities.get(id).unwrap();
                 if actor.navigation.nav_com().is_none()
                     || crate::sim::movement::motion_query::is_moving(actor) != Some(true)
                 {
-                    return idle(sim, id, rules, ctx);
+                    let delay = idle(&mut sim.substrate.call_follow_ups, id);
+                    sim.apply_call_follow_ups(rules, &mut ctx.effects);
+                    return delay;
                 }
             }
         }
@@ -228,9 +284,24 @@ pub(super) fn mission_patrol(
                     object,
                     rules,
                 ) {
-                    target(sim, id, None, rules, ctx);
+                    let _ = sim.assign_target_represented(id, None, rules, &mut ctx.effects);
                 } else if qualifies(
-                    sim,
+                    sim.playfield_bounds(),
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &sim.active_wave_links,
+                    &sim.team_script_vm,
+                    &sim.houses,
+                    sim.zone_grid.as_ref(),
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    &sim.power_states,
                     id,
                     object,
                     weapon,
@@ -249,7 +320,12 @@ pub(super) fn mission_patrol(
                         .is_none()
                     {
                         let archive = sim.substrate.entities.get(id).unwrap().archive_target();
-                        destination(sim, id, archive.map(NavTargetRef::from), rules, ctx);
+                        let _ = sim.assign_destination_represented(
+                            id,
+                            archive.map(NavTargetRef::from),
+                            rules,
+                            &mut ctx.effects,
+                        );
                         let actor = sim.substrate.entities.get_mut(id).unwrap();
                         actor.set_archive_target(None);
                         actor.seldom.patrol_post.cell = None;
@@ -271,7 +347,30 @@ pub(super) fn mission_patrol(
                 .is_none()
             {
                 let point = post_coords(&sim.substrate.entities, sim.resolved_terrain.as_ref(), id);
-                let candidate = scan(sim, id, rules, ctx, point);
+                let candidate = scan(
+                    sim.playfield_bounds(),
+                    sim.playfield_size_height(),
+                    &mut sim.substrate,
+                    &sim.interner,
+                    &sim.type_tech_levels,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &mut sim.scenario_rng,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &sim.active_wave_links,
+                    &sim.team_script_vm,
+                    &sim.houses,
+                    sim.zone_grid.as_ref(),
+                    sim.path_grid.as_deref(),
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    &sim.power_states,
+                    id,
+                    rules,
+                    ctx,
+                    point,
+                );
                 let weapon = target_scan::select_weapon(
                     &sim.substrate.entities,
                     &sim.interner,
@@ -286,7 +385,22 @@ pub(super) fn mission_patrol(
                 );
                 if let Some(candidate) = candidate
                     && qualifies(
-                        sim,
+                        sim.playfield_bounds(),
+                        &sim.substrate.occupancy,
+                        &sim.substrate.entities,
+                        &sim.substrate.voxel_anims,
+                        &sim.interner,
+                        &sim.terrain_objects,
+                        &sim.session,
+                        &sim.fog,
+                        &sim.house_alliances,
+                        &sim.active_wave_links,
+                        &sim.team_script_vm,
+                        &sim.houses,
+                        sim.zone_grid.as_ref(),
+                        sim.resolved_terrain.as_ref(),
+                        sim.overlay_grid.as_ref(),
+                        &sim.power_states,
                         id,
                         candidate,
                         weapon,
@@ -295,16 +409,19 @@ pub(super) fn mission_patrol(
                         rules,
                     )
                 {
-                    target(sim, id, Some(candidate), rules, ctx);
-                    destination(sim, id, None, rules, ctx);
+                    let _ =
+                        sim.assign_target_represented(id, Some(candidate), rules, &mut ctx.effects);
+                    let _ = sim.assign_destination_represented(id, None, rules, &mut ctx.effects);
                     return 1;
                 }
             }
             set_state(&mut sim.substrate.entities, id, 2);
-            target(sim, id, None, rules, ctx);
+            let _ = sim.assign_target_represented(id, None, rules, &mut ctx.effects);
             let Some(archive) = sim.substrate.entities.get(id).unwrap().archive_target() else {
                 set_state(&mut sim.substrate.entities, id, 0);
-                return idle(sim, id, rules, ctx);
+                let delay = idle(&mut sim.substrate.call_follow_ups, id);
+                sim.apply_call_follow_ups(rules, &mut ctx.effects);
+                return delay;
             };
             let current = object_navigation_cell_identity(
                 &sim.substrate.entities,
@@ -372,12 +489,40 @@ pub(super) fn mission_patrol(
             } else {
                 cell_target(sim.resolved_terrain.as_ref(), post)
             };
-            destination(sim, id, Some(chosen.into()), rules, ctx);
+            let _ = sim.assign_destination_represented(
+                id,
+                Some(chosen.into()),
+                rules,
+                &mut ctx.effects,
+            );
             return 1;
         }
         2 => {
             let point = post_coords(&sim.substrate.entities, sim.resolved_terrain.as_ref(), id);
-            let candidate = scan(sim, id, rules, ctx, point);
+            let candidate = scan(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.type_tech_levels,
+                &sim.terrain_objects,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &sim.active_wave_links,
+                &sim.team_script_vm,
+                &sim.houses,
+                sim.zone_grid.as_ref(),
+                sim.path_grid.as_deref(),
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                &sim.power_states,
+                id,
+                rules,
+                ctx,
+                point,
+            );
             let weapon = target_scan::select_weapon(
                 &sim.substrate.entities,
                 &sim.interner,
@@ -392,7 +537,22 @@ pub(super) fn mission_patrol(
             );
             if let Some(candidate) = candidate
                 && qualifies(
-                    sim,
+                    sim.playfield_bounds(),
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &sim.active_wave_links,
+                    &sim.team_script_vm,
+                    &sim.houses,
+                    sim.zone_grid.as_ref(),
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    &sim.power_states,
                     id,
                     candidate,
                     weapon,
@@ -401,8 +561,8 @@ pub(super) fn mission_patrol(
                     rules,
                 )
             {
-                target(sim, id, Some(candidate), rules, ctx);
-                destination(sim, id, None, rules, ctx);
+                let _ = sim.assign_target_represented(id, Some(candidate), rules, &mut ctx.effects);
+                let _ = sim.assign_destination_represented(id, None, rules, &mut ctx.effects);
                 set_state(&mut sim.substrate.entities, id, 1);
             } else if sim
                 .substrate
@@ -413,12 +573,19 @@ pub(super) fn mission_patrol(
                 .nav_com()
                 .is_none()
             {
-                target(sim, id, None, rules, ctx);
+                let _ = sim.assign_target_represented(id, None, rules, &mut ctx.effects);
                 let Some(archive) = sim.substrate.entities.get(id).unwrap().archive_target() else {
                     set_state(&mut sim.substrate.entities, id, 0);
-                    return idle(sim, id, rules, ctx);
+                    let delay = idle(&mut sim.substrate.call_follow_ups, id);
+                    sim.apply_call_follow_ups(rules, &mut ctx.effects);
+                    return delay;
                 };
-                destination(sim, id, Some(archive.into()), rules, ctx);
+                let _ = sim.assign_destination_represented(
+                    id,
+                    Some(archive.into()),
+                    rules,
+                    &mut ctx.effects,
+                );
                 let actor = sim.substrate.entities.get_mut(id).unwrap();
                 actor.set_archive_target(None);
                 actor.seldom.patrol_post.cell = None;
@@ -489,13 +656,48 @@ fn is_object(
 /// `0x004D49A3`) casts its pick to an object (`0x004D4326`, `0x004D4787`,
 /// `0x004D49B7`), so a wall cell reads as no candidate.
 fn scan(
-    sim: &mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    active_wave_links: &ActiveWaveLinks,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid: Option<&PathGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    power_states: &PowerStates,
     id: u64,
     rules: &RuleSet,
     ctx: &mut ObjectAiCtx<'_>,
     point: DriveCoord,
 ) -> Option<TargetKind> {
-    sim.greatest_threat_represented(
+    greatest_threat_represented(
+        playfield_bounds,
+        playfield_size_height,
+        substrate,
+        interner,
+        type_tech_levels,
+        terrain_objects,
+        session,
+        rng,
+        fog,
+        alliances,
+        active_wave_links,
+        teams,
+        houses,
+        zone_grid,
+        path_grid,
+        terrain,
+        overlays,
+        power_states,
         rules,
         ctx.overlay_registry,
         id,
@@ -584,7 +786,22 @@ fn should_bridge(
 }
 
 fn qualifies(
-    sim: &Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    active_wave_links: &ActiveWaveLinks,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    power_states: &PowerStates,
     id: u64,
     candidate: TargetKind,
     weapon: i32,
@@ -592,18 +809,36 @@ fn qualifies(
     limit: i32,
     rules: &RuleSet,
 ) -> bool {
-    if target_scan::can_fire_at(sim, rules, id, candidate, weapon) {
+    if target_scan::can_fire_at(
+        occupancy,
+        entities,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        fog,
+        alliances,
+        active_wave_links,
+        houses,
+        terrain,
+        overlays,
+        power_states,
+        rules,
+        id,
+        candidate,
+        weapon,
+    ) {
         return true;
     }
     let TargetKind::Entity(candidate) = candidate else {
         return false;
     };
     let goal = navigation_target_coordinate(
-        &sim.substrate.entities,
-        &sim.substrate.voxel_anims,
-        &sim.interner,
-        &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        entities,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        terrain,
         NavTargetRef::object(candidate),
         None,
         rules,
@@ -613,11 +848,11 @@ fn qualifies(
     let start = post.map_or_else(
         || {
             let own = navigation_target_coordinate(
-                &sim.substrate.entities,
-                &sim.substrate.voxel_anims,
-                &sim.interner,
-                &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                entities,
+                voxel_anims,
+                interner,
+                terrain_objects,
+                terrain,
                 NavTargetRef::object(id),
                 None,
                 rules,
@@ -628,36 +863,36 @@ fn qualifies(
         ZoneQueryCell::Retained,
     );
     let goal_bridge = should_bridge(
-        &sim.substrate.entities,
-        &sim.substrate.voxel_anims,
-        &sim.interner,
-        &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        entities,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        terrain,
         candidate,
         rules,
     );
     let start_bridge = post.map_or_else(
         || {
             should_bridge(
-                &sim.substrate.entities,
-                &sim.substrate.voxel_anims,
-                &sim.interner,
-                &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                entities,
+                voxel_anims,
+                interner,
+                terrain_objects,
+                terrain,
                 id,
                 rules,
             )
         },
-        |post| cell_bridge(sim.resolved_terrain.as_ref(), post),
+        |post| cell_bridge(terrain, post),
     );
     zone_cost(
-        sim.playfield_bounds(),
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.team_script_vm,
-        &sim.houses,
-        sim.zone_grid.as_ref(),
-        sim.resolved_terrain.as_ref(),
+        playfield_bounds,
+        entities,
+        interner,
+        teams,
+        houses,
+        zone_grid,
+        terrain,
         id,
         start,
         goal,
@@ -814,29 +1049,13 @@ fn set_state(entities: &mut EntityStore, id: u64, state: u32) {
         .set_handler_state(state);
 }
 
-fn target(
-    sim: &mut Simulation,
-    id: u64,
-    target: Option<TargetKind>,
-    rules: &RuleSet,
-    ctx: &mut ObjectAiCtx<'_>,
-) {
-    let _ = sim.assign_target_represented(id, target, rules, &mut ctx.effects);
-}
-
-fn destination(
-    sim: &mut Simulation,
-    id: u64,
-    target: Option<NavTargetRef>,
-    rules: &RuleSet,
-    ctx: &mut ObjectAiCtx<'_>,
-) {
-    let _ = sim.assign_destination_represented(id, target, rules, &mut ctx.effects);
-}
-
-fn idle(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut ObjectAiCtx<'_>) -> i32 {
-    crate::sim::world::enter_idle_mode(sim, id, rules, ctx.overlay_registry, &mut ctx.effects);
-    set_state(&mut sim.substrate.entities, id, 3);
+/// Enter_Idle_Mode, then state 3 on whatever mission it leaves, left for
+/// the world caller in that order ([`CallFollowUp::Idle`],
+/// [`CallFollowUp::MissionState`]).
+fn idle(call_follow_ups: &mut CallFollowUps, id: u64) -> i32 {
+    let notes = &mut *call_follow_ups;
+    notes.idle(id);
+    notes.push(CallFollowUp::MissionState { id, state: 3 });
     1
 }
 

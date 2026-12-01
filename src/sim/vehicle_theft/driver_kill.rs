@@ -5,13 +5,16 @@ use super::*;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ares_warhead::HouseSelector;
 use crate::rules::overlay_types::OverlayTypeRegistry;
+use crate::sim::capture_manager::clear_permanent_control_and_ring;
 use crate::sim::combat::damage::DamageState;
 use crate::sim::combat::{EntityDamageEvent, RAD_NO_ATTACKER};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::{ground_pose, locomotor::MovementLayer};
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::passenger::remove_cargo_passenger;
 use crate::sim::passenger::{DepartureRoute, depart_cargo_head};
+use crate::sim::team_script_vm::leave_team;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::house_kind;
 use crate::sim::world::{FrameEffects, UninitContext};
@@ -435,7 +438,23 @@ impl Simulation {
                         })
                 });
                 if let Some(passenger) = matched {
-                    self.remove_cargo_passenger(target, Some(passenger), rules, context.effects());
+                    remove_cargo_passenger(
+                        &mut self.substrate,
+                        &self.interner,
+                        &self.session,
+                        &mut self.scenario_rng,
+                        &self.fog,
+                        &self.house_alliances,
+                        &mut self.sound_events,
+                        &mut self.houses,
+                        self.resolved_terrain.as_ref(),
+                        &mut self.power_states,
+                        &self.super_weapons,
+                        target,
+                        Some(passenger),
+                        rules,
+                        context.effects(),
+                    );
                     self.record_kill_and_uninit(passenger, invoker, context.reborrow());
                 }
             }
@@ -491,12 +510,49 @@ impl Simulation {
         {
             self.free_unit(controller, target, rules, registry, context.effects());
         }
-        self.clear_permanent_control_and_ring(target, rules);
+        clear_permanent_control_and_ring(
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.building_upgrade_art_names,
+            &mut self.terrain_objects,
+            &self.ore_growth_config,
+            &mut self.ore_growth_state,
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &mut self.projectiles,
+            &mut self.waves,
+            &mut self.expiry_listeners,
+            &mut self.resolved_terrain,
+            &self.shared_cell_dummy,
+            &mut self.overlay_grid,
+            &mut self.smudge_grid,
+            &mut self.dirty_cells,
+            &self.power_states,
+            &mut self.alpha_shapes,
+            target,
+            rules,
+        );
         if let Some(actor) = self.substrate.entities.get_mut(target) {
             actor.seldom.mind_control.clear_house_controller();
         }
         self.free_all_captures(target, rules, registry, context.effects());
-        self.leave_team(target, false, rules, context.effects());
+        leave_team(
+            self.object_placement_scope_depth(),
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.session,
+            &mut self.team_script_vm,
+            &self.houses,
+            &mut self.trigger_runtime,
+            target,
+            false,
+        );
+        self.apply_call_follow_ups(rules, context.effects());
         crate::sim::spawn_manager::kill_all_spawns_with_context(self, target, context.reborrow());
         crate::sim::spawn_manager::clear_all_spawn_targets(self, target, rules, context.effects());
         self.free_slaves_for_driver_change(
@@ -709,7 +765,16 @@ mod tests {
             host,
             &rules
         ));
-        sim.update_ares_operator_operability(host, &rules, &mut Default::default());
+        crate::sim::powered_unit::update_ares_operator_operability(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.interner,
+            sim.resolved_terrain.as_ref(),
+            host,
+            &rules,
+        );
+        sim.apply_call_follow_ups(&rules, &mut Default::default());
         assert!(sim.entities().get(host).unwrap().deactivated.is_offline());
         // A subsequent order cannot reactivate a driverless hull.
         let frame = sim.session.binary_frame();
@@ -795,7 +860,16 @@ mod tests {
                 &mut Default::default(),
             ));
         }
-        sim.update_ares_operator_operability(host, &rules, &mut Default::default());
+        crate::sim::powered_unit::update_ares_operator_operability(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.interner,
+            sim.resolved_terrain.as_ref(),
+            host,
+            &rules,
+        );
+        sim.apply_call_follow_ups(&rules, &mut Default::default());
         assert!(!sim.entities().get(host).unwrap().deactivated.is_offline());
 
         // Chance zero still spends the native single draw after all gates.

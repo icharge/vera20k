@@ -63,23 +63,37 @@ use crate::util::retail_trig::TrigTable;
 
 use super::{FiredBullet, admit_fired_bullet};
 use crate::map::resolved_terrain::SharedCellDummy;
+use crate::sim::anim_class::EffectAnims;
+use crate::sim::anim_class::spawn_anim_at_world;
 #[cfg(feature = "phobos")]
 use crate::sim::attach_effect::weapon_attach_effects_allow;
+use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
+use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::native_identity::next_native_runtime_id;
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
+use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::particles::spawn::spawn_particle_system;
+use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::wave::WaveStore;
+use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::cell_grid;
 use crate::sim::world::cell_has_bridge_head;
 use crate::sim::world::effective_shared_cell_dummy;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::gated::ReceiverFixture;
+use crate::sim::world::lifecycle::LifecycleOutput;
 use crate::sim::world::native_cell_content;
 
 /// `[-2.44921270764e-16]` in Phobos' drop-down arm (`cos(1.5 * Pi * 1.00001)`).
@@ -500,7 +514,29 @@ fn spawn_child(
             .set_firer_house(bullet_id, Some(context.owner_house));
     }
     admit_firing_effects(
-        world,
+        world.object_placement_scope_depth(),
+        &mut world.substrate,
+        &mut world.interner,
+        &mut world.terrain_objects,
+        &world.ore_growth_config,
+        &mut world.ore_growth_state,
+        &world.session,
+        &mut world.scenario_rng,
+        &mut world.main_rng,
+        &mut world.native_unique_ids,
+        &mut world.lifecycle_outputs,
+        &mut world.lifecycle_test_events,
+        &world.receiver_fixture,
+        &mut world.sound_events,
+        &mut world.projectiles,
+        &mut world.waves,
+        &world.effect_anims,
+        &mut world.resolved_terrain,
+        &world.shared_cell_dummy,
+        &mut world.overlay_grid,
+        &mut world.smudge_grid,
+        &mut world.dirty_cells,
+        &mut world.alpha_shapes,
         rules,
         context,
         origin,
@@ -1140,7 +1176,29 @@ fn veterancy_allowed(flags: AffectedVeterancy, rank: VeterancyRank) -> bool {
 /// `SimulatedFiringEffects`: firing Anim/Report when requested, then the
 /// always-on laser, electric bolt, radiation beam and particle system.
 fn admit_firing_effects(
-    world: &mut Simulation,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut crate::sim::rng::SimRng,
+    main_rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    receiver_fixture: &ReceiverFixture,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    effect_anims: &EffectAnims,
+    resolved_terrain: &mut Option<crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     context: &ChildContext<'_>,
     origin: ProjectileCoord,
@@ -1150,7 +1208,25 @@ fn admit_firing_effects(
 ) {
     if context.ext.use_firing_effects(context.globals) {
         firing_anim(
-            world,
+            object_placement_scope_depth,
+            &mut *substrate,
+            &mut *interner,
+            &mut *terrain_objects,
+            ore_growth_config,
+            &mut *ore_growth_state,
+            session,
+            &mut *rng,
+            &mut *native_unique_ids_slot,
+            &mut *lifecycle_test_events,
+            &mut *sounds,
+            &mut *projectiles,
+            &mut *waves,
+            &mut *resolved_terrain,
+            shared_cell_dummy,
+            &mut *overlay_grid,
+            &mut *smudge_grid_slot,
+            &mut *dirty_cells,
+            &mut *alpha_shapes,
             rules,
             context.weapon,
             origin,
@@ -1158,10 +1234,10 @@ fn admit_firing_effects(
             context.owner_house,
         );
         firing_report(
-            &world.substrate.entities,
-            &mut world.scenario_rng,
-            &world.receiver_fixture,
-            &mut world.sound_events,
+            &substrate.entities,
+            &mut *rng,
+            receiver_fixture,
+            &mut *sounds,
             rules,
             context.weapon,
             context.source_id,
@@ -1178,8 +1254,8 @@ fn admit_firing_effects(
     };
     if context.weapon.is_laser {
         super::laser::create_effect(
-            &world.session,
-            &mut world.lifecycle_outputs,
+            session,
+            &mut *lifecycle_outputs,
             Some(context.owner_house),
             origin,
             effect_to,
@@ -1187,7 +1263,28 @@ fn admit_firing_effects(
         );
     }
     if context.weapon.is_electric_bolt {
-        super::electric_bolt::create_effect(world, rules, origin, effect_to, context.weapon, None);
+        super::electric_bolt::create_effect(
+            substrate,
+            &*interner,
+            terrain_objects,
+            main_rng,
+            native_unique_ids_slot,
+            lifecycle_outputs,
+            lifecycle_test_events,
+            projectiles,
+            waves,
+            effect_anims,
+            resolved_terrain.as_ref(),
+            shared_cell_dummy,
+            smudge_grid_slot.as_ref(),
+            alpha_shapes,
+            session.binary_frame(),
+            rules,
+            origin,
+            effect_to,
+            context.weapon,
+            None,
+        );
     }
     if context.weapon.is_rad_beam {
         let mode = if rules
@@ -1203,8 +1300,8 @@ fn admit_firing_effects(
             .phobos_beam_is_house_color
             .then_some(context.owner_house);
         super::radiation_beam::create_endpoints(
-            &mut world.lifecycle_outputs,
-            world.session.binary_frame(),
+            &mut *lifecycle_outputs,
+            session.binary_frame(),
             rules,
             origin,
             effect_to,
@@ -1224,16 +1321,16 @@ fn admit_firing_effects(
             ProjectileTarget::DummyCell | ProjectileTarget::None => None,
         };
         let _ = spawn_particle_system(
-            &mut world.substrate,
-            &world.interner,
-            &mut world.terrain_objects,
-            &mut world.native_unique_ids,
-            &mut world.lifecycle_test_events,
-            &mut world.projectiles,
-            &mut world.waves,
-            world.resolved_terrain.as_ref(),
-            world.smudge_grid.as_ref(),
-            &mut world.alpha_shapes,
+            &mut *substrate,
+            &*interner,
+            &mut *terrain_objects,
+            &mut *native_unique_ids_slot,
+            &mut *lifecycle_test_events,
+            &mut *projectiles,
+            &mut *waves,
+            resolved_terrain.as_ref(),
+            smudge_grid_slot.as_ref(),
+            &mut *alpha_shapes,
             type_id,
             glam::IVec3::new(origin.x, origin.y, origin.z),
             target_kind,
@@ -1248,7 +1345,25 @@ fn admit_firing_effects(
 /// `BulletExt::SimulatedFiringAnim`: the weapon's `Anim=` at the child's
 /// source coordinate, owned by the firing House.
 fn firing_anim(
-    world: &mut Simulation,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut crate::sim::rng::SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     weapon: &WeaponType,
     origin: ProjectileCoord,
@@ -1273,14 +1388,12 @@ fn firing_anim(
         let value = (angle / TAU + 1.5) * count as f64 - (count / 8) as f64 + 0.5;
         (value as i32).rem_euclid(count as i32) as usize
     } else {
-        world
-            .scenario_rng
-            .next_range_i32_inclusive(0, count as i32 - 1) as usize
+        rng.next_range_i32_inclusive(0, count as i32 - 1) as usize
     };
     let Some(type_name) = weapon.anim.get(index) else {
         return;
     };
-    let type_id = world.interner.intern(type_name);
+    let type_id = interner.intern(type_name);
     let coord = crate::sim::anim_class::AnimWorldCoord {
         x: origin.x,
         y: origin.y,
@@ -1293,8 +1406,31 @@ fn firing_anim(
             type_id, rx, ry, sub_x, sub_y, level,
         )
     };
-    if let Ok(anim) = world.spawn_anim_at_world(rules, descriptor, coord) {
-        let _ = world.substrate.set_anim_owner_house(anim, owner_house);
+    if let Ok(anim) = spawn_anim_at_world(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        descriptor,
+        coord,
+    ) {
+        let _ = substrate.set_anim_owner_house(anim, owner_house);
     }
 }
 

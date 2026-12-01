@@ -11,6 +11,9 @@ use crate::sim::components::{DriveCoord, NavTargetRef};
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::movement::foot_mark::foot_mark_put;
+use crate::sim::movement::foot_mark::foot_mark_remove;
+use crate::sim::movement::ground_pose::foot_set_location_marked;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::movement::{air_movement, ground_pose};
 use crate::sim::radio::{self, RadioMessage, RadioResponse};
@@ -149,12 +152,29 @@ impl EnterHost for WorldEnter<'_> {
     }
 
     fn approach_pending_entry(&mut self) -> bool {
-        crate::sim::docking::building_dock::park_pending_entry(
-            self.sim,
+        let parked = crate::sim::docking::building_dock::park_pending_entry(
+            self.sim.playfield_bounds(),
+            self.sim.playfield_size_height(),
+            &self.sim.substrate.occupancy,
+            &self.sim.substrate.raw_cell_occupation,
+            &mut self.sim.substrate.entities,
+            &mut self.sim.substrate.call_follow_ups,
+            &self.sim.substrate.voxel_anims,
+            &self.sim.interner,
+            &self.sim.terrain_objects,
+            &self.sim.session,
+            &self.sim.house_alliances,
+            &self.sim.houses,
+            self.sim.zone_grid.as_ref(),
+            self.sim.path_grid.as_deref(),
+            self.sim.resolved_terrain.as_ref(),
+            self.sim.overlay_grid.as_ref(),
             self.rules,
             self.id,
-            &mut self.effects,
-        )
+        );
+        self.sim
+            .apply_call_follow_ups(self.rules, &mut self.effects);
+        parked
     }
 
     fn enter_idle_mode(&mut self) {
@@ -242,12 +262,26 @@ impl EnterHost for WorldEnter<'_> {
             y: here.y.wrapping_add(step(target.y, here.y)),
             z: here.z,
         };
-        self.sim.foot_set_location_marked(
+        foot_set_location_marked(
+            self.sim.playfield_bounds(),
+            self.sim.object_placement_scope_depth(),
+            &mut self.sim.substrate,
+            &self.sim.interner,
+            &self.sim.session,
+            &self.sim.fog,
+            &mut self.sim.lifecycle_test_events,
+            &mut self.sim.houses,
+            &mut self.sim.zone_grid,
+            &mut self.sim.path_grid,
+            &self.sim.structure_navigation_cells,
+            &mut self.sim.resolved_terrain,
+            &mut self.sim.overlay_grid,
+            &mut self.sim.power_states,
+            &self.sim.trigger_runtime,
             self.id,
             next,
             self.rules,
             Some(self.rules.overlay_registry()),
-            &mut self.effects,
         );
     }
 
@@ -299,14 +333,21 @@ impl EnterHost for WorldEnter<'_> {
         };
         self.transmit(RadioMessage::Break);
         let accepted = contact.is_some_and(|dock| {
-            radio::transmit(
-                self.sim,
+            crate::sim::radio::transmit_object_message(
+                &mut self.sim.substrate,
+                &self.sim.interner,
+                &self.sim.house_alliances,
+                &self.sim.houses,
+                &self.sim.ares_tunnels,
+                &self.sim.terrain_objects,
+                self.sim.resolved_terrain.as_ref(),
+                self.sim.session.binary_frame(),
+                &mut self.sim.lifecycle_test_events,
                 cargo,
                 dock,
                 RadioMessage::Hello,
                 radio::RadioPayload::default(),
                 self.rules,
-                &mut self.effects,
             ) == RadioResponse::Roger
         });
         let context =
@@ -315,11 +356,19 @@ impl EnterHost for WorldEnter<'_> {
             .sim
             .add_cargo_passenger_chain(self.id, &[(cargo, size)], context);
         if accepted {
-            self.sim.foot_mark_remove(
+            foot_mark_remove(
+                self.sim.playfield_bounds(),
+                &mut self.sim.substrate,
+                &self.sim.interner,
+                &mut self.sim.lifecycle_test_events,
+                &mut self.sim.zone_grid,
+                &mut self.sim.path_grid,
+                &self.sim.structure_navigation_cells,
+                &mut self.sim.resolved_terrain,
+                &mut self.sim.overlay_grid,
                 self.id,
                 self.rules,
                 Some(self.rules.overlay_registry()),
-                &mut self.effects,
             );
             self.sim.carryall_unload(
                 self.id,
@@ -327,11 +376,25 @@ impl EnterHost for WorldEnter<'_> {
                 Some(self.rules.overlay_registry()),
                 &mut self.effects,
             );
-            self.sim.foot_mark_put(
+            foot_mark_put(
+                self.sim.playfield_bounds(),
+                self.sim.object_placement_scope_depth(),
+                &mut self.sim.substrate,
+                &self.sim.interner,
+                &self.sim.session,
+                &self.sim.fog,
+                &mut self.sim.lifecycle_test_events,
+                &mut self.sim.houses,
+                &mut self.sim.zone_grid,
+                &mut self.sim.path_grid,
+                &self.sim.structure_navigation_cells,
+                &mut self.sim.resolved_terrain,
+                &mut self.sim.overlay_grid,
+                &mut self.sim.power_states,
+                &self.sim.trigger_runtime,
                 self.id,
                 self.rules,
                 Some(self.rules.overlay_registry()),
-                &mut self.effects,
             );
         } else {
             let airfield = aircraft_nearest_friendly_airfield_cell(

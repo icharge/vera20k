@@ -42,21 +42,42 @@
 //! Action128 uses that owner without running the Super's area/eater path.
 
 use crate::map::entities::EntityCategory;
+use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::locomotor_type::LocomotorKind;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::AnimId;
 use crate::sim::anim_class::AnimStore;
 use crate::sim::components::{DriveCoord, NavTargetRef};
+use crate::sim::dirty_cells::DirtyCells;
+use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
+use crate::sim::intern::StringInterner;
+use crate::sim::movement::force_track;
+use crate::sim::movement::locomotor_owner::locomotor_mark_all_occupation_bits;
+use crate::sim::native_identity::NativeUniqueIdCursor;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
+use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::production::unit_in_contact_war_factory;
+use crate::sim::projectile::ProjectileStore;
 use crate::sim::radar::{RadarEventRequest, RadarEventType};
+use crate::sim::rng::SimRng;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::cell_grid::{live_successor, native_cells_3x3, selected_cell_list};
 use crate::sim::superweapon::deck_coords;
 use crate::sim::superweapon::targeting::ares_house_relation;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::wave::WaveStore;
+use crate::sim::world::AlphaShapes;
+use crate::sim::world::FrameChannel;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::{SimSoundEvent, Simulation};
 
 /// Leptons case 3, CreateChronoAnim and case 4 each raise their anims
@@ -125,16 +146,58 @@ impl Simulation {
 /// drawFlags 0x600, zAdjust 0, reverse 0)` (`0x006CB431..0x006CB467`) and
 /// hold it.
 fn create_chrono_anim(
-    sim: &mut Simulation,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    super_weapons: &mut SuperWeapons,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     owner: InternedId,
     sw_type: InternedId,
     [x, y, z]: [i32; 3],
 ) {
-    Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
+    Simulation::release_super_anim(&mut *substrate, &mut *super_weapons, owner, sw_type);
     let coords = [x, y, z.wrapping_add(CHRONO_ANIM_Z_LIFT)];
-    let anim = super::spawn_super_anim(sim, rules, &rules.general.chrono_placement_anim, coords);
-    if let Some(instance) = sim.super_weapons.instance_mut(&owner, &sw_type) {
+    let anim = super::spawn_super_anim(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        &rules.general.chrono_placement_anim,
+        coords,
+    );
+    if let Some(instance) = super_weapons.instance_mut(&owner, &sw_type) {
         instance.placement_anim = anim;
     }
 }
@@ -147,26 +210,70 @@ fn create_chrono_anim(
 /// anyone else's anim is hidden with its sound stopped (`0x006CC485..`);
 /// the app does both from the launch event.
 pub(super) fn launch_source(
-    sim: &mut Simulation,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    super_weapons: &mut SuperWeapons,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     owner: InternedId,
     sw_type: InternedId,
     cell: (u16, u16),
 ) {
-    let Some(instance) = sim.super_weapons.instance_mut(&owner, &sw_type) else {
+    let Some(instance) = super_weapons.instance_mut(&owner, &sw_type) else {
         return;
     };
     if !instance.is_ready {
         return;
     }
     instance.chrono_cell = cell;
-    let mut coords = deck_coords(sim.resolved_terrain.as_ref(), cell);
+    let mut coords = deck_coords(resolved_terrain.as_ref(), cell);
     coords[2] = coords[2].wrapping_add(CHRONO_ANIM_Z_LIFT);
-    create_chrono_anim(sim, rules, owner, sw_type, coords);
+    create_chrono_anim(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        super_weapons,
+        alpha_shapes,
+        rules,
+        owner,
+        sw_type,
+        coords,
+    );
     // This case plays no positional cue: the target cell's centre, with no
     // Map lookup (a lookup off the map would stamp the shared Dummy).
     let world = crate::sim::components::DriveCoord::cell(cell.0, cell.1, 0).into();
-    sim.sound_events.emit(SimSoundEvent::SuperWeaponLaunched {
+    sounds.emit(SimSoundEvent::SuperWeaponLaunched {
         owner,
         sw_type,
         world,
@@ -213,13 +320,49 @@ pub(super) fn launch_warp(
     let [sx, sy, sz] = deck_coords(sim.resolved_terrain.as_ref(), source);
     Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
     super::spawn_super_anim(
-        sim,
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &mut sim.alpha_shapes,
         rules,
         &rules.general.chrono_blast_dest_anim,
         [dx, dy, dz.wrapping_add(CHRONO_ANIM_Z_LIFT)],
     );
     super::spawn_super_anim(
-        sim,
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &mut sim.alpha_shapes,
         rules,
         &rules.general.chrono_blast_anim,
         [sx, sy, sz.wrapping_add(CHRONO_ANIM_Z_LIFT)],
@@ -324,12 +467,14 @@ fn warp_object(
                     .is_some_and(|object| object.naval)
         })
     {
-        sim.parasite_force_release(
+        crate::sim::combat::parasite::parasite_force_release(
+            &mut sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            sim.session.binary_frame(),
             eater,
             crate::sim::combat::parasite::CHRONO_WARP_SUPPRESSION_FRAMES,
-            rules,
-            frame_effects,
         );
+        sim.apply_call_follow_ups(rules, frame_effects);
     }
     let on_factory = category == EntityCategory::Unit
         && unit_in_contact_war_factory(
@@ -419,14 +564,36 @@ fn arm_chrono_warp(
             .get(bunker)
             .is_some_and(|building| building.category() == EntityCategory::Structure)
     {
-        crate::sim::docking::bunker_link::clear_bunker(sim, bunker, rules, frame_effects);
+        crate::sim::docking::bunker_link::clear_bunker(sim, bunker, rules);
     }
     let (cx, cy) = warp.destination_cell;
     let [x, y, z] = deck_coords(sim.resolved_terrain.as_ref(), (cx as u16, cy as u16));
     let mut destination = DriveCoord { x, y, z };
     if category == EntityCategory::Unit {
-        sim.locomotor_mark_all_occupation_bits(id, false, rules.ares_form());
-        let _ = sim.force_track(id, -1, destination, rules, overlay_registry, frame_effects);
+        locomotor_mark_all_occupation_bits(
+            &mut sim.substrate,
+            &mut sim.lifecycle_test_events,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            id,
+            false,
+            rules.ares_form(),
+        );
+        let _ = force_track(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            &mut sim.substrate,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            id,
+            -1,
+            destination,
+            rules,
+            overlay_registry,
+        );
+        sim.apply_call_follow_ups(rules, frame_effects);
         Simulation::object_raw_receiver_at(
             &mut sim.substrate,
             &sim.path_grid,
@@ -494,7 +661,20 @@ fn arm_chrono_warp(
         destination,
         frame,
     ));
-    crate::sim::radio::broadcast_break(sim, id, rules, frame_effects);
+    crate::sim::radio::broadcast_object_message(
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.house_alliances,
+        &sim.houses,
+        &sim.ares_tunnels,
+        &sim.terrain_objects,
+        sim.resolved_terrain.as_ref(),
+        sim.session.binary_frame(),
+        &mut sim.lifecycle_test_events,
+        id,
+        crate::sim::radio::RadioMessage::Break,
+        rules,
+    );
     // `0x006CCC67`: the Super's owner, credited if the warp sinks the object.
     if let Some(entity) = sim.substrate.entities.get_mut(id) {
         entity.seldom.drop_credit.credit_warp(warp.owner);
@@ -520,17 +700,38 @@ fn arm_chrono_warp(
 /// click (the client, from the launch event). It reports activation even when
 /// uncharged.
 pub(super) fn ares_launch_source(
-    sim: &mut Simulation,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &mut Houses,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    super_weapons: &mut SuperWeapons,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     owner: InternedId,
     sw_type: InternedId,
     sw: &crate::rules::superweapon_type::SuperWeaponType,
     cell: (u16, u16),
 ) {
-    if !super::is_charged(&sim.super_weapons, owner, sw_type) {
+    if !super::is_charged(&*super_weapons, owner, sw_type) {
         return;
     }
-    if let Some(instance) = sim.super_weapons.instance_mut(&owner, &sw_type) {
+    if let Some(instance) = super_weapons.instance_mut(&owner, &sw_type) {
         instance.chrono_cell = cell;
     }
     let presentation = &sw.presentation;
@@ -541,22 +742,45 @@ pub(super) fn ares_launch_source(
     let Some(animation) = animation else {
         return;
     };
-    let [x, y, z] = deck_coords(sim.resolved_terrain.as_ref(), cell);
+    let [x, y, z] = deck_coords(resolved_terrain.as_ref(), cell);
     let coords = [x, y, z.wrapping_add(presentation.height)];
-    Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
-    let anim = super::spawn_super_anim(sim, rules, &animation, coords);
+    Simulation::release_super_anim(&mut *substrate, &mut *super_weapons, owner, sw_type);
+    let anim = super::spawn_super_anim(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        &animation,
+        coords,
+    );
     if let Some(anim) = anim {
         super::ares_presentation::hide_from_unaffected_viewers(
-            &mut sim.substrate,
-            &sim.interner,
-            &sim.house_alliances,
-            &mut sim.houses,
+            &mut *substrate,
+            &*interner,
+            alliances,
+            &mut *houses,
             anim,
             owner,
             presentation.visibility,
         );
     }
-    if let Some(instance) = sim.super_weapons.instance_mut(&owner, &sw_type) {
+    if let Some(instance) = super_weapons.instance_mut(&owner, &sw_type) {
         instance.placement_anim = anim;
     }
 }
@@ -660,7 +884,30 @@ pub(super) fn ares_launch_warp(
             continue;
         };
         let [x, y, z] = deck_coords(sim.resolved_terrain.as_ref(), cell);
-        super::spawn_super_anim(sim, rules, animation, [x, y, z.wrapping_add(height)]);
+        super::spawn_super_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            rules,
+            animation,
+            [x, y, z.wrapping_add(height)],
+        );
     }
     let range = match launch.range() {
         (width, height) if width < 0.0 && height < 0 => (3.0, 3),
@@ -867,12 +1114,14 @@ fn ares_chronoport(
             .get(eater)
             .is_some_and(|eater| eater.parasite.class().is_some())
     {
-        sim.parasite_force_release(
+        crate::sim::combat::parasite::parasite_force_release(
+            &mut sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            sim.session.binary_frame(),
             eater,
             crate::sim::combat::parasite::CHRONO_WARP_SUPPRESSION_FRAMES,
-            rules,
-            frame_effects,
         );
+        sim.apply_call_follow_ups(rules, frame_effects);
     }
     if let Some(bunker) = sim
         .substrate
@@ -885,7 +1134,7 @@ fn ares_chronoport(
             .get(bunker)
             .is_some_and(|building| building.category() == EntityCategory::Structure)
     {
-        crate::sim::docking::bunker_link::clear_bunker(sim, bunker, rules, frame_effects);
+        crate::sim::docking::bunker_link::clear_bunker(sim, bunker, rules);
     } else if category == EntityCategory::Structure
         && sim
             .substrate
@@ -894,13 +1143,44 @@ fn ares_chronoport(
             .is_some_and(|building| building.bunker.occupant().is_some())
     {
         // `pBunker->UnloadBunker(); pBunker->EmptyBunker();`
-        crate::sim::docking::bunker_link::release_sell_destroy(sim, id, rules, frame_effects);
+        crate::sim::docking::bunker_link::release_sell_destroy(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &sim.houses,
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_tunnels,
+            sim.session.binary_frame(),
+            id,
+            rules,
+        );
+        sim.apply_call_follow_ups(rules, frame_effects);
         crate::sim::docking::bunker_link::release_normal(sim, id, rules, frame_effects);
     }
     if category == EntityCategory::Structure {
         // SendToEachLink(RequestRedraw) only redraws; SendToEachLink
         // (NotifyUnlink) is the OVER_OUT to every contact.
-        crate::sim::radio::broadcast_break(sim, id, rules, frame_effects);
+        crate::sim::radio::broadcast_object_message(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.house_alliances,
+            &sim.houses,
+            &sim.ares_tunnels,
+            &sim.terrain_objects,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            &mut sim.lifecycle_test_events,
+            id,
+            crate::sim::radio::RadioMessage::Break,
+            rules,
+        );
     }
     if chrono.kill_cargo {
         let context = crate::sim::world::UninitContext::new(rules).with_effects(frame_effects);
@@ -1139,7 +1419,18 @@ fn ares_chrono_warp_put_back(
         if cell.0 < 0
             || cell.1 < 0
             || !crate::sim::build_site::can_place_building_at(
-                sim,
+                sim.playfield_bounds(),
+                sim.object_placement_scope_depth(),
+                &sim.substrate.occupancy,
+                &sim.substrate.raw_cell_occupation,
+                &sim.substrate.entities,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
                 rules,
                 overlay_registry,
                 object,
@@ -1282,8 +1573,30 @@ fn ares_arm_chrono_warp(
     };
     destination.z =
         super::cell_grid::bridge_adjusted_z(sim.resolved_terrain.as_ref(), cx, cy, destination.z);
-    sim.locomotor_mark_all_occupation_bits(id, false, rules.ares_form());
-    let _ = sim.force_track(id, -1, here, rules, overlay_registry, frame_effects);
+    locomotor_mark_all_occupation_bits(
+        &mut sim.substrate,
+        &mut sim.lifecycle_test_events,
+        &sim.path_grid,
+        &sim.resolved_terrain,
+        id,
+        false,
+        rules.ares_form(),
+    );
+    let _ = force_track(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        &mut sim.substrate,
+        &sim.path_grid,
+        &sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        sim.overlay_grid.as_ref(),
+        id,
+        -1,
+        here,
+        rules,
+        overlay_registry,
+    );
+    sim.apply_call_follow_ups(rules, frame_effects);
     Simulation::object_raw_receiver_at(
         &mut sim.substrate,
         &sim.path_grid,
@@ -1319,7 +1632,20 @@ fn ares_arm_chrono_warp(
         destination,
         frame,
     ));
-    crate::sim::radio::broadcast_break(sim, id, rules, frame_effects);
+    crate::sim::radio::broadcast_object_message(
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.house_alliances,
+        &sim.houses,
+        &sim.ares_tunnels,
+        &sim.terrain_objects,
+        sim.resolved_terrain.as_ref(),
+        sim.session.binary_frame(),
+        &mut sim.lifecycle_test_events,
+        id,
+        crate::sim::radio::RadioMessage::Break,
+        rules,
+    );
     if let Some(entity) = sim.substrate.entities.get_mut(id) {
         entity.seldom.drop_credit.credit_warp(warp.owner);
     }

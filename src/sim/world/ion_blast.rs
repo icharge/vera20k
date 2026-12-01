@@ -29,6 +29,7 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::{overlay_types::OverlayTypeRegistry, ruleset::RuleSet};
 use crate::sim::anim_class::AnimWorldCoord;
+use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::combat::{CombatLightRequest, RAD_NO_ATTACKER, detonation_anim, world_receiver};
 use crate::sim::components::AnimClassSpawnDescriptor;
 use crate::sim::entity_store::EntityStore;
@@ -58,6 +59,10 @@ pub(crate) struct IonBlast {
     ares_warhead: Option<crate::sim::intern::InternedId>,
 }
 
+/// The live IonBlastClass vector, in constructor order.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IonBlasts(Vec<IonBlast>);
+
 /// Dominator ripples between installed worlds. A live world advances them
 /// in Logic (55B64B); the load dialog and shell never visit that pass.
 #[derive(Default)]
@@ -68,7 +73,7 @@ impl RetainedDominatorRipples {
     /// only its coordinates and age. Ares PsyDom_Fire (10037840) uses the
     /// same record. Warhead applyRipples (10051AE0) also maps a warhead.
     pub fn take_from(&mut self, world: &mut Simulation) {
-        self.0.extend(world.ion_blasts.extract_if(.., |blast| {
+        self.0.extend(world.ion_blasts.0.extract_if(.., |blast| {
             blast.skip_forces && blast.ares_warhead.is_none()
         }));
     }
@@ -76,7 +81,7 @@ impl RetainedDominatorRipples {
     /// Older records precede incoming effects in constructor order (53CB10).
     pub fn resume_in(&mut self, world: &mut Simulation) {
         if !self.0.is_empty() {
-            world.ion_blasts.splice(..0, self.0.drain(..));
+            world.ion_blasts.0.splice(..0, self.0.drain(..));
         }
     }
 }
@@ -96,10 +101,11 @@ impl Hash for IonBlast {
 }
 
 pub(super) fn save<S: serde::Serializer>(
-    blasts: &[IonBlast],
+    blasts: &IonBlasts,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     blasts
+        .0
         .iter()
         .filter(|blast| !blast.skip_forces)
         .collect::<Vec<_>>()
@@ -107,12 +113,12 @@ pub(super) fn save<S: serde::Serializer>(
 }
 pub(super) fn load<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Forked<Vec<IonBlast>>, D::Error> {
+) -> Result<Forked<IonBlasts>, D::Error> {
     // A file supplies the same pending damage that save writes. A visual
     // ripple can return only from the live world's RetainedDominatorRipples.
     let mut blasts = Vec::<IonBlast>::deserialize(deserializer)?;
     blasts.retain(|blast| !blast.skip_forces);
-    Ok(Forked::new(blasts))
+    Ok(Forked::new(IonBlasts(blasts)))
 }
 
 impl Simulation {
@@ -123,11 +129,8 @@ impl Simulation {
 }
 
 /// MindControlArea53B087..53B0D4 sets skip-forces after construction.
-pub(crate) fn add_dominator_ion_blast(
-    ion_blasts: &mut Vec<crate::sim::world::ion_blast::IonBlast>,
-    coord: [i32; 3],
-) {
-    ion_blasts.push(IonBlast {
+pub(crate) fn add_dominator_ion_blast(ion_blasts: &mut IonBlasts, coord: [i32; 3]) {
+    ion_blasts.0.push(IonBlast {
         coord,
         frame: 0,
         skip_forces: true,
@@ -153,7 +156,7 @@ impl Simulation {
 pub(crate) fn trigger_ion_blast(
     session: &ScenarioSession,
     terrain: Option<&ResolvedTerrainGrid>,
-    ion_blasts: &mut Vec<crate::sim::world::ion_blast::IonBlast>,
+    ion_blasts: &mut IonBlasts,
     waypoint: i32,
 ) -> bool {
     let Some(coord) = trigger_waypoint_ground_coord(session, terrain, waypoint) else {
@@ -163,25 +166,12 @@ pub(crate) fn trigger_ion_blast(
     true
 }
 
-impl Simulation {
-    /// A damaging blast at `coord` (leptons): the constructor appends it at
-    /// frame 0 with its forces on. TAction94 and the Tiberian Sun Ion Cannon
-    /// (Firestorm 2.0 SuperClass::Place case 3, `new IonBlast` 0x60BEC6) build
-    /// one this way.
-    pub(crate) fn add_ion_cannon_blast(&mut self, coord: [i32; 3]) {
-        add_ion_cannon_blast(&mut self.ion_blasts, coord)
-    }
-}
-
 /// A damaging blast at `coord` (leptons): the constructor appends it at
 /// frame 0 with its forces on. TAction94 and the Tiberian Sun Ion Cannon
 /// (Firestorm 2.0 SuperClass::Place case 3, `new IonBlast` 0x60BEC6) build
 /// one this way.
-pub(crate) fn add_ion_cannon_blast(
-    ion_blasts: &mut Vec<crate::sim::world::ion_blast::IonBlast>,
-    coord: [i32; 3],
-) {
-    ion_blasts.push(IonBlast {
+pub(crate) fn add_ion_cannon_blast(ion_blasts: &mut IonBlasts, coord: [i32; 3]) {
+    ion_blasts.0.push(IonBlast {
         coord,
         frame: 0,
         skip_forces: false,
@@ -211,7 +201,7 @@ impl Simulation {
 /// ripple forces) set unless `IonCannon=yes`, and maps it to the warhead.
 pub(crate) fn ares_apply_ripples(
     interner: &mut StringInterner,
-    ion_blasts: &mut Vec<crate::sim::world::ion_blast::IonBlast>,
+    ion_blasts: &mut IonBlasts,
     coord: [i32; 3],
     warhead: &crate::rules::warhead_type::WarheadType,
 ) {
@@ -224,7 +214,7 @@ pub(crate) fn ares_apply_ripples(
     };
     let skip_forces = !ion.enabled();
     let ares_warhead = Some(interner.intern(&warhead.id));
-    ion_blasts.push(IonBlast {
+    ion_blasts.0.push(IonBlast {
         coord,
         frame: 0,
         skip_forces,
@@ -253,11 +243,9 @@ fn ares_ion_cannon<'r>(
     Some(warhead.ares_combat()?.ion_cannon())
 }
 
-pub(super) fn hash_ion_blasts(
-    ion_blasts: &Vec<crate::sim::world::ion_blast::IonBlast>,
-    hasher: &mut impl Hasher,
-) {
+pub(super) fn hash_ion_blasts(ion_blasts: &IonBlasts, hasher: &mut impl Hasher) {
     let blasts: Vec<_> = ion_blasts
+        .0
         .iter()
         .filter(|blast| !blast.skip_forces)
         .collect();
@@ -277,10 +265,10 @@ impl Simulation {
         effects: &mut FrameEffects<'_>,
     ) -> bool {
         let mut bridge_changed = false;
-        for index in (0..self.ion_blasts.len()).rev() {
-            let blast = self.ion_blasts[index];
+        for index in (0..self.ion_blasts.0.len()).rev() {
+            let blast = self.ion_blasts.0[index];
             if blast.frame >= ion_blast_lifetime(&self.interner, &blast, rules) {
-                self.ion_blasts.remove(index);
+                self.ion_blasts.0.remove(index);
                 continue;
             }
             if !blast.skip_forces {
@@ -303,7 +291,7 @@ impl Simulation {
                     );
                 }
             }
-            self.ion_blasts[index].frame += 1;
+            self.ion_blasts.0[index].frame += 1;
         }
         bridge_changed
     }
@@ -378,7 +366,30 @@ impl Simulation {
                 ..AnimClassSpawnDescriptor::new(type_id, rx, ry, sx, sy, z)
             };
             // Missing asset/type behavior belongs to the existing constructor.
-            let _ = self.spawn_anim_at_world(rules, descriptor, point);
+            let _ = spawn_anim_at_world(
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.resolved_terrain,
+                &self.shared_cell_dummy,
+                &mut self.overlay_grid,
+                &mut self.smudge_grid,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                rules,
+                descriptor,
+                point,
+            );
         }
         //53CD67 re-queries after both Anim.Start callbacks. Only raw100
         //adds the separate AA013C deck (416), not the broader flags500 gate.
@@ -533,10 +544,8 @@ impl Simulation {
 }
 
 /// Vector order; DrawAll visits last to first.
-pub fn ion_blasts(
-    ion_blasts: &Vec<crate::sim::world::ion_blast::IonBlast>,
-) -> impl DoubleEndedIterator<Item = ([i32; 3], i32)> + '_ {
-    ion_blasts.iter().map(|blast| (blast.coord, blast.frame))
+pub fn ion_blasts(ion_blasts: &IonBlasts) -> impl DoubleEndedIterator<Item = ([i32; 3], i32)> + '_ {
+    ion_blasts.0.iter().map(|blast| (blast.coord, blast.frame))
 }
 
 #[cfg(all(test, tests_sim_world_c_o))]

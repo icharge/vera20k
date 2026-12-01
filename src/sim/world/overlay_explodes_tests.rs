@@ -5,9 +5,11 @@ use crate::sim::combat::{TargetKind, world_receiver};
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::projectile::ProjectileCoord;
 use crate::sim::world::command_schedule::queue_command;
+use crate::sim::world::sim_combat_commit::receive_own_health_c4;
 use crate::sim::world::sim_construction::resolve_rule_animation_lists;
 use crate::sim::world::sim_construction::resolve_type_handles;
 use crate::sim::world::sim_navigation_rebuild::rebuild_caches_after_load;
+use crate::sim::world::techno_ai::selected_weapon_fire_error;
 use crate::sim::world::voxel_anim_effects::voxel_type_damage;
 
 fn scene() -> Option<(Simulation, RuleSet)> {
@@ -134,7 +136,25 @@ fn queued_retail_mtnk_ground_attack_reaches_exploding_rock() {
     assert!(
         fired,
         "MTNK must fire; error={:?}, target={:?}, turret={:?}, latch={:?}",
-        sim.selected_weapon_fire_error(&rules, tank, TargetKind::Cell(12, 12), true,),
+        selected_weapon_fire_error(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.active_wave_links,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            &sim.power_states,
+            &rules,
+            tank,
+            TargetKind::Cell(12, 12),
+            true,
+        ),
         sim.entities().get(tank).unwrap().attack_target.target(),
         sim.entities().get(tank).unwrap().barrel_facing,
         sim.entities().get(tank).unwrap().turret_rotation_latch,
@@ -278,12 +298,14 @@ fn retail_barrel_death_checks_cardinal_overlay_before_arming_its_death_fuse() {
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("FIRE3"))
     );
-    sim.receive_own_health_c4(
+    receive_own_health_c4(
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &mut sim.interner,
         barrel,
         &rules,
-        Some(rules.overlay_registry()),
-        &mut FrameEffects::default(),
     );
+    sim.apply_call_follow_ups_for_test(&rules);
     assert_eq!(
         sim.overlay_grid()
             .unwrap()

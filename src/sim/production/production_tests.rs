@@ -1,7 +1,6 @@
 //! Production integration tests — end-to-end tests for build completion, unit spawning,
 //! harvester auto-creation, and sell/undeploy flows through the full production pipeline.
 
-use super::production_spawn::mark_war_factory_spawn_contact;
 use super::{ProductionCategory, STARTING_CREDITS, credits_for_owner};
 use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
 use crate::rules::ini_parser::IniFile;
@@ -717,13 +716,7 @@ fn war_factory_spawn_contact_is_marked_per_produced_mover() {
         .spawn_object("MTNK", "Americans", 30, 30, 64, &rules)
         .expect("unrelated tank should spawn");
 
-    mark_war_factory_spawn_contact(
-        &mut sim,
-        &rules,
-        10,
-        produced,
-        &mut crate::sim::world::FrameEffects::default(),
-    );
+    sim.mark_war_factory_spawn_contact_for_test(&rules, 10, produced);
     assert!(
         sim.substrate
             .entities
@@ -852,7 +845,7 @@ fn naval_factory_spawn_uses_water_exit_and_defers_unload_only_without_contacts()
             "FNPC from the 4x4 yard's centre finds its sole unoccupied exit"
         );
         let yard = sim.substrate.entities.get(1).unwrap();
-        assert_eq!(yard.seldom.radio_contacts, contacts_before);
+        assert_eq!(*yard.seldom.radio_contacts, *contacts_before);
         if occupied_slots.is_empty() {
             assert_eq!(
                 yard.mission.queued(),
@@ -977,7 +970,15 @@ fn mixed_land_and_naval_factories_bind_independent_vehicle_and_ship_slots() {
     let americans = sim.interner.intern("Americans");
     assert_eq!(
         super::find_factory(
-            &sim,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.production,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            &sim.trigger_runtime,
+            &sim.ext_modules,
             &rules,
             americans,
             rules.object("MTNK").unwrap(),
@@ -990,7 +991,15 @@ fn mixed_land_and_naval_factories_bind_independent_vehicle_and_ship_slots() {
     );
     assert_eq!(
         super::find_factory(
-            &sim,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.type_tech_levels,
+            &sim.production,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            &sim.trigger_runtime,
+            &sim.ext_modules,
             &rules,
             americans,
             rules.object("DEST").unwrap(),
@@ -1503,12 +1512,7 @@ fn an_infantry_corpse_in_the_rally_cell_refuses_the_naval_fast_path() {
         Some(0),
         CellListInsertion::PrependNonBuilding,
     );
-    sim.begin_infantry_death_sequence(
-        50,
-        crate::sim::world::InfantryDeathSequence::Die1,
-        &rules,
-        &mut crate::sim::world::FrameEffects::default(),
-    );
+    sim.begin_infantry_death_sequence(50, crate::sim::world::InfantryDeathSequence::Die1, &rules);
     let corpse = sim.substrate.entities.get(50).unwrap();
     assert_eq!(corpse.mission_leaf.as_infantry().unwrap().doing(), 11);
     assert_ne!(deliver_naval_yard_ship(&mut sim, &rules), (14, 12));

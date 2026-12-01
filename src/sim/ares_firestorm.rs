@@ -22,34 +22,55 @@ use std::collections::BTreeSet;
 use crate::map::cell_index::NativeCellIdentity;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::object_type::ObjectType;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::anim_class::spawn_anim_at_world;
+use crate::sim::anim_class::spawn_named_anim;
+use crate::sim::bridge_state::BridgeRuntimeState;
 use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::install_ares_firewall_anim;
 use crate::sim::cell_rect::PlayfieldBounds;
+use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::{InternedId, StringInterner};
 use crate::sim::movement::locomotor::MovementLayer;
+use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::CellObjectMember;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
 use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::pathfinding::PathGrid;
+use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::projectile::{ProjectileCoord, ProjectileTarget};
+use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::superweapon::SuperWeapons;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::wave::WaveStore;
+use crate::sim::world::AlphaShapes;
+use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::SimSoundEvent;
+use crate::sim::world::StructureNavigationCells;
 use crate::sim::world::cell_objects;
 use crate::sim::world::effective_shared_cell_dummy;
 use crate::sim::world::gated::DebugTools;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::native_cell_content;
 use crate::sim::world::next_cell_object;
 use crate::sim::world::object_coords_cell;
+use crate::sim::world::publish_recalculated_cells;
+use crate::sim::world::rebuild_dynamic_navigation;
 use crate::sim::world::{FrameEffects, Simulation};
 
 /// Building+0x584 (Special) holds the powered anim, Building+0x588
@@ -286,50 +307,95 @@ impl Simulation {
                 ));
             }
         }
-        self.ares_firestorm_update_pathfinding(&cells, rules);
+        ares_firestorm_update_pathfinding(
+            self.playfield_bounds(),
+            &self.substrate.occupancy,
+            &self.substrate.entities,
+            &self.interner,
+            &mut self.zone_grid,
+            &mut self.path_grid,
+            &mut self.structure_navigation_cells,
+            &mut self.resolved_terrain,
+            self.bridge_state.as_ref(),
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &cells,
+            rules,
+        );
     }
+}
 
-    /// SetFirestormState's tail (`10022590`): `Update_Pathfinding_1`
-    /// (RebuildZoneConnectivity `0x0056C510`, from the retained classes,
-    /// before any of these cells changed) and `Update_Pathfinding_2`
-    /// (`0x00586990`) over the sections' `cells`, whose Recalc (`0x0047D2B0`)
-    /// reaches RecalcZoneType's building arm: a `Firestorm.Wall` section of
-    /// a House whose firestorm is up makes its cell Impassable (`0x00483D9E`,
-    /// Ares 10014B70, hook 0x483D94), any other leaves the terrain class.
-    /// The path grid keeps blocking every building cell either way.
-    ///
-    /// RESIDUAL: VERA's other Recalc writers (an overlay change, the
-    /// playfield resize) take the terrain inputs alone, so a later Recalc
-    /// of a powered section's cell there drops the Impassable class; a
-    /// section placed or removed while the firestorm is up keeps its
-    /// cell's class until the next toggle.
-    pub(crate) fn ares_firestorm_update_pathfinding(
-        &mut self,
-        cells: &[(u16, u16)],
-        rules: &RuleSet,
-    ) {
-        {
-            let (Some(zones), Some(path), Some(terrain)) = (
-                self.zone_grid.as_mut(),
-                self.path_grid.as_deref(),
-                self.resolved_terrain.as_ref(),
-            ) else {
-                return;
-            };
-            let records = self
-                .bridge_state
-                .as_ref()
-                .map_or(&[][..], |bridges| bridges.endpoint_records());
-            zones.rebuild_base_connectivity_preserving_hierarchy(path, terrain, records);
-        }
-        let cells: Vec<(i16, i16)> = cells.iter().map(|&(x, y)| (x as i16, y as i16)).collect();
-        let mut batch = FirestormZoneBatch { sim: self, rules };
-        if let Err(error) =
-            crate::sim::pathfinding::zone_incremental::recalculate_zone_batch(&mut batch, &cells)
-        {
-            log::warn!("firestorm zone batch fell back to a rebuild: {error}");
-            let _ = self.rebuild_dynamic_navigation(rules);
-        }
+/// SetFirestormState's tail (`10022590`): `Update_Pathfinding_1`
+/// (RebuildZoneConnectivity `0x0056C510`, from the retained classes,
+/// before any of these cells changed) and `Update_Pathfinding_2`
+/// (`0x00586990`) over the sections' `cells`, whose Recalc (`0x0047D2B0`)
+/// reaches RecalcZoneType's building arm: a `Firestorm.Wall` section of
+/// a House whose firestorm is up makes its cell Impassable (`0x00483D9E`,
+/// Ares 10014B70, hook 0x483D94), any other leaves the terrain class.
+/// The path grid keeps blocking every building cell either way.
+///
+/// RESIDUAL: VERA's other Recalc writers (an overlay change, the
+/// playfield resize) take the terrain inputs alone, so a later Recalc
+/// of a powered section's cell there drops the Impassable class; a
+/// section placed or removed while the firestorm is up keeps its
+/// cell's class until the next toggle.
+pub(crate) fn ares_firestorm_update_pathfinding(
+    playfield_bounds: Option<PlayfieldBounds>,
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    zone_grid_slot: &mut Option<ZoneGrid>,
+    path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
+    structure_navigation_cells: &mut StructureNavigationCells,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    bridge_state: Option<&BridgeRuntimeState>,
+    overlays: Option<&OverlayGrid>,
+    ares_firestorm: &crate::sim::ares_firestorm::FirestormHouses,
+    cells: &[(u16, u16)],
+    rules: &RuleSet,
+) {
+    {
+        let (Some(zones), Some(path), Some(terrain)) = (
+            zone_grid_slot.as_mut(),
+            path_grid_slot.as_deref(),
+            resolved_terrain.as_ref(),
+        ) else {
+            return;
+        };
+        let records = bridge_state.map_or(&[][..], |bridges| bridges.endpoint_records());
+        zones.rebuild_base_connectivity_preserving_hierarchy(path, terrain, records);
+    }
+    let cells: Vec<(i16, i16)> = cells.iter().map(|&(x, y)| (x as i16, y as i16)).collect();
+    let mut batch = FirestormZoneBatch {
+        playfield_bounds,
+        occupancy,
+        entities,
+        interner,
+        zone_grid_slot: &mut *zone_grid_slot,
+        path_grid_slot: &mut *path_grid_slot,
+        structure_navigation_cells: &mut *structure_navigation_cells,
+        resolved_terrain: &mut *resolved_terrain,
+        bridge_state,
+        overlays,
+        ares_firestorm,
+        rules,
+    };
+    if let Err(error) =
+        crate::sim::pathfinding::zone_incremental::recalculate_zone_batch(&mut batch, &cells)
+    {
+        log::warn!("firestorm zone batch fell back to a rebuild: {error}");
+        let _ = rebuild_dynamic_navigation(
+            playfield_bounds,
+            entities,
+            interner,
+            &mut *zone_grid_slot,
+            &mut *path_grid_slot,
+            &mut *structure_navigation_cells,
+            resolved_terrain.as_ref(),
+            bridge_state,
+            overlays,
+            rules,
+        );
     }
 }
 
@@ -459,7 +525,32 @@ impl Simulation {
                     y: centre.y.wrapping_sub(740),
                     z: centre.z,
                 };
-                if let Some(anim) = self.ares_firestorm_anim(rules, name, coord, 0, 1) {
+                if let Some(anim) = ares_firestorm_anim(
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &mut self.terrain_objects,
+                    &self.ore_growth_config,
+                    &mut self.ore_growth_state,
+                    &self.session,
+                    &mut self.scenario_rng,
+                    &mut self.native_unique_ids,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &mut self.projectiles,
+                    &mut self.waves,
+                    &mut self.resolved_terrain,
+                    &self.shared_cell_dummy,
+                    &mut self.overlay_grid,
+                    &mut self.smudge_grid,
+                    &mut self.dirty_cells,
+                    &mut self.alpha_shapes,
+                    rules,
+                    name,
+                    coord,
+                    0,
+                    1,
+                ) {
                     install_ares_firewall_anim(
                         &mut self.substrate.entities,
                         &mut self.substrate.anims,
@@ -493,7 +584,32 @@ impl Simulation {
                         y: centre.y.wrapping_sub(128),
                         z: centre.z,
                     };
-                    if let Some(anim) = self.ares_firestorm_anim(rules, name, coord, 1, 0) {
+                    if let Some(anim) = ares_firestorm_anim(
+                        self.object_placement_scope_depth(),
+                        &mut self.substrate,
+                        &mut self.interner,
+                        &mut self.terrain_objects,
+                        &self.ore_growth_config,
+                        &mut self.ore_growth_state,
+                        &self.session,
+                        &mut self.scenario_rng,
+                        &mut self.native_unique_ids,
+                        &mut self.lifecycle_test_events,
+                        &mut self.sound_events,
+                        &mut self.projectiles,
+                        &mut self.waves,
+                        &mut self.resolved_terrain,
+                        &self.shared_cell_dummy,
+                        &mut self.overlay_grid,
+                        &mut self.smudge_grid,
+                        &mut self.dirty_cells,
+                        &mut self.alpha_shapes,
+                        rules,
+                        name,
+                        coord,
+                        1,
+                        0,
+                    ) {
                         self.fog.inherit_object_fog(id, anim);
                         install_ares_firewall_anim(
                             &mut self.substrate.entities,
@@ -719,41 +835,117 @@ impl Simulation {
                 .bridge_state_changed;
         }
         if let Some(name) = rules.ares_firestorm_globals().victim_anim(height) {
-            self.spawn_named_anim(rules, name, coords.into(), 0, ANIM_FLAGS, ANIM_Z_ADJUST);
+            spawn_named_anim(
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.resolved_terrain,
+                &self.shared_cell_dummy,
+                &mut self.overlay_grid,
+                &mut self.smudge_grid,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                rules,
+                name,
+                coords.into(),
+                0,
+                ANIM_FLAGS,
+                ANIM_Z_ADJUST,
+            );
         }
         bridge_changed
     }
+}
 
-    /// `ImmolateVictim` with destroy false, for a bullet: one with Health
-    /// (its damage) above 0 shows the victim anim at `at`, from its height
-    /// over the ground there.
-    fn ares_immolate_bullet(&mut self, bullet: u64, at: ProjectileCoord, rules: &RuleSet) {
-        let Some(projectile) = self.projectiles.get(bullet) else {
-            return;
-        };
-        if projectile.payload().base_damage <= 0 {
-            return;
-        }
-        let on_bridge = projectile.on_bridge();
-        let coord = crate::sim::components::DriveCoord {
-            x: at.x,
-            y: at.y,
-            z: at.z,
-        };
-        let cells = self
-            .resolved_terrain
-            .as_ref()
-            .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
-        let height = crate::sim::movement::air_movement::object_height_in_query(
-            coord,
-            on_bridge,
-            cells.as_ref(),
-        );
-        if let Some(name) = rules.ares_firestorm_globals().victim_anim(height) {
-            self.spawn_named_anim(rules, name, coord.into(), 0, ANIM_FLAGS, ANIM_Z_ADJUST);
-        }
+/// `ImmolateVictim` with destroy false, for a bullet: one with Health
+/// (its damage) above 0 shows the victim anim at `at`, from its height
+/// over the ground there.
+fn ares_immolate_bullet(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    bullet: u64,
+    at: ProjectileCoord,
+    rules: &RuleSet,
+) {
+    let Some(projectile) = projectiles.get(bullet) else {
+        return;
+    };
+    if projectile.payload().base_damage <= 0 {
+        return;
     }
+    let on_bridge = projectile.on_bridge();
+    let coord = crate::sim::components::DriveCoord {
+        x: at.x,
+        y: at.y,
+        z: at.z,
+    };
+    let cells = resolved_terrain
+        .as_ref()
+        .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
+    let height = crate::sim::movement::air_movement::object_height_in_query(
+        coord,
+        on_bridge,
+        cells.as_ref(),
+    );
+    if let Some(name) = rules.ares_firestorm_globals().victim_anim(height) {
+        spawn_named_anim(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            alpha_shapes,
+            rules,
+            name,
+            coord.into(),
+            0,
+            ANIM_FLAGS,
+            ANIM_Z_ADJUST,
+        );
+    }
+}
 
+impl Simulation {
     /// Ares FootClass_Update (`10014BA0`, hook `0x4DA53E`), the firestorm
     /// arm ahead of the tiberium heal: while any firestorm is up, a live
     /// Foot that burns ([`Self::ares_firestorm_burns`]) standing in the cell
@@ -1024,23 +1216,93 @@ impl Simulation {
             centre,
         );
         let at = ProjectileCoord::new(centre.x, centre.y, floor);
-        self.ares_immolate_bullet(bullet, at, rules);
+        ares_immolate_bullet(
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &mut self.terrain_objects,
+            &self.ore_growth_config,
+            &mut self.ore_growth_state,
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &mut self.projectiles,
+            &mut self.waves,
+            &mut self.resolved_terrain,
+            &self.shared_cell_dummy,
+            &mut self.overlay_grid,
+            &mut self.smudge_grid,
+            &mut self.dirty_cells,
+            &mut self.alpha_shapes,
+            bullet,
+            at,
+            rules,
+        );
         let retired =
             self.retire_non_entity_object(bullet, crate::sim::world::UninitContext::new(rules));
         debug_assert!(retired);
         true
     }
+}
 
-    /// Ares BulletClass_Update_Ranged (`1001AC90`, hook `0x467B94`), the
-    /// firestorm arm: the flight committed `bullet` into an active
-    /// firestorm wall's cell (`ProjectileCollisionPhase::AresFirestorm`);
-    /// it burns there before its UnInit (`0x467FBA`).
-    pub(crate) fn ares_burn_flying_bullet(&mut self, bullet: u64, rules: &RuleSet) {
-        if let Some(at) = self.projectiles.get(bullet).map(|bullet| bullet.position()) {
-            self.ares_immolate_bullet(bullet, at, rules);
-        }
+/// Ares BulletClass_Update_Ranged (`1001AC90`, hook `0x467B94`), the
+/// firestorm arm: the flight committed `bullet` into an active
+/// firestorm wall's cell (`ProjectileCollisionPhase::AresFirestorm`);
+/// it burns there before its UnInit (`0x467FBA`).
+pub(crate) fn ares_burn_flying_bullet(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    bullet: u64,
+    rules: &RuleSet,
+) {
+    if let Some(at) = projectiles.get(bullet).map(|bullet| bullet.position()) {
+        ares_immolate_bullet(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            alpha_shapes,
+            bullet,
+            at,
+            rules,
+        );
     }
+}
 
+impl Simulation {
     /// `BuildingExt::buildLines @ 100113D0`, after a building's Unlimbo by
     /// HouseClass::Place_Production (hook `0x4FB257`, `10014D50`) and by
     /// the computer's BuildingClass::ExitObject (hook `0x445355`,
@@ -1328,34 +1590,71 @@ pub(crate) fn ares_firestorm_placement_shadow(
     cells
 }
 
-impl Simulation {
-    /// One firestorm anim (flags 0x600, ZAdjust -10) at `coord`.
-    fn ares_firestorm_anim(
-        &mut self,
-        rules: &RuleSet,
-        name: &str,
-        coord: crate::sim::anim_class::AnimWorldCoord,
-        delay: u16,
-        loop_count: i32,
-    ) -> Option<crate::sim::anim_class::AnimId> {
-        let type_name = self.interner.intern(name);
-        let (rx, ry, sub_x, sub_y, z) = coord.to_cell_sub_z();
-        let descriptor = crate::sim::components::AnimClassSpawnDescriptor {
-            delay,
-            loop_count,
-            draw_flags: ANIM_FLAGS,
-            z_adjust: ANIM_Z_ADJUST,
-            reverse: false,
-            ..crate::sim::components::AnimClassSpawnDescriptor::new(
-                type_name, rx, ry, sub_x, sub_y, z,
-            )
-        };
-        match self.spawn_anim_at_world(rules, descriptor, coord) {
-            Ok(anim) => Some(anim),
-            Err(error) => {
-                log::debug!("firestorm anim [{name}] did not construct: {error}");
-                None
-            }
+/// One firestorm anim (flags 0x600, ZAdjust -10) at `coord`.
+fn ares_firestorm_anim(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    rules: &RuleSet,
+    name: &str,
+    coord: crate::sim::anim_class::AnimWorldCoord,
+    delay: u16,
+    loop_count: i32,
+) -> Option<crate::sim::anim_class::AnimId> {
+    let type_name = interner.intern(name);
+    let (rx, ry, sub_x, sub_y, z) = coord.to_cell_sub_z();
+    let descriptor = crate::sim::components::AnimClassSpawnDescriptor {
+        delay,
+        loop_count,
+        draw_flags: ANIM_FLAGS,
+        z_adjust: ANIM_Z_ADJUST,
+        reverse: false,
+        ..crate::sim::components::AnimClassSpawnDescriptor::new(type_name, rx, ry, sub_x, sub_y, z)
+    };
+    match spawn_anim_at_world(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        descriptor,
+        coord,
+    ) {
+        Ok(anim) => Some(anim),
+        Err(error) => {
+            log::debug!("firestorm anim [{name}] did not construct: {error}");
+            None
         }
     }
 }
@@ -1365,7 +1664,17 @@ impl Simulation {
 /// order, the fine-zone clear and the hierarchy patch around each cell
 /// (`0x00584550`), with Recalc's class from the building arm.
 struct FirestormZoneBatch<'a> {
-    sim: &'a mut Simulation,
+    playfield_bounds: Option<PlayfieldBounds>,
+    occupancy: &'a OccupancyGrid,
+    entities: &'a EntityStore,
+    interner: &'a StringInterner,
+    zone_grid_slot: &'a mut Option<ZoneGrid>,
+    path_grid_slot: &'a mut Option<std::sync::Arc<PathGrid>>,
+    structure_navigation_cells: &'a mut StructureNavigationCells,
+    resolved_terrain: &'a mut Option<ResolvedTerrainGrid>,
+    bridge_state: Option<&'a BridgeRuntimeState>,
+    overlays: Option<&'a OverlayGrid>,
+    ares_firestorm: &'a crate::sim::ares_firestorm::FirestormHouses,
     rules: &'a RuleSet,
 }
 
@@ -1374,21 +1683,19 @@ impl crate::sim::pathfinding::zone_incremental::ZoneBatchHost for FirestormZoneB
 
     fn admitted(&mut self, coord: (i16, i16)) -> Result<bool, String> {
         let terrain = self
-            .sim
             .resolved_terrain
             .as_ref()
             .ok_or("firestorm zone batch has no terrain")?;
         Ok(crate::sim::cell_rect::cell_is_in_playfield_height_aware(
             (i32::from(coord.0), i32::from(coord.1)),
-            self.sim.playfield_bounds(),
+            self.playfield_bounds,
             Some(terrain),
         ))
     }
 
     fn clear_fine_zone(&mut self, coord: (i16, i16)) -> Result<(), String> {
         let zones = self
-            .sim
-            .zone_grid
+            .zone_grid_slot
             .as_mut()
             .ok_or("firestorm zone batch has no zones")?;
         let (base, hierarchy) = zones.base_and_hierarchy_mut();
@@ -1402,19 +1709,31 @@ impl crate::sim::pathfinding::zone_incremental::ZoneBatchHost for FirestormZoneB
             return Ok(());
         };
         let impassable = ares_firestorm_cell_impassable(
-            &self.sim.substrate.occupancy,
-            &self.sim.substrate.entities,
-            &self.sim.interner,
-            self.sim.resolved_terrain.as_ref(),
-            &self.sim.ares_firestorm,
+            self.occupancy,
+            self.entities,
+            self.interner,
+            self.resolved_terrain.as_ref(),
+            self.ares_firestorm,
             rx,
             ry,
             self.rules,
         );
-        if let Some(terrain) = self.sim.resolved_terrain.as_mut() {
+        if let Some(terrain) = self.resolved_terrain.as_mut() {
             terrain.recalc_zone_type_with_buildings_at((rx, ry), impassable);
         }
-        self.sim.publish_recalculated_cells(self.rules, &[(rx, ry)]);
+        publish_recalculated_cells(
+            self.playfield_bounds,
+            self.entities,
+            self.interner,
+            &mut *self.zone_grid_slot,
+            &mut *self.path_grid_slot,
+            &mut *self.structure_navigation_cells,
+            self.resolved_terrain.as_ref(),
+            self.bridge_state,
+            self.overlays,
+            self.rules,
+            &[(rx, ry)],
+        );
         Ok(())
     }
 
@@ -1422,26 +1741,23 @@ impl crate::sim::pathfinding::zone_incremental::ZoneBatchHost for FirestormZoneB
         &self,
         coord: (i16, i16),
     ) -> Result<crate::sim::pathfinding::zone_map::ZoneId, String> {
-        self.sim
-            .zone_grid
+        self.zone_grid_slot
             .as_ref()
             .and_then(|zones| zones.hierarchy_zone_at_native(0, (coord.0 as u16, coord.1 as u16)))
             .ok_or_else(|| "firestorm zone batch has no native fine-zone storage".into())
     }
 
     fn patch_hierarchy(&mut self, coord: (i16, i16)) -> Result<(), String> {
-        let bounds = self.sim.playfield_bounds();
-        let sim = &mut *self.sim;
-        let terrain = sim
+        let bounds = self.playfield_bounds;
+        let terrain = self
             .resolved_terrain
             .as_ref()
             .ok_or("firestorm zone batch has no terrain")?;
-        let records = sim
+        let records = self
             .bridge_state
-            .as_ref()
             .map_or(&[][..], |bridges| bridges.endpoint_records());
-        let zones = sim
-            .zone_grid
+        let zones = self
+            .zone_grid_slot
             .as_mut()
             .ok_or("firestorm zone batch has no zones")?;
         crate::sim::pathfinding::zone_incremental::repair_zone_hierarchy_around_cell(

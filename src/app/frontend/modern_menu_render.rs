@@ -202,7 +202,8 @@ fn glide_logo(
         frontend.modern_logo = None;
         return;
     };
-    let page_layout = page.layout(&renderer.gpu, frontend.menu_style);
+    // Modern lays its pages out its own way; the wide option is Classic's.
+    let page_layout = page.layout(&renderer.gpu, frontend.menu_style, false);
     let layout = modern_panel_layout(
         page_layout.screen.w,
         page_layout.screen.h,

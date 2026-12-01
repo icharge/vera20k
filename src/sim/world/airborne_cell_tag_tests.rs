@@ -12,6 +12,7 @@ use crate::sim::trigger_runtime::attach_object_trigger_tag;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::trigger_runtime::cell_trigger_tag_for_test;
 use crate::sim::trigger_runtime::classify_map_triggers;
+use crate::sim::trigger_runtime::dispatch_airborne_cell_tag_event;
 use crate::sim::trigger_runtime::initialize_trigger_definitions;
 use crate::sim::trigger_runtime::install_authored_cell_trigger_tags;
 #[cfg(any(test, feature = "test-support"))]
@@ -23,7 +24,6 @@ use crate::sim::world::command_schedule::take_due_commands;
 use crate::sim::world::sim_construction::intern_rule_type_ids;
 use crate::sim::world::sim_construction::resolve_type_handles;
 #[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::sim_map_services::drain_trigger_effects;
 
 fn arena(retail: Option<RuleSet>) -> (Simulation, RuleSet, OverlayTypeRegistry) {
     let (mut sim, authored, registry) = super::super::entry_test_fixture::fixture_with_rules(
@@ -121,7 +121,17 @@ fn scene() -> (Simulation, RuleSet, OverlayTypeRegistry, u64) {
 }
 
 fn raise(sim: &mut Simulation, rules: &RuleSet, actor: u64) {
-    sim.dispatch_airborne_cell_tag_event(actor, super::super::UninitContext::new(rules));
+    dispatch_airborne_cell_tag_event(
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.interner,
+        sim.resolved_terrain.as_ref(),
+        &sim.trigger_runtime,
+        sim.session.binary_frame(),
+        actor,
+        super::super::UninitContext::new(rules),
+    );
+    sim.apply_call_follow_ups(rules, &mut super::super::FrameEffects::default());
 }
 
 #[test]
@@ -333,7 +343,7 @@ fn retail_rocketeer_move_reaches_airborne_cell_tag_and_camera_effect_once() {
             Some(&registry),
             33,
         );
-        effects.extend(drain_trigger_effects(&mut sim.trigger_effects));
+        effects.extend(sim.trigger_effects.take_for_test());
     }
     assert_eq!(
         effects,

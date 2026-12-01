@@ -19,6 +19,7 @@ use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::rules::warhead_type::WarheadType;
 use crate::sim::anim_class::AnimWorldCoord;
+use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::bridge_state::BridgeRuntimeState;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::components::AnimClassSpawnDescriptor;
@@ -37,7 +38,8 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::cell_content::cell_has_bridge_head;
 use crate::sim::world::cell_content::cell_objects;
 use crate::sim::world::sim_map_services::map_size_diamond;
-use crate::sim::world::sim_navigation_rebuild::publish_recalculated_cells;
+use crate::sim::world::sim_navigation_rebuild::{NavigationRequests, publish_recalculated_cells};
+use crate::sim::world::sinking::begin_ice_sinking;
 
 /// A cracked cell waiting to freeze over: an entry of Firestorm 2.0
 /// MapClass+0x14C, appended by Crack_Ice (0x52073d..0x52079a).
@@ -572,7 +574,14 @@ impl Simulation {
                 {
                     continue;
                 }
-                _ => self.begin_ice_sinking(id, context),
+                _ => {
+                    begin_ice_sinking(
+                        &mut self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        id,
+                    );
+                    self.apply_call_follow_ups(rules, context.effects());
+                }
             }
             let wake = AnimWorldCoord {
                 x: centre.x,
@@ -585,7 +594,30 @@ impl Simulation {
                 draw_flags: 0x600,
                 ..AnimClassSpawnDescriptor::new(type_id, rx, ry, sub_x, sub_y, z)
             };
-            if let Err(error) = self.spawn_anim_at_world(rules, descriptor, wake) {
+            if let Err(error) = spawn_anim_at_world(
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.resolved_terrain,
+                &self.shared_cell_dummy,
+                &mut self.overlay_grid,
+                &mut self.smudge_grid,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                rules,
+                descriptor,
+                wake,
+            ) {
                 log::debug!(
                     "ice wake [{}] did not construct: {error}",
                     rules.general.wake.name
@@ -652,10 +684,10 @@ pub(crate) fn tick_ice_growth(
     interner: &StringInterner,
     session: &mut ScenarioSession,
     rng: &mut SimRng,
-    ice_zones_stale: &mut bool,
+    navigation: &mut NavigationRequests,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     dynamic_terrain_cells: &mut DynamicTerrainCells,
     bridge_state: Option<&BridgeRuntimeState>,
@@ -689,7 +721,7 @@ pub(crate) fn tick_ice_growth(
         playfield_bounds,
         entities,
         interner,
-        ice_zones_stale,
+        navigation,
         zone_grid_slot,
         path_grid_slot,
         structure_navigation_cells,
@@ -718,10 +750,10 @@ pub(crate) fn solidify_ice(
     interner: &StringInterner,
     session: &ScenarioSession,
     rng: &mut SimRng,
-    ice_zones_stale: &mut bool,
+    navigation: &mut NavigationRequests,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     dynamic_terrain_cells: &mut DynamicTerrainCells,
     ice_cracks: &mut Vec<crate::sim::world::ice::CrackedIce>,
@@ -764,7 +796,7 @@ pub(crate) fn solidify_ice(
         playfield_bounds,
         entities,
         interner,
-        ice_zones_stale,
+        navigation,
         zone_grid_slot,
         path_grid_slot,
         structure_navigation_cells,
@@ -830,14 +862,19 @@ impl Simulation {
             return;
         };
         if broke {
-            self.begin_ice_sinking(id, UninitContext::new(rules).with_effects(effects));
+            begin_ice_sinking(
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                id,
+            );
+            self.apply_call_follow_ups(rules, effects);
             recalc_ice(&mut self.resolved_terrain, &mut run);
         }
         publish_ice_run(
             self.playfield_bounds(),
             &self.substrate.entities,
             &self.interner,
-            &mut self.ice_zones_stale,
+            &mut self.navigation_requests,
             &mut self.zone_grid,
             &mut self.path_grid,
             &mut self.structure_navigation_cells,
@@ -899,7 +936,7 @@ impl Simulation {
             self.playfield_bounds(),
             &self.substrate.entities,
             &self.interner,
-            &mut self.ice_zones_stale,
+            &mut self.navigation_requests,
             &mut self.zone_grid,
             &mut self.path_grid,
             &mut self.structure_navigation_cells,
@@ -930,10 +967,10 @@ fn publish_ice_run(
     playfield_bounds: Option<PlayfieldBounds>,
     entities: &EntityStore,
     interner: &StringInterner,
-    ice_zones_stale: &mut bool,
+    navigation: &mut NavigationRequests,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
-    structure_navigation_cells: &mut std::collections::BTreeSet<(u16, u16)>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     dynamic_terrain_cells: &mut DynamicTerrainCells,
     bridge_state: Option<&BridgeRuntimeState>,
@@ -966,7 +1003,9 @@ fn publish_ice_run(
         rules,
         &run.recalced,
     );
-    *ice_zones_stale |= run.zones;
+    if run.zones {
+        navigation.land_changed();
+    }
     for &cell in &run.changed {
         dirty_cells.mark_radar([cell]);
         dirty_cells.mark_tactical_once(cell);

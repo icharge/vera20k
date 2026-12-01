@@ -11,6 +11,7 @@ use crate::sim::house_state::HouseState;
 use crate::sim::scenario_session::ScenarioGameMode;
 use crate::sim::world::command_schedule::take_departed_senders;
 use crate::sim::world::house_defeat::network_match_winners;
+use crate::sim::world::house_defeat::request_player_outcome;
 use crate::sim::world::lifecycle::discovery::follow_house;
 use crate::sim::world::master_frame::pending_network_wait;
 use crate::sim::world::sim_map_services::ready_outcome_for_owner;
@@ -137,11 +138,8 @@ fn following_another_player_moves_only_this_games_view() {
 fn the_observers_sidebar_keeps_the_followed_house() {
     let (mut sim, ann, _, _) = watched_world(ScenarioGameMode::Wol, true);
     let shared = sim.state_hash();
-    assert!(observe(&mut sim.session, &sim.frame_continuation));
-    assert!(
-        !observe(&mut sim.session, &sim.frame_continuation),
-        "it shows it already"
-    );
+    assert!(sim.observe());
+    assert!(!sim.observe(), "it shows it already");
     assert_eq!(sim.session.current_house(), Some(ann));
     assert!(sim.session.watcher_observes() && !sim.session.is_observer_house(ann));
     assert_eq!(sim.state_hash(), shared);
@@ -389,7 +387,21 @@ fn a_watcher_admits_scripted_win_and_loss_while_hostile_houses_remain() {
                     skip_timer: true,
                 }
             };
-            assert!(sim.request_player_outcome(outcome, &rules, &mut FrameEffects::empty(),));
+            assert!(request_player_outcome(
+                &sim.substrate.entities,
+                &sim.interner,
+                &mut sim.session,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.trigger_effects,
+                &mut sim.sound_events,
+                &mut sim.houses,
+                sim.resolved_terrain.as_ref(),
+                &sim.super_weapons,
+                outcome,
+                &rules,
+                &mut FrameEffects::empty(),
+            ));
             assert!(
                 network_match_winners(
                     &sim.interner,

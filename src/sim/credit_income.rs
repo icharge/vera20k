@@ -16,10 +16,16 @@
 //!   audio/ or net/.
 
 use crate::map::entities::EntityCategory;
+use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::ruleset::RuleSet;
 #[cfg(all(test, tests_sim_c_g))]
 use crate::sim::anim_class::AnimStore;
 use crate::sim::anim_class::anim_owner_coords;
+use crate::sim::anim_class::destroy_anim_with_context;
+use crate::sim::anim_class::spawn_anim_at_world;
+use crate::sim::building_upgrades::BuildingUpgradeArtNames;
+use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
@@ -27,16 +33,31 @@ use crate::sim::intern::StringInterner;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::mission::MissionType;
 use crate::sim::movement::locomotor::MovementLayer;
+use crate::sim::native_identity::NativeUniqueIdCursor;
 #[cfg(all(test, tests_sim_c_g))]
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
+use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::power_system::PowerStates;
+use crate::sim::projectile::ProjectileStore;
+use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::smudge_grid::SmudgeGrid;
+use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::timer::CdTimer;
+use crate::sim::vision::FogState;
+use crate::sim::wave::WaveStore;
+use crate::sim::world::AlphaShapes;
 #[cfg(all(test, tests_sim_c_g))]
 use crate::sim::world::DeferredDeleteQueue;
+use crate::sim::world::ExpiryListeners;
+use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::SimSoundEvent;
 use crate::sim::world::Simulation;
 use crate::sim::world::building_operational_state;
+use crate::sim::world::gated::LifecycleTestEvents;
 
 /// `BuildingClass+0x6D0`/`+0x6D8` ProduceCash timer (oil derricks).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -86,7 +107,7 @@ fn ares_cash_timer_mut(
 }
 
 /// The Floating Disc drain link pair, `TechnoClass+0x1CC`/`+0x1D0`.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Drain {
     /// `TechnoClass+0x1CC DrainTarget`: the building this object is draining
     /// (Floating Disc). Set by `Fire_At`'s `DrainWeapon` arm
@@ -104,6 +125,13 @@ pub struct Drain {
     /// the link. Persisted (v422); not hashed, since the anim and its owner
     /// are hashed with the anims.
     anim: Option<crate::sim::anim_class::AnimId>,
+}
+
+impl crate::util::sparse::SparseDefault for Drain {
+    fn sparse_default() -> &'static Self {
+        static DEFAULT: std::sync::LazyLock<Drain> = std::sync::LazyLock::new(Drain::default);
+        &DEFAULT
+    }
 }
 
 impl Drain {
@@ -651,19 +679,41 @@ pub(crate) fn link_for_test(entities: &mut EntityStore, drainer_id: u64, victim_
 /// no delay, one loop, flags `0x600`, no Z adjust, forward, which
 /// SetOwnerObject (`0x00424B50`) then attaches to the drainer; kept in its
 /// `+0x1D4`. No type, or a refused construction, keeps nothing.
-pub(crate) fn attach_drain_anim(sim: &mut Simulation, drainer_id: u64, rules: &RuleSet) {
+pub(crate) fn attach_drain_anim(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    drainer_id: u64,
+    rules: &RuleSet,
+) {
     let Some(anim_name) = rules.combat_damage.drain_animation_type.as_deref() else {
         return;
     };
     let Some(coord) = anim_owner_coords(
-        &sim.substrate.entities,
-        &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        &substrate.entities,
+        &*terrain_objects,
+        resolved_terrain.as_ref(),
         drainer_id,
     ) else {
         return;
     };
-    let type_id = sim.interner.intern(anim_name);
+    let type_id = interner.intern(anim_name);
     let (rx, ry, sub_x, sub_y, z) = coord.to_cell_sub_z();
     let descriptor = crate::sim::components::AnimClassSpawnDescriptor {
         delay: 0,
@@ -674,9 +724,32 @@ pub(crate) fn attach_drain_anim(sim: &mut Simulation, drainer_id: u64, rules: &R
         owner: Some(drainer_id),
         ..crate::sim::components::AnimClassSpawnDescriptor::new(type_id, rx, ry, sub_x, sub_y, z)
     };
-    match sim.spawn_anim_at_world(rules, descriptor, coord) {
+    match spawn_anim_at_world(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        descriptor,
+        coord,
+    ) {
         Ok(anim_id) => {
-            if let Some(drainer) = sim.substrate.entities.get_mut(drainer_id) {
+            if let Some(drainer) = substrate.entities.get_mut(drainer_id) {
                 drainer.drain.anim = Some(anim_id);
             }
         }
@@ -686,14 +759,65 @@ pub(crate) fn attach_drain_anim(sim: &mut Simulation, drainer_id: u64, rules: &R
 
 /// The `+0x1D4` DrainAnim un-init (vt+0xF8) that opens every native break
 /// of a drain link, for `drainer_id`.
-fn remove_drain_anim(sim: &mut Simulation, drainer_id: u64, rules: &RuleSet) {
-    if let Some(anim) = sim
-        .substrate
+fn remove_drain_anim(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    building_upgrade_art_names: &BuildingUpgradeArtNames,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &mut FogState,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    expiry_listeners: &mut ExpiryListeners,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &PowerStates,
+    alpha_shapes: &mut AlphaShapes,
+    drainer_id: u64,
+    rules: &RuleSet,
+) {
+    if let Some(anim) = substrate
         .entities
         .get_mut(drainer_id)
         .and_then(|drainer| drainer.drain.anim.take())
     {
-        sim.destroy_anim_with_context(anim, rules);
+        destroy_anim_with_context(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            building_upgrade_art_names,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            fog,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            expiry_listeners,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            power_states,
+            alpha_shapes,
+            anim,
+            rules,
+        );
     }
 }
 
@@ -701,25 +825,111 @@ fn remove_drain_anim(sim: &mut Simulation, drainer_id: u64, rules: &RuleSet) {
 /// the `DrainAnim`, clear the victim's `DrainingMe`, flag its house's power
 /// recalc, clear the drainer's `DrainTarget`. Also the inline copy in
 /// `TechnoClass::AI_Update @ 0x006FA1DF..0x006FA21E`.
-pub(crate) fn stop_drain(sim: &mut Simulation, drainer_id: u64, rules: &RuleSet) {
-    remove_drain_anim(sim, drainer_id, rules);
-    let Some(victim_id) = sim
-        .substrate
+pub(crate) fn stop_drain(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    building_upgrade_art_names: &BuildingUpgradeArtNames,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &mut FogState,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    expiry_listeners: &mut ExpiryListeners,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    alpha_shapes: &mut AlphaShapes,
+    drainer_id: u64,
+    rules: &RuleSet,
+) {
+    remove_drain_anim(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        building_upgrade_art_names,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        fog,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        expiry_listeners,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        &*power_states,
+        alpha_shapes,
+        drainer_id,
+        rules,
+    );
+    let Some(victim_id) = substrate
         .entities
         .get(drainer_id)
         .and_then(|entity| entity.drain.target)
     else {
         return;
     };
-    if let Some(victim) = sim.substrate.entities.get_mut(victim_id)
+    if let Some(victim) = substrate.entities.get_mut(victim_id)
         && victim.drain.draining_me == Some(drainer_id)
     {
         victim.drain.draining_me = None;
         let owner = victim.owner();
-        Simulation::invalidate_house_power(&sim.houses, &mut sim.power_states, owner, false); //70FE93 /6FA217
+        Simulation::invalidate_house_power(houses, &mut *power_states, owner, false); //70FE93 /6FA217
     }
-    if let Some(drainer) = sim.substrate.entities.get_mut(drainer_id) {
+    if let Some(drainer) = substrate.entities.get_mut(drainer_id) {
         drainer.drain.target = None;
+    }
+}
+
+impl Simulation {
+    /// [`clear_drain_links_on_expiry`] on the world's owners, for callers that hold the world.
+    pub(crate) fn clear_drain_links_on_expiry(&mut self, expired_id: u64, rules: &RuleSet) {
+        clear_drain_links_on_expiry(
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.building_upgrade_art_names,
+            &mut self.terrain_objects,
+            &self.ore_growth_config,
+            &mut self.ore_growth_state,
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &mut self.projectiles,
+            &mut self.waves,
+            &self.houses,
+            &mut self.expiry_listeners,
+            &mut self.resolved_terrain,
+            &self.shared_cell_dummy,
+            &mut self.overlay_grid,
+            &mut self.smudge_grid,
+            &mut self.dirty_cells,
+            &mut self.power_states,
+            &mut self.alpha_shapes,
+            expired_id,
+            rules,
+        )
     }
 }
 
@@ -730,9 +940,35 @@ pub(crate) fn stop_drain(sim: &mut Simulation, drainer_id: u64, rules: &RuleSet)
 /// its Destroy's Detach_All broadcast (`0x005F5280`, the receiver's
 /// `detach_all`), in the same ReceiveDamage and before any draw
 /// the death arm makes, so a falling wreck no longer drains or shows its ray.
-pub(crate) fn clear_drain_links_on_expiry(sim: &mut Simulation, expired_id: u64, rules: &RuleSet) {
-    let Some((drain_target, draining_me)) = sim
-        .substrate
+pub(crate) fn clear_drain_links_on_expiry(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    building_upgrade_art_names: &BuildingUpgradeArtNames,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &mut FogState,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    expiry_listeners: &mut ExpiryListeners,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    alpha_shapes: &mut AlphaShapes,
+    expired_id: u64,
+    rules: &RuleSet,
+) {
+    let Some((drain_target, draining_me)) = substrate
         .entities
         .get(expired_id)
         .map(|entity| (entity.drain.target, entity.drain.draining_me))
@@ -740,38 +976,88 @@ pub(crate) fn clear_drain_links_on_expiry(sim: &mut Simulation, expired_id: u64,
         return;
     };
     if drain_target.is_some() {
-        remove_drain_anim(sim, expired_id, rules);
+        remove_drain_anim(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            building_upgrade_art_names,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            fog,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            expiry_listeners,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            &*power_states,
+            alpha_shapes,
+            expired_id,
+            rules,
+        );
     }
     if let Some(victim_id) = drain_target
-        && let Some(victim) = sim.substrate.entities.get_mut(victim_id)
+        && let Some(victim) = substrate.entities.get_mut(victim_id)
         && victim.drain.draining_me == Some(expired_id)
     {
         victim.drain.draining_me = None;
         let owner = victim.owner();
-        Simulation::invalidate_house_power(&sim.houses, &mut sim.power_states, owner, false); //7020AA /70789F
+        Simulation::invalidate_house_power(houses, &mut *power_states, owner, false); //7020AA /70789F
     }
     if let Some(drainer_id) = draining_me
-        && sim
-            .substrate
+        && substrate
             .entities
             .get(drainer_id)
             .is_some_and(|drainer| drainer.drain.target == Some(expired_id))
     {
-        remove_drain_anim(sim, drainer_id, rules);
-        if let Some(drainer) = sim.substrate.entities.get_mut(drainer_id) {
+        remove_drain_anim(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            building_upgrade_art_names,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            fog,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            expiry_listeners,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            &*power_states,
+            alpha_shapes,
+            drainer_id,
+            rules,
+        );
+        if let Some(drainer) = substrate.entities.get_mut(drainer_id) {
             drainer.drain.target = None;
         }
-        let owner = sim
-            .substrate
+        let owner = substrate
             .entities
             .get(expired_id)
             .map(|entity| entity.owner());
         if let Some(owner) = owner {
-            Simulation::invalidate_house_power(&sim.houses, &mut sim.power_states, owner, false);
+            Simulation::invalidate_house_power(houses, &mut *power_states, owner, false);
         } //7020FB /70791D
     }
-    if let Some(entity) = sim.substrate.entities.get_mut(expired_id) {
-        entity.drain = Drain::default();
+    if let Some(entity) = substrate.entities.get_mut(expired_id) {
+        entity.drain = Default::default();
     }
 }
 
@@ -842,7 +1128,34 @@ pub(crate) fn drain_common_step(sim: &mut Simulation, stable_id: u64, rules: &Ru
             .house_alliances
             .is_allied(&sim.interner, target_owner, owner)
     {
-        stop_drain(sim, stable_id, rules);
+        stop_drain(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &mut sim.alpha_shapes,
+            stable_id,
+            rules,
+        );
     }
 }
 
@@ -853,8 +1166,35 @@ pub(crate) fn drain_common_step(sim: &mut Simulation, stable_id: u64, rules: &Ru
 ///    unit's own cell and stop the drain when it is no longer the target.
 /// 2. `0x007361E9..0x00736204`: a `DrainAnim` (`+0x1D4`) left with no
 ///    `DrainTarget` is removed through Stop_Drain.
-pub(crate) fn drain_unit_ai_step(sim: &mut Simulation, stable_id: u64, rules: &RuleSet) {
-    let Some((target, anim, rx, ry)) = sim.substrate.entities.get(stable_id).map(|entity| {
+pub(crate) fn drain_unit_ai_step(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    building_upgrade_art_names: &BuildingUpgradeArtNames,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &mut FogState,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    expiry_listeners: &mut ExpiryListeners,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    power_states: &mut PowerStates,
+    alpha_shapes: &mut AlphaShapes,
+    stable_id: u64,
+    rules: &RuleSet,
+) {
+    let Some((target, anim, rx, ry)) = substrate.entities.get(stable_id).map(|entity| {
         (
             entity.drain.target,
             entity.drain.anim,
@@ -865,23 +1205,75 @@ pub(crate) fn drain_unit_ai_step(sim: &mut Simulation, stable_id: u64, rules: &R
         return;
     };
     if let Some(target) = target
-        && (sim.session.binary_frame() as i32).wrapping_rem(16) == 2
-        && sim
-            .substrate
+        && (session.binary_frame() as i32).wrapping_rem(16) == 2
+        && substrate
             .occupancy
             .first_building_on_layer(rx, ry, MovementLayer::Ground)
             != Some(target)
     {
-        stop_drain(sim, stable_id, rules);
+        stop_drain(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            building_upgrade_art_names,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            fog,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            houses,
+            expiry_listeners,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            power_states,
+            alpha_shapes,
+            stable_id,
+            rules,
+        );
     }
     if anim.is_some()
-        && sim
-            .substrate
+        && substrate
             .entities
             .get(stable_id)
             .is_some_and(|entity| entity.drain.target.is_none())
     {
-        stop_drain(sim, stable_id, rules);
+        stop_drain(
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            building_upgrade_art_names,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            fog,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            houses,
+            expiry_listeners,
+            resolved_terrain,
+            shared_cell_dummy,
+            overlay_grid,
+            smudge_grid_slot,
+            dirty_cells,
+            power_states,
+            alpha_shapes,
+            stable_id,
+            rules,
+        );
     }
 }
 
@@ -892,6 +1284,30 @@ mod tests {
     use crate::sim::combat::TargetKind;
     use crate::sim::command::{Command, CommandEnvelope};
     use crate::sim::house_state::HouseState;
+
+    #[test]
+    fn sparse_drain_avoids_default_storage_and_roundtrips() {
+        let mut drain = crate::util::sparse::Sparse::<Drain>::default();
+        assert!(!drain.is_stored());
+        assert_eq!(
+            crate::util::save_codec::serialize(&drain).unwrap(),
+            crate::util::save_codec::serialize(&Drain::default()).unwrap()
+        );
+        drain.set_target_for_test(Some(7));
+        drain.set_draining_me_for_test(Some(8));
+        assert!(drain.is_stored());
+        let bytes = crate::util::save_codec::serialize(&drain).unwrap();
+        let loaded: crate::util::sparse::Sparse<Drain> =
+            crate::util::save_codec::deserialize(&bytes).unwrap();
+        assert_eq!(*loaded, *drain);
+        assert_eq!(loaded.target(), Some(7));
+        assert_eq!(loaded.draining_me(), Some(8));
+        assert_eq!(
+            crate::util::save_codec::layout::describe::<crate::util::sparse::Sparse<Drain>>()
+                .unwrap(),
+            crate::util::save_codec::layout::describe::<Drain>().unwrap()
+        );
+    }
 
     /// Retail shape: `GAPOWR` is `Drainable=yes` only; the refineries carry
     /// both `ResourceDestination=yes` and `Drainable=yes` (rulesmd.ini
@@ -1093,21 +1509,102 @@ mod tests {
             "still on the ground list"
         );
         sim.session.set_binary_frame_for_test(2);
-        drain_unit_ai_step(&mut sim, disc, &rules);
+        drain_unit_ai_step(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &mut sim.alpha_shapes,
+            disc,
+            &rules,
+        );
         assert_eq!(
             sim.entities().get(disc).unwrap().drain.target(),
             Some(refinery)
         );
         assert!(sim.unmark_entity_remove(refinery, crate::sim::world::UninitContext::new(&rules)));
         sim.session.set_binary_frame_for_test(17);
-        drain_unit_ai_step(&mut sim, disc, &rules);
+        drain_unit_ai_step(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &mut sim.alpha_shapes,
+            disc,
+            &rules,
+        );
         assert_eq!(
             sim.entities().get(disc).unwrap().drain.target(),
             Some(refinery),
             "not a recheck frame"
         );
         sim.session.set_binary_frame_for_test(18);
-        drain_unit_ai_step(&mut sim, disc, &rules);
+        drain_unit_ai_step(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &mut sim.alpha_shapes,
+            disc,
+            &rules,
+        );
         assert_eq!(sim.entities().get(disc).unwrap().drain.target(), None);
         assert_eq!(
             sim.entities().get(refinery).unwrap().drain.draining_me(),
@@ -1734,7 +2231,29 @@ mod tests {
         let disk = sim
             .spawn_object("DISK", "YuriCountry", 30, 30, 0, &rules)
             .expect("disc spawns");
-        attach_drain_anim(&mut sim, disk, &rules);
+        attach_drain_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            disk,
+            &rules,
+        );
         let stray = assert_drain_anim(
             &sim.substrate.entities,
             &sim.substrate.anims,
@@ -1809,7 +2328,29 @@ mod tests {
             plant,
             rules.ares_form()
         ));
-        attach_drain_anim(&mut sim, disk, &rules);
+        attach_drain_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            disk,
+            &rules,
+        );
         let anim = assert_drain_anim(
             &sim.substrate.entities,
             &sim.substrate.anims,
@@ -1849,7 +2390,29 @@ mod tests {
 
         // `0x007361E9`: a ray left without a DrainTarget goes on the next
         // UnitClass::AI, whatever the frame.
-        attach_drain_anim(&mut sim, disk, &rules);
+        attach_drain_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            disk,
+            &rules,
+        );
         let stray = assert_drain_anim(
             &sim.substrate.entities,
             &sim.substrate.anims,
@@ -1857,7 +2420,34 @@ mod tests {
             disk,
         );
         sim.session.set_binary_frame_for_test(5);
-        drain_unit_ai_step(&mut sim, disk, &rules);
+        drain_unit_ai_step(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.power_states,
+            &mut sim.alpha_shapes,
+            disk,
+            &rules,
+        );
         assert_eq!(sim.entities().get(disk).unwrap().drain.anim, None);
         assert!(anim_uninited(
             &sim.substrate.anims,
@@ -1881,7 +2471,29 @@ mod tests {
             plant,
             rules.ares_form()
         ));
-        attach_drain_anim(&mut sim, disk, &rules);
+        attach_drain_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            disk,
+            &rules,
+        );
         let anim = assert_drain_anim(
             &sim.substrate.entities,
             &sim.substrate.anims,
@@ -1909,7 +2521,29 @@ mod tests {
             plant,
             rules.ares_form()
         ));
-        attach_drain_anim(&mut sim, disk, &rules);
+        attach_drain_anim(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            &mut sim.overlay_grid,
+            &mut sim.smudge_grid,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            disk,
+            &rules,
+        );
         let anim = assert_drain_anim(
             &sim.substrate.entities,
             &sim.substrate.anims,

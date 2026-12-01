@@ -7,8 +7,10 @@
 //! (`0x004B0D1B`, `0x006A03EB`), Hover `ProcessMovement` (`0x005153E9`),
 //! Teleport's arrival (`0x0071972E`), Jumpjet touchdown (`0x0054C9F6`),
 //! Drive/Ship `Process_Track` (`0x004B1DBE`, `0x006A1401`), Mech
-//! (`0x005B1894`) and Walk (`0x0075C56C`). Every site but Mech is wired
-//! (`Simulation::pickup_crate_at`); the Mech locomotor has no Rust host.
+//! (`0x005B1894`) and Walk (`0x0075C56C`). The sites the world still reaches
+//! pick it up at once (`Simulation::pickup_crate_at`); Force_Track, the
+//! finalize tail, Walk and Mech leave it for the world
+//! (`crate::sim::movement::track_host::leave_crate_pickup`, sim-scale deviation).
 //!
 //! Body, in native order:
 //! 1. `0x00481A12..0x00481A39`: null actor, `Cell+0x44 == -1`, or an
@@ -42,6 +44,7 @@ use crate::map::cell_index::NativeCellIdentity;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::NativeCellQuery;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::powerups::{
     POWERUP_ARMOR, POWERUP_COUNT, POWERUP_FIREPOWER, POWERUP_HEAL_BASE, POWERUP_MONEY,
@@ -50,14 +53,27 @@ use crate::rules::powerups::{
 use crate::rules::rule_policy::RulePolicy;
 use crate::rules::ruleset::RuleSet;
 use crate::rules::terrain_rules::LandType;
+use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::components::{DriveCoord, Position};
+use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
+use crate::sim::native_identity::NativeUniqueIdCursor;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
+use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::smudge_grid::SmudgeGrid;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::wave::WaveStore;
+use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameEffects;
+use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::house_is_human_player;
 use crate::sim::world::{FrameChannel, SimSoundEvent, Simulation};
 use crate::util::fixed_math::SimFixed;
@@ -374,10 +390,38 @@ fn mcv_preempt(
     mcv_tracked == 0 && session.game_options().bases
 }
 
+/// Whether `cell` holds a crate for `CellClass::PickupCrate @ 0x00481A00`
+/// to act on: an overlay whose OverlayType has `Crate=` (step 1,
+/// `0x00481A12..0x00481A39`). A head commit leaves its pickup for the world
+/// only then ([`crate::sim::movement::track_host::leave_crate_pickup`]); [`pickup_crate`] asks
+/// again.
+pub(crate) fn crate_pickup_due(
+    playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlays: Option<&OverlayGrid>,
+    registry: &OverlayTypeRegistry,
+    cell: (i16, i16),
+) -> bool {
+    let (overlay_id, _) = read_crate_mark_fields(
+        playfield_bounds,
+        playfield_size_height,
+        terrain,
+        shared_cell_dummy,
+        overlays,
+        cell,
+    );
+    overlay_id
+        .and_then(|id| registry.flags(id))
+        .is_some_and(|flags| flags.crate_type)
+}
+
 /// `CellClass::PickupCrate @ 0x00481A00` for `actor_id` committing to
 /// `cell`. Returns native AL: false only when the sprung trigger killed the
-/// actor or the Unit arm placed its vehicle (`0x00482449`); the movement
-/// hosts then drop the head they were installing.
+/// actor or the Unit arm placed its vehicle (`0x00482449`); the hosts that
+/// pick up at once then drop the head they were installing, while a head
+/// commit that left the pickup for the world keeps its head.
 pub(crate) fn pickup_crate(
     sim: &mut Simulation,
     rules: &RuleSet,
@@ -514,13 +558,9 @@ pub(crate) fn pickup_crate(
         cell,
     );
     if policy.uses_match_crates() && sim.session.game_options().crates {
-        if let Err(error) = place_one_random_crate(
-            sim,
-            rules,
-            registry,
-            ForcedPostPrecheckFailure::None,
-            frame_effects,
-        ) {
+        if let Err(error) =
+            place_one_random_crate(sim, rules, registry, ForcedPostPrecheckFailure::None)
+        {
             // The bool pickup receiver has no fallible continuation. Native
             // would fault in the replacement's invalid Image/Mark chain;
             // refuse the remaining pickup effect while keeping prior writes.
@@ -557,7 +597,31 @@ pub(crate) fn pickup_crate(
             )
             .map(|object| object.id.clone());
             let Some(type_id) = chosen else {
-                return spawn_pickup_anim(sim, rules, anim_slot, cell, receiver);
+                return spawn_pickup_anim(
+                    sim.object_placement_scope_depth(),
+                    &mut sim.substrate,
+                    &mut sim.interner,
+                    &mut sim.terrain_objects,
+                    &sim.ore_growth_config,
+                    &mut sim.ore_growth_state,
+                    &sim.session,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.sound_events,
+                    &mut sim.projectiles,
+                    &mut sim.waves,
+                    &mut sim.resolved_terrain,
+                    &sim.shared_cell_dummy,
+                    &mut sim.overlay_grid,
+                    &mut sim.smudge_grid,
+                    &mut sim.dirty_cells,
+                    &mut sim.alpha_shapes,
+                    rules,
+                    anim_slot,
+                    cell,
+                    receiver,
+                );
             };
             match effects::place_unit_crate(
                 sim,
@@ -581,7 +645,31 @@ pub(crate) fn pickup_crate(
                     return false;
                 }
                 UnitCrateOutcome::NoObject => {
-                    return spawn_pickup_anim(sim, rules, anim_slot, cell, receiver);
+                    return spawn_pickup_anim(
+                        sim.object_placement_scope_depth(),
+                        &mut sim.substrate,
+                        &mut sim.interner,
+                        &mut sim.terrain_objects,
+                        &sim.ore_growth_config,
+                        &mut sim.ore_growth_state,
+                        &sim.session,
+                        &mut sim.scenario_rng,
+                        &mut sim.native_unique_ids,
+                        &mut sim.lifecycle_test_events,
+                        &mut sim.sound_events,
+                        &mut sim.projectiles,
+                        &mut sim.waves,
+                        &mut sim.resolved_terrain,
+                        &sim.shared_cell_dummy,
+                        &mut sim.overlay_grid,
+                        &mut sim.smudge_grid,
+                        &mut sim.dirty_cells,
+                        &mut sim.alpha_shapes,
+                        rules,
+                        anim_slot,
+                        cell,
+                        receiver,
+                    );
                 }
                 UnitCrateOutcome::FellBackToMoney => {
                     // `0x0048245D`: only the slot copy is rewritten; the
@@ -638,7 +726,7 @@ pub(crate) fn pickup_crate(
                 );
                 // PickupCrate482C13 plays before the first healing receiver
                 // at482C8C, including that receiver's sound/RNG effects.
-                frame_effects.flush_sound(sim, rules);
+                frame_effects.flush_sound(|| sim.client_world(), rules);
                 effects::apply_heal_base_crate(sim, rules, Some(registry), actor_id, frame_effects);
             }
             POWERUP_DARKNESS => {
@@ -771,14 +859,31 @@ pub(crate) fn pickup_crate(
             }
             POWERUP_NAPALM => {
                 effects::apply_napalm_crate(
-                    sim,
+                    sim.object_placement_scope_depth(),
+                    &mut sim.substrate,
+                    &mut sim.interner,
+                    &mut sim.terrain_objects,
+                    &sim.ore_growth_config,
+                    &mut sim.ore_growth_state,
+                    &sim.session,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.sound_events,
+                    &mut sim.projectiles,
+                    &mut sim.waves,
+                    &mut sim.resolved_terrain,
+                    &sim.shared_cell_dummy,
+                    &mut sim.overlay_grid,
+                    &mut sim.smudge_grid,
+                    &mut sim.dirty_cells,
+                    &mut sim.alpha_shapes,
                     rules,
-                    Some(registry),
                     actor_id,
                     center,
                     magnitude,
-                    frame_effects,
                 );
+                sim.apply_call_follow_ups(rules, frame_effects);
             }
             POWERUP_ICBM => {
                 effects::apply_icbm_crate(
@@ -793,17 +898,18 @@ pub(crate) fn pickup_crate(
             }
             POWERUP_GAS => {
                 effects::apply_gas_crate(
-                    sim,
+                    &mut sim.substrate.call_follow_ups,
+                    &mut sim.interner,
+                    sim.resolved_terrain.as_ref(),
                     rules,
-                    Some(registry),
                     cell,
                     magnitude,
-                    frame_effects,
                 );
+                sim.apply_call_follow_ups(rules, frame_effects);
             }
             POWERUP_TIBERIUM => {
                 if let Err(error) =
-                    effects::apply_tiberium_crate(sim, rules, registry, cell, center, frame_effects)
+                    effects::apply_tiberium_crate(sim, rules, registry, cell, center)
                 {
                     // Native-invalid Image: stop this pickup arm after its
                     // preceding writes, with no later placement/animation draw.
@@ -814,14 +920,56 @@ pub(crate) fn pickup_crate(
             _ => {}
         }
     }
-    spawn_pickup_anim(sim, rules, anim_slot, cell, receiver)
+    spawn_pickup_anim(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        &mut sim.overlay_grid,
+        &mut sim.smudge_grid,
+        &mut sim.dirty_cells,
+        &mut sim.alpha_shapes,
+        rules,
+        anim_slot,
+        cell,
+        receiver,
+    )
 }
 
 /// `0x004832F5..0x00483389`: the slot's `[Powerups]` anim 200 leptons above
 /// the crate centre, `AnimClass(type, coord, 0, 1, 0x600, 0, 0)`; a slot whose
 /// retained animation index is `-1` spawns nothing. Always true.
 fn spawn_pickup_anim(
-    sim: &mut Simulation,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlay_grid: &mut Option<OverlayGrid>,
+    smudge_grid_slot: &mut Option<SmudgeGrid>,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     slot: usize,
     cell: (i16, i16),
@@ -837,8 +985,8 @@ fn spawn_pickup_anim(
         return true;
     };
     // 483307..483334 rereads the retained Cell only for an admitted anim.
-    let center = crate_center(sim.resolved_terrain.as_ref(), cell, receiver);
-    let type_name = sim.interner.intern(&anim);
+    let center = crate_center(resolved_terrain.as_ref(), cell, receiver);
+    let type_name = interner.intern(&anim);
     let mut descriptor = crate::sim::components::AnimClassSpawnDescriptor::new(
         type_name,
         rx,
@@ -855,7 +1003,26 @@ fn spawn_pickup_anim(
     // The retained index selects the current AnimTypeArray (483371..48337E),
     // including a reused slot after Type reset. No later name lookup admits a
     // failed INI read. Missing bound artwork remains an asset-loader gap.
-    if let Err(error) = sim.spawn_anim_at_world(
+    if let Err(error) = spawn_anim_at_world(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        resolved_terrain,
+        shared_cell_dummy,
+        overlay_grid,
+        smudge_grid_slot,
+        dirty_cells,
+        alpha_shapes,
         rules,
         descriptor,
         crate::sim::anim_class::AnimWorldCoord {

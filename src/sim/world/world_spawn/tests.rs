@@ -21,6 +21,7 @@ use crate::sim::world::sim_construction::intern_rule_type_ids;
 use crate::sim::world::sim_construction::resolve_type_handles;
 use crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map;
 use crate::sim::world::spotlight::building_spotlight;
+use crate::sim::world::techno_ai::selected_weapon_fire_error;
 use crate::sim::world::world_spawn::construction::construct_runtime_techno;
 
 const CONSTRUCTOR_RULES: &str = "[InfantryTypes]\n0=E1\n1=SLAV\n\n\
@@ -2076,8 +2077,7 @@ fn techno_constructor_wall_rejection_precedes_mutation_and_keeps_graph_draws_spe
         .entities
         .get(parent_id)
         .unwrap()
-        .spawn_manager
-        .as_ref()
+        .spawn_manager()
         .unwrap()
         .slots()
         .iter()
@@ -2303,8 +2303,7 @@ fn techno_constructor_manager_pools_draw_parent_then_children_and_cancel_as_one_
             .expect("carrier parent");
         assert_eq!(parent.techno_ctor_random_word(), words[0]);
         let child_ids = parent
-            .spawn_manager
-            .as_ref()
+            .spawn_manager()
             .expect("constructor spawn manager")
             .slots()
             .iter()
@@ -2354,7 +2353,7 @@ fn techno_constructor_manager_pools_draw_parent_then_children_and_cancel_as_one_
             .substrate
             .entities
             .get(parent_id)
-            .and_then(|parent| parent.slave_manager.as_ref())
+            .and_then(|parent| parent.slave_manager())
             .expect("constructor slave manager")
             .slaves()
             .collect::<Vec<_>>();
@@ -2412,8 +2411,7 @@ fn techno_constructor_manager_pools_survive_delivery_without_reconstruction() {
                 .entities
                 .get(parent_id)
                 .unwrap()
-                .spawn_manager
-                .as_ref()
+                .spawn_manager()
                 .unwrap()
                 .slots()
                 .iter()
@@ -2424,8 +2422,7 @@ fn techno_constructor_manager_pools_survive_delivery_without_reconstruction() {
                 .entities
                 .get(parent_id)
                 .unwrap()
-                .slave_manager
-                .as_ref()
+                .slave_manager()
                 .unwrap()
                 .slaves()
                 .collect::<Vec<_>>()
@@ -2452,8 +2449,7 @@ fn techno_constructor_manager_pools_survive_delivery_without_reconstruction() {
                 .entities
                 .get(parent_id)
                 .unwrap()
-                .spawn_manager
-                .as_ref()
+                .spawn_manager()
                 .unwrap()
                 .slots()
                 .iter()
@@ -2464,8 +2460,7 @@ fn techno_constructor_manager_pools_survive_delivery_without_reconstruction() {
                 .entities
                 .get(parent_id)
                 .unwrap()
-                .slave_manager
-                .as_ref()
+                .slave_manager()
                 .unwrap()
                 .slaves()
                 .collect::<Vec<_>>()
@@ -3186,7 +3181,25 @@ fn authored_upgrade_turret_waits_for_the_host_to_aim_before_firing() {
     .unwrap();
     assert!(i32::from(initial.wrapping_sub(desired) as i16).abs() > 0x0800);
     assert_eq!(
-        sim.selected_weapon_fire_error(&rules, 1, target, true),
+        selected_weapon_fire_error(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.active_wave_links,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            &sim.power_states,
+            &rules,
+            1,
+            target,
+            true
+        ),
         FireError::Facing,
         "an installed turret must admit the native facing gate",
     );
@@ -3232,7 +3245,25 @@ fn authored_upgrade_turret_waits_for_the_host_to_aim_before_firing() {
                 "GetFireFacing44D80A must use the host Current for an installed turret",
             );
         }
-        let before = sim.selected_weapon_fire_error(&rules, 1, target, true);
+        let before = selected_weapon_fire_error(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &sim.substrate.voxel_anims,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.fog,
+            &sim.house_alliances,
+            &sim.active_wave_links,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            &sim.power_states,
+            &rules,
+            1,
+            target,
+            true,
+        );
         let output = sim
             .advance_app_frame(
                 &[],

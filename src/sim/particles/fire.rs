@@ -29,11 +29,20 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::{
     EntityDamageEvent, RAD_NO_ATTACKER, ReceiverCallFlags, TerrainDamageEvent,
 };
+use crate::sim::entity_store::EntityStore;
 use crate::sim::intern::InternedId;
+use crate::sim::intern::StringInterner;
 use crate::sim::movement::locomotor::MovementLayer;
+use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::CellObjectMember;
+use crate::sim::rng::SimRng;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::AlphaShapes;
+use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::cell_objects;
 use crate::sim::world::effective_shared_cell_dummy;
+use crate::sim::world::lifecycle::logic_objects::retire_particle;
 use crate::sim::world::particle_rng;
 use crate::sim::world::{Simulation, UninitContext};
 use crate::util::native_x87::{
@@ -103,7 +112,12 @@ pub(super) struct FireHit {
 pub(super) trait FireWorld {
     fn owner(
         &mut self,
-        sim: &Simulation,
+        entities: &EntityStore,
+        voxel_anims: &VoxelAnimStore,
+        interner: &StringInterner,
+        terrain_objects: &TerrainObjectStore,
+        terrain: Option<&ResolvedTerrainGrid>,
+        binary_frame: u32,
         rules: &RuleSet,
         owner: Option<u64>,
     ) -> Option<OwnerFacts>;
@@ -115,7 +129,12 @@ pub(super) struct LiveFire<'a>(pub UninitContext<'a>);
 impl FireWorld for LiveFire<'_> {
     fn owner(
         &mut self,
-        sim: &Simulation,
+        entities: &EntityStore,
+        voxel_anims: &VoxelAnimStore,
+        interner: &StringInterner,
+        terrain_objects: &TerrainObjectStore,
+        resolved_terrain: Option<&ResolvedTerrainGrid>,
+        binary_frame: u32,
         rules: &RuleSet,
         owner: Option<u64>,
     ) -> Option<OwnerFacts> {
@@ -124,42 +143,38 @@ impl FireWorld for LiveFire<'_> {
         // 0x0062F9F8..0x0062FA0C: As_Techno on +0xE0. A VoxelAnim owner
         // (AttachedSystem=) is no Techno, so the caller ends spawning
         // (vt+0xF8, 0x0062FBC9) as for no owner.
-        let entity = sim.substrate.entities.get(owner?)?;
+        let entity = entities.get(owner?)?;
         let alive = entity.is_object_alive();
-        let frame = sim.session.binary_frame();
-        let terrain = sim.resolved_terrain.as_ref();
+        let frame = binary_frame;
+        let terrain = resolved_terrain;
         // 0x0062FA20 tests +0x2B4, which the killing hit already cleared.
         let sweep = entity
             .attack_target
             .target()
             .filter(|&target| {
                 alive
-                    && crate::sim::combat::target_present(
-                        Some(target),
-                        &sim.substrate.entities,
-                        &sim.terrain_objects,
-                    )
+                    && crate::sim::combat::target_present(Some(target), entities, terrain_objects)
                     && entity.body_facing.is_rotating(frame)
             })
             .and_then(|target| {
                 let cells = terrain.map(crate::map::resolved_terrain::NativeCellQuery::canonical);
                 let target = target_get_coords(
                     target,
-                    &sim.substrate.entities,
-                    &sim.substrate.voxel_anims,
-                    &sim.terrain_objects,
+                    entities,
+                    voxel_anims,
+                    terrain_objects,
                     cells.as_ref(),
                 )?;
                 let location = object_location(entity, terrain);
                 let flh = fire_coordinate(
-                    &sim.substrate.entities,
-                    &sim.interner,
-                    &sim.terrain_objects,
-                    sim.resolved_terrain.as_ref(),
-                    sim.session.binary_frame(),
+                    entities,
+                    interner,
+                    terrain_objects,
+                    resolved_terrain,
+                    binary_frame,
                     rules,
                     &FireSource::of_entity(entity),
-                    sim.object_type(entity.type_ref(), rules)?,
+                    interner.object_type(entity.type_ref(), rules)?,
                     0,
                     (entity.seldom.weapon_burst.index() & 1) as u8,
                     crate::rules::flh::Flh::default(),
@@ -299,13 +314,27 @@ pub(super) fn tick_system_with(
             .get_mut(system)
             .and_then(|sys| sys.remove_expired_child(id));
         if let Some(particle) = particle {
-            sim.retire_particle(particle, rules);
+            retire_particle(
+                &mut sim.substrate.call_follow_ups,
+                &mut sim.substrate.particle_systems,
+                particle,
+            );
+            sim.apply_call_follow_ups(rules, &mut crate::sim::world::FrameEffects::default());
         }
     }
     sim.substrate.particle_systems.return_walk(marked);
 
     // 0x0062F9F8..0x0062FBC9: follow the owner, or end spawning without one.
-    let facts = world.owner(sim, rules, owner);
+    let facts = world.owner(
+        &sim.substrate.entities,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        sim.resolved_terrain.as_ref(),
+        sim.session.binary_frame(),
+        rules,
+        owner,
+    );
     let Some(sys) = sim.substrate.particle_systems.get_mut(system) else {
         return;
     };
@@ -346,7 +375,18 @@ pub(super) fn tick_system_with(
         target,
         sim.session.map_exceeds_original_size(),
     );
-    spawn_with_insert(sim, rules, system, pst.holds_what, from, to);
+    spawn_with_insert(
+        &mut sim.substrate,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        sim.resolved_terrain.as_ref(),
+        &mut sim.alpha_shapes,
+        rules,
+        system,
+        pst.holds_what,
+        from,
+        to,
+    );
 }
 
 /// `0x0062FA41..0x0062FB84`: the point as far from the owner as its target,
@@ -431,7 +471,11 @@ fn load(bits: NativeF32Bits) -> X87Value {
 /// slots. A Random() of exactly INT_MIN with three particles would write past
 /// the vector natively; this draw folds it to two.
 fn spawn_with_insert(
-    sim: &mut Simulation,
+    substrate: &mut ObjectSubstrate,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     system: u64,
     kind: Option<ParticleTypeId>,
@@ -442,17 +486,27 @@ fn spawn_with_insert(
     let Some(kind) = kind else {
         return;
     };
-    let Some(count) = sim
-        .particle_systems()
+    let Some(count) = substrate
+        .particle_systems
         .get(system)
         .map(|sys| sys.particles.len() + 1)
     else {
         return;
     };
-    let particle = Particle::new(kind, from, to, rules, sim);
-    let back = particle_rng(&mut sim.substrate.particle_systems, &mut sim.scenario_rng)
+    let particle = Particle::new(
+        kind,
+        from,
+        to,
+        rules,
+        substrate,
+        rng,
+        native_unique_ids_slot,
+        terrain,
+        alpha_shapes,
+    );
+    let back = particle_rng(&mut substrate.particle_systems, &mut *rng)
         .next_raw_abs_modulo(INSERT_RANGE.min(count) as u32) as usize;
-    if let Some(sys) = sim.substrate.particle_systems.get_mut(system) {
+    if let Some(sys) = substrate.particle_systems.get_mut(system) {
         sys.particles.insert(count - 1 - back, particle);
     }
 }

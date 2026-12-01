@@ -19,7 +19,10 @@ use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::motion_query::is_moving;
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::team_script_vm::actions::canonical_team_cell;
+use crate::sim::team_script_vm::orders::team_member_assign_target;
+use crate::sim::team_script_vm::orders::team_member_clear_target;
 use crate::sim::team_script_vm::orders::team_member_queue_mission;
+use crate::sim::team_script_vm::team_ai::team_calc_center;
 use crate::sim::team_script_vm::team_ai::team_target_coord;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -115,7 +118,28 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) {
-        self.team_calc_center(team_id, rules);
+        team_calc_center(
+            self.playfield_bounds(),
+            self.object_placement_scope_depth(),
+            &self.substrate.occupancy,
+            &self.substrate.raw_cell_occupation,
+            &self.substrate.entities,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.type_tech_levels,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.team_script_vm,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            team_id,
+            rules,
+        );
         let Some(team) = self.team_script_vm.teams.get_mut(&team_id) else {
             return;
         };
@@ -162,7 +186,21 @@ impl Simulation {
                         .same_pointer(target.into(), self.resolved_terrain.as_ref())
                 })
             {
-                self.team_member_clear_target(id, rules);
+                team_member_clear_target(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.substrate.voxel_anims,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    self.overlay_grid.as_ref(),
+                    id,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
             }
             let Some(target) = self
                 .substrate
@@ -202,7 +240,22 @@ impl Simulation {
                     MissionType::Attack,
                     rules,
                 );
-                self.team_member_assign_target(id, target.into(), rules, frame_effects);
+                team_member_assign_target(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.substrate.voxel_anims,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    self.overlay_grid.as_ref(),
+                    id,
+                    target.into(),
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
             }
         }
         // Coordinate_Move6EBF25..6EBF45 may already have marked +80 on

@@ -21,6 +21,7 @@ use super::spark::{
 };
 use super::spark_world::{SparkCollisionWorld, SparkWorldError};
 use crate::map::resolved_terrain::SharedCellDummy;
+use crate::sim::particles::ParticleSystemStore;
 #[cfg(all(test, tests_sim_p_s))]
 use crate::sim::projectile::ProjectileStore;
 #[cfg(all(test, tests_sim_p_s))]
@@ -32,6 +33,7 @@ use crate::sim::wave::WaveStore;
 use crate::sim::world::ObjectSubstrate;
 #[cfg(all(test, tests_sim_p_s))]
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::logic_objects::retire_particle;
 use crate::sim::world::particle_rng;
 use crate::sim::world::particle_stream;
 
@@ -191,7 +193,16 @@ where
         // same tail (0x005A444C). A Gas or Web system runs its own Web
         // particles with its frame's context ([`super::gas::tick_system`]).
         ParticleBehavesLike::Web => {
-            super::web::tick_particle(p, sim, rules, crate::sim::world::UninitContext::new(rules))
+            super::web::tick_particle(
+                p,
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, &mut crate::sim::world::FrameEffects::empty());
         }
     }
     finish_lifetime(p);
@@ -261,60 +272,58 @@ pub(super) fn move_in_place(
     true
 }
 
-/// The Move and destroy walk AI_Smoke (`0x0062EDE0`) and AI_Gas
-/// (`0x0062E6D0`) end with: over the first `count` children, last first, an
-/// unmarked child takes [`move_dispatch`] and a marked one `destroy`, which
-/// adds its successors, takes it out of the system and retires it. Children
-/// added during the walk wait for the next visit.
+/// One step of the Move and destroy walk AI_Smoke (`0x0062EDE0`) and AI_Gas
+/// (`0x0062E6D0`) end with: over the first `count` children, last first
+/// (`index` starts at `count`), an unmarked child takes [`move_dispatch`],
+/// and the step answers the next marked one for its caller to destroy: add
+/// its successors, take it out of the system and retire it. `None` ends the
+/// walk. Children added during the walk wait for the next visit.
 ///
 /// VERA-only, results unchanged: the system is found once for each run of
 /// unmarked children, which move where they are stored. A marked child, and
 /// an unmarked Fire one, takes a copy, and the system is found again after
 /// it.
-pub(super) fn move_or_destroy_children(
-    sim: &mut Simulation,
+pub(super) fn next_marked_child(
+    particle_systems: &mut ParticleSystemStore,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    binary_frame: u32,
     rules: &RuleSet,
     system: u64,
-    count: usize,
-    mut destroy: impl FnMut(&mut Simulation, &super::Particle),
-) {
-    let frame = sim.session.binary_frame();
-    let mut index = count;
-    while index > 0 {
-        let Some(sys) = sim.substrate.particle_systems.get_mut(system) else {
-            return;
-        };
-        let terrain = sim.resolved_terrain.as_ref();
-        while index > 0
-            && let Some(p) = sys.particles.get_mut(index - 1)
+    index: &mut usize,
+) -> Option<super::Particle> {
+    let frame = binary_frame;
+    while *index > 0 {
+        let sys = particle_systems.get_mut(system)?;
+        let terrain = resolved_terrain;
+        while *index > 0
+            && let Some(p) = sys.particles.get_mut(*index - 1)
         {
             if p.marked_for_deletion || !move_in_place(p, rules, frame, terrain) {
                 break;
             }
-            index -= 1;
+            *index -= 1;
         }
-        if index == 0 {
-            return;
+        if *index == 0 {
+            return None;
         }
-        index -= 1;
-        let Some(mut p) = sys.particles.get(index).cloned() else {
+        *index -= 1;
+        let Some(mut p) = sys.particles.get(*index).cloned() else {
             continue;
         };
         if p.marked_for_deletion {
-            destroy(sim, &p);
-        } else {
-            move_dispatch(
-                &mut p,
-                sim.resolved_terrain.as_ref(),
-                &sim.shared_cell_dummy,
-                sim.session.binary_frame(),
-                rules,
-            );
-            sim.substrate
-                .particle_systems
-                .commit_particle_tick(system, index, p);
+            return Some(p);
         }
+        move_dispatch(
+            &mut p,
+            resolved_terrain,
+            shared_cell_dummy,
+            binary_frame,
+            rules,
+        );
+        particle_systems.commit_particle_tick(system, *index, p);
     }
+    None
 }
 
 /// Dispatch one particle-system object at its current LogicVector slot.
@@ -361,7 +370,8 @@ pub(crate) fn tick_particle_system(
             rules,
         );
         sim.substrate.particle_systems.reinsert_after_tick(sys);
-        finish_system_visit(sim, id, context);
+        finish_system_visit(&mut sim.substrate, id);
+        sim.apply_call_follow_ups(rules, context.effects());
         return true;
     }
     // Firestorm 2.0 `ParticleSystemClass::AI_Web` 0x005A7170 walks its
@@ -382,7 +392,8 @@ pub(crate) fn tick_particle_system(
         tick_one_system(&mut sys, sim, rules);
         sim.substrate.particle_systems.reinsert_after_tick(sys);
     }
-    finish_system_visit(sim, id, context);
+    finish_system_visit(&mut sim.substrate, id);
+    sim.apply_call_follow_ups(rules, context.effects());
     true
 }
 
@@ -397,12 +408,8 @@ pub(super) fn apply_fire_link_release(object_substrate: &mut ObjectSubstrate, id
 
 /// The tail of `ParticleSystemClass::AI @ 0x0062FD60` after the subtype AI:
 /// the lifetime count and the done-and-empty retirement.
-pub(super) fn finish_system_visit(
-    sim: &mut Simulation,
-    id: u64,
-    context: crate::sim::world::UninitContext<'_>,
-) {
-    let substrate = &mut sim.substrate;
+pub(super) fn finish_system_visit(object_substrate: &mut ObjectSubstrate, id: u64) {
+    let substrate = &mut *object_substrate;
     let Some(sys) = substrate.particle_systems.get_mut(id) else {
         return;
     };
@@ -420,9 +427,15 @@ pub(super) fn finish_system_visit(
 
     // `alive && this[+0xF8] && particle_count == 0`, from the same function
     // (with Ares' records empty too, 10026C70).
+    // The retirement is left for the world caller, which applies it when
+    // this returns.
     let retires = sys.done_spawning && sys.holds_no_particles();
     if retires {
-        sim.retire_particle_system(id, context);
+        object_substrate
+            .call_follow_ups
+            .push(crate::sim::world::CallFollowUp::Teardown(
+                crate::sim::world::Teardown::RetireParticleSystem { id },
+            ));
     }
 }
 
@@ -455,7 +468,16 @@ fn tick_one_system(sys: &mut ParticleSystem, sim: &mut Simulation, rules: &RuleS
 /// order — the burst/countdown/facing half first (`spark_spawn.rs`), then the
 /// per-particle dispatch and the backward destroy walk at `0x0062ECE9`.
 fn tick_spark(sys: &mut ParticleSystem, sim: &mut Simulation, rules: &RuleSet) {
-    if let Err(error) = super::spark_spawn::spark_spawn_pass(sys, sim, rules) {
+    if let Err(error) = super::spark_spawn::spark_spawn_pass(
+        sys,
+        &mut sim.substrate,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.combat_light_requests,
+        sim.resolved_terrain.as_ref(),
+        &mut sim.alpha_shapes,
+        rules,
+    ) {
         // Native has no failure exit, and the countdown at the end of the
         // spawn half runs every frame. A refused burst left it untouched, so
         // the system never finished spawning. It stops spawning here; the
@@ -541,7 +563,12 @@ where
             let particle = sys
                 .remove_expired_child(sys.particles[index].stable_id())
                 .expect("the current child is present");
-            sim.retire_particle(particle, rules);
+            retire_particle(
+                &mut sim.substrate.call_follow_ups,
+                &mut sim.substrate.particle_systems,
+                particle,
+            );
+            sim.apply_call_follow_ups(rules, &mut crate::sim::world::FrameEffects::default());
         }
     }
     Ok(())
@@ -622,7 +649,17 @@ mod tests {
         assert_eq!(sim.main_rng.logical_state(), old_rng);
 
         let unknown_id = rules.p_type_id_by_name("U").unwrap();
-        let mut unknown = Particle::new(unknown_id, origin, origin, &rules, &mut sim);
+        let mut unknown = Particle::new(
+            unknown_id,
+            origin,
+            origin,
+            &rules,
+            &mut sim.substrate,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            sim.resolved_terrain.as_ref(),
+            &mut sim.alpha_shapes,
+        );
         let old_rng = sim.main_rng.logical_state();
         tick_particle(&mut unknown, &mut sim, &rules, None, None);
         assert!(unknown.marked_for_deletion());
@@ -636,7 +673,11 @@ mod tests {
             origin,
             IVec3::new(128, 1024, 100),
             &rules,
-            &mut sim,
+            &mut sim.substrate,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            sim.resolved_terrain.as_ref(),
+            &mut sim.alpha_shapes,
         );
         assert_eq!(fire.draw_frame(rules.particle_type(fire_id)), 9);
         let restored: Particle =
@@ -691,7 +732,11 @@ mod tests {
             IVec3::new(5248, 5248, 0),
             IVec3::ZERO,
             &rules,
-            &mut sim,
+            &mut sim.substrate,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            sim.resolved_terrain.as_ref(),
+            &mut sim.alpha_shapes,
         );
         let system = sim.substrate.particle_systems.get_mut(host).unwrap();
         system.done_spawning = true;
@@ -766,7 +811,11 @@ mod tests {
             IVec3::new(at.x, at.y, at.z),
             IVec3::ZERO,
             &rules,
-            &mut sim,
+            &mut sim.substrate,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            sim.resolved_terrain.as_ref(),
+            &mut sim.alpha_shapes,
         );
         let system = sim.substrate.particle_systems.get_mut(host).unwrap();
         system.done_spawning = true;
@@ -852,7 +901,11 @@ mod tests {
                         IVec3::new(i32::from(x) * 256 + 128, 5248, 0),
                         IVec3::ZERO,
                         &rules,
-                        &mut sim,
+                        &mut sim.substrate,
+                        &mut sim.scenario_rng,
+                        &mut sim.native_unique_ids,
+                        sim.resolved_terrain.as_ref(),
+                        &mut sim.alpha_shapes,
                     );
                     sim.substrate
                         .particle_systems
@@ -1235,7 +1288,17 @@ SpawnSparkPercentage=1
                 .map(|(n, name)| {
                     let kind = rules.p_type_id_by_name(name).unwrap();
                     let at = IVec3::new(1000 + 300 * n as i32, 2000, 50);
-                    Particle::new(kind, at, IVec3::new(4000, 2000, 50), &rules, sim)
+                    Particle::new(
+                        kind,
+                        at,
+                        IVec3::new(4000, 2000, 50),
+                        &rules,
+                        &mut sim.substrate,
+                        &mut sim.scenario_rng,
+                        &mut sim.native_unique_ids,
+                        sim.resolved_terrain.as_ref(),
+                        &mut sim.alpha_shapes,
+                    )
                 })
                 .collect()
         };

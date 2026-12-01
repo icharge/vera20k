@@ -5,16 +5,20 @@ use super::Simulation;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::building_art::update_building_anim_power;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::power_system::PowerStates;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::sensor_lifecycle::update_ares_sensor_array;
 use crate::sim::vision::FogState;
 use crate::sim::vision::RevealViewers;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::building_working_sound::building_working_sound_edge;
+use crate::sim::world::building_working_sound::update_building_working_sound;
 use crate::sim::world::shroud_refresh::fog_viewers;
 use crate::sim::{intern::InternedId, power_system, vision};
 use serde::{Deserialize, Serialize};
@@ -283,11 +287,38 @@ impl Simulation {
             .is_operational()
             == operational
         {
-            self.update_building_working_sound(id, rules, frame_effects);
+            update_building_working_sound(
+                &self.substrate.entities,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &self.house_alliances,
+                &self.sound_events,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                &self.super_weapons,
+                id,
+                rules,
+                frame_effects,
+            );
             return;
         }
         // `0x0043FB6D..0x0043FBE3`: the working sound precedes the dispatcher.
-        self.building_working_sound_edge(id, operational, rules, frame_effects);
+        building_working_sound_edge(
+            &self.substrate.entities,
+            &self.interner,
+            &self.session,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.sound_events,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            &self.super_weapons,
+            id,
+            operational,
+            rules,
+            frame_effects,
+        );
         self.dispatch_building_operational(id, rules, registry, frame_effects);
         //43FBEF stores the caller's sample, independently of the dispatcher's
         //fresh vt350 read. Action36 also calls4549B0 but does not store6C8.
@@ -321,7 +352,21 @@ impl Simulation {
         // Ares hook4549F8 (10016E30) updates a sensor array on the on edge
         // right after that arm.
         if rules.ares() && operational {
-            self.update_ares_sensor_array(id, rules, registry);
+            update_ares_sensor_array(
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &mut self.lifecycle_outputs,
+                &self.houses,
+                &self.power_states,
+                id,
+                rules,
+                registry,
+            );
+            self.apply_call_follow_ups(rules, frame_effects);
         }
         // The `0x004549B0` off edge frees a Psychic Tower's captives
         // (`0x00454B3D`) before its gap and power slots.
@@ -334,7 +379,21 @@ impl Simulation {
             self.free_all_captures(id, rules, registry, frame_effects);
             // Ares hook454B5F (10016E30) on the off edge.
             if rules.ares() {
-                self.update_ares_sensor_array(id, rules, registry);
+                update_ares_sensor_array(
+                    &self.substrate.occupancy,
+                    &mut self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.interner,
+                    &self.session,
+                    &mut self.fog,
+                    &mut self.lifecycle_outputs,
+                    &self.houses,
+                    &self.power_states,
+                    id,
+                    rules,
+                    registry,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
             }
         }
         if let Some((_, radius)) = gap_operational_state(
@@ -383,7 +442,34 @@ impl Simulation {
                 );
             }
         }
-        self.update_building_anim_power(id, operational, rules);
+        update_building_anim_power(
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.building_upgrade_art_names,
+            &mut self.terrain_objects,
+            &self.ore_growth_config,
+            &mut self.ore_growth_state,
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &mut self.projectiles,
+            &mut self.waves,
+            &mut self.expiry_listeners,
+            &mut self.resolved_terrain,
+            &self.shared_cell_dummy,
+            &mut self.overlay_grid,
+            &mut self.smudge_grid,
+            &mut self.dirty_cells,
+            &self.power_states,
+            &mut self.alpha_shapes,
+            id,
+            operational,
+            rules,
+        );
     }
 }
 
