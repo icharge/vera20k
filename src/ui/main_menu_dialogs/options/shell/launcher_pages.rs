@@ -170,6 +170,13 @@ pub(super) fn controls(
                     RectPx::new(right, top + 105, 140, 24),
                 );
             }
+            // YuriNET's menu styles and the battle behind the menus, made
+            // for modders for now: here rather than on Extensions.
+            heading(&mut row, "VERA:MenuHeading", 250);
+            combo(&mut row, Combo::MenuStyle, x, 274);
+            combo(&mut row, Combo::MenuBackground, right, 274);
+            combo(&mut row, Combo::ModernTvPicture, x, 330);
+            combo(&mut row, Combo::ModernHideMenu, right, 330);
         }
         Category::Extensions => {
             heading(&mut row, "VERA:ExtensionsAresHeading", 42);
@@ -195,12 +202,6 @@ pub(super) fn controls(
             {
                 check(&mut row, id, x, 209 + i as i32 * 24);
             }
-            // VERA's menu styles and the battle behind the menus.
-            heading(&mut row, "VERA:MenuHeading", 312);
-            combo(&mut row, Combo::MenuStyle, x, 336);
-            combo(&mut row, Combo::MenuBackground, right, 336);
-            combo(&mut row, Combo::ModernTvPicture, x, 392);
-            combo(&mut row, Combo::ModernHideMenu, right, 392);
         }
         _ => unreachable!(),
     }
@@ -289,12 +290,7 @@ impl WideColumns {
 }
 
 /// `category`'s heading over a column at `x`; where its first row starts.
-fn wide_heading(
-    row: &mut impl FnMut(Control, RectPx),
-    category: Category,
-    x: i32,
-    y: i32,
-) -> i32 {
+fn wide_heading(row: &mut impl FnMut(Control, RectPx), category: Category, x: i32, y: i32) -> i32 {
     row(
         Control::Label(PageLabel::Section(category)),
         RectPx::new(x, y, WIDE_COLUMN_W, 17),

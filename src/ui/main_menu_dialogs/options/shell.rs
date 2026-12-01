@@ -589,11 +589,15 @@ impl LauncherOptionsLayout {
                 // The clips play in a skirmish only (`app::commander_feedback`),
                 // and under FF's group a 640x480 page has no row left for the box.
                 Setting::Checkbox(LauncherCheckboxId::CommanderFeedback) => !internet,
-                // The Modern menus' television is the main menu's: a
-                // 640x480 page has no rows left for it in a match.
-                Setting::List(LauncherComboId::ModernTvPicture | LauncherComboId::ModernHideMenu) => {
-                    false
-                }
+                // YuriNET's menu styles are the main menu's, and an
+                // experiment for modders (Options, Experimental): the Esc
+                // menu does not offer them.
+                Setting::List(
+                    LauncherComboId::MenuStyle
+                    | LauncherComboId::MenuBackground
+                    | LauncherComboId::ModernTvPicture
+                    | LauncherComboId::ModernHideMenu,
+                ) => false,
                 _ => true,
             })
             .collect();
@@ -1737,7 +1741,11 @@ mod tests {
                 // The same controls, each once, whatever this build leaves out.
                 for &(control, _) in &page.controls {
                     let count = |layout: &LauncherOptionsLayout| {
-                        layout.controls.iter().filter(|(c, _)| *c == control).count()
+                        layout
+                            .controls
+                            .iter()
+                            .filter(|(c, _)| *c == control)
+                            .count()
                     };
                     assert_eq!(count(&wide), count(&page), "{control:?} {at}");
                 }
@@ -1758,7 +1766,10 @@ mod tests {
                     .map(|&(control, rect)| (control, rect))
                     .collect();
                 for (index, &(control, rect)) in rows.iter().enumerate() {
-                    assert!(rect.x >= 0 && rect.x + rect.w <= panel.x, "{control:?} {at}");
+                    assert!(
+                        rect.x >= 0 && rect.x + rect.w <= panel.x,
+                        "{control:?} {at}"
+                    );
                     assert!(rect.y + rect.h <= wide.status_help.y, "{control:?} {at}");
                     if category == Category::LauncherMain {
                         for &(other, taken) in &rows[index + 1..] {
@@ -1767,7 +1778,10 @@ mod tests {
                     } else {
                         // Its place on the 4:3 page, but for rounding.
                         let old = page.rect(control).unwrap();
-                        assert!((rect.x - old.x).abs() <= 4 && rect.y == old.y, "{control:?} {at}");
+                        assert!(
+                            (rect.x - old.x).abs() <= 4 && rect.y == old.y,
+                            "{control:?} {at}"
+                        );
                     }
                 }
                 for (id, rect) in trackbars(&wide) {
@@ -1815,7 +1829,8 @@ mod tests {
             );
         }
         let voice = layout.trackbar_rect(LauncherTrackbarId::Voice).unwrap();
-        let thumb = dialog.shell_trackbar_thumb_left(LauncherTrackbarId::Voice, voice, layout.scale);
+        let thumb =
+            dialog.shell_trackbar_thumb_left(LauncherTrackbarId::Voice, voice, layout.scale);
         dialog.shell_mouse_down(voice.x + thumb + 5, voice.y + voice.h - 3, &layout);
         assert_eq!(
             dialog.shell_trackbar_hold(),

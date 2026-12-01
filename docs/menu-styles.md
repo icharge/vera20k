@@ -16,8 +16,9 @@ MenuStyle=Classic
 | `BattleTv` | **Battle TV**: the main menu's own art, laid out as Classic widescreen, with the battle playing inside the RA2TS movie's television where its picture would be. |
 | `Modern` | The way C&C Generals opens: the battle fills the window with the game logo in the middle, and the first mouse move, click or key brings in the retail main menu over it. |
 
-An unknown value reads as `Classic`. Options shows the setting as **Menu Style** under
-Extensions (and on the General page of the in-game menu), and a pick applies at once.
+An unknown value reads as `Classic`. Options shows the setting as **Menu Style** on the
+**Experimental** page (the styles are made for modders for now; the in-game menu does
+not offer them), and a pick applies at once.
 
 ## What each style covers
 
@@ -52,7 +53,7 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   area: its rounded sides keep their shape (the outer 22% each side) and its straight
   top and bottom run longer (`shell_paint::three_slice_quads`).
 
-  **TV Picture** (Options, Extensions; not on the in-game page) picks what lies over
+  **TV Picture** (Options, Experimental) picks what lies over
   the battle in it: **Clear** is the battle alone, **Crt** adds faint scanlines, and
   **CrtGrid** (the default) scanlines and a light red radar grid.
 
@@ -80,7 +81,7 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   ModernHideMenu=60 ; Never | 30 | 60 (seconds without input)
   ```
 
-  Options shows it as **Hide Menu** under Extensions. Back from a page, a box or a
+  Options shows it as **Hide Menu** on the Experimental page. Back from a page, a box or a
   match the menu shows at once. Single Player and Movies & Credits show the same
   way, their buttons on the panel under the logo. Moving between these pages, the
   panel slides out to the right over the page's exit and the next page's panel

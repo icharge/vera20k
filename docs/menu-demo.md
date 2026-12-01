@@ -33,7 +33,7 @@ Values (case-insensitive):
   Classic never plays a battle.
 
 A record the campaign list lacks logs the refusal and keeps the retail menu.
-Options shows the setting as **Battle Behind Menus** (Frontline, Random battle,
+Options shows the setting as **Battle Behind Menus** on the Experimental page (Frontline, Random battle,
 then every mission of the campaign list; an empty setting shows as Frontline). A pick
 there starts the next time the main menu is at rest. Which menus show the battle is
 the menu style's (docs/menu-styles.md): Classic never plays one, and Classic
