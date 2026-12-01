@@ -47,6 +47,8 @@ BUTTON_H = 160
 # battle between its grid's lines, and the grid's pitch in source pixels.
 FRAME_RED_ALPHA = 0.78
 FRAME_GRID = 10
+# The most red the steel's warm tint reaches.
+STEEL_TINT = 0.4
 RADAR = 512
 
 
@@ -90,11 +92,16 @@ def frame(source: Image.Image) -> Image.Image:
     green and blue; the steel stays as it is."""
     a = np.asarray(source).astype(np.float32).copy()
     r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
-    redness = np.clip((r - np.maximum(g, b)) / np.maximum(r, 1.0), 0.0, 1.0)
+    # The steel has a warm tint (up to about a third red by this measure):
+    # only what stands clearly redder than that is the HUD's red.
+    tint = np.clip((r - np.maximum(g, b)) / np.maximum(r, 1.0), 0.0, 1.0)
+    redness = np.clip((tint - STEEL_TINT) / (1.0 - STEEL_TINT), 0.0, 1.0)
     solid = a[:, :, 3] > 200
+    # The steel is opaque.
+    a[solid & (tint <= STEEL_TINT), 3] = 255.0
     ys, xs = np.mgrid[0 : a.shape[0], 0 : a.shape[1]]
     line = ((xs % FRAME_GRID) == 0) | ((ys % FRAME_GRID) == 0)
-    grid = line & solid & (redness > 0.35)
+    grid = line & solid & (redness > 0.3)
     a[:, :, 3] *= 1.0 - redness * (1.0 - FRAME_RED_ALPHA)
     # The lines: half way to a lit red, solid.
     lit = np.array([255.0, 52.0, 40.0])
