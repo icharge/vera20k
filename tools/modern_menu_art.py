@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageDraw, ImageEnhance
 
 OUT = Path(__file__).resolve().parent.parent / "src" / "render" / "modern_menu"
 
@@ -107,6 +107,26 @@ def frame(source: Image.Image) -> Image.Image:
     lit = np.array([255.0, 52.0, 40.0])
     a[grid, :3] = a[grid, :3] * 0.45 + lit * 0.55
     a[grid, 3] = 255.0
+    # The window's corners outside the frame's cut corners are black: the
+    # see-through space reached from each corner pixel, and the frame's
+    # soft outer edge there laid over black.
+    # A copy: an image made from an array shares its read-only buffer.
+    clear = Image.fromarray(((a[:, :, 3] < 128) * 255).astype(np.uint8), "L").copy()
+    h, w = clear.height, clear.width
+    for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        if clear.getpixel(corner) == 255:
+            ImageDraw.floodfill(clear, corner, 128)
+    outside = np.asarray(clear) == 128
+    # Grow by two pixels so the frame's antialiased rim goes over black too.
+    grown = outside.copy()
+    for _ in range(2):
+        grown[1:, :] |= grown[:-1, :]
+        grown[:-1, :] |= grown[1:, :]
+        grown[:, 1:] |= grown[:, :-1]
+        grown[:, :-1] |= grown[:, 1:]
+    k = a[grown, 3:4] / 255.0
+    a[grown, :3] = a[grown, :3] * k
+    a[grown, 3] = 255.0
     return Image.fromarray(a.clip(0, 255).astype(np.uint8), "RGBA")
 
 
