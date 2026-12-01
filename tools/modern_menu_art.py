@@ -2,7 +2,7 @@
 
 The art is the YuriNET Modern menu set: a window frame, a menu panel, a
 button in its normal and lit looks and a radar. This cuts each piece to what
-the game draws, makes the frame's red see-through, removes the panel's
+the game draws, makes the frame's red a see-through HUD grid, removes the panel's
 baked-in heading (the game writes the page's own) and derives the pressed and
 disabled buttons. Run from the
 checkout with the folder holding the source PNGs:
@@ -44,8 +44,9 @@ PANEL_TEXT = (275, 120, 670, 182)
 
 BUTTON_H = 160
 # How much of the frame's red (its HUD band and glow) still covers the
-# battle: the steel stays solid.
-FRAME_RED_ALPHA = 0.5
+# battle between its grid's lines, and the grid's pitch in source pixels.
+FRAME_RED_ALPHA = 0.78
+FRAME_GRID = 10
 RADAR = 512
 
 
@@ -83,12 +84,22 @@ def panel(source: Image.Image) -> Image.Image:
 
 
 def frame(source: Image.Image) -> Image.Image:
-    """The frame with its red parts see-through: a pixel counts as red by
-    how far its red channel stands above its green and blue."""
+    """The frame with its red parts made a HUD grid: between the grid's lines
+    the red is see-through, so the battle shows; the lines stay solid and
+    lit. A pixel counts as red by how far its red channel stands above its
+    green and blue; the steel stays as it is."""
     a = np.asarray(source).astype(np.float32).copy()
     r, g, b = a[:, :, 0], a[:, :, 1], a[:, :, 2]
     redness = np.clip((r - np.maximum(g, b)) / np.maximum(r, 1.0), 0.0, 1.0)
+    solid = a[:, :, 3] > 200
+    ys, xs = np.mgrid[0 : a.shape[0], 0 : a.shape[1]]
+    line = ((xs % FRAME_GRID) == 0) | ((ys % FRAME_GRID) == 0)
+    grid = line & solid & (redness > 0.35)
     a[:, :, 3] *= 1.0 - redness * (1.0 - FRAME_RED_ALPHA)
+    # The lines: half way to a lit red, solid.
+    lit = np.array([255.0, 52.0, 40.0])
+    a[grid, :3] = a[grid, :3] * 0.45 + lit * 0.55
+    a[grid, 3] = 255.0
     return Image.fromarray(a.clip(0, 255).astype(np.uint8), "RGBA")
 
 

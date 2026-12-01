@@ -90,8 +90,9 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   and the rest keep their own layout inside the red frame.
 
   Modern's art is YuriNET's Modern menu set (frame, panel, buttons and radar), cut
-  for the game by `tools/modern_menu_art.py` (which also makes the frame's red
-  half see-through, so the battle shows through it) and embedded
+  for the game by `tools/modern_menu_art.py` (which also turns the frame's red
+  into a fine HUD grid over a slightly see-through red, so the battle shows
+  through it) and embedded
   (`render::modern_menu`);
   none of it is retail art. The panel's heading is the game's text, so each page
   shows its own name. The layout
