@@ -184,51 +184,65 @@ task_forces = {
     'TFYINF': ('Yuri infantry', [(8, 'INIT'), (3, 'BRUTE'), (1, 'YURI')]),
     'TFYHVY': ('Yuri heavy', [(2, 'TELE'), (2, 'YTNK'), (1, 'CAOS')]),
     'TFYAIR': ('Yuri discs', [(3, 'DISK')]),
+    # Each base's guard: it holds the base a while, then joins the hunt.
+    'TFAGRD': ('Allied guard', [(3, 'MTNK'), (4, 'E1'), (1, 'GGI')]),
+    'TFSGRD': ('Soviet guard', [(3, 'HTNK'), (4, 'E2'), (1, 'FLAKT')]),
+    'TFYGRD': ('Yuri guard', [(3, 'LTNK'), (4, 'INIT'), (1, 'BRUTE')]),
 }
 scripts = {
-    # Out of the factory to the crossing, hold it a while, then hunt
-    # (Attack, quarry 1: anything) and come back to the crossing between
-    # kills, so the fighting spreads to the bases' defences and back.
-    'SCAHOLD': ('Allied hunt', [(3, 1), (5, 25), (0, 1), (0, 1), (6, 2)]),
-    'SCSHOLD': ('Soviet hunt', [(3, 2), (5, 25), (0, 1), (0, 1), (6, 2)]),
-    'SCYHOLD': ('Yuri hunt', [(3, 15), (5, 25), (0, 1), (0, 1), (6, 2)]),
+    # In from the rear to the crossing, then hunt (Attack, quarry 1:
+    # anything) for as long as the team lives.
+    'SCAHOLD': ('Allied hunt', [(3, 1), (0, 1), (6, 2)]),
+    'SCSHOLD': ('Soviet hunt', [(3, 2), (0, 1), (6, 2)]),
+    'SCYHOLD': ('Yuri hunt', [(3, 15), (0, 1), (6, 2)]),
+    # A base's guard: to the base, guard it, then hunt like the rest.
+    'SCAGRD': ('Allied guard', [(3, 11), (5, 60), (0, 1), (6, 3)]),
+    'SCSGRD': ('Soviet guard', [(3, 12), (5, 60), (0, 1), (6, 3)]),
+    'SCYGRD': ('Yuri guard', [(3, 13), (5, 60), (0, 1), (6, 3)]),
     # Aircraft, Kirovs and discs go for anything near the crossing.
     'SCAAIR': ('Allied air strike', [(1, 2), (1, 15), (3, 7), (6, 1)]),
     'SCSAIR': ('Soviet airships', [(3, 15), (1, 15), (1, 1), (6, 2)]),
     'SCYAIR': ('Yuri discs', [(3, 0), (5, 60), (3, 19), (31, 0)]),
 }
 teams = {
-    'TMAARM': ('Allied armour', A, 'TFAARM', 'SCAHOLD', 3),
-    'TMAINF': ('Allied infantry', A, 'TFAINF', 'SCAHOLD', 4),
-    'TMAHVY': ('Allied heavy', A, 'TFAHVY', 'SCAHOLD', 3),
+    'TMAARM': ('Allied armour', A, 'TFAARM', 'SCAHOLD', 9),
+    'TMAINF': ('Allied infantry', A, 'TFAINF', 'SCAHOLD', 9),
+    'TMAHVY': ('Allied heavy', A, 'TFAHVY', 'SCAHOLD', 9),
     'TMAAIR': ('Allied air', A, 'TFAAIR', 'SCAAIR', 7),
     'TMAEGL': ('Allied eagles', A, 'TFAEGL', 'SCAAIR', 7),
-    'TMSARM': ('Soviet armour', S, 'TFSARM', 'SCSHOLD', 5),
-    'TMSINF': ('Soviet infantry', S, 'TFSINF', 'SCSHOLD', 6),
-    'TMSHVY': ('Soviet heavy', S, 'TFSHVY', 'SCSHOLD', 5),
+    'TMSARM': ('Soviet armour', S, 'TFSARM', 'SCSHOLD', 10),
+    'TMSINF': ('Soviet infantry', S, 'TFSINF', 'SCSHOLD', 10),
+    'TMSHVY': ('Soviet heavy', S, 'TFSHVY', 'SCSHOLD', 10),
     'TMSAIR': ('Soviet Kirovs', S, 'TFSAIR', 'SCSAIR', 8),
     'TMSCHP': ('Soviet choppers', S, 'TFSCHP', 'SCSHOLD', 8),
-    'TMYARM': ('Yuri armour', Y, 'TFYARM', 'SCYHOLD', 16),
-    'TMYINF': ('Yuri infantry', Y, 'TFYINF', 'SCYHOLD', 17),
-    'TMYHVY': ('Yuri heavy', Y, 'TFYHVY', 'SCYHOLD', 16),
+    'TMYARM': ('Yuri armour', Y, 'TFYARM', 'SCYHOLD', 19),
+    'TMYINF': ('Yuri infantry', Y, 'TFYINF', 'SCYHOLD', 19),
+    'TMYHVY': ('Yuri heavy', Y, 'TFYHVY', 'SCYHOLD', 19),
     'TMYAIR': ('Yuri discs', Y, 'TFYAIR', 'SCYAIR', 18),
+    'TMAGRD': ('Allied guard', A, 'TFAGRD', 'SCAGRD', 9),
+    'TMSGRD': ('Soviet guard', S, 'TFSGRD', 'SCSGRD', 10),
+    'TMYGRD': ('Yuri guard', Y, 'TFYGRD', 'SCYGRD', 19),
 }
 # (id, house, name, seconds, actions); every one repeats.
 waves = [
-    ('TRAARM', A, 'Allied armour wave', 35, [('TMAARM', 3)]),
-    ('TRAINF', A, 'Allied infantry wave', 35, [('TMAINF', 4)]),
-    ('TRAHVY', A, 'Allied heavy wave', 70, [('TMAHVY', 3)]),
+    ('TRAARM', A, 'Allied armour wave', 35, [('TMAARM', 9)]),
+    ('TRAINF', A, 'Allied infantry wave', 35, [('TMAINF', 9)]),
+    ('TRAHVY', A, 'Allied heavy wave', 70, [('TMAHVY', 9)]),
     ('TRAAIR', A, 'Allied air strike', 90, [('TMAAIR', 7)]),
     ('TRAEGL', A, 'Allied eagles', 130, [('TMAEGL', 7)]),
-    ('TRSARM', S, 'Soviet armour wave', 35, [('TMSARM', 5)]),
-    ('TRSINF', S, 'Soviet infantry wave', 35, [('TMSINF', 6)]),
-    ('TRSHVY', S, 'Soviet heavy wave', 70, [('TMSHVY', 5)]),
+    ('TRSARM', S, 'Soviet armour wave', 35, [('TMSARM', 10)]),
+    ('TRSINF', S, 'Soviet infantry wave', 35, [('TMSINF', 10)]),
+    ('TRSHVY', S, 'Soviet heavy wave', 70, [('TMSHVY', 10)]),
     ('TRSAIR', S, 'Soviet Kirovs', 90, [('TMSAIR', 8)]),
     ('TRSCHP', S, 'Soviet choppers', 130, [('TMSCHP', 8)]),
-    ('TRYARM', Y, 'Yuri armour wave', 35, [('TMYARM', 16)]),
-    ('TRYINF', Y, 'Yuri infantry wave', 35, [('TMYINF', 17)]),
-    ('TRYHVY', Y, 'Yuri heavy wave', 70, [('TMYHVY', 16)]),
+    ('TRYARM', Y, 'Yuri armour wave', 35, [('TMYARM', 19)]),
+    ('TRYINF', Y, 'Yuri infantry wave', 35, [('TMYINF', 19)]),
+    ('TRYHVY', Y, 'Yuri heavy wave', 70, [('TMYHVY', 19)]),
     ('TRYAIR', Y, 'Yuri discs', 90, [('TMYAIR', 18)]),
+    # A fresh guard for each base, a minute apart.
+    ('TRAGRD', A, 'Allied base guard', 60, [('TMAGRD', 9)]),
+    ('TRSGRD', S, 'Soviet base guard', 60, [('TMSGRD', 10)]),
+    ('TRYGRD', Y, 'Yuri base guard', 60, [('TMYGRD', 19)]),
 ]
 # A camera tour, a chain of triggers each enabled by the one before:
 # (id, waypoint, game seconds before it pans, pan speed). FocusOn's rate 0
@@ -283,7 +297,8 @@ for tid, house, name, secs, acts in waves:
 # The first waves come early, all at once, while the opening fight is on.
 m.trigger('TRFIRST', 'First waves', '13,0,12',
           [f'80,1,{team},0,0,0,0,{wp_letter(wp)}'
-           for team, wp in (('TMAARM', 3), ('TMSARM', 5), ('TMYARM', 16))])
+           for team, wp in (('TMAARM', 9), ('TMSARM', 10), ('TMYARM', 19),
+                            ('TMAGRD', 9), ('TMSGRD', 10), ('TMYGRD', 19))])
 m.chain([(tid, wait,
           ([f'73,0,{ambient},0,0,0,0,A'] if ambient is not None else [])
           + [f'{kind},0,{value},0,0,0,0,A' for kind, value in zip((142, 143, 144), rgb)])

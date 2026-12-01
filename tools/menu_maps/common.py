@@ -134,18 +134,19 @@ class MenuMap:
             import sys
             print('overlap', kind, sx, sy, file=sys.stderr)
         self.occupied.update(cells)
+        # AI Repairable (field 15): the house repairs it when it is hit.
         self.structures.append(
-            f'{house},{kind},256,{x},{y},{facing},None,0,0,1,0,0,None,None,None,0,0')
+            f'{house},{kind},256,{x},{y},{facing},None,0,0,1,0,0,None,None,None,1,0')
         return x, y
 
-    def unit(self, house, kind, sx, sy, facing, mission='Area Guard'):
+    def unit(self, house, kind, sx, sy, facing, mission='Hunt'):
         x, y = self.cell(sx, sy)
         while (x, y) in self.occupied:
             x += 1
         self.occupied.add((x, y))
         self.units.append(f'{house},{kind},256,{x},{y},{facing},{mission},None,0,-1,0,-1,0,0')
 
-    def squad(self, house, kinds, sx, sy, facing, mission='Area Guard'):
+    def squad(self, house, kinds, sx, sy, facing, mission='Hunt'):
         x, y = self.cell(sx, sy)
         while (x, y) in self.occupied:
             x += 1
@@ -264,7 +265,8 @@ class MenuMap:
             w(f'[{hname}]')
             w(f'Country={country}')
             w('TechLevel=10')
-            w('Credits=0')
+            # Money for repairs (the armies build nothing: IQ 0).
+            w('Credits=100000')
             w('IQ=0')
             w('Edge=North')
             w(f'PlayerControl={control}')

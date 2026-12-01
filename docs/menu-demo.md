@@ -68,18 +68,20 @@ which lends only its campaign identity; it is not in the Skirmish map list.
 * **Bases:** each outpost has power plants enough for its defences, and its
   production buildings and power plants are tougher than retail's (the
   map's own `[GAWEAP] Strength=` and so on), so a breakthrough does not end
-  the show.
+  the show. Every building is AI Repairable (`[Structures]` field 15) and the
+  armies hold money for repairs, so a damaged base mends itself.
 * **Action at once:** tanks and infantry of all three sides start in contact
-  on the crossing.
+  on the crossing, hunting (mission `Hunt`).
 * **Keeps going:** repeating triggers send equal waves from each side
   (armour and infantry every 35 game seconds, heavy units every 70, aircraft
   every 90 to 130: Harriers, Black Eagles, two Kirovs, Siege Choppers and
-  Floating Discs). Tanks roll out by the war factory's door and infantry walk
-  out of the barracks (Reinforcement leaves an all-infantry team through a
-  building next to its waypoint); aircraft fly in from the edge. Each wave
-  goes to the crossing, holds it a while, then hunts (team script Attack,
-  quarry 1: anything), returning to the crossing between kills, so the
-  fighting spreads into the bases' defences and back.
+  Floating Discs). Ground waves arrive from off screen behind each base and
+  aircraft fly in from the edge, so nothing appears in view. Each wave goes
+  to the crossing, then hunts (team script Attack, quarry 1: anything) for as
+  long as it lives, so the fighting spreads into the bases' defences.
+* **Base guards:** every minute each side sends a guard (three tanks and
+  five infantry) to its own base; it guards the base a while, then joins
+  the hunt, so the next guard keeps the base manned.
 * **Watching:** the player's house owns nothing and is allied to no army, so
   EVA never reports an ally under attack; the battlefield is revealed on the
   first frame. A campaign has no automatic
@@ -97,9 +99,11 @@ Conscripts march in from the west along a boulevard and the northern
 streets, Conscripts parachute onto the plaza and in front of the American
 line (a `Droppod=yes` team: the plane flies in from the team's
 `TransportWaypoint` and drops at its Reinforcement waypoint), Kirovs and V3s
-come in behind, and Harriers and Black Eagles answer. The waves hold and
-rotate as Frontline's do, and the camera tours the boulevard, the plaza, the
-northern streets and the American base.
+come in behind, and Harriers and Black Eagles answer. American waves arrive
+from off screen behind their base; every wave, and the paratroopers where
+they land, hunts as Frontline's do, the American base gets a guard every
+minute, its buildings repair themselves, and the camera tours the
+boulevard, the plaza, the northern streets and the American base.
 
 Its opening trigger plays Hell March 2 (action 20 with the theme name
 `HM2`, from RA2's theme list, which VERA appends to the playlist). A battle

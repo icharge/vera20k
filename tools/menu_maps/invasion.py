@@ -167,21 +167,25 @@ m.task_forces.update({
     'TFSHVY': ('Soviet heavy', [(1, 'APOC'), (3, 'V3'), (1, 'TTNK'), (1, 'DTRUCK')]),
     'TFSDRP': ('Conscript paradrop', [(8, 'E2')]),
     'TFSAIR': ('Soviet Kirovs', [(2, 'ZEP')]),
+    'TFUGRD': ('American guard', [(3, 'MTNK'), (4, 'E1'), (1, 'GGI')]),
 })
 m.scripts.update({
-    # Hold for 75 seconds, then fall back off screen and leave, so each
-    # side's strength is its last few waves and neither snowballs.
-    'SCUHOLD': ('American hold and rotate', [(3, 1), (5, 75), (3, 9), (31, 0)]),
-    'SCSHOLD': ('Soviet advance and rotate', [(3, 2), (5, 75), (3, 10), (31, 0)]),
-    # Paratroopers fight where they land, then leave like the rest.
-    'SCSDROP': ('Paratroopers hold', [(5, 60), (3, 2), (5, 30), (3, 10), (31, 0)]),
+    # In from the rear to the plaza, then hunt (Attack, quarry 1:
+    # anything) for as long as the team lives.
+    'SCUHOLD': ('American hunt', [(3, 1), (0, 1), (6, 2)]),
+    'SCSHOLD': ('Soviet hunt', [(3, 2), (0, 1), (6, 2)]),
+    # Paratroopers hunt from where they land.
+    'SCSDROP': ('Paratroopers hunt', [(0, 1), (6, 1)]),
+    # The American base's guard: to the base, guard it, then hunt.
+    'SCUGRD': ('American guard', [(3, 11), (5, 60), (0, 1), (6, 3)]),
     'SCUAIR': ('American air strike', [(1, 2), (1, 2), (3, 7), (6, 1)]),
     'SCSAIR': ('Soviet airships', [(3, 1), (1, 1), (1, 1), (3, 8), (31, 0)]),
 })
 m.teams.update({
-    'TMUARM': ('American armour', US, 'TFUARM', 'SCUHOLD', 3),
-    'TMUINF': ('American infantry', US, 'TFUINF', 'SCUHOLD', 4),
-    'TMUHVY': ('American heavy', US, 'TFUHVY', 'SCUHOLD', 3),
+    'TMUARM': ('American armour', US, 'TFUARM', 'SCUHOLD', 9),
+    'TMUINF': ('American infantry', US, 'TFUINF', 'SCUHOLD', 9),
+    'TMUHVY': ('American heavy', US, 'TFUHVY', 'SCUHOLD', 9),
+    'TMUGRD': ('American guard', US, 'TFUGRD', 'SCUGRD', 9),
     'TMUAIR': ('American air', US, 'TFUAIR', 'SCUAIR', 7),
     'TMUEGL': ('American eagles', US, 'TFUEGL', 'SCUAIR', 7),
     'TMSCOL': ('Soviet column', SU, 'TFSCOL', 'SCSHOLD', 5),
@@ -194,9 +198,10 @@ m.teams.update({
 })
 # (id, house, name, game seconds, (team, waypoint) list); every one repeats.
 WAVES = [
-    ('TRUARM', US, 'American armour', 35, [('TMUARM', 3)]),
-    ('TRUINF', US, 'American infantry', 30, [('TMUINF', 4)]),
-    ('TRUHVY', US, 'American heavy', 70, [('TMUHVY', 3)]),
+    ('TRUARM', US, 'American armour', 35, [('TMUARM', 9)]),
+    ('TRUINF', US, 'American infantry', 30, [('TMUINF', 9)]),
+    ('TRUHVY', US, 'American heavy', 70, [('TMUHVY', 9)]),
+    ('TRUGRD', US, 'American base guard', 60, [('TMUGRD', 9)]),
     ('TRUAIR', US, 'American air strike', 80, [('TMUAIR', 7)]),
     ('TRUEGL', US, 'American eagles', 120, [('TMUEGL', 7)]),
     ('TRSCOL', SU, 'Soviet column', 35, [('TMSCOL', 5)]),
@@ -230,7 +235,7 @@ for tid, house, name, secs, acts in WAVES:
 # The first column and the first paradrop come at once.
 m.trigger('TRFIRST', 'First waves', '13,0,10',
           [f'80,1,{team},0,0,0,0,{wp_letter(wp)}'
-           for team, wp in (('TMSCOL', 5), ('TMSDRP', 13), ('TMUARM', 3))])
+           for team, wp in (('TMSCOL', 5), ('TMSDRP', 13), ('TMUARM', 9), ('TMUGRD', 9))])
 if not CAMERA_TOUR_ON:
     CAMERA_TOUR = [('TRCAM1', 0, 30, 0)]  # back to the plaza, again and again
 m.chain([(tid, secs, [f'48,0,{speed},0,0,0,0,{wp_letter(wp)}'])
