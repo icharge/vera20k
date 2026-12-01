@@ -30,6 +30,41 @@ const STATUS_RGB: [f32; 3] = [1.0, 0.78, 0.72];
 /// The heading and the version: the mockup's warm yellow.
 const HEADING_RGB: [f32; 3] = [1.0, 0.84, 0.25];
 
+/// How long the frame takes to fade fully out or in.
+const FRAME_FADE_MS: f32 = 400.0;
+
+/// How much of the Modern frame shows, 0 to 1, and when that was set.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FrameFade {
+    level: f32,
+    at_ms: u64,
+}
+
+impl FrameFade {
+    /// The level a frame later, moving towards shown (`shown`) or hidden at
+    /// an even pace; a first look starts where it is wanted.
+    fn step(last: Option<Self>, shown: bool, now_ms: u64) -> Self {
+        let target = if shown { 1.0 } else { 0.0 };
+        let level = last.map_or(target, |last| {
+            let step = now_ms.saturating_sub(last.at_ms) as f32 / FRAME_FADE_MS;
+            if last.level < target {
+                (last.level + step).min(target)
+            } else {
+                (last.level - step).max(target)
+            }
+        });
+        Self {
+            level,
+            at_ms: now_ms,
+        }
+    }
+
+    /// The frame's opacity, eased.
+    pub(crate) fn alpha(self) -> f32 {
+        self.level * self.level * (3.0 - 2.0 * self.level)
+    }
+}
+
 /// Whether the page on screen is one the Modern panel shows (the main menu,
 /// Single Player, Movies & Credits); the others keep their traditional
 /// layout inside the frame.
@@ -53,18 +88,13 @@ pub(crate) fn ensure_art(
         h as i32,
         crate::ui::main_menu_shell::MAIN_MENU_BUTTONS,
     );
-    // The pages with the Modern panel show the frame at its own size; a
-    // fitted page (Skirmish, Options, online) fills the window, so its frame
-    // is a thin edge that covers no more of the page than the steel one
-    // the other styles draw.
+    // The frame shows on the pages with the Modern panel and fades out over
+    // a page in the traditional layout (Skirmish, Options, online), which
+    // fills the window itself.
     let panel_page = panel_page(frontend);
-    let frame = if panel_page {
-        layout.frame_scale
-    } else {
-        layout
-            .frame_scale
-            .min(h as f32 / 600.0 * 10.0 / crate::ui::main_menu_shell::FRAME_ART.band)
-    };
+    let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+    frontend.modern_frame = Some(FrameFade::step(frontend.modern_frame, panel_page, now_ms));
+    let frame = layout.frame_scale;
     glide_logo(frontend, renderer, panel_page);
     ModernMenuArt::ensure(
         &mut frontend.modern_menu_art,
@@ -405,6 +435,7 @@ pub(crate) fn modern_paint<'a>(
     text: ModernText,
     reveal: f32,
     panel_in: f32,
+    frame_alpha: f32,
 ) -> ModernPaint<'a> {
     let fade = reveal.clamp(0.0, 1.0);
     // The panel follows the reveal and the page's own entry.
@@ -424,12 +455,19 @@ pub(crate) fn modern_paint<'a>(
         }
     }
     let mut frame = Vec::new();
-    modern_menu::nine_slice(art.frame, layout.screen, 1.0, true, &mut frame);
-    frame.extend(scan_lights(
-        art,
-        layout,
-        crate::app::match_runtime::frame_pacer::wall_clock_ms(),
-    ));
+    modern_menu::nine_slice(art.frame, layout.screen, frame_alpha, true, &mut frame);
+    frame.extend(
+        scan_lights(
+            art,
+            layout,
+            crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+        )
+        .into_iter()
+        .map(|light| SpriteInstance {
+            alpha: light.alpha * frame_alpha,
+            ..light
+        }),
+    );
 
     let mut draws = vec![
         TexturedDraw {
@@ -562,6 +600,7 @@ pub(crate) fn modern_frame<'a>(
         text,
         reveal,
         panel_in(frontend, std::time::Instant::now()),
+        frontend.modern_frame.map_or(1.0, FrameFade::alpha),
     );
     frame.labels = paint.labels;
     if reveal < 0.05 {

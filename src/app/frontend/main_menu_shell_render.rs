@@ -93,15 +93,16 @@ pub(crate) fn menu_demo_logo_draw(
 /// pages): a steel frame along all four edges of `window`, a mid-grey band
 /// with a light outer edge and a dark inner line, the shades of the shell's
 /// own metal, drawn from the shell atlas's white pixel. In the Modern style
-/// (`modern` is its art) the frame is Modern's red steel instead.
+/// (`modern` is its art and how much of its frame shows) the frame is
+/// Modern's own, fading out over these pages.
 pub(crate) fn window_frame<'a>(
     atlas: Option<&'a crate::render::skirmish_shell_chrome::SkirmishShellChromeAtlas>,
-    modern: Option<&'a crate::render::modern_menu::ModernMenuArt>,
+    modern: Option<(&'a crate::render::modern_menu::ModernMenuArt, f32)>,
     window: RectPx,
 ) -> Vec<TexturedDraw<'a>> {
-    if let Some(art) = modern {
+    if let Some((art, alpha)) = modern {
         let mut instances = Vec::new();
-        crate::render::modern_menu::nine_slice(art.frame, window, 1.0, true, &mut instances);
+        crate::render::modern_menu::nine_slice(art.frame, window, alpha, true, &mut instances);
         return vec![TexturedDraw {
             texture: &art.texture,
             instances,

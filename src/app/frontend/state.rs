@@ -85,6 +85,8 @@ pub(crate) struct FrontendState {
     /// The Modern page on screen and when it opened
     /// (`modern_menu_render::PageEntry`).
     pub(crate) modern_page: Option<super::modern_menu_render::PageEntry>,
+    /// How much of the Modern frame shows (`modern_menu_render::FrameFade`).
+    pub(crate) modern_frame: Option<super::modern_menu_render::FrameFade>,
     /// The menu style (`[VERA] MenuStyle=`) the pages lay out and paint in:
     /// a copy of the profile's, taken at the start of each frame, so layout
     /// and input read one value for the whole frame.
@@ -307,11 +309,18 @@ pub(crate) struct FrontendState {
 }
 
 impl FrontendState {
-    /// The Modern menu art while the menus are in the Modern style.
-    pub(crate) fn modern_art(&self) -> Option<&crate::render::modern_menu::ModernMenuArt> {
+    /// The Modern menu art while the menus are in the Modern style, with
+    /// how much of its frame shows now (`modern_menu_render::FrameFade`).
+    pub(crate) fn modern_art(&self) -> Option<(&crate::render::modern_menu::ModernMenuArt, f32)> {
         self.modern_menu_art
             .as_ref()
             .filter(|_| self.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern)
+            .map(|art| {
+                let alpha = self
+                    .modern_frame
+                    .map_or(1.0, super::modern_menu_render::FrameFade::alpha);
+                (art, alpha)
+            })
     }
 
     /// Whether any main-menu modal dialog (exit confirm, options, keyboard)

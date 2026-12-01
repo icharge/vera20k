@@ -87,7 +87,8 @@ Extensions (and on the General page of the in-game menu), and a pick applies at 
   slides in, while the logo glides to its new place (it never jumps: every move,
   the reveal's and a resized window's too, eases in over about a tenth of a
   second); Skirmish, Options, the online pages
-  and the rest keep their own layout inside a thin red frame: the battle shows only
+  and the rest keep their own layout: the frame fades out as one opens (and back
+  in on returning to a Modern page), the battle shows only
   through the page itself (black at its sides), and its sound fades out while such a
   page shows and back in on the Modern pages. Two soft scan lights run round the
   frame's red grid.
