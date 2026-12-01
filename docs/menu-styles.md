@@ -123,10 +123,10 @@ not offer them), and a pick applies at once.
   and hint at rest, the first input bringing in the panel from the right, the
   hide timer (`ModernHideMenu=`), Single Player and Movies & Credits on the
   panel, and the other pages in their own layout (with neither battle nor
-  movie behind them). As the panel comes in, the radar and the logo glide
-  together to the middle of the room left of the panel, the logo shrinking to
-  fit it. No battle loads (`MenuDemoMap=` is ignored) and the RA2TS movie does
-  not play.
+  movie behind them). Its panel stands in the middle of the window, over the
+  radar's middle, and as it comes in the logo rises from the middle into the
+  room above it. No battle loads (`MenuDemoMap=` is ignored) and the RA2TS
+  movie does not play.
 
   The art is the radar set made for YuriNET, prepared by
   `tools/radar_menu_art.py` and embedded; none of it is retail art. The batch

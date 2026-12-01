@@ -155,7 +155,14 @@ pub(crate) fn modern_panel_layout(
     let panel_scale = panel_w / PANEL_ART.width;
     let panel_h = u(column_h(buttons as f32));
     let version_h = u(LINE_H);
-    let panel_x = w - margin - panel_w;
+    let radar = style == super::MenuStyle::Radar;
+    // Modern's panel stands at the right; Radar's in the middle, over the
+    // radar's middle.
+    let panel_x = if radar {
+        (w - panel_w) / 2.0
+    } else {
+        w - margin - panel_w
+    };
     let panel_y = (h - margin - version_h - panel_h).max(margin);
     let panel = RectPx::new(px(panel_x), px(panel_y), px(panel_w), px(panel_h));
     let (hx0, hy0, hx1, hy1) = PANEL_ART.heading;
@@ -190,15 +197,19 @@ pub(crate) fn modern_panel_layout(
     // band and a clear gap above the panel.
     let logo_top = band + u(2.0);
     let logo_h = panel_y - logo_top - u(LOGO_GAP);
-    let logo_w = (panel_w * LOGO_WIDEN).min(w * 0.5).max(panel_w);
-    let logo = (logo_h >= u(30.0)).then(|| {
-        RectPx::new(
-            px(panel_x + panel_w - logo_w),
-            px(logo_top),
-            px(logo_w),
-            px(logo_h),
-        )
-    });
+    // Radar's stands centred over its panel, as wide as the window's middle.
+    let logo_w = if radar {
+        (w * 0.6).max(panel_w)
+    } else {
+        (panel_w * LOGO_WIDEN).min(w * 0.5).max(panel_w)
+    };
+    let logo_x = if radar {
+        (w - logo_w) / 2.0
+    } else {
+        panel_x + panel_w - logo_w
+    };
+    let logo =
+        (logo_h >= u(30.0)).then(|| RectPx::new(px(logo_x), px(logo_top), px(logo_w), px(logo_h)));
     let left_w = panel_x - 2.0 * margin;
     let status = RectPx::new(
         px(margin),

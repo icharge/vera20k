@@ -323,20 +323,16 @@ fn glide(reveal: f32) -> f32 {
     even * even * (3.0 - 2.0 * even)
 }
 
-/// Where the Radar style's radar has its middle at `reveal`: the window's
-/// middle at rest (0), the middle of the room left of the panel with the
-/// menu in (1).
-pub(crate) fn radar_centre(layout: &ModernPanelLayout, reveal: f32) -> [f32; 2] {
-    let (w, h) = (layout.screen.w as f32, layout.screen.h as f32);
-    let rest = w / 2.0;
-    let menu = layout.panel.x.max(0) as f32 / 2.0;
-    [rest + (menu - rest) * glide(reveal), h / 2.0]
+/// Where the Radar style's radar has its middle: the window's, under the
+/// menu, which stands in the middle in that style.
+pub(crate) fn radar_centre(layout: &ModernPanelLayout) -> [f32; 2] {
+    [layout.screen.w as f32 / 2.0, layout.screen.h as f32 / 2.0]
 }
 
 /// The game logo where `reveal` has it: in the middle of the window at rest
 /// (0), in the panel's logo slot with the menu in (1), gliding between. In
-/// the Radar style (`radar`) it stays at the radar's middle
-/// (`radar_centre`), as wide as the room left of the panel allows.
+/// the Radar style (`radar`) it rests at the radar's middle and rises into
+/// its slot over the centred panel.
 pub(crate) fn logo_rect(
     layout: &ModernPanelLayout,
     native: (i32, i32),
@@ -349,20 +345,12 @@ pub(crate) fn logo_rect(
     let aspect = native.1 as f32 / native.0 as f32;
     let (w, h) = (layout.screen.w as f32, layout.screen.h as f32);
     let rest_w = (w * 0.48).min(h * 0.34 / aspect);
-    if radar {
-        let [cx, cy] = radar_centre(layout, reveal);
-        let room = layout.panel.x.max(0) as f32 * 0.85;
-        let width = rest_w + (rest_w.min(room) - rest_w) * glide(reveal);
-        let height = width * aspect;
-        let rect = RectPx::new(
-            (cx - width / 2.0).round() as i32,
-            (cy - height / 2.0).round() as i32,
-            width.round() as i32,
-            height.round() as i32,
-        );
-        return (rect.w > 0 && rect.h > 0).then_some(rect);
-    }
-    let rest = ((w - rest_w) / 2.0, h * 0.47 - rest_w * aspect / 2.0, rest_w);
+    let rest_y = if radar { 0.5 } else { 0.47 };
+    let rest = (
+        (w - rest_w) / 2.0,
+        h * rest_y - rest_w * aspect / 2.0,
+        rest_w,
+    );
     // In the slot: as wide as fits, centred over it, its top at the slot's
     // top (just under the frame). With no slot it shrinks away into the
     // panel's top.
@@ -725,16 +713,7 @@ pub(crate) fn modern_frame<'a>(
         .as_ref()
         .filter(|_| frontend.menu_style == MenuStyle::Radar)
         .map(|radar| {
-            // The radar's middle is the logo's, so the two glide together.
-            let pivot = logo.map_or_else(
-                || radar_centre(&layout, reveal),
-                |(_, _, rect)| {
-                    [
-                        rect.x as f32 + rect.w as f32 / 2.0,
-                        rect.y as f32 + rect.h as f32 / 2.0,
-                    ]
-                },
-            );
+            let pivot = radar_centre(&layout);
             radar.scene(
                 layout.screen,
                 pivot,
@@ -797,16 +776,15 @@ mod tests {
     }
 
     #[test]
-    fn the_radar_logo_moves_from_the_middle_to_the_room_left_of_the_panel() {
+    fn the_radar_menu_stands_in_the_middle_under_the_logo() {
         let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Radar);
+        assert!((layout.panel.x + layout.panel.w / 2 - 640).abs() <= 1);
         let rest = logo_rect(&layout, (400, 160), 0.0, true).unwrap();
         assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
         assert!((rest.y + rest.h / 2 - 360).abs() <= 1);
+        // With the menu in, the logo stands centred above the panel.
         let shown = logo_rect(&layout, (400, 160), 1.0, true).unwrap();
-        // Clear of the panel, centred on the radar.
-        assert!(shown.x >= 0 && shown.x + shown.w <= layout.panel.x);
-        let [cx, cy] = radar_centre(&layout, 1.0);
-        assert!((shown.x as f32 + shown.w as f32 / 2.0 - cx).abs() <= 1.0);
-        assert!((shown.y as f32 + shown.h as f32 / 2.0 - cy).abs() <= 1.0);
+        assert!((shown.x + shown.w / 2 - 640).abs() <= 1);
+        assert!(shown.y + shown.h <= layout.panel.y);
     }
 }
