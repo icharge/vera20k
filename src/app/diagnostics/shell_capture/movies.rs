@@ -1549,7 +1549,7 @@ impl MoviesCapture {
                             &state.match_state,
                             &state.process_assets,
                             &mut state.audio.sfx_player,
-                            state.persistence.options_profile.wide_main_menu,
+                            state.persistence.options_profile.wide_menus(),
                             down,
                         );
                         if let Some(step) = step {
@@ -1560,7 +1560,7 @@ impl MoviesCapture {
                     // list grows them with it.
                     let list = crate::app::frontend::shell_layout::movie_list_layout(
                         &state.renderer.gpu,
-                        state.persistence.options_profile.wide_main_menu,
+                        state.persistence.options_profile.wide_menus(),
                     )
                     .list;
                     let base =

@@ -463,7 +463,7 @@ fn copy_demo_world_left_of_sidebar(
         // battle, which fills the window (`frontend::modern_menu_render`).
         DemoCopy::MenuPage if modern => (layout.scale.window(), all),
         // The page: the scaled 800x600 dialog, reaching left to the movie
-        // frame where Classic widescreen spreads it to the window's edge.
+        // frame where Battle TV spreads it to the window's edge.
         DemoCopy::MenuPage => {
             let dialog = layout.scale.dialog_rect();
             let left = dialog.x.min(layout.movie.x).max(0);

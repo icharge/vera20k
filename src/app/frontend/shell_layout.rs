@@ -175,9 +175,6 @@ pub(crate) fn main_menu_layout(
     match style {
         MenuStyle::BattleTv => crate::ui::main_menu_shell::compute_modern_layout(w, h),
         MenuStyle::Modern => crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h),
-        MenuStyle::Widescreen if fitted => {
-            crate::ui::main_menu_shell::compute_widescreen_layout(w, h)
-        }
         _ => match wide.then(|| compute_wide_layout(w, h)).flatten() {
             Some(layout) => layout,
             None => pick_at(fitted, (w, h), compute_layout),
@@ -213,7 +210,7 @@ pub(crate) fn shell_scale_for_screen(size: (u32, u32)) -> ShellScale {
 /// The menu pages with the movie (Single Player `0x100`, Movies & Credits
 /// `0x101`), for painting and for the pointer alike, in the player's menu
 /// style as [`main_menu_layout`] has it: Modern puts their buttons on its
-/// own panel, Classic widescreen and Battle TV spread them, and Classic is
+/// own panel, Battle TV spreads them, and Classic is
 /// the retail page, wide where `wide` (`[VERA] WideMainMenu=`) asks.
 pub(crate) fn movie_page_layout(
     gpu: &GpuContext,
@@ -284,7 +281,7 @@ pub(crate) fn sync_skirmish_wide(
     options_profile: &RetailOptionsProfile,
 ) {
     frontend.skirmish_shell_state.panel_map = options_profile.skirmish_panel_map;
-    let wide = options_profile.wide_main_menu
+    let wide = options_profile.wide_menus()
         && shows_skirmish_pages(frontend.shell_route)
         && skirmish::compute_wide_layout(
             renderer.render_width(&frontend.screen),
@@ -489,7 +486,7 @@ pub(crate) fn launcher_options_layout(
         renderer.render_height(screen) as i32,
     );
     let wide = options_profile
-        .wide_main_menu
+        .wide_menus()
         .then(|| LauncherOptionsLayout::wide(width, height, category))
         .flatten();
     let layout = if let Some(wide) = wide {

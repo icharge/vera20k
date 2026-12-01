@@ -232,7 +232,7 @@ pub fn compute_layout(screen_w: u32, screen_h: u32) -> MainMenuShellLayout {
     }
 }
 
-/// VERA's Classic widescreen `0xE2` (`MenuStyle::Widescreen`): the verified
+/// The spread `0xE2` Battle TV and Modern build on: the verified
 /// 800x600 dialog at the window's right edge, scaled to its height, with the
 /// movie frame and the lower strip spreading over the width it leaves at the
 /// left and the status line keeping its place from the window's left edge.

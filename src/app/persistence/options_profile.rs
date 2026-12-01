@@ -669,6 +669,13 @@ impl RetailOptionsLoad {
 }
 
 impl RetailOptionsProfile {
+    /// Whether the traditional-layout pages take a wide window's whole
+    /// width: `wide_main_menu`, or always in a menu style that plays a
+    /// battle (`MenuStyle::wide_menus`).
+    pub(crate) fn wide_menus(&self) -> bool {
+        self.menu_style.wide_menus(self.wide_main_menu)
+    }
+
     pub(crate) fn unlocked_movies(&self, catalog: MovieCatalog) -> Vec<MovieEntry> {
         catalog.entries(self.movie_progress[catalog as usize])
     }

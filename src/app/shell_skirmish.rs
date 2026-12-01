@@ -368,7 +368,7 @@ impl App {
     ) -> bool {
         let yr_original_style = options_profile.plays_yr_original_style();
         // VERA: the wide pages' art comes and goes with `[VERA] WideMainMenu=`.
-        let wide = options_profile.wide_main_menu;
+        let wide = options_profile.wide_menus();
         if frontend
             .skirmish_shell_chrome
             .as_ref()

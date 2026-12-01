@@ -1575,7 +1575,7 @@ impl App {
             &state.process_assets,
             &mut state.audio.sfx_player,
             page,
-            state.persistence.options_profile.wide_main_menu,
+            state.persistence.options_profile.wide_menus(),
             down,
         ) else {
             return;

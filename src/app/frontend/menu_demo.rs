@@ -368,7 +368,7 @@ pub(crate) fn failure_notice(reason: &str) -> String {
 }
 
 /// What plays behind the menus. Classic is the retail menu and plays none;
-/// Classic widescreen and Modern are drawn over a battle, the setting's, or
+/// Battle TV and Modern are drawn over a battle, the setting's, or
 /// Frontline when it names none.
 pub(crate) fn configured_background(
     profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
@@ -589,7 +589,7 @@ mod tests {
             ..RetailOptionsProfile::default()
         };
         assert_eq!(super::configured_background(&profile), MenuBackground::Off);
-        for style in [MenuStyle::Widescreen, MenuStyle::BattleTv] {
+        for style in [MenuStyle::BattleTv, MenuStyle::Modern] {
             profile.menu_style = style;
             assert_eq!(
                 super::configured_background(&profile),

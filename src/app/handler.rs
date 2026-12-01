@@ -503,7 +503,7 @@ impl App {
                     &state.match_state,
                     &state.process_assets,
                     &mut state.audio.sfx_player,
-                    state.persistence.options_profile.wide_main_menu,
+                    state.persistence.options_profile.wide_menus(),
                     down,
                 );
                 if let Some(step) = step {

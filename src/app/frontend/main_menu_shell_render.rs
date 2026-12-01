@@ -475,7 +475,7 @@ pub(crate) fn push_list_backing(
 
 /// The RA2TS movie filling `rect`, once its session is loaded. The movie
 /// draws its own television frame, so in a rect wider than the movie's
-/// shape (Classic widescreen's spread area, `MenuStyle::Widescreen`) it
+/// shape (Battle TV's spread area) it
 /// keeps that shape, centred, with the shell background spread around it
 /// ([`spread_parent_background_instances`]).
 pub(crate) fn movie_draw(
@@ -675,8 +675,8 @@ pub(crate) fn modern_tv<'a>(
     out
 }
 
-/// [`shell_parent_background_instances`] for Classic widescreen's spread
-/// page (`MenuStyle::Widescreen`): the canvas's movie-frame columns, left
+/// [`shell_parent_background_instances`] for Battle TV's spread
+/// page (`MenuStyle::BattleTv`): the canvas's movie-frame columns, left
 /// of the right panel, spread from the window's left edge to `movie`'s
 /// right, the frame's rounded corners kept and its straight top and bottom
 /// run on ([`shell_paint::spread_quads`]); the rest at its scaled place.
@@ -935,7 +935,7 @@ pub(crate) fn ensure_movie_for_current_layout(
     let layout = shell_layout::main_menu_layout(
         &renderer.gpu,
         frontend.menu_style,
-        options_profile.wide_main_menu,
+        options_profile.wide_menus(),
     );
     let yr_original_style = options_profile.plays_yr_original_style();
     let requested_identity =
@@ -1207,7 +1207,7 @@ fn render_main_menu(
     let sliding = !matches!(slide, MainMenuSlide::Steady);
     let leaving = matches!(slide, MainMenuSlide::Exit(_));
     // Modern's television is the movie's frame, so the movie keeps playing
-    // behind its battle; Classic widescreen's battle replaces it.
+    // behind its battle; elsewhere the battle replaces it.
     let movie_shown = main_menu_movie_visible(
         demo && !modern && !intro,
         sliding,
@@ -1218,7 +1218,7 @@ fn render_main_menu(
         return Ok(false);
     }
 
-    let wide_main_menu = persistence.options_profile.wide_main_menu;
+    let wide_main_menu = persistence.options_profile.wide_menus();
     let layout = shell_layout::main_menu_layout(&renderer.gpu, frontend.menu_style, wide_main_menu);
     let page = layout.page();
     sync_wide_backdrop(renderer, frontend, &page, WidePage::MainMenu);

@@ -1897,7 +1897,7 @@ fn click_main_menu(
     let layout = crate::app::frontend::shell_layout::main_menu_layout(
         &state.renderer.gpu,
         state.frontend.menu_style,
-        state.persistence.options_profile.wide_main_menu,
+        state.persistence.options_profile.wide_menus(),
     );
     let rect = layout
         .buttons

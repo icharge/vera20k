@@ -12,11 +12,11 @@ MenuStyle=Classic
 | Value | What the menus look like |
 | --- | --- |
 | `Classic` | The retail 800x600 shell, scaled to fit the window at its own shape, over the retail movie. No battle plays behind it. |
-| `Widescreen` | The retail shell with its right-hand button column at the window's right edge, scaled to the window's height, and a battle in the movie frame spread over the rest of a wide window. |
-| `BattleTv` | **Battle TV**: the main menu's own art, laid out as Classic widescreen, with the battle playing inside the RA2TS movie's television where its picture would be. |
+| `BattleTv` | **Battle TV**: the main menu's own art, its right-hand button column at the window's right edge and its movie frame spread over the rest of a wide window, with the battle playing inside the RA2TS movie's television where its picture would be. |
 | `Modern` | The way C&C Generals opens: the battle fills the window with the game logo in the middle, and the first mouse move, click or key brings in the retail main menu over it. |
 
-An unknown value reads as `Classic`. Options shows the setting as **Menu Style** on the
+An unknown value reads as `Classic`; `Widescreen`, the Classic widescreen style earlier
+builds had, reads as `BattleTv`, which keeps its layout and battle. Options shows the setting as **Menu Style** on the
 **Experimental** page (the styles are made for modders for now; the in-game menu does
 not offer them), and a pick applies at once.
 
@@ -24,13 +24,13 @@ not offer them), and a pick applies at once.
 
 * **Classic** is the retail menu: it never plays a battle, whatever `MenuDemoMap`
   says. Picking it in Options stops a battle on screen.
-* **Classic widescreen**, **Battle TV** and **Modern** are drawn over a battle
+* **Battle TV** and **Modern** are drawn over a battle
   (`frontend::menu_demo`), never the RA2TS movie: the setting's battle, or the Allied
   campaign's first mission when it names none. While the battle loads, the menu shows
   its background without the movie (Battle TV: the television with a black picture);
   only when no battle can play (none loads) does the movie come back. A real match
   replaces the battle, and it loads again back at the main menu.
-* **Classic widescreen** spreads the three movie-frame pages: the main menu (`0xE2`),
+* **Battle TV** spreads the three movie-frame pages: the main menu (`0xE2`),
   Single Player (`0x100`) and Movies & Credits (`0x101`). The battle fills the spread
   frame under the translucent shell background (MNSCRNL), which spreads with it: its
   outer quarters keep their shape and the column where each meets its middle stretches
@@ -42,7 +42,7 @@ not offer them), and a pick applies at once.
   (their edges keep their shape), and the button column stays whole at the
   right, up to 45% of the window's width; past that the page stops growing
   and bars return above and below.
-* **Battle TV** keeps Classic widescreen's layout, art and panel colours
+  Battle TV keeps the retail art and panel colours
   (`ui::main_menu_shell::compute_modern_layout`) and shows the battle through the
   RA2TS television on the main menu, Single Player and Movies & Credits. The movie
   draws the television's frame; the battle shows only through its picture's opening,
@@ -61,12 +61,12 @@ not offer them), and a pick applies at once.
   [VERA]
   BattleTvPicture=CrtGrid ; Clear | Crt | CrtGrid
   ```
-* Every other page (Skirmish, Options, the online pages and the rest) keeps its own
-  layout in all three styles.
-  With **Widescreen Menus** (`[VERA] WideMainMenu=`, upstream's option) on, those
-  pages take the window's whole width as that option lays them out, the battle under
-  them; the main menu, Single Player and Movies & Credits keep the menu style's own
-  layout, which comes first.
+* Every other page (Skirmish, Options, Campaign, the online pages, the score pages
+  and the rest) keeps its own layout. In Battle TV and Modern those pages always take
+  a wide window's whole width, as upstream's **Widescreen Menus**
+  (`[VERA] WideMainMenu=`) lays them out, the battle under them and no black at the
+  sides (`MenuStyle::wide_menus`); in Classic they do when that option is on. The
+  main menu, Single Player and Movies & Credits keep the menu style's own layout.
 
 * **Modern** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
   opens on the battle alone: it fills the window inside a red steel frame, the
@@ -117,7 +117,7 @@ not offer them), and a pick applies at once.
 `[VERA] MenuDemoMap=` picks what plays behind the menus (docs/menu-demo.md). Options
 shows it as **Battle Behind Menus**: Random battle, or any mission of the
 campaign list (`[Battles]`); left empty, it is the Allied campaign's first mission.
-Classic widescreen shows it in its spread frame, Battle TV in its television, and
+Battle TV shows it in its television, Modern across the window, and
 Classic not at all.
 
 ## Residuals

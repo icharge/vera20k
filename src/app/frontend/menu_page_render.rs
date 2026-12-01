@@ -135,7 +135,7 @@ impl FamilyPage {
     }
 
     /// The page's rects in the menu style `style` (the movie-frame pages
-    /// spread over a wide window in Classic widescreen and Modern) and,
+    /// spread over a wide window in Battle TV and Modern) and,
     /// in Classic, `wide_main_menu` (`[VERA] WideMainMenu=`).
     pub(crate) fn layout(
         self,
@@ -619,7 +619,7 @@ pub(crate) fn render_menu_page(
     if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding && !static_logo) {
         return Ok(MenuPageRenderResult::Fallback);
     }
-    let wide_main_menu = persistence.options_profile.wide_main_menu;
+    let wide_main_menu = persistence.options_profile.wide_menus();
     let tree = page.tree(&renderer.gpu, frontend, wide_main_menu);
     let layout = page.layout(&renderer.gpu, frontend.menu_style, wide_main_menu);
     movie::sync_wide_backdrop(renderer, frontend, &layout, page.wide_page());
@@ -636,7 +636,7 @@ pub(crate) fn render_menu_page(
     // Retail pages have no parent background under the movie. The demo keeps
     // its frame over the live map; a slide still shows the shell background.
     let demo = renderer.menu_demo_active;
-    // Classic widescreen's spread area shows the shell background around the
+    // Battle TV's spread area shows the shell background around the
     // movie, which keeps its shape (`spread_parent_background_instances`).
     let spread = layout.movie.x < layout.scale.dialog_rect().x;
     frame.backdrop = sliding || demo || spread;
@@ -668,7 +668,7 @@ pub(crate) fn render_menu_page(
             frame.under = tv.frame;
         }
     } else if awaiting_battle {
-        // Classic widescreen: its background without the movie.
+        // Its background without the movie.
     } else if demo {
         frame.demo_alpha = Some(1.0);
         let window = layout.movie;
@@ -883,7 +883,7 @@ pub(crate) fn encode_family_page(
     let is_wide = wide.is_some();
     let mut draws = wide.unwrap_or_default();
     if backdrop {
-        // Classic widescreen's page spreads its movie frame to the window's
+        // Battle TV's page spreads its movie frame to the window's
         // left edge, past the scaled dialog; the backdrop spreads with it.
         let spread = !scale.is_unscaled() && layout.movie.x < scale.dialog_rect().x;
         let placed = if is_wide { scale.centred() } else { scale };

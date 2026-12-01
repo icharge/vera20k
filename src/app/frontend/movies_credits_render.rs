@@ -90,7 +90,7 @@ pub(crate) fn render_movie_list(
     }
     let layout = crate::app::frontend::shell_layout::movie_list_layout(
         &renderer.gpu,
-        persistence.options_profile.wide_main_menu,
+        persistence.options_profile.wide_menus(),
     );
     let (page, dialog) = (&layout.page, MOVIE_LIST_DIALOG);
     let rect_of = |id| layout.rect_of(id);

@@ -1565,7 +1565,7 @@ impl App {
         // arming the 0xE2 first-paint owner.
         Self::drive_shell_exit(state);
         Self::maintain_main_menu_intro(&state.frontend, &state.process_assets, &mut state.audio);
-        state.frontend.wide_menus = state.persistence.options_profile.wide_main_menu;
+        state.frontend.wide_menus = state.persistence.options_profile.wide_menus();
         if let Some(visit) = state.frontend.wol.as_mut() {
             visit.wide_menus = state.frontend.wide_menus;
         }
@@ -1710,7 +1710,7 @@ impl App {
         );
         state.renderer.menu_demo_active = demo_screen;
         state.renderer.menu_style = state.frontend.menu_style;
-        state.renderer.wide_menus = state.persistence.options_profile.wide_main_menu;
+        state.renderer.wide_menus = state.persistence.options_profile.wide_menus();
         let reveal = crate::app::frontend::modern_intro::frame(
             &mut state.frontend,
             state.persistence.options_profile.modern_hide_menu,

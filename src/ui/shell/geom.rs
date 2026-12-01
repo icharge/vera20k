@@ -27,7 +27,7 @@ pub const fn shell_scale(screen_w: i32, screen_h: i32) -> ShellScale {
     ShellScale::fit(SHELL_BASE_W, SHELL_BASE_H, screen_w, screen_h)
 }
 
-/// VERA's Classic widescreen (`MenuStyle::Widescreen`): the 800x600 shell
+/// VERA's spread shell (Battle TV and Modern): the 800x600 shell
 /// scaled to the window's height at its right edge, the spare width all at
 /// its left ([`ShellScale::anchored_right`]). A window narrower than 4:3
 /// keeps the height too: the page's left part runs past the window's left

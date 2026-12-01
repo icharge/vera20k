@@ -2365,7 +2365,7 @@ impl MainMenuCaptureSnapshot {
                     == crate::app::frontend::shell_layout::main_menu_layout(
                         &renderer.gpu,
                         frontend.menu_style,
-                        persistence.options_profile.wide_main_menu,
+                        persistence.options_profile.wide_menus(),
                     )
                     .movie_base
             }),

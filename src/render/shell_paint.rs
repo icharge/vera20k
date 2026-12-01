@@ -114,7 +114,7 @@ pub fn quad(
     }
 }
 
-/// VERA's Classic widescreen: quads drawing the texture part `uv` (origin,
+/// VERA's Battle TV spread: quads drawing the texture part `uv` (origin,
 /// size) over `rect`, which may be wider than `native_w`, the width the part
 /// keeps its shape at. Its outer edges (`edge`, a share of the part's width at
 /// each side) and its centre keep that shape; the two gaps between take the
