@@ -70,7 +70,8 @@ not offer them), and a pick applies at once.
 
 * **Modern** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
   opens on the battle alone: it fills the window inside a red steel frame, the
-  installed game's logo (`Resources/yrlogo.png`) sits in the middle and a line under
+  installed game's logo (`Resources/yrlogo.png`; in RA2 mode `Resources/ra2logo.png`,
+  or Yuri's Revenge's where that is missing) sits in the middle and a line under
   it asks for the mouse or a key. The first real pointer move, click, wheel or key
   reveals the menu over 0.65 s: the logo glides to the top right, the menu panel
   headed with the page's name (**MAIN MENU**) slides in from the window's right edge

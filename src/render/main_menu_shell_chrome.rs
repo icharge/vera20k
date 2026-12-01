@@ -31,12 +31,26 @@ const SDBTNANM_WAVE_FRAMES: usize = 17;
 const ATLAS_NAME: &str = "Main-menu shell chrome";
 
 /// Optional client art supplied by the player's game install, kept outside
-/// VERA's binary and drawn only over its live main-menu battlefield.
-fn menu_demo_logo_piece(assets: &AssetManager) -> Option<ChromePiece> {
+/// VERA's binary and drawn only over its live main-menu battlefield: the
+/// Yuri's Revenge logo, or in RA2 mode (`ra2`) the Red Alert 2 logo, falling
+/// back to Yuri's Revenge's where the install has none.
+fn menu_demo_logo_piece(assets: &AssetManager, ra2: bool) -> Option<ChromePiece> {
+    const YR_LOGO: &str = "Resources/yrlogo.png";
+    const RA2_LOGO: &str = "Resources/ra2logo.png";
+    let names: &[&str] = if ra2 {
+        &[RA2_LOGO, YR_LOGO]
+    } else {
+        &[YR_LOGO]
+    };
+    names.iter().find_map(|name| logo_piece(assets, name))
+}
+
+/// The PNG at `name` in the install, within the menu logo's limits.
+fn logo_piece(assets: &AssetManager, name: &str) -> Option<ChromePiece> {
     const MAX_PNG_BYTES: usize = 2 * 1024 * 1024;
-    let bytes = assets.read_install_file("Resources/yrlogo.png")?;
+    let bytes = assets.read_install_file(name)?;
     if bytes.len() > MAX_PNG_BYTES {
-        log::warn!("Resources/yrlogo.png exceeds the menu logo size limit");
+        log::warn!("{name} exceeds the menu logo size limit");
         return None;
     }
     let mut reader =
@@ -48,7 +62,7 @@ fn menu_demo_logo_piece(assets: &AssetManager) -> Option<ChromePiece> {
     reader.limits(limits);
     let image = reader
         .decode()
-        .map_err(|error| log::warn!("Could not decode Resources/yrlogo.png: {error}"))
+        .map_err(|error| log::warn!("Could not decode {name}: {error}"))
         .ok()?
         .into_rgba8();
     Some(ChromePiece {
@@ -195,7 +209,7 @@ pub fn build_main_menu_shell_chrome_atlas(
     } else {
         log::warn!("Missing SHELL2.PAL; skipping main-menu right-panel tile and monitor SHPs");
     }
-    if let Some(logo) = menu_demo_logo_piece(assets) {
+    if let Some(logo) = menu_demo_logo_piece(assets, crate::util::ra2_launch::enabled()) {
         art.push(logo);
     }
 
@@ -536,7 +550,9 @@ fn repeated_background(
     let rows = piece.rgba.chunks_exact(w * 4).zip(under);
     let repeated = rows.flat_map(|(row, under)| {
         let under = under[x * 4..].chunks_exact(4);
-        row.chunks_exact(4).zip(under).map(|(pixel, under)| pixel == under)
+        row.chunks_exact(4)
+            .zip(under)
+            .map(|(pixel, under)| pixel == under)
     });
     Some(repeated.collect())
 }
@@ -602,9 +618,10 @@ fn clear_baked_background(
         else {
             continue;
         };
-        let cut = repeated.iter().enumerate().map(|(at, &repeated)| {
-            repeated && around[(emblem_y + at / w) * across + x + at % w]
-        });
+        let cut = repeated
+            .iter()
+            .enumerate()
+            .map(|(at, &repeated)| repeated && around[(emblem_y + at / w) * across + x + at % w]);
         clear_pixels(frame, cut);
     }
 }
@@ -813,9 +830,33 @@ mod tests {
         std::fs::write(resources.join("yrlogo.png"), png).unwrap();
 
         let assets = AssetManager::from_loose_root_for_test(install.path());
-        let logo = menu_demo_logo_piece(&assets).expect("installed logo should load");
+        let logo = menu_demo_logo_piece(&assets, false).expect("installed logo should load");
         assert_eq!((logo.width, logo.height), (2, 1));
         assert_eq!(logo.rgba, pixels);
+        // RA2 mode without its own logo falls back to Yuri's Revenge's.
+        let logo = menu_demo_logo_piece(&assets, true).expect("falls back to yrlogo");
+        assert_eq!((logo.width, logo.height), (2, 1));
+    }
+
+    #[test]
+    fn ra2_mode_shows_the_red_alert_2_logo() {
+        use crate::assets::asset_manager::test_support::TestDirectory;
+        let install = TestDirectory::new("menu-demo-ra2-logo");
+        let resources = install.path().join("Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let write = |name: &str, width: u32| {
+            let mut png = Vec::new();
+            let pixels = vec![200u8; (width * 4) as usize];
+            PngEncoder::new(&mut png)
+                .write_image(&pixels, width, 1, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            std::fs::write(resources.join(name), png).unwrap();
+        };
+        write("yrlogo.png", 2);
+        write("ra2logo.png", 3);
+        let assets = AssetManager::from_loose_root_for_test(install.path());
+        assert_eq!(menu_demo_logo_piece(&assets, true).unwrap().width, 3);
+        assert_eq!(menu_demo_logo_piece(&assets, false).unwrap().width, 2);
     }
 
     #[test]
