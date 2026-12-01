@@ -65,6 +65,10 @@ const DESIGN_W: f32 = 1280.0;
 const DESIGN_H: f32 = 720.0;
 const PANEL_W: f32 = 380.0;
 const BUTTON_H: f32 = 40.0;
+/// Radar's panel is narrower and its buttons a little shorter, so more of
+/// the radar shows beside it.
+const RADAR_PANEL_W: f32 = 300.0;
+const RADAR_BUTTON_H: f32 = 36.0;
 const BUTTON_GAP: f32 = 6.0;
 /// Between the panel's head or foot and the buttons.
 const PAD: f32 = 6.0;
@@ -111,13 +115,20 @@ fn px(v: f32) -> i32 {
 }
 
 /// The Modern layout of a `screen_w` x `screen_h` window with `buttons`
-/// buttons. Any size gives a layout, a degenerate one at worst; nothing
-/// here divides by zero or indexes by the window.
+/// buttons, in `style` (Modern, or Radar's narrower panel). Any size gives a
+/// layout, a degenerate one at worst; nothing here divides by zero or
+/// indexes by the window.
 pub(crate) fn modern_panel_layout(
     screen_w: i32,
     screen_h: i32,
     buttons: usize,
+    style: super::MenuStyle,
 ) -> ModernPanelLayout {
+    let (panel_design_w, button_design_h) = if style == super::MenuStyle::Radar {
+        (RADAR_PANEL_W, RADAR_BUTTON_H)
+    } else {
+        (PANEL_W, BUTTON_H)
+    };
     let (w, h) = (screen_w.max(1) as f32, screen_h.max(1) as f32);
     let screen = RectPx::new(0, 0, screen_w.max(0), screen_h.max(0));
     let frame_scale = (w / FRAME_ART.size.0)
@@ -125,21 +136,22 @@ pub(crate) fn modern_panel_layout(
         .clamp(0.15, 2.0);
     let band = FRAME_ART.band * frame_scale;
     // The panel's height in design pixels for `n` buttons.
-    let head = PANEL_ART.top * PANEL_W / PANEL_ART.width;
-    let foot = PANEL_ART.foot * PANEL_W / PANEL_ART.width;
-    let column_h = |n: f32| head + PAD + n * (BUTTON_H + BUTTON_GAP) - BUTTON_GAP + PAD + foot;
+    let head = PANEL_ART.top * panel_design_w / PANEL_ART.width;
+    let foot = PANEL_ART.foot * panel_design_w / PANEL_ART.width;
+    let column_h =
+        |n: f32| head + PAD + n * (button_design_h + BUTTON_GAP) - BUTTON_GAP + PAD + foot;
     // The unit fits the main menu's panel (the tallest), its margins and
     // some logo to the window's height, and leaves the battle at least half
     // a wide window; every page shares it, so their art and text match.
     let tall = column_h(buttons.max(MAIN_MENU_BUTTONS) as f32) + 2.0 * MARGIN + LINE_H + LOGO_H;
     let unit = ((h - 2.0 * band) / tall)
         .min(h / DESIGN_H)
-        .min(w * 0.46 / PANEL_W)
+        .min(w * 0.46 / panel_design_w)
         .min(w / DESIGN_W * 1.6)
         .clamp(0.15, 4.0);
     let u = |v: f32| v * unit;
     let margin = band + u(MARGIN);
-    let panel_w = u(PANEL_W).min(w - 2.0 * margin).max(1.0);
+    let panel_w = u(panel_design_w).min(w - 2.0 * margin).max(1.0);
     let panel_scale = panel_w / PANEL_ART.width;
     let panel_h = u(column_h(buttons as f32));
     let version_h = u(LINE_H);
@@ -155,10 +167,10 @@ pub(crate) fn modern_panel_layout(
     );
     let (cx0, cx1) = PANEL_ART.column;
     let first = panel_y + PANEL_ART.top * panel_scale + u(PAD);
-    let button_h = u(BUTTON_H);
+    let button_h = u(button_design_h);
     let buttons = (0..buttons)
         .map(|i| {
-            let y = first + i as f32 * u(BUTTON_H + BUTTON_GAP);
+            let y = first + i as f32 * u(button_design_h + BUTTON_GAP);
             RectPx::new(
                 px(panel_x + cx0 * panel_scale),
                 px(y),
@@ -215,9 +227,15 @@ pub(crate) fn modern_panel_layout(
 pub(crate) fn compute_modern_main_menu_layout(
     screen_w: u32,
     screen_h: u32,
+    style: super::MenuStyle,
 ) -> super::MainMenuShellLayout {
     let mut layout = super::compute_widescreen_layout(screen_w, screen_h);
-    let panel = modern_panel_layout(screen_w as i32, screen_h as i32, layout.buttons.len());
+    let panel = modern_panel_layout(
+        screen_w as i32,
+        screen_h as i32,
+        layout.buttons.len(),
+        style,
+    );
     for (button, rect) in layout.buttons.iter_mut().zip(&panel.buttons) {
         button.rect = *rect;
     }
@@ -233,9 +251,10 @@ pub(crate) fn compute_modern_page_layout(
     spec: &crate::ui::shell::menu_page::MenuPageSpec,
     screen_w: u32,
     screen_h: u32,
+    style: super::MenuStyle,
 ) -> crate::ui::shell::menu_page::MenuPageLayout {
     let mut page = crate::ui::shell::menu_page::compute_widescreen_layout(spec, screen_w, screen_h);
-    let panel = modern_panel_layout(screen_w as i32, screen_h as i32, page.buttons.len());
+    let panel = modern_panel_layout(screen_w as i32, screen_h as i32, page.buttons.len(), style);
     for (button, rect) in page.buttons.iter_mut().zip(&panel.buttons) {
         button.rect = *rect;
     }
@@ -266,7 +285,7 @@ mod tests {
             (1600, 300),
         ];
         for (w, h) in sizes {
-            let layout = modern_panel_layout(w, h, 7);
+            let layout = modern_panel_layout(w, h, 7, super::super::MenuStyle::Modern);
             assert!(
                 inside(layout.screen, layout.panel),
                 "{w}x{h}: {:?}",
@@ -288,7 +307,12 @@ mod tests {
     #[test]
     fn a_degenerate_window_still_lays_out() {
         for (w, h) in [(0, 0), (1, 1), (-5, 40)] {
-            assert_eq!(modern_panel_layout(w, h, 7).buttons.len(), 7);
+            assert_eq!(
+                modern_panel_layout(w, h, 7, super::super::MenuStyle::Modern)
+                    .buttons
+                    .len(),
+                7
+            );
         }
     }
 }

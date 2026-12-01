@@ -175,7 +175,7 @@ pub(crate) fn main_menu_layout(
     match style {
         MenuStyle::BattleTv => crate::ui::main_menu_shell::compute_modern_layout(w, h),
         MenuStyle::Modern | MenuStyle::Radar => {
-            crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h)
+            crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h, style)
         }
         MenuStyle::Widescreen if fitted => {
             crate::ui::main_menu_shell::compute_widescreen_layout(w, h)
@@ -225,7 +225,7 @@ pub(crate) fn movie_page_layout(
 ) -> MenuPageLayout {
     let (w, h) = shell_screen_size(gpu);
     if style.modern_panel() {
-        crate::ui::main_menu_shell::compute_modern_page_layout(spec, w, h)
+        crate::ui::main_menu_shell::compute_modern_page_layout(spec, w, h, style)
     } else if style.spreads() && fills_window(gpu) {
         menu_page::compute_widescreen_layout(spec, w, h)
     } else {

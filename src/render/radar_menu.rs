@@ -43,12 +43,14 @@ const SWEEP_STEP: f32 = CANVAS.0 / SWEEP_W as f32;
 const ANGLES: usize = 1024;
 const RADII: usize = 280;
 
-/// One turn of the sweep.
+/// One turn of the sweep, clockwise.
 const TURN_S: f64 = 4.5;
-/// The compass bearing (degrees, 0 up, clockwise) of the art's leading
-/// edge: its sharp side, where the alpha rises steeply. The art fades
-/// behind it towards higher bearings, so the sweep turns anticlockwise.
-const LEADING_EDGE_DEG: f64 = 222.0;
+/// The compass bearing (degrees, 0 up, clockwise) of the sweep's leading
+/// edge at rest: its sharp side, where the alpha rises steeply. The art
+/// fades towards higher bearings from its sharp side, so the game reads it
+/// mirrored about its brightest bearing (`polar_form`): the sharp side
+/// then leads a clockwise turn and the fade trails it.
+const LEADING_EDGE_DEG: f64 = 242.0;
 
 /// The blips, in canvas pixels: the four the art places (`09_radar_blips`)
 /// and more over the map, clear of the logo in the middle.
@@ -136,6 +138,7 @@ fn polar_form(sweep: &RgbaImage) -> Vec<u8> {
             .then(|| f32::from(sweep.get_pixel(x as u32, y as u32).0[0]))
     };
     let peak = SWEEP_PEAK_DEG.to_radians();
+    let mirrored = |turn: f32| 2.0 * peak - turn;
     let reference = sample(peak, PROFILE_RADIUS).unwrap_or(0.0).max(1.0);
     let mut held = 0.0;
     let outwards: Vec<f32> = (0..RADII)
@@ -149,7 +152,7 @@ fn polar_form(sweep: &RgbaImage) -> Vec<u8> {
     let mut polar = vec![0; ANGLES * RADII];
     for (a, row) in polar.chunks_exact_mut(RADII).enumerate() {
         let turn = a as f32 / ANGLES as f32 * std::f32::consts::TAU;
-        let across = sample(turn, PROFILE_RADIUS).unwrap_or(0.0);
+        let across = sample(mirrored(turn), PROFILE_RADIUS).unwrap_or(0.0);
         for (out, along) in row.iter_mut().zip(&outwards) {
             *out = (across * along).round().clamp(0.0, 255.0) as u8;
         }
@@ -172,19 +175,18 @@ fn sweep_cells() -> Vec<(u16, u16)> {
     cells
 }
 
-/// The sweep's turn at `now_ms`, as a share of a turn the art has turned
-/// by (negative: anticlockwise).
+/// The sweep's turn at `now_ms`, as a share of a turn clockwise.
 fn sweep_turn(now_ms: u64) -> f64 {
-    -((now_ms as f64 / 1000.0) / TURN_S).fract()
+    ((now_ms as f64 / 1000.0) / TURN_S).fract()
 }
 
 /// How long ago, in seconds, the sweep's leading edge last passed the
 /// bearing `at` (a share of a turn) at `now_ms`.
 fn since_swept(at: f32, now_ms: u64) -> f32 {
     let edge = (LEADING_EDGE_DEG / 360.0 + sweep_turn(now_ms)).rem_euclid(1.0);
-    // The edge moves to lower bearings: it is past `at` by how far below
+    // The edge moves to higher bearings: it is past `at` by how far above
     // `at` it now is.
-    let behind = (f64::from(at) - edge).rem_euclid(1.0);
+    let behind = (edge - f64::from(at)).rem_euclid(1.0);
     (behind * TURN_S) as f32
 }
 
@@ -362,16 +364,15 @@ mod tests {
 
     #[test]
     fn a_blip_lights_as_the_sweeps_leading_edge_reaches_it() {
-        // At time 0 the edge is on the art's bearing; a blip there was just
-        // swept, one a little above it (the way the sweep turns) not for
-        // almost a whole turn.
+        // At time 0 the edge is on its rest bearing; a blip there was just
+        // swept, one a little behind it (below: the sweep turns clockwise)
+        // a moment ago, one a little ahead not for almost a whole turn.
         let edge = (LEADING_EDGE_DEG / 360.0) as f32;
         assert!(since_swept(edge, 0) < 0.01);
-        assert!(since_swept(edge + 0.01, 0) < 0.1);
-        assert!(since_swept(edge - 0.01, 0) > TURN_S as f32 * 0.9);
-        // A quarter turn on, the edge has moved a quarter to lower
-        // bearings: the blip a quarter below the art's edge is just swept.
+        assert!(since_swept(edge - 0.01, 0) < 0.1);
+        assert!(since_swept(edge + 0.01, 0) > TURN_S as f32 * 0.9);
+        // A quarter turn on, the edge has moved a quarter clockwise.
         let quarter = (TURN_S * 250.0) as u64;
-        assert!(since_swept(edge - 0.25, quarter) < 0.01);
+        assert!(since_swept(edge + 0.25, quarter) < 0.01);
     }
 }

@@ -88,6 +88,7 @@ pub(crate) fn ensure_art(
         w as i32,
         h as i32,
         crate::ui::main_menu_shell::MAIN_MENU_BUTTONS,
+        frontend.menu_style,
     );
     // The frame shows on the pages with the Modern panel and fades out over
     // a page in the traditional layout (Skirmish, Options, online), which
@@ -219,6 +220,7 @@ fn glide_logo(
         page_layout.screen.w,
         page_layout.screen.h,
         page_layout.buttons.len(),
+        frontend.menu_style,
     );
     let reveal = renderer.modern_reveal.unwrap_or(1.0);
     let radar = frontend.menu_style == MenuStyle::Radar;
@@ -679,7 +681,7 @@ pub(crate) fn modern_frame<'a>(
     demo: bool,
 ) {
     let screen = frame.layout.screen;
-    let layout = modern_panel_layout(screen.w, screen.h, frame.ids.len());
+    let layout = modern_panel_layout(screen.w, screen.h, frame.ids.len(), frontend.menu_style);
     frame.backdrop = false;
     frame.retail_panel = false;
     frame.panel.title = None;
@@ -782,7 +784,7 @@ mod tests {
 
     #[test]
     fn the_logo_glides_from_the_middle_to_its_slot_over_the_panel() {
-        let layout = modern_panel_layout(1280, 720, 7);
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Modern);
         let rest = logo_rect(&layout, (400, 160), 0.0, false).unwrap();
         let shown = logo_rect(&layout, (400, 160), 1.0, false).unwrap();
         assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
@@ -796,7 +798,7 @@ mod tests {
 
     #[test]
     fn the_radar_logo_moves_from_the_middle_to_the_room_left_of_the_panel() {
-        let layout = modern_panel_layout(1280, 720, 7);
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Radar);
         let rest = logo_rect(&layout, (400, 160), 0.0, true).unwrap();
         assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
         assert!((rest.y + rest.h / 2 - 360).abs() <= 1);
