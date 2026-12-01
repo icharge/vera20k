@@ -111,22 +111,47 @@ fn bearing(dx: f32, dy: f32) -> f32 {
     (dx.atan2(-dy) / std::f32::consts::TAU).rem_euclid(1.0)
 }
 
+/// Where the sweep's art is brightest, as a compass bearing in degrees,
+/// and the canvas radius its angular profile is read at: near enough the
+/// pivot that every bearing of the wedge and its tail lies inside the art.
+const SWEEP_PEAK_DEG: f32 = 232.0;
+const PROFILE_RADIUS: f32 = 300.0;
+
 /// The sweep art's alpha in polar form: row `a` is bearing `a / ANGLES`,
-/// column `r` the canvas radius `r * SWEEP_STEP`.
+/// column `r` the canvas radius `r * SWEEP_STEP`. The art is cut by the
+/// canvas's edges (its tail by the top of its box), so it is read as two
+/// profiles: across bearings at `PROFILE_RADIUS`, and outwards along its
+/// brightest bearing, held where that ray leaves the art. Their product is
+/// the sweep at every bearing and radius, with no cut edges when turned.
 fn polar_form(sweep: &RgbaImage) -> Vec<u8> {
     let (w, h) = (sweep.width() as i32, sweep.height() as i32);
+    // The art's alpha at bearing `turn` (radians) and canvas radius
+    // `radius`; `None` outside the art. The art is one channel (grey).
+    let sample = |turn: f32, radius: f32| {
+        let (sin, cos) = turn.sin_cos();
+        let radius = radius * SWEEP_ART_SCALE;
+        let x = (PIVOT.0 * SWEEP_ART_SCALE + radius * sin).round() as i32;
+        let y = (PIVOT.1 * SWEEP_ART_SCALE - radius * cos).round() as i32;
+        ((0..w).contains(&x) && (0..h).contains(&y))
+            .then(|| f32::from(sweep.get_pixel(x as u32, y as u32).0[0]))
+    };
+    let peak = SWEEP_PEAK_DEG.to_radians();
+    let reference = sample(peak, PROFILE_RADIUS).unwrap_or(0.0).max(1.0);
+    let mut held = 0.0;
+    let outwards: Vec<f32> = (0..RADII)
+        .map(|r| {
+            if let Some(alpha) = sample(peak, r as f32 * SWEEP_STEP) {
+                held = alpha / reference;
+            }
+            held
+        })
+        .collect();
     let mut polar = vec![0; ANGLES * RADII];
     for (a, row) in polar.chunks_exact_mut(RADII).enumerate() {
         let turn = a as f32 / ANGLES as f32 * std::f32::consts::TAU;
-        let (sin, cos) = turn.sin_cos();
-        for (r, out) in row.iter_mut().enumerate() {
-            let radius = r as f32 * SWEEP_STEP * SWEEP_ART_SCALE;
-            let x = (PIVOT.0 * SWEEP_ART_SCALE + radius * sin).round() as i32;
-            let y = (PIVOT.1 * SWEEP_ART_SCALE - radius * cos).round() as i32;
-            if (0..w).contains(&x) && (0..h).contains(&y) {
-                // The art is one channel (grey), its value the alpha.
-                *out = sweep.get_pixel(x as u32, y as u32).0[0];
-            }
+        let across = sample(turn, PROFILE_RADIUS).unwrap_or(0.0);
+        for (out, along) in row.iter_mut().zip(&outwards) {
+            *out = (across * along).round().clamp(0.0, 255.0) as u8;
         }
     }
     polar
