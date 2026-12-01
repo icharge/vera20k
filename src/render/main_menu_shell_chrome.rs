@@ -32,15 +32,19 @@ const ATLAS_NAME: &str = "Main-menu shell chrome";
 
 /// Optional client art supplied by the player's game install, kept outside
 /// VERA's binary and drawn only over its live main-menu battlefield: the
-/// Yuri's Revenge logo, or in RA2 mode (`ra2`) the Red Alert 2 logo, falling
-/// back to Yuri's Revenge's where the install has none.
+/// menu logo of the edition playing (`menu-logo-yr.png`, or in RA2 mode
+/// `ra2`, `menu-logo-ra2.png`, then the older `ra2logo.png`), else the
+/// client's Yuri's Revenge logo (`yrlogo.png`).
 fn menu_demo_logo_piece(assets: &AssetManager, ra2: bool) -> Option<ChromePiece> {
     const YR_LOGO: &str = "Resources/yrlogo.png";
-    const RA2_LOGO: &str = "Resources/ra2logo.png";
     let names: &[&str] = if ra2 {
-        &[RA2_LOGO, YR_LOGO]
+        &[
+            "Resources/menu-logo-ra2.png",
+            "Resources/ra2logo.png",
+            YR_LOGO,
+        ]
     } else {
-        &[YR_LOGO]
+        &["Resources/menu-logo-yr.png", YR_LOGO]
     };
     names.iter().find_map(|name| logo_piece(assets, name))
 }
@@ -839,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn ra2_mode_shows_the_red_alert_2_logo() {
+    fn each_edition_shows_its_own_menu_logo() {
         use crate::assets::asset_manager::test_support::TestDirectory;
         let install = TestDirectory::new("menu-demo-ra2-logo");
         let resources = install.path().join("Resources");
@@ -853,10 +857,11 @@ mod tests {
             std::fs::write(resources.join(name), png).unwrap();
         };
         write("yrlogo.png", 2);
-        write("ra2logo.png", 3);
+        write("menu-logo-ra2.png", 3);
+        write("menu-logo-yr.png", 4);
         let assets = AssetManager::from_loose_root_for_test(install.path());
         assert_eq!(menu_demo_logo_piece(&assets, true).unwrap().width, 3);
-        assert_eq!(menu_demo_logo_piece(&assets, false).unwrap().width, 2);
+        assert_eq!(menu_demo_logo_piece(&assets, false).unwrap().width, 4);
     }
 
     #[test]
