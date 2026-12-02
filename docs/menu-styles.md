@@ -172,18 +172,20 @@ part of the rules a match compares.
 The built-in pictures are in `src/render/modern_menu/` and `src/render/radar_menu/`;
 start from a copy of them.
 
-* A picture must be exactly as large as the built-in one, because the style's slice
-  lines and layout are measured on it. Radar's `map.png` is the exception: it covers
-  the window at any size.
+* A picture must have the size the style's layout measures it at: `frame.png` and
+  `frame_grid.png` the `[Frame] Size=`, `panel.png` the `[Panel] ArtWidth=` (at any
+  height), a button the `[Buttons] ArtHeight=` (at any width). Without a `menu.ini` of
+  your own those are the built-in pictures' sizes. Radar's `grid.png`, `sweep.png`,
+  `blip.png` and `pulse.png` keep the built-in sizes, and its `map.png` covers the
+  window at any size.
 * A picture of another size, one that does not decode, or one over the client art
   limits (4096 pixels a side) is skipped with a line in the game log naming the file,
   and the next source is used. A mistake never stops the menu.
-* The pictures are read when the style is first shown. Restart the game, or pick the
-  style again in Options, after changing them.
+* While the menu shows, the game looks at the folder again about once a second: a
+  saved picture or `menu.ini` shows without a restart.
 
-This is the first step of the menu style packs (`render::menu_pack`). Not yet: a
-pack's own `menu.ini`, pictures of other sizes, the logo, and styles of a mod's own
-name.
+These are the first steps of the menu style packs (`render::menu_pack`). Not yet: the
+logo, animations as keys, and styles of a mod's own name.
 
 ### Where the layout comes from
 
@@ -207,8 +209,29 @@ Lengths under `[Panel]`, `[Buttons]`, `[Logo]` and `[Text]` are pixels of the de
 window and scale with the player's window; the rest are pixels of the picture they
 describe. Capitals don't count in sections and keys. A value a key does not take (a
 word for a number, a negative length, a share over 100%) keeps the value under it and
-is reported; a mistake never stops the menu. The game does not read a pack's own
-`menu.ini` yet: that is the next step, and these are the keys it will take.
+is reported in the game log; a mistake never stops the menu.
+
+### Your own layout
+
+Put a `menu.ini` in the style's folder, beside its pictures, and write only what you
+change. It is read over the built-in file, so every key you leave out keeps its value.
+The selected mod's `menu.ini` is used, or else the one in the settings folder; the two
+are not mixed.
+
+```ini
+; menus/Modern/menu.ini: Modern with a narrower panel in the middle of the window
+[Panel]
+Hold=Middle
+Width=300
+
+[Logo]
+Hold=Centre
+MaxWidth=60%
+```
+
+A picture of another size goes with its numbers: a 2000x1100 `frame.png` needs
+`[Frame] Size=2000,1100` and its own `Slice=`, `Band=`, `Plate=`, `Grid=` and `Bar=`.
+A file over 64 KB is skipped.
 
 ## The battle behind the menu
 

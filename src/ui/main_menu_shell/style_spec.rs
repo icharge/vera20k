@@ -12,7 +12,7 @@
 //! Presentation only: nothing here reaches the simulation or the rules
 //! digest.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, PoisonError, RwLock};
 
 use crate::rules::ini_parser::{IniFile, IniSection};
 
@@ -106,6 +106,14 @@ static RADAR_INI: LazyLock<IniFile> = LazyLock::new(|| parse(include_bytes!("men
 static MODERN: LazyLock<StyleSpec> = LazyLock::new(|| built_in(&[&MODERN_INI]));
 static RADAR: LazyLock<StyleSpec> = LazyLock::new(|| built_in(&[&MODERN_INI, &RADAR_INI]));
 
+/// The selected style's layout with its pack's own `menu.ini` written over
+/// the built-in files ([`StyleSpec::set_own`]); None while no pack writes
+/// one. Derived from the pack's file alone, which `render::menu_pack` owns:
+/// `set_own` is its only writer and replaces it whole whenever that file
+/// changes. Each replacement is leaked so that a layout can hold it
+/// (`ModernPanelLayout::spec`); that is one small struct per saved file.
+static OWN: RwLock<Option<(super::MenuStyle, &'static StyleSpec)>> = RwLock::new(None);
+
 /// `LoadFromStraw` drops a last line that has no line break.
 fn parse(bytes: &[u8]) -> IniFile {
     let mut complete = Vec::with_capacity(bytes.len() + 1);
@@ -174,13 +182,43 @@ impl StyleSpec {
         line_height: 20.0,
     };
 
-    /// The layout the game ships for a style with VERA's panel
-    /// (`MenuStyle::modern_panel`): Radar's, and Modern's for every other.
+    /// The layout of a style with VERA's panel (`MenuStyle::modern_panel`):
+    /// its pack's own where one is set ([`Self::set_own`]), else the one the
+    /// game ships, Radar's or, for every other style, Modern's.
     pub(crate) fn of(style: super::MenuStyle) -> &'static Self {
+        let own = *OWN.read().unwrap_or_else(PoisonError::into_inner);
+        match own {
+            Some((owner, spec)) if owner == style => spec,
+            _ => Self::built_in(style),
+        }
+    }
+
+    /// `style`'s layout from the files built into the game.
+    fn built_in(style: super::MenuStyle) -> &'static Self {
         match style {
             super::MenuStyle::Radar => &RADAR,
             _ => &MODERN,
         }
+    }
+
+    /// Write `style`'s pack's own `menu.ini` (`file`, its bytes) over the
+    /// built-in layout, or go back to the built-in one with None. Returns
+    /// what in the file could not be used; the rest of it holds.
+    pub(crate) fn set_own(style: super::MenuStyle, file: Option<&[u8]>) -> Vec<SpecProblem> {
+        let (own, problems) = match file {
+            Some(bytes) => {
+                let own = parse(bytes);
+                let (spec, problems) = match style {
+                    super::MenuStyle::Radar => Self::read(&[&MODERN_INI, &RADAR_INI, &own]),
+                    _ => Self::read(&[&MODERN_INI, &own]),
+                };
+                let spec: &'static Self = Box::leak(Box::new(spec));
+                (Some((style, spec)), problems)
+            }
+            None => (None, Vec::new()),
+        };
+        *OWN.write().unwrap_or_else(PoisonError::into_inner) = own;
+        problems
     }
 
     /// The layout `files` write, each over the one before it, with what

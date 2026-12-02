@@ -5,6 +5,11 @@
 //! first, then the settings folder beside `VERA.INI`, and the picture built
 //! into the game stands where neither has one.
 //!
+//! The folder may also hold a `menu.ini`, the style's layout written over the
+//! built-in one (`ui::main_menu_shell::style_spec`): the mod's, or else the
+//! player's. While the menu shows, the folders are looked at again about
+//! once a second, so a saved picture or `menu.ini` shows without a restart.
+//!
 //! Presentation only: nothing here reaches the simulation or the rules
 //! digest. Outside pictures never stop the menu: one that is missing, does
 //! not decode, is over the client art limits
@@ -18,18 +23,66 @@ use image::RgbaImage;
 /// The folder of menu styles in a mod's folder and in the settings folder.
 const FOLDER: &str = "menus";
 
-/// Whether a replacement must keep the built-in picture's size.
+/// The style's layout file in its folder.
+const LAYOUT_FILE: &str = "menu.ini";
+/// The largest `menu.ini` read; a larger one is skipped.
+const MAX_LAYOUT_BYTES: u64 = 64 * 1024;
+/// How often the folders are looked at again, in milliseconds.
+const RECHECK_MS: u64 = 1000;
+/// Every file a style's folder may hold, for [`MenuPack::stamp`].
+const FILES: [&str; 13] = [
+    LAYOUT_FILE,
+    "frame.png",
+    "frame_grid.png",
+    "panel.png",
+    "button_normal.png",
+    "button_hover.png",
+    "button_pressed.png",
+    "button_disabled.png",
+    "map.png",
+    "grid.png",
+    "sweep.png",
+    "blip.png",
+    "pulse.png",
+];
+
+/// The size a replacement picture must have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PictureSize {
-    /// The style's slice lines and layout are measured on the built-in
-    /// picture, so a replacement of another size is refused.
+    /// The built-in picture's, where the code places it by that size.
     AsBuiltIn,
+    /// This width and height: the size the style's layout says its slice
+    /// lines are measured on (`[Frame] Size=`).
+    Exactly(u32, u32),
+    /// This width at any height (`[Panel] ArtWidth=`).
+    Width(u32),
+    /// This height at any width (`[Buttons] ArtHeight=`).
+    Height(u32),
     /// The picture is fitted to its place whatever its size.
     Any,
 }
 
+impl PictureSize {
+    /// Whether a `width` x `height` picture may stand for one whose
+    /// built-in picture is `built_in`; with the size it must have, as the
+    /// log words it.
+    fn takes(self, (width, height): (u32, u32), built_in: (u32, u32)) -> Result<(), String> {
+        let (ok, wanted) = match self {
+            Self::AsBuiltIn => (
+                (width, height) == built_in,
+                format!("{}x{}", built_in.0, built_in.1),
+            ),
+            Self::Exactly(w, h) => ((width, height) == (w, h), format!("{w}x{h}")),
+            Self::Width(w) => (width == w, format!("{w} wide")),
+            Self::Height(h) => (height == h, format!("{h} high")),
+            Self::Any => (true, String::new()),
+        };
+        if ok { Ok(()) } else { Err(wanted) }
+    }
+}
+
 /// Where one style's pictures come from, in the order they are asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct MenuPack {
     style: &'static str,
     mod_dir: Option<PathBuf>,
@@ -37,17 +90,24 @@ pub(crate) struct MenuPack {
     /// The `menus/<style>` folders that exist: the mod's, then the
     /// settings folder's.
     folders: Vec<PathBuf>,
+    /// What the folders held when they were last looked at ([`Self::stamp`]).
+    stamp: u64,
+    /// When that was, on the caller's millisecond clock.
+    checked_ms: u64,
 }
 
 impl MenuPack {
     /// `current` for `style` (`MenuStyle::ini_value`) with the selected mod
-    /// and `settings`, VERA.INI's folder. Looks the folders up again only
-    /// when one of the three changed, and says so, for the art built from
-    /// the old ones to be dropped.
+    /// and `settings`, VERA.INI's folder, at `now_ms` on any millisecond
+    /// clock. Looks the folders up again when one of the three changed and
+    /// about once a second besides, and says whether what they hold is
+    /// different, for the layout and art made from the old files to be
+    /// made again.
     pub(crate) fn ensure(
         current: &mut Option<Self>,
         style: &'static str,
         settings: Option<&Path>,
+        now_ms: u64,
     ) -> bool {
         let mod_dir = crate::map::source::mod_dir();
         let same = current.as_ref().is_some_and(|pack| {
@@ -55,10 +115,60 @@ impl MenuPack {
                 && pack.mod_dir.as_deref() == mod_dir
                 && pack.settings.as_deref() == settings
         });
-        if !same {
-            *current = Some(Self::find(style, mod_dir, settings));
+        if let Some(pack) = current.as_mut().filter(|_| same) {
+            if now_ms.wrapping_sub(pack.checked_ms) < RECHECK_MS {
+                return false;
+            }
+            pack.checked_ms = now_ms;
         }
-        !same
+        let mut found = Self::find(style, mod_dir, settings);
+        found.checked_ms = now_ms;
+        let changed = !same
+            || current
+                .as_ref()
+                .is_none_or(|pack| pack.folders != found.folders || pack.stamp != found.stamp);
+        if changed {
+            *current = Some(found);
+        }
+        changed
+    }
+
+    /// The style's own `menu.ini`: the first folder's that has one of a
+    /// sensible size. None without one, which leaves the built-in layout.
+    pub(crate) fn layout_file(&self) -> Option<Vec<u8>> {
+        self.folders.iter().find_map(|folder| {
+            let path = folder.join(LAYOUT_FILE);
+            let len = crate::util::file_system::metadata(&path).ok()?.len();
+            if len > MAX_LAYOUT_BYTES {
+                log::warn!(
+                    "{} is over {MAX_LAYOUT_BYTES} bytes, skipped",
+                    path.display()
+                );
+                return None;
+            }
+            crate::util::file_system::read(&path)
+                .map_err(|error| log::warn!("Could not read {}: {error}", path.display()))
+                .ok()
+        })
+    }
+
+    /// What `folders` hold now: each known file's length and time of
+    /// writing, hashed. Equal stamps mean nothing a style reads changed.
+    fn stamp(folders: &[PathBuf]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for folder in folders {
+            for name in FILES {
+                let Ok(metadata) = crate::util::file_system::metadata(folder.join(name)) else {
+                    continue;
+                };
+                (name, metadata.len()).hash(&mut hasher);
+                if let Ok(written) = metadata.modified() {
+                    format!("{written:?}").hash(&mut hasher);
+                }
+            }
+        }
+        hasher.finish()
     }
 
     fn find(style: &'static str, mod_dir: Option<&Path>, settings: Option<&Path>) -> Self {
@@ -68,11 +178,13 @@ impl MenuPack {
             .map(|root| root.join(FOLDER).join(style))
             // The browser's files are the page's own: ask the host access.
             .filter(|folder| crate::util::file_system::is_dir(folder))
-            .collect();
+            .collect::<Vec<_>>();
         Self {
             style,
             mod_dir: mod_dir.map(Path::to_path_buf),
             settings: settings.map(Path::to_path_buf),
+            stamp: Self::stamp(&folders),
+            checked_ms: 0,
             folders,
         }
     }
@@ -98,15 +210,13 @@ impl MenuPack {
                 return None;
             }
             let picture = crate::render::shell_ui_style_assets::read_client_png(&path)?;
-            if size == PictureSize::AsBuiltIn && picture.dimensions() != built_in.dimensions() {
+            if let Err(wanted) = size.takes(picture.dimensions(), built_in.dimensions()) {
                 log::warn!(
-                    "{} is {}x{}; the {} menu's {name} must be {}x{}, so the built-in one is used",
+                    "{} is {}x{}; the {} menu's {name} must be {wanted}, so the built-in one is used",
                     path.display(),
                     picture.width(),
                     picture.height(),
                     self.style,
-                    built_in.width(),
-                    built_in.height(),
                 );
                 return None;
             }
@@ -214,10 +324,73 @@ mod tests {
                 .unwrap();
             assert_eq!(picture.get_pixel(0, 0).0, [1, 1, 1, 255], "{name}");
         }
+        // A size the style's layout names is the one that counts.
+        let named = pack.picture("frame.png", &built_in, PictureSize::Exactly(8, 2));
+        assert_eq!(named.unwrap().dimensions(), (8, 2));
+        let high = pack.picture("frame.png", &built_in, PictureSize::Height(3));
+        assert_eq!(high.unwrap().dimensions(), (4, 2));
         // Where the picture is fitted to its place, any size is taken.
         let any = pack
             .picture("frame.png", &built_in, PictureSize::Any)
             .unwrap();
         assert_eq!(any.dimensions(), (8, 2));
+    }
+
+    #[test]
+    fn the_mods_menu_ini_comes_first_and_a_saved_file_changes_the_stamp() {
+        let (mod_dir, settings) = (TempFolder::new("ini-mod"), TempFolder::new("ini-settings"));
+        put(
+            settings.path(),
+            "Modern",
+            LAYOUT_FILE,
+            b"[Panel]
+Width=300
+",
+        );
+        let find = || MenuPack::find("Modern", Some(mod_dir.path()), Some(settings.path()));
+        let before = find();
+        assert_eq!(
+            before.layout_file().as_deref(),
+            Some(
+                &b"[Panel]
+Width=300
+"[..]
+            )
+        );
+        // Nothing saved: the same stamp, so nothing is made again.
+        assert_eq!(find().stamp, before.stamp);
+        put(
+            mod_dir.path(),
+            "Modern",
+            LAYOUT_FILE,
+            b"[Panel]
+Width=420
+",
+        );
+        let after = find();
+        assert_ne!(after.stamp, before.stamp);
+        assert_eq!(
+            after.layout_file().as_deref(),
+            Some(
+                &b"[Panel]
+Width=420
+"[..]
+            )
+        );
+        // A file far too large for a layout is skipped for the next one.
+        put(
+            mod_dir.path(),
+            "Modern",
+            LAYOUT_FILE,
+            &vec![b';'; MAX_LAYOUT_BYTES as usize + 1],
+        );
+        assert_eq!(
+            find().layout_file().as_deref(),
+            Some(
+                &b"[Panel]
+Width=300
+"[..]
+            )
+        );
     }
 }

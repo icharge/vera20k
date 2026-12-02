@@ -179,8 +179,11 @@ impl ModernMenuArt {
         spec: &StyleSpec,
     ) -> Option<Self> {
         let (frame_art, panel_art) = (&spec.frame, &spec.panel_art);
-        let decode =
-            |name: &str, built_in: &[u8]| pack.picture(name, built_in, PictureSize::AsBuiltIn);
+        // Each picture at the size the style's layout measures it at.
+        let px = |v: f32| v.round().clamp(1.0, 8192.0) as u32;
+        let frame_size = PictureSize::Exactly(px(frame_art.size.0), px(frame_art.size.1));
+        let panel_size = PictureSize::Width(px(panel_art.width));
+        let button_size = PictureSize::Height(px(spec.button_art_height));
         let key = scale.key();
         let [fs, ps, bs, _, _] = key.map(|k| k as f32 / 128.0);
         let (panel_png, button_pngs) = if scale.see_through {
@@ -189,15 +192,27 @@ impl ModernMenuArt {
             (PANEL_PNG, BUTTON_PNGS)
         };
         let mut pieces = vec![
-            resampled(&decode("frame.png", FRAME_PNG)?, fs, "frame"),
-            resampled(&decode("panel.png", panel_png)?, ps, "panel"),
+            resampled(
+                &pack.picture("frame.png", FRAME_PNG, frame_size)?,
+                fs,
+                "frame",
+            ),
+            resampled(
+                &pack.picture("panel.png", panel_png, panel_size)?,
+                ps,
+                "panel",
+            ),
             bar_stripes(frame_art, fs),
         ];
         for (name, png) in BUTTON_NAMES.into_iter().zip(button_pngs) {
-            pieces.push(resampled(&decode(name, png)?, bs, "button"));
+            pieces.push(resampled(
+                &pack.picture(name, png, button_size)?,
+                bs,
+                "button",
+            ));
         }
         pieces.push(resampled(
-            &decode("frame_grid.png", FRAME_GRID_PNG)?,
+            &pack.picture("frame_grid.png", FRAME_GRID_PNG, frame_size)?,
             fs,
             "frame-grid",
         ));

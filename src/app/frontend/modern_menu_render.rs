@@ -86,13 +86,30 @@ pub(crate) fn ensure_art(
     }
     // The style's own pictures (`render::menu_pack`): another style, mod or
     // settings folder builds the art again from its pictures.
+    // A saved picture or `menu.ini` does the same about a second later.
     if crate::render::menu_pack::MenuPack::ensure(
         &mut frontend.menu_pack,
         frontend.menu_style.ini_value(),
         settings_dir,
+        crate::app::match_runtime::frame_pacer::wall_clock_ms(),
     ) {
         frontend.modern_menu_art = None;
         frontend.radar_menu_art = None;
+        // The pack's own layout over the built-in one, or the built-in one
+        // again where it has none. What it could not use is logged; the rest
+        // of the file holds.
+        let own = frontend
+            .menu_pack
+            .as_ref()
+            .and_then(crate::render::menu_pack::MenuPack::layout_file);
+        for problem in
+            crate::ui::main_menu_shell::StyleSpec::set_own(frontend.menu_style, own.as_deref())
+        {
+            log::warn!(
+                "{} menu's menu.ini: {problem}",
+                frontend.menu_style.ini_value()
+            );
+        }
     }
     let (w, h) = crate::app::frontend::shell_layout::shell_screen_size(&renderer.gpu);
     let layout = crate::ui::main_menu_shell::modern_panel_layout(
