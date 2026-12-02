@@ -160,9 +160,9 @@ Mods/
 
 The game asks the selected mod's folder first, then `menus/<Style>/` in the settings
 folder beside `VERA.INI` (for a player with **No mod**), and uses the picture built into
-the game where neither has one. In a game the YuriNET launcher starts, the YuriNET server mod's
-`menus/<Style>/` is asked before all of them, and the style it names shows over the
-player's pick (docs/server-mod.md). It does this file by file, so a pack can replace one
+the game where neither has one. In a game the YuriNET launcher starts, the YuriNET server mods'
+`menus/<Style>/` are asked before all of them (the last-loaded first), and the style
+they name shows over the player's pick (docs/server-mod.md). It does this file by file, so a pack can replace one
 picture and keep the rest. The pictures only change what one player sees: they are not
 part of the rules a match compares.
 

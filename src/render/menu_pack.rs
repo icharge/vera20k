@@ -1,8 +1,9 @@
 //! VERA: a menu style's own pictures (`[VERA] MenuStyle=`,
 //! docs/menu-styles.md "Your own pictures"). A mod, or the player without
 //! one, replaces any picture of the Modern or Radar style by putting a PNG
-//! of the same name in `menus/<Style>/`: the YuriNET server mod's folder
-//! (`app::server_mod`, which wins over the player's mod) is asked first, then
+//! of the same name in `menus/<Style>/`: the YuriNET server mods' folders
+//! (`app::server_mod`, the last-loaded first; they win over the player's mod)
+//! are asked first, then
 //! the selected mod's, then the settings folder beside `VERA.INI`, and the
 //! picture built into the game stands where none has one.
 //!
@@ -116,8 +117,9 @@ pub(crate) struct MenuPack {
     /// The folder under `menus/`: a built-in style's name, or a style of
     /// a mod's or the player's own (`MenuStylePack::name`).
     style: String,
-    /// YURINET: the server mod's folder (`app::server_mod::dir`).
-    server: Option<PathBuf>,
+    /// YURINET: the server mods' folders, in the order they are asked
+    /// (`app::server_mod::asked`).
+    servers: Vec<PathBuf>,
     mod_dir: Option<PathBuf>,
     settings: Option<PathBuf>,
     /// The `menus/<style>` folders that exist: the server mod's, the mod's,
@@ -137,19 +139,23 @@ impl MenuPack {
     /// most [`MAX_NAMED_STYLES`]; the rest are left out.
     pub(crate) fn named_styles(settings: Option<&Path>) -> Vec<MenuStylePack> {
         Self::named_styles_in(
-            crate::app::server_mod::dir().as_deref(),
+            &crate::app::server_mod::asked(),
             crate::map::source::mod_dir(),
             settings,
         )
     }
 
     fn named_styles_in(
-        server: Option<&Path>,
+        servers: &[PathBuf],
         mod_dir: Option<&Path>,
         settings: Option<&Path>,
     ) -> Vec<MenuStylePack> {
         let mut found: Vec<MenuStylePack> = Vec::new();
-        for root in [server, mod_dir, settings].into_iter().flatten() {
+        let roots = servers
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([mod_dir, settings].into_iter().flatten());
+        for root in roots {
             let Ok(entries) = crate::util::file_system::read_dir(root.join(FOLDER)) else {
                 continue;
             };
@@ -165,7 +171,7 @@ impl MenuPack {
                 {
                     continue;
                 }
-                let pack = Self::find_in(&name, None, Some(root), None);
+                let pack = Self::find_in(&name, &[], Some(root), None);
                 let Some(file) = pack.layout_file() else {
                     continue;
                 };
@@ -196,11 +202,10 @@ impl MenuPack {
         now_ms: u64,
     ) -> bool {
         let mod_dir = crate::map::source::mod_dir();
-        let server = crate::app::server_mod::dir();
-        let server = server.as_deref();
+        let servers = crate::app::server_mod::asked();
         let same = current.as_ref().is_some_and(|pack| {
             pack.style == style
-                && pack.server.as_deref() == server
+                && pack.servers == servers
                 && pack.mod_dir.as_deref() == mod_dir
                 && pack.settings.as_deref() == settings
         });
@@ -210,7 +215,7 @@ impl MenuPack {
             }
             pack.checked_ms = now_ms;
         }
-        let mut found = Self::find_in(style, server, mod_dir, settings);
+        let mut found = Self::find_in(style, &servers, mod_dir, settings);
         found.checked_ms = now_ms;
         let changed = !same
             || current
@@ -291,8 +296,8 @@ impl MenuPack {
             .find(|path| crate::util::file_system::is_file(path));
         // YURINET: the server mod's copy belongs to the launcher, which
         // replaces it with the server's: there is nowhere to save over it.
-        if let (Some(path), Some(server)) = (&in_use, &self.server)
-            && path.starts_with(server)
+        if let Some(path) = &in_use
+            && self.servers.iter().any(|server| path.starts_with(server))
         {
             return None;
         }
@@ -328,12 +333,12 @@ impl MenuPack {
 
     #[cfg(test)]
     fn find(style: &str, mod_dir: Option<&Path>, settings: Option<&Path>) -> Self {
-        Self::find_in(style, None, mod_dir, settings)
+        Self::find_in(style, &[], mod_dir, settings)
     }
 
     fn find_in(
         style: &str,
-        server: Option<&Path>,
+        servers: &[PathBuf],
         mod_dir: Option<&Path>,
         settings: Option<&Path>,
     ) -> Self {
@@ -343,9 +348,10 @@ impl MenuPack {
             || MenuStyle::choices()
                 .iter()
                 .any(|built_in| built_in.ini_value() == style);
-        let folders = [server, mod_dir, settings]
-            .into_iter()
-            .flatten()
+        let folders = servers
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([mod_dir, settings].into_iter().flatten())
             .filter(|_| named)
             .map(|root| root.join(FOLDER).join(style))
             // The browser's files are the page's own: ask the host access.
@@ -353,7 +359,7 @@ impl MenuPack {
             .collect::<Vec<_>>();
         Self {
             style: style.to_owned(),
-            server: server.map(Path::to_path_buf),
+            servers: servers.to_vec(),
             mod_dir: mod_dir.map(Path::to_path_buf),
             settings: settings.map(Path::to_path_buf),
             stamp: Self::stamp(&folders),
@@ -542,7 +548,7 @@ Width=200
         );
         let pack = MenuPack::find_in(
             "Modern",
-            Some(server.path()),
+            &[server.path().to_path_buf()],
             Some(mod_dir.path()),
             Some(settings.path()),
         );
@@ -576,7 +582,7 @@ Base=Radar
 ",
         );
         let names: Vec<_> =
-            MenuPack::named_styles_in(Some(server.path()), Some(mod_dir.path()), None)
+            MenuPack::named_styles_in(&[server.path().to_path_buf()], Some(mod_dir.path()), None)
                 .into_iter()
                 .map(|pack| (pack.name, pack.base))
                 .collect();
@@ -748,7 +754,7 @@ Width=300
             "panel.png",
             &png(4, 2, [1, 1, 1, 255]),
         );
-        let found = MenuPack::named_styles_in(None, Some(mod_dir.path()), Some(settings.path()));
+        let found = MenuPack::named_styles_in(&[], Some(mod_dir.path()), Some(settings.path()));
         let rows: Vec<_> = found
             .iter()
             .map(|pack| (pack.name.as_str(), pack.base, pack.label.as_str()))

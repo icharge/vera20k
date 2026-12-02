@@ -1,18 +1,28 @@
-//! YURINET: the YuriNET server mod (docs/server-mod.md), the layer over the
-//! original game and under the player's own mod. The YuriNET launcher keeps
-//! a copy of it up to date from the YuriNET server and hands the game its
-//! folder in `VERA20K_SERVER_MOD` when it starts the game. In the browser the
-//! game page fetches and checks it itself (tools/wasm/host.js), imports it as
-//! a mod folder and names that folder with `set_server_mod` (web.rs).
-//!
-//! For now the server mod carries menu styles: its `menus/<Style>/` folders
-//! are asked before the selected mod's and the player's own
-//! (`render::menu_pack`), and the style its `mod.ini` names shows whatever
-//! the player picked in Options, which is kept for a game started without the
-//! server mod:
+//! YURINET: the YuriNET server mods (docs/server-mod.md), the layers over the
+//! original game and under the player's own mod. The YuriNET server keeps
+//! them as an ordered stack (its admin console manages it), each mod for both
+//! editions or one. The YuriNET launcher keeps a copy up to date and hands the
+//! game its folder in `VERA20K_SERVER_MOD`: a `stack.ini` there lists the
+//! mods' folders in the order they load, with their editions:
 //!
 //! ```ini
-//! ; mod.ini in the server mod's folder
+//! [Stack]
+//! 0=01-yurinet,
+//! 1=02-ra2-look,ra2
+//! ```
+//!
+//! A folder without `stack.ini` is one server mod. In the browser the game
+//! page fetches and checks the mods itself (tools/wasm/host.js), imports each
+//! as a mod folder and names them with `set_server_mods` (web.rs).
+//!
+//! A mod loaded later wins: for menu styles its `menus/<Style>/` folders are
+//! asked first (`render::menu_pack`), all of them before the selected mod's and
+//! the player's own, and the last one whose `mod.ini` names a style sets the
+//! style that shows over the player's Options pick (kept for a game started
+//! without the server mods):
+//!
+//! ```ini
+//! ; mod.ini in a server mod's folder
 //! [Menu]
 //! Style=YuriNET ; a folder under menus/, or Modern, Radar, BattleTv, Classic
 //! ```
@@ -25,62 +35,159 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::ui::main_menu_shell::{MenuStyle, MenuStyleChoice, StyleSpec, pack_name_ok};
 
-/// The variable the YuriNET launcher sets to the server mod's folder.
+/// The variable the YuriNET launcher sets to the server mods' folder.
 pub(crate) const ENV: &str = "VERA20K_SERVER_MOD";
-/// The server mod's own settings file.
+/// The file there that lists the mods in load order.
+const STACK_INI: &str = "stack.ini";
+/// A server mod's own settings file.
 const MOD_INI: &str = "mod.ini";
-/// The largest `mod.ini` read; a larger one is skipped.
+/// The largest `mod.ini` or `stack.ini` read; a larger one is skipped.
 const MAX_MOD_INI_BYTES: u64 = 64 * 1024;
+/// The most server mods read.
+const MAX_MODS: usize = 32;
 
-/// The browser build's server mod: a folder its page imported under the Mods
-/// folder and named with `set_server_mod` (web.rs) before the game started.
-static WEB_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-/// The browser page names the imported folder that is the server mod, or none.
-pub(crate) fn set_web_dir(folder: Option<PathBuf>) {
-    *WEB_DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = folder;
+/// One server mod of the stack: its folder and the editions it plays for
+/// ("ra2", "yr"; empty for both).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StackMod {
+    pub(crate) dir: PathBuf,
+    pub(crate) games: Vec<String>,
 }
 
-/// The server mod's folder: on the desktop `VERA20K_SERVER_MOD` when it names
-/// an existing folder by a full path, read once; in the browser the folder its
-/// page named (`set_web_dir`).
-pub(crate) fn dir() -> Option<PathBuf> {
+/// The browser build's server mods: folders its page imported under the Mods
+/// folder and named with `set_server_mods` (web.rs) before the game started.
+static WEB_STACK: Mutex<Vec<StackMod>> = Mutex::new(Vec::new());
+
+/// The browser page names the imported folders that are the server mods, in
+/// load order.
+pub(crate) fn set_web_stack(stack: Vec<StackMod>) {
+    *WEB_STACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+}
+
+/// Every server mod, in load order, for any edition: on the desktop from
+/// `VERA20K_SERVER_MOD` (read once), in the browser as its page named them.
+fn stack() -> Vec<StackMod> {
     if cfg!(target_arch = "wasm32") {
-        return WEB_DIR
+        return WEB_STACK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
     }
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let value = std::env::var_os(ENV)?;
-        let folder = PathBuf::from(value);
-        if folder.is_absolute() && folder.is_dir() {
-            log::info!("YuriNET server mod: {}", folder.display());
-            Some(folder)
-        } else {
-            log::warn!(
-                "{ENV} is {}, which is no folder; playing without the server mod",
-                folder.display()
-            );
-            None
-        }
-    })
-    .clone()
+    static STACK: OnceLock<Vec<StackMod>> = OnceLock::new();
+    STACK
+        .get_or_init(|| {
+            let Some(value) = std::env::var_os(ENV) else {
+                return Vec::new();
+            };
+            let folder = PathBuf::from(value);
+            if !(folder.is_absolute() && folder.is_dir()) {
+                log::warn!(
+                    "{ENV} is {}, which is no folder; playing without the server mods",
+                    folder.display()
+                );
+                return Vec::new();
+            }
+            let stack = stack_in(&folder);
+            for m in &stack {
+                log::info!("YuriNET server mod: {} {:?}", m.dir.display(), m.games);
+            }
+            stack
+        })
+        .clone()
 }
 
-/// The menu style the server mod names, which shows over the player's pick.
-/// Read once for each folder: the launcher changes the server mod only before
-/// it starts the game.
+/// The mods `folder` holds: those its `stack.ini` lists, in order, each a
+/// plain folder name that exists; or the folder itself without a `stack.ini`.
+pub(crate) fn stack_in(folder: &Path) -> Vec<StackMod> {
+    let file = folder.join(STACK_INI);
+    let Some(text) = crate::util::file_system::metadata(&file)
+        .ok()
+        .filter(|meta| meta.len() <= MAX_MOD_INI_BYTES)
+        .and_then(|_| crate::util::file_system::read(&file).ok())
+    else {
+        return vec![StackMod {
+            dir: folder.to_path_buf(),
+            games: Vec::new(),
+        }];
+    };
+    let text = String::from_utf8_lossy(&text);
+    let mut entries: Vec<(u32, StackMod)> = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.split(';').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            inside = name.trim().eq_ignore_ascii_case("Stack");
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| inside) else {
+            continue;
+        };
+        let Ok(index) = key.trim().parse::<u32>() else {
+            continue;
+        };
+        let mut parts = value.split(',').map(str::trim);
+        let name = parts.next().unwrap_or("");
+        let plain = !name.is_empty()
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\', ':'])
+            && name.len() <= 64;
+        let dir = folder.join(name);
+        if !plain || !crate::util::file_system::is_dir(&dir) {
+            log::warn!("{STACK_INI}: no server mod folder {name:?}, left out");
+            continue;
+        }
+        let games = parts
+            .filter(|g| *g == "ra2" || *g == "yr")
+            .map(str::to_owned)
+            .collect();
+        entries.push((index, StackMod { dir, games }));
+    }
+    entries.sort_by_key(|(index, _)| *index);
+    entries.truncate(MAX_MODS);
+    entries.into_iter().map(|(_, m)| m).collect()
+}
+
+/// The edition this start plays: "ra2" in RA2 Mode, else "yr".
+fn edition() -> &'static str {
+    if crate::util::ra2_launch::enabled() { "ra2" } else { "yr" }
+}
+
+/// The server mods' folders for this start's edition, in load order.
+pub(crate) fn dirs() -> Vec<PathBuf> {
+    for_edition(&stack(), edition())
+}
+
+pub(crate) fn for_edition(stack: &[StackMod], edition: &str) -> Vec<PathBuf> {
+    stack
+        .iter()
+        .filter(|m| m.games.is_empty() || m.games.iter().any(|g| g == edition))
+        .map(|m| m.dir.clone())
+        .collect()
+}
+
+/// The server mods' folders in the order a file is looked for in them: the
+/// last-loaded first, as a later mod wins.
+pub(crate) fn asked() -> Vec<PathBuf> {
+    let mut dirs = dirs();
+    dirs.reverse();
+    dirs
+}
+
+/// The menu style the server mods name, which shows over the player's pick:
+/// the last-loaded mod's that names one. Read once for each stack: the
+/// launcher changes the server mods only before it starts the game.
 pub(crate) fn menu_style() -> Option<MenuStyleChoice> {
-    static STYLE: Mutex<Option<(PathBuf, Option<MenuStyleChoice>)>> = Mutex::new(None);
-    let folder = dir()?;
+    static STYLE: Mutex<Option<(Vec<PathBuf>, Option<MenuStyleChoice>)>> = Mutex::new(None);
+    let folders = asked();
+    if folders.is_empty() {
+        return None;
+    }
     let mut cached = STYLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, style)) = cached.as_ref().filter(|(read, _)| *read == folder) {
+    if let Some((_, style)) = cached.as_ref().filter(|(read, _)| *read == folders) {
         return style.clone();
     }
-    let style = menu_style_in(&folder);
-    *cached = Some((folder, style.clone()));
+    let style = folders.iter().find_map(|folder| menu_style_in(folder));
+    *cached = Some((folders, style.clone()));
     style
 }
 
@@ -206,6 +313,50 @@ mod tests {
                 style: MenuStyle::Radar,
                 pack: "YuriNET".into()
             })
+        );
+    }
+
+    #[test]
+    fn a_stack_lists_its_mods_in_order_with_their_editions() {
+        let root = TempFolder::new();
+        for name in ["01-base", "02-ra2-look", "03-gone-not"] {
+            std::fs::create_dir_all(root.path().join(name)).unwrap();
+        }
+        std::fs::remove_dir(root.path().join("03-gone-not")).unwrap();
+        std::fs::write(
+            root.path().join(STACK_INI),
+            "[Stack]
+1=02-ra2-look,ra2
+0=01-base,
+2=03-gone-not,
+3=../escape,
+",
+        )
+        .unwrap();
+        let stack = stack_in(root.path());
+        assert_eq!(
+            stack,
+            [
+                StackMod {
+                    dir: root.path().join("01-base"),
+                    games: vec![]
+                },
+                StackMod {
+                    dir: root.path().join("02-ra2-look"),
+                    games: vec!["ra2".into()]
+                },
+            ]
+        );
+        assert_eq!(for_edition(&stack, "ra2").len(), 2);
+        assert_eq!(for_edition(&stack, "yr"), [root.path().join("01-base")]);
+        // A folder without stack.ini is one server mod, for both editions.
+        let single = TempFolder::new();
+        assert_eq!(
+            stack_in(single.path()),
+            [StackMod {
+                dir: single.path().to_path_buf(),
+                games: vec![]
+            }]
         );
     }
 

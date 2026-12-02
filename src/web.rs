@@ -375,19 +375,35 @@ pub fn set_mod(folder: Option<String>) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// YURINET: the mod folder, imported with `import_mod_file`, that is the
-/// YuriNET server mod (docs/server-mod.md), or none. Its menu style shows
-/// over the player's pick, as the desktop launcher's server mod does. Set it
-/// before Start; the page fetches and checks the files itself.
+/// YURINET: the mod folders, imported with `import_mod_file`, that are the
+/// YuriNET server mods (docs/server-mod.md), in load order, and for each the
+/// editions it plays for ("ra2", "yr", or "" for both). The last one's files
+/// and menu style win, over the player's pick, as the desktop launcher's
+/// server mods do. Set them before Start; the page fetches and checks the
+/// files itself. Empty lists play without server mods.
 #[wasm_bindgen]
-pub fn set_server_mod(folder: Option<String>) -> Result<(), JsValue> {
-    if let Some(folder) = &folder {
+pub fn set_server_mods(folders: Vec<String>, games: Vec<String>) -> Result<(), JsValue> {
+    if folders.len() != games.len() {
+        return Err(JsValue::from_str("Expected one edition entry for each folder"));
+    }
+    for folder in &folders {
         mod_folder(folder)?;
     }
-    idle("Choose the server mod")?;
-    crate::app::server_mod::set_web_dir(folder.map(|folder| {
-        std::path::PathBuf::from(format!("{}/{folder}", crate::util::config::WEB_MODS_DIR))
-    }));
+    idle("Choose the server mods")?;
+    let stack = folders
+        .into_iter()
+        .zip(games)
+        .map(|(folder, games)| crate::app::server_mod::StackMod {
+            dir: std::path::PathBuf::from(format!("{}/{folder}", crate::util::config::WEB_MODS_DIR)),
+            games: games
+                .split(',')
+                .map(str::trim)
+                .filter(|g| *g == "ra2" || *g == "yr")
+                .map(str::to_owned)
+                .collect(),
+        })
+        .collect();
+    crate::app::server_mod::set_web_stack(stack);
     Ok(())
 }
 
