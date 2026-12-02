@@ -1,8 +1,9 @@
 //! VERA's sun shadow layer, the lighting lab's Enhanced shadows (not gamemd).
 //!
-//! Each voxel unit's silhouette is laid on the ground away from the lab's sun
-//! into an R8 coverage layer (`shadow_layer.wgsl`); the unit's own shadow
-//! stencil, only its footprint under the body, no longer draws. One full-screen pass then blurs the layer
+//! Each object's silhouette is laid on the ground away from the lab's sun into
+//! an R8 coverage layer: a voxel unit's picture (`shadow_layer.wgsl`) and an
+//! infantryman's, a building's or a tree's SHP frame (`shadow_layer_shp.wgsl`).
+//! The game's own shadows no longer draw. One full-screen pass then blurs the layer
 //! and darkens the battlefield under it (`shadow_darken.wgsl`), so the soft
 //! edge costs the same however many units cast. The app diverts the stencils
 //! (`app::presentation::dynamic_lights::divert_shadows`); with the Classic
@@ -10,15 +11,18 @@
 
 use crate::render::batch::{BatchRenderer, BatchTexture};
 
-/// One diverted stencil: which uploaded instance, from which atlas.
+/// One object picture to cast: which uploaded instance, from which atlas,
+/// and whether that is an SHP page (else a voxel unit atlas page).
 pub(crate) struct ShadowMark<'a> {
     pub atlas: &'a BatchTexture,
+    pub shp: bool,
     pub buffer: &'a wgpu::Buffer,
     pub instance: u32,
 }
 
 pub(crate) struct ShadowLayer {
     mark_pipeline: wgpu::RenderPipeline,
+    mark_shp_pipeline: wgpu::RenderPipeline,
     darken_pipeline: wgpu::RenderPipeline,
     darken_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
@@ -36,6 +40,10 @@ impl ShadowLayer {
         let mark_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Sun Shadow Mark"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shadow_layer.wgsl").into()),
+        });
+        let mark_shp_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Sun Shadow Mark SHP"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shadow_layer_shp.wgsl").into()),
         });
         let darken_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Sun Shadow Darken"),
@@ -68,45 +76,57 @@ impl ShadowLayer {
                 resource: lean.as_entire_binding(),
             }],
         });
-        let mark_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Sun Shadow Mark Layout"),
-            bind_group_layouts: &[
-                Some(batch.camera_bind_group_layout()),
-                Some(&batch.unit_atlas_bind_group_layout),
-                Some(&lean_layout),
-            ],
-            immediate_size: 0,
-        });
         let attributes = crate::render::batch::SPRITE_INSTANCE_ATTRIBUTES;
-        let mark_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Sun Shadow Mark"),
-            layout: Some(&mark_layout),
-            vertex: wgpu::VertexState {
-                module: &mark_shader,
-                entry_point: Some("vs_mark"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: crate::render::batch::INSTANCE_STRIDE,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &attributes,
-                })],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &mark_shader,
-                entry_point: Some("fs_mark"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::R8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let mark = |label: &str, shader: &wgpu::ShaderModule, pictures: &wgpu::BindGroupLayout| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[
+                    Some(batch.camera_bind_group_layout()),
+                    Some(pictures),
+                    Some(&lean_layout),
+                ],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_mark"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: crate::render::batch::INSTANCE_STRIDE,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &attributes,
+                    })],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("fs_mark"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let mark_pipeline = mark(
+            "Sun Shadow Mark",
+            &mark_shader,
+            &batch.unit_atlas_bind_group_layout,
+        );
+        let mark_shp_pipeline = mark(
+            "Sun Shadow Mark SHP",
+            &mark_shp_shader,
+            batch.texture_bind_group_layout(),
+        );
         let darken_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Sun Shadow Darken Inputs"),
             entries: &[
@@ -171,6 +191,7 @@ impl ShadowLayer {
         });
         Self {
             mark_pipeline,
+            mark_shp_pipeline,
             darken_pipeline,
             darken_layout,
             params,
@@ -260,10 +281,14 @@ impl ShadowLayer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.mark_pipeline);
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);
             pass.set_bind_group(2, &self.lean_group, &[]);
             for mark in marks {
+                pass.set_pipeline(if mark.shp {
+                    &self.mark_shp_pipeline
+                } else {
+                    &self.mark_pipeline
+                });
                 pass.set_bind_group(1, &mark.atlas.bind_group, &[]);
                 pass.set_vertex_buffer(0, mark.buffer.slice(..));
                 pass.draw(0..6, mark.instance..mark.instance + 1);

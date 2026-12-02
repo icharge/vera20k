@@ -172,9 +172,10 @@ pub(crate) fn shadow_lean(settings: DynamicLights) -> [f32; 4] {
     ]
 }
 
-/// Under the Enhanced shader, every voxel unit's own shadow stencil (its
-/// footprint under the body) draws clear, and the unit's pictures go to the
-/// sun shadow layer to cast a silhouette shadow. The Classic shader, or no
+/// Under the Enhanced shader, the game's own shadows (a voxel unit's
+/// footprint stencil, the painted SHP shadow frames) draw nothing, and every
+/// object's picture (voxel units, infantry, buildings, trees) goes to the sun
+/// shadow layer to cast a silhouette shadow. The Classic shader, or no
 /// shadow, changes nothing.
 pub(crate) fn divert_shadows(
     settings: DynamicLights,
@@ -182,31 +183,63 @@ pub(crate) fn divert_shadows(
 ) -> Vec<DivertedShadow> {
     use crate::app::presentation::render::draw_plan_lowering::ObjectTexture;
     use crate::render::draw_state::FX_SHADOW;
+    use crate::render::terrain_draw::TerrainPiece;
     let mut diverted = Vec::new();
     if settings.shader != LabShader::Enhanced || settings.shadows <= 0 {
         return diverted;
     }
     for (layer, pass) in layers.iter_mut().enumerate() {
-        for run in &pass.runs {
-            if !matches!(
-                run.target,
-                ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_)
-            ) {
+        let crate::app::presentation::render::draw_plan_lowering::ObjectLayerPass {
+            instances,
+            runs,
+            building_base_runs,
+            static_tree_runs,
+            ..
+        } = pass;
+        for run in runs
+            .iter()
+            .chain(building_base_runs.iter())
+            .chain(static_tree_runs.iter())
+        {
+            let range = run.start as usize..(run.start + run.count) as usize;
+            let Some(pieces) = instances.get_mut(range) else {
                 continue;
-            }
-            for index in run.start..run.start + run.count {
-                let Some(instance) = pass.instances.get_mut(index as usize) else {
-                    continue;
-                };
-                if instance.draw_state.fx_flags & FX_SHADOW != 0 {
-                    instance.alpha = 0.0;
-                } else if instance.alpha > 0.0 {
-                    diverted.push(DivertedShadow {
-                        layer,
-                        target: run.target,
-                        instance: index,
-                    });
+            };
+            match run.target {
+                ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_) => {
+                    for (offset, instance) in pieces.iter_mut().enumerate() {
+                        if instance.draw_state.fx_flags & FX_SHADOW != 0 {
+                            instance.alpha = 0.0;
+                        } else if instance.alpha > 0.0 {
+                            diverted.push(DivertedShadow {
+                                layer,
+                                target: run.target,
+                                instance: run.start + offset as u32,
+                            });
+                        }
+                    }
                 }
+                // An infantryman's, a building's or a tree's own frame casts.
+                ObjectTexture::ShpPage(_) | ObjectTexture::TerrainShp(TerrainPiece::Body) => {
+                    for (offset, instance) in pieces.iter().enumerate() {
+                        if instance.alpha >= 1.0 {
+                            diverted.push(DivertedShadow {
+                                layer,
+                                target: run.target,
+                                instance: run.start + offset as u32,
+                            });
+                        }
+                    }
+                }
+                // The painted shadow frames give way to the cast ones: an
+                // empty quad draws nothing.
+                ObjectTexture::TerrainShp(TerrainPiece::Shadow)
+                | ObjectTexture::SpriteAtlasEdit(_, TerrainPiece::Shadow) => {
+                    for instance in pieces {
+                        instance.size = [0.0, 0.0];
+                    }
+                }
+                _ => {}
             }
         }
     }
