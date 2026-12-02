@@ -117,6 +117,7 @@ pub(crate) fn ensure_art(
             panel: layout.panel_scale,
             button: layout.button_scale,
             radar: 1.0,
+            see_through: frontend.menu_style == MenuStyle::Radar,
         },
     );
 }

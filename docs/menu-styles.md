@@ -119,7 +119,9 @@ not offer them), and a pick applies at once.
   logo at its middle. The sweep turns clockwise once every 4.5 s; each blip
   lights as the sweep's leading edge reaches it and fades over the next 1.6 s,
   and a pulse ring ripples out from it. Its panel is narrower than Modern's (300 design pixels, not 380) with slightly
-  shorter buttons. Everything else is Modern's: the logo
+  shorter buttons, and drawn see-through: dark red glass with thin red radar
+  lines (`radar_menu/panel.png` and `button_*.png`, cut to Modern's geometry). It
+  fades in where it stands rather than sliding. Everything else is Modern's: the logo
   and hint at rest, the first input bringing in the panel from the right, the
   hide timer (`ModernHideMenu=`), Single Player and Movies & Credits on the
   panel, and the other pages in their own layout (with neither battle nor
