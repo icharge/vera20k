@@ -965,7 +965,7 @@ pub(crate) fn ensure_movie_for_current_layout(
     let layout = shell_layout::main_menu_layout(
         &renderer.gpu,
         frontend.menu_style,
-        options_profile.wide_menus(),
+        options_profile.wide_main_menu,
     );
     let yr_original_style = options_profile.plays_yr_original_style();
     let requested_identity =
@@ -1254,7 +1254,7 @@ fn render_main_menu(
         return Ok(false);
     }
 
-    let wide_main_menu = persistence.options_profile.wide_menus();
+    let wide_main_menu = persistence.options_profile.wide_main_menu;
     let layout = shell_layout::main_menu_layout(&renderer.gpu, frontend.menu_style, wide_main_menu);
     let page = layout.page();
     sync_wide_backdrop(renderer, frontend, &page, WidePage::MainMenu);

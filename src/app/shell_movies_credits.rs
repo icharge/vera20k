@@ -107,7 +107,7 @@ impl App {
         let rows = options_profile.unlocked_movies(MovieCatalog::for_launch());
         frontend.movie_list = Some(rows);
         Self::show_shell_page(frontend, ShellRoute::MovieList, MOVIE_LIST_DIALOG);
-        Self::movie_list_sync(gpu, frontend, options_profile.wide_menus());
+        Self::movie_list_sync(gpu, frontend, options_profile.wide_main_menu);
     }
 
     /// Binds the controller to the page and keeps its list `0x744`, the

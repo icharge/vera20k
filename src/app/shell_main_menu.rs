@@ -1559,7 +1559,7 @@ impl App {
             &state.match_state,
             &mut sounds,
             page,
-            state.persistence.options_profile.wide_menus(),
+            state.persistence.options_profile.wide_main_menu,
             down,
         );
         play_ui_sounds(

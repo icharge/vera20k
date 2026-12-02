@@ -1560,7 +1560,7 @@ impl MoviesCapture {
                             &mut state.frontend,
                             &state.match_state,
                             &mut sounds,
-                            state.persistence.options_profile.wide_menus(),
+                            state.persistence.options_profile.wide_main_menu,
                             down,
                         );
                         play_ui_sounds(
@@ -1578,7 +1578,7 @@ impl MoviesCapture {
                     // list grows them with it.
                     let list = crate::app::frontend::shell_layout::movie_list_layout(
                         &state.renderer.gpu,
-                        state.persistence.options_profile.wide_menus(),
+                        state.persistence.options_profile.wide_main_menu,
                     )
                     .list;
                     let base =

@@ -625,7 +625,7 @@ pub(crate) fn render_menu_page(
     if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding && plays_movie) {
         return Ok(MenuPageRenderResult::Fallback);
     }
-    let wide_main_menu = persistence.options_profile.wide_menus();
+    let wide_main_menu = persistence.options_profile.wide_main_menu;
     let tree = page.tree(&renderer.gpu, frontend, wide_main_menu);
     let layout = page.layout(&renderer.gpu, frontend.menu_style, wide_main_menu);
     movie::sync_wide_backdrop(renderer, frontend, &layout, page.wide_page());

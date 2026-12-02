@@ -12,7 +12,7 @@ MenuStyle=Vanilla
 | Value | What the menus look like |
 | --- | --- |
 | `Vanilla` | The retail 800x600 shell, scaled to fit the window at its own shape, over the retail movie. No battle plays behind it. |
-| `BattleTv` | **Battle TV**: the main menu's own art, its right-hand button column at the window's right edge and its movie frame spread over the rest of a wide window, with the battle playing inside the RA2TS movie's television where its picture would be. |
+| `BattleTv` | **Battle TV**: the main menu's own art and layout, with the battle playing inside the RA2TS movie's television where its picture would be. In a wide window it takes upstream's **Widescreen Menus** layout when that is on. |
 | `Steel` | The way C&C Generals opens: the battle fills the window with the game logo in the middle, and the first mouse move, click or key brings in the retail main menu over it. |
 | `Radar` | Steel's menu over an animated radar instead of a battle: a neon map, a turning sweep, blips that flash as it passes and pulse rings, with the game logo at the radar's middle. |
 
@@ -31,31 +31,19 @@ the game starts; the Options pages do not list it.
   its background without the movie (Battle TV: the television with a black picture);
   only when no battle can play (none loads) does the movie come back. A real match
   replaces the battle, and it loads again back at the main menu.
-* **Battle TV** spreads the three movie-frame pages: the main menu (`0xE2`),
-  Single Player (`0x100`) and Movies & Credits (`0x101`). The battle fills the spread
-  frame under the translucent shell background (MNSCRNL), which spreads with it: its
-  outer quarters keep their shape and the column where each meets its middle stretches
-  over the gap (`shell_paint::spread_quads`). When the movie does show, it keeps its
-  shape, centred. The status line keeps its place from the window's left edge. A
-  window narrower than 4:3 keeps the page at the window's full height too
-  (`ShellScale::filling_height`): the page's left part runs past the
-  window's left edge, the movie frame and lower strip are cut to the window
-  (their edges keep their shape), and the button column stays whole at the
-  right, up to 45% of the window's width; past that the page stops growing
-  and bars return above and below.
-  Battle TV keeps the retail art and panel colours
-  (`ui::main_menu_shell::compute_modern_layout`) and shows the battle through the
+* **Battle TV** lays out the three movie-frame pages, the main menu (`0xE2`),
+  Single Player (`0x100`) and Movies & Credits (`0x101`), as Vanilla does: the
+  retail page, or with **Widescreen Menus** (`[VERA] WideMainMenu=`) on in a window
+  wider than 4:3, upstream's wide page, its right panel docked at the window's edge,
+  the movie in its place and the space beside it holding a mod's `widescreen`
+  picture or a blurred copy (docs/widescreen.md).
+  Battle TV keeps the retail art and panel colours and shows the battle through the
   RA2TS television on the main menu, Single Player and Movies & Credits. The movie
   draws the television's frame; the battle shows only through its picture's opening,
   so the frame is the mask and the black border inside the bezel stays
   (`ui::main_menu_shell::opening_bands`, measured from the movie's frame: the area
   the bezel encloses, less 22 native pixels). The controller, the press sounds and
-  every action are the retail page's. The television stretches over the spread
-  area: its rounded sides keep their shape (the outer 22% each side) and its straight
-  top and bottom run longer (`shell_paint::three_slice_quads`). In a tall window it
-  grows down its height the same way: its rounded top and bottom keep their shape (the
-  outer 43% each, `TV_EDGE_V`) and its straight sides run longer, the picture's
-  opening and the radar grid following (`tv_y`).
+  every action are the retail page's. The television keeps the movie's shape.
 
   `[VERA] ModernTvPicture=` picks what lies over
   the battle in it: **Clear** is the battle alone, **Crt** adds faint scanlines, and
@@ -66,11 +54,11 @@ the game starts; the Options pages do not list it.
   BattleTvPicture=CrtGrid ; Clear | Crt | CrtGrid
   ```
 * Every other page (Skirmish, Options, Campaign, the online pages, the score pages
-  and the rest) keeps its own layout. In Battle TV and Steel those pages always take
-  a wide window's whole width, as upstream's **Widescreen Menus**
-  (`[VERA] WideMainMenu=`) lays them out, the battle under them and no black at the
-  sides (`MenuStyle::wide_menus`); in Vanilla they do when that option is on. The
-  main menu, Single Player and Movies & Credits keep the menu style's own layout.
+  and the rest) keeps its own layout in every style: a wide window's whole width when
+  **Widescreen Menus** (`[VERA] WideMainMenu=`) is on, as upstream lays them out. In
+  Battle TV and Steel the battle shows around a page that does not fill the window.
+  Steel and Radar lay out the main menu, Single Player and Movies & Credits around
+  their own panel.
 
 * **Steel** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
   opens on the battle alone: it fills the window inside a red steel frame, the
@@ -407,4 +395,6 @@ Vanilla not at all.
 
 ## Residuals
 
-* The lower strip stretches with the spread area rather than being sliced.
+* Steel and Radar build their panel on a spread page of their own
+  (`ui::shell::menu_page::compute_widescreen_layout`), not on Widescreen Menus'
+  wide page: they draw no retail page there.

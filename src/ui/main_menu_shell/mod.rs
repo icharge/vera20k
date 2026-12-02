@@ -16,7 +16,7 @@ pub use layout::{
 };
 pub(crate) use layout::{nodes, retail_column_fits};
 pub(crate) use modern::{
-    OPENING_CENTRE, TV_EDGE, TV_EDGE_V, TvPicture, compute_modern_layout, opening_bands, tv_scale,
+    OPENING_CENTRE, TV_EDGE, TV_EDGE_V, TvPicture, opening_bands, tv_scale,
     tv_x, tv_y,
 };
 pub(crate) use modern_panel::{

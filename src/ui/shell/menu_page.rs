@@ -384,7 +384,7 @@ pub fn compute_layout_for(
     }
 }
 
-/// VERA's spread page (Battle TV and Modern): the verified
+/// VERA's spread page, which Steel and Radar build their panel on: the verified
 /// 800x600 page at the window's right edge, its movie frame and lower strip
 /// spreading over the width it leaves at the left
 /// ([`super::geom::spread_to_left_edge`]).

@@ -464,7 +464,7 @@ impl App {
                     &mut state.frontend,
                     &state.match_state,
                     &mut sounds,
-                    state.persistence.options_profile.wide_menus(),
+                    state.persistence.options_profile.wide_main_menu,
                     down,
                 );
                 play_ui_sounds(

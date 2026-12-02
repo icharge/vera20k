@@ -160,10 +160,10 @@ pub(crate) fn on_wide<L>(
 }
 
 /// Main menu dialog `0xE2`, for painting and for the pointer alike, in the
-/// player's menu style ([`MenuStyle`]): VERA's menu styles (Battle TV,
-/// Steel and Radar) lay it out their own way; Vanilla is the
-/// retail page, docked wide where `wide` (`[VERA] WideMainMenu=`) asks and
-/// the window is wider than 4:3.
+/// player's menu style ([`MenuStyle`]): Steel and Radar lay it out around
+/// their own panel; Vanilla and Battle TV are the retail page, docked wide
+/// where `wide` (`[VERA] WideMainMenu=`) asks and the window is wider than
+/// 4:3.
 pub(crate) fn main_menu_layout(
     gpu: &GpuContext,
     style: MenuStyle,
@@ -173,7 +173,6 @@ pub(crate) fn main_menu_layout(
     let fitted =
         fills_window(gpu) || !crate::ui::main_menu_shell::retail_column_fits(w as i32, h as i32);
     match style {
-        MenuStyle::BattleTv => crate::ui::main_menu_shell::compute_modern_layout(w, h),
         MenuStyle::Steel | MenuStyle::Radar => {
             crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h, style)
         }
@@ -211,9 +210,9 @@ pub(crate) fn shell_scale_for_screen(size: (u32, u32)) -> ShellScale {
 
 /// The menu pages with the movie (Single Player `0x100`, Movies & Credits
 /// `0x101`), for painting and for the pointer alike, in the player's menu
-/// style as [`main_menu_layout`] has it: Modern puts their buttons on its
-/// own panel, Battle TV spreads them, and Classic is
-/// the retail page, wide where `wide` (`[VERA] WideMainMenu=`) asks.
+/// style as [`main_menu_layout`] has it: Steel and Radar put their buttons
+/// on their own panel; elsewhere it is the retail page, wide where `wide`
+/// (`[VERA] WideMainMenu=`) asks.
 pub(crate) fn movie_page_layout(
     gpu: &GpuContext,
     spec: &MenuPageSpec,
@@ -223,8 +222,6 @@ pub(crate) fn movie_page_layout(
     let (w, h) = shell_screen_size(gpu);
     if style.modern_panel() {
         crate::ui::main_menu_shell::compute_modern_page_layout(spec, w, h, style)
-    } else if style.spreads() && fills_window(gpu) {
-        menu_page::compute_widescreen_layout(spec, w, h)
     } else {
         let wide_layout = |w, h| menu_page::compute_wide_layout(spec, w, h);
         let retail = |w, h| menu_page::compute_layout(spec, w, h);
@@ -283,7 +280,7 @@ pub(crate) fn sync_skirmish_wide(
     options_profile: &RetailOptionsProfile,
 ) {
     frontend.skirmish_shell_state.panel_map = options_profile.skirmish_panel_map;
-    let wide = options_profile.wide_menus()
+    let wide = options_profile.wide_main_menu
         && shows_skirmish_pages(frontend.shell_route)
         && skirmish::compute_wide_layout(
             renderer.render_width(&frontend.screen),
@@ -491,7 +488,7 @@ pub(crate) fn launcher_options_layout(
         renderer.render_height(screen) as i32,
     );
     let wide = options_profile
-        .wide_menus()
+        .wide_main_menu
         .then(|| LauncherOptionsLayout::wide(width, height, category))
         .flatten();
     let layout = if let Some(wide) = wide {

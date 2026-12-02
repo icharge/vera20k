@@ -60,21 +60,6 @@ impl MenuStyle {
             .unwrap_or_default()
     }
 
-    /// Whether the pages in the traditional layout (Skirmish, Options, the
-    /// online pages, Campaign, the score pages) take a wide window's whole
-    /// width (upstream's Widescreen Menus): always in VERA's own styles
-    /// (Battle TV, Modern and Radar), and in Classic when
-    /// `[VERA] WideMainMenu=` asks.
-    pub(crate) const fn wide_menus(self, wide_main_menu: bool) -> bool {
-        wide_main_menu || !matches!(self, Self::Vanilla)
-    }
-
-    /// Whether the movie-frame pages (main menu, Single Player, Movies &
-    /// Credits) spread over a wide window: Battle TV and Modern.
-    pub(crate) const fn spreads(self) -> bool {
-        !matches!(self, Self::Vanilla)
-    }
-
     /// Whether the menus are drawn over a battle (`frontend::menu_demo`)
     /// instead of the RA2TS movie. Classic is the retail menu; Radar draws
     /// its radar instead.

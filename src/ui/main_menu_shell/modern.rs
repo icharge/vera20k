@@ -1,19 +1,15 @@
-//! VERA's Modern menus (`MenuStyle::BattleTv`, docs/menu-styles.md): the main
-//! menu's own art, with the battle behind the menu (`frontend::menu_demo`)
-//! seen through the RA2TS movie's television where its picture plays. The
-//! television keeps its frame and the black border inside it; only the
-//! picture gives way to the battle.
+//! VERA's Battle TV menus (`MenuStyle::BattleTv`, docs/menu-styles.md): the
+//! main menu's own art, with the battle behind the menu
+//! (`frontend::menu_demo`) seen through the RA2TS movie's television where
+//! its picture plays. The television keeps its frame and the black border
+//! inside it; only the picture gives way to the battle.
 //!
-//! The layout is Classic widescreen's: the controller, the button column,
-//! the press sounds and every action are the retail page's.
+//! The layout is the retail page's, or upstream's Widescreen Menus where
+//! `[VERA] WideMainMenu=` asks: the controller, the button column, the press
+//! sounds and every action are the retail page's.
 
-use super::layout::{MainMenuShellLayout, RA2TS_L_H, RA2TS_L_W, compute_widescreen_layout};
+use super::layout::{RA2TS_L_H, RA2TS_L_W};
 use crate::ui::shell::geom::RectPx;
-
-/// `0xE2` as Modern lays it out: Classic widescreen's.
-pub(crate) fn compute_modern_layout(screen_w: u32, screen_h: u32) -> MainMenuShellLayout {
-    compute_widescreen_layout(screen_w, screen_h)
-}
 
 /// What lies over the battle in the television (`[VERA] BattleTvPicture=`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
