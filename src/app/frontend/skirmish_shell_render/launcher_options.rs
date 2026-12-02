@@ -15,9 +15,9 @@ use crate::app::renderer_state::RendererState;
 use crate::app::state::PlatformState;
 use crate::app::strings::Strings;
 use crate::render::batch::SpriteInstance;
+use crate::render::movie_backdrop::{WidePage, beside_panel};
 use crate::render::bit_font::BitFont;
 use crate::render::hud_paint::{HudPaint, Material};
-use crate::render::movie_backdrop::{WidePage, beside_panel};
 use crate::ui::main_menu_dialogs::options::OptionsDialogState;
 use crate::ui::main_menu_dialogs::options::shell::{Control, LauncherOptionsLayout};
 use crate::ui::shell::geom::{RectPx, ShellAlign, ShellScale};
@@ -397,7 +397,8 @@ pub(crate) fn render_launcher_options(
         super::in_game_shell::ShellFrameOverlay {
             controls: popup,
             texts: page.popup_texts,
-            wide_background: wide_panel.map(|common| wide_background(WidePage::Options, &common)),
+            wide_background: wide_panel
+                .map(|common| wide_background(WidePage::Options, &common)),
             ..Default::default()
         },
         super::in_game_shell::ShellFrameCursor::Visible,

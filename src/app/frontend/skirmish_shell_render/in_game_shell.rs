@@ -457,15 +457,14 @@ fn wide_picture<'a>(
     if !frontend.wide_menus || shell.width * 3 <= shell.height * 4 {
         return None;
     }
-    let theme =
-        crate::app::presentation::sidebar_render::current_sidebar_theme(frontend, match_state);
+    let theme = crate::app::presentation::sidebar_render::current_sidebar_theme(
+        frontend,
+        match_state,
+    );
     let pictures = &frontend.in_game_pictures;
     let page = WidePage::in_game(theme);
     let picture = pictures.own(&renderer.gpu, &renderer.batch_renderer, page)?;
-    Some((
-        picture,
-        shell.layout.with_battlefield_background().background,
-    ))
+    Some((picture, shell.layout.with_battlefield_background().background))
 }
 
 /// VERA: the pictures of the match's menus ([`wide_picture`]), from the folder
@@ -790,9 +789,9 @@ pub(super) fn render_shell_frame(
         let quad = background.instance(screen, super::SHELL_PARENT_BACKGROUND_DEPTH);
         Some((background, vec![quad]))
     };
-    let wide_score = wide_score
-        .or_else(blurred_score)
-        .and_then(|(picture, quads)| Some((picture, batch.create_instance_buffer(gpu, &quads)?)));
+    let wide_score = wide_score.or_else(blurred_score).and_then(|(picture, quads)| {
+        Some((picture, batch.create_instance_buffer(gpu, &quads)?))
+    });
     let backdrop_buffer = score_backdrop
         .as_ref()
         .and_then(|instance| batch.create_instance_buffer(gpu, &[*instance]));
@@ -812,7 +811,13 @@ pub(super) fn render_shell_frame(
         });
     let in_game = (sidebar_frame.as_ref())
         .and_then(|_| {
-            current_in_game_shell_layout(platform, renderer, frontend, match_state, persistence)
+            current_in_game_shell_layout(
+                platform,
+                renderer,
+                frontend,
+                match_state,
+                persistence,
+            )
         })
         .and_then(|shell| {
             let (picture, area) = wide_picture(renderer, frontend, match_state, &shell)?;
@@ -872,7 +877,12 @@ pub(super) fn render_shell_frame(
     // window's); the frame is their top-left corner.
     pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
     if let Some((background, (buffer, count))) = &wide_background {
-        batch.draw_with_buffer_passthrough(&mut pass, background.batch_texture(), buffer, *count);
+        batch.draw_with_buffer_passthrough(
+            &mut pass,
+            background.batch_texture(),
+            buffer,
+            *count,
+        );
     }
     if let (Some((buffer, count)), Some(art)) =
         (&backdrop_buffer, frontend.campaign_score_art.as_ref())

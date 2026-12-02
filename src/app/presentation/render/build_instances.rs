@@ -964,9 +964,7 @@ pub(super) fn build_world_instances(
                 sim,
                 frame,
                 rules: crate::app::state::active_rules(frontend, match_state),
-                player: local_owner
-                    .as_deref()
-                    .and_then(|name| sim.interner().get(name)),
+                player: local_owner.as_deref().and_then(|name| sim.interner().get(name)),
                 hovered: crate::app::presentation::ui_overlays::health_hover_target(hover),
                 viewport: crate::app::presentation::ui_overlays::StatusViewport {
                     camera: [match_state.input.camera_x, match_state.input.camera_y],
@@ -1797,23 +1795,15 @@ pub(super) fn build_sidebar_instances(
 
     let (minimap, viewport_rect, content_boundary) = if minimap_visible {
         let markers = match_state.ui_modules.as_ref().map(|ui| {
-            let sim = match_state
-                .sim_runtime
-                .presentation()
-                .map(|rt| &rt.simulation);
+            let sim = match_state.sim_runtime.presentation().map(|rt| &rt.simulation);
             let frame = match_state.sim_runtime.frame();
             let player = crate::app::input::commands::preferred_local_owner_name(match_state);
-            let player =
-                sim.and_then(|sim| player.as_deref().and_then(|name| sim.interner().get(name)));
+            let player = sim.and_then(|sim| player.as_deref().and_then(|name| sim.interner().get(name)));
             let rules = crate::app::state::active_rules(frontend, match_state);
             crate::app::ui_modules::field::radar_markers(ui, |id| {
                 let entity = frame?.object(id)?;
                 crate::app::presentation::ui_overlays::module_status_anchor(
-                    sim?,
-                    entity,
-                    rules,
-                    player,
-                    match_state.sandbox_full_visibility,
+                    sim?, entity, rules, player, match_state.sandbox_full_visibility,
                 )?;
                 Some((entity.position.rx(), entity.position.ry()))
             })

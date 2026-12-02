@@ -1102,7 +1102,9 @@ impl MoviesCapture {
                         &state.renderer.gpu,
                         &mut state.match_state.input,
                     );
-                    if browser_box && let Some(browser) = state.frontend.load_saved_game.as_mut() {
+                    if browser_box
+                        && let Some(browser) = state.frontend.load_saved_game.as_mut()
+                    {
                         use crate::ui::skirmish_shell as skirmish;
                         browser.show_prompt(skirmish::SavedSeedPrompt {
                             purpose: skirmish::SavedSeedPromptPurpose::Error,
@@ -1339,7 +1341,10 @@ impl MoviesCapture {
                             let on = |from: i32, at: i32, to: i32| {
                                 to + ((from - at) as f32 * grow).round() as i32
                             };
-                            (on(point.0, at.x, slider.x), on(point.1, at.y, slider.y))
+                            (
+                                on(point.0, at.x, slider.x),
+                                on(point.1, at.y, slider.y),
+                            )
                         };
                         state.match_state.input.cursor_x = point.0 as f32;
                         state.match_state.input.cursor_y = point.1 as f32;

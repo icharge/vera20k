@@ -964,7 +964,9 @@ fn shows_alt_cameo(
             && match obj.category {
                 ObjectCategory::Infantry => house.veteran_infantry(),
                 ObjectCategory::Vehicle => house.veteran_units(),
-                ObjectCategory::Building => house.veteran_units() && obj.undeploys_into.is_some(),
+                ObjectCategory::Building => {
+                    house.veteran_units() && obj.undeploys_into.is_some()
+                }
                 ObjectCategory::Aircraft => false,
             };
     }

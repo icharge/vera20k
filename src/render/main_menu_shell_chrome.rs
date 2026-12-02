@@ -527,9 +527,7 @@ fn repeated_background(
     let rows = piece.rgba.chunks_exact(w * 4).zip(under);
     let repeated = rows.flat_map(|(row, under)| {
         let under = under[x * 4..].chunks_exact(4);
-        row.chunks_exact(4)
-            .zip(under)
-            .map(|(pixel, under)| pixel == under)
+        row.chunks_exact(4).zip(under).map(|(pixel, under)| pixel == under)
     });
     Some(repeated.collect())
 }
@@ -595,10 +593,9 @@ fn clear_baked_background(
         else {
             continue;
         };
-        let cut = repeated
-            .iter()
-            .enumerate()
-            .map(|(at, &repeated)| repeated && around[(emblem_y + at / w) * across + x + at % w]);
+        let cut = repeated.iter().enumerate().map(|(at, &repeated)| {
+            repeated && around[(emblem_y + at / w) * across + x + at % w]
+        });
         clear_pixels(frame, cut);
     }
 }

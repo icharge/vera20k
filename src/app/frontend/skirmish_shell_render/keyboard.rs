@@ -131,9 +131,9 @@ pub(crate) fn render_keyboard_shell(
     let wide_panel = (!active && layout.is_wide()).then(|| {
         crate::ui::skirmish_shell::compute_layout_on(layout.scale, width as u32, height as u32)
     });
-    let wide_background = wide_panel
-        .as_ref()
-        .map(|common| super::launcher_options::wide_background(WidePage::Options, common));
+    let wide_background = wide_panel.as_ref().map(|common| {
+        super::launcher_options::wide_background(WidePage::Options, common)
+    });
     // In game Back is a node on the right panel's type-2 art.
     let mut side = None;
     let mut art = if active {

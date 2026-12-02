@@ -437,9 +437,7 @@ mod tests {
         for size in [(1600, 1200), (2048, 1532)] {
             let scale = shell_scale(size.0, size.1);
             assert_eq!(
-                panel
-                    .scaled(scale)
-                    .family_title_caption(scale.scale_rect(title)),
+                panel.scaled(scale).family_title_caption(scale.scale_rect(title)),
                 scale.scale_rect(actual),
             );
         }

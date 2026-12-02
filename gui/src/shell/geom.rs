@@ -51,20 +51,9 @@ impl RectPx {
     /// What both share; of zero size where they share nothing.
     pub fn intersect(self, other: Self) -> Self {
         let (x, y) = (self.x.max(other.x), self.y.max(other.y));
-        let right = self
-            .x
-            .saturating_add(self.w)
-            .min(other.x.saturating_add(other.w));
-        let bottom = self
-            .y
-            .saturating_add(self.h)
-            .min(other.y.saturating_add(other.h));
-        Self::new(
-            x,
-            y,
-            right.saturating_sub(x).max(0),
-            bottom.saturating_sub(y).max(0),
-        )
+        let right = self.x.saturating_add(self.w).min(other.x.saturating_add(other.w));
+        let bottom = self.y.saturating_add(self.h).min(other.y.saturating_add(other.h));
+        Self::new(x, y, right.saturating_sub(x).max(0), bottom.saturating_sub(y).max(0))
     }
 
     /// The smallest rect holding both.

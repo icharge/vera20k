@@ -621,7 +621,14 @@ pub(crate) fn push_progress_meter(
             ([frame_x, frame_y], [stroke, frame_h]),
             ([frame_x + frame_w - stroke, frame_y], [stroke, frame_h]),
         ] {
-            push_entry_tinted(out, solid_texel, origin, size, outline_depth, frame_rgb);
+            push_entry_tinted(
+                out,
+                solid_texel,
+                origin,
+                size,
+                outline_depth,
+                frame_rgb,
+            );
         }
     }
     let full_width = frame.pixel_size[0].max(1.0);
@@ -629,7 +636,14 @@ pub(crate) fn push_progress_meter(
     if progress_width > 0 {
         // Preserve the native integer clip width before scaling. Dividing by
         // the full frame and multiplying back loses that width even at1x.
-        push_progress_fill(out, frame, bar_origin, progress_width, scale, fill_depth);
+        push_progress_fill(
+            out,
+            frame,
+            bar_origin,
+            progress_width,
+            scale,
+            fill_depth,
+        );
     }
 }
 

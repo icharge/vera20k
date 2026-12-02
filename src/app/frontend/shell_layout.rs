@@ -329,8 +329,8 @@ fn skirmish_page<L: ScaledRects>(
         renderer.render_width(&frontend.screen),
         renderer.render_height(&frontend.screen),
     );
-    let goes_wide =
-        frontend.skirmish_shell_state.is_wide() && shows_skirmish_pages(frontend.shell_route);
+    let goes_wide = frontend.skirmish_shell_state.is_wide()
+        && shows_skirmish_pages(frontend.shell_route);
     match goes_wide.then(|| wide(width, height)).flatten() {
         Some(layout) => layout,
         None => pick_render(renderer, &frontend.screen, retail),
@@ -365,7 +365,10 @@ pub(crate) fn saved_seed_layout(
 }
 
 /// VERA's Skirmish Setups page, on the Save browser's rects.
-pub(crate) fn setups_layout(renderer: &RendererState, frontend: &FrontendState) -> SavedSeedLayout {
+pub(crate) fn setups_layout(
+    renderer: &RendererState,
+    frontend: &FrontendState,
+) -> SavedSeedLayout {
     let panel_map = frontend.skirmish_shell_state.panel_map;
     skirmish_page(
         renderer,

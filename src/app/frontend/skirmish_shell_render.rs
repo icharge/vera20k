@@ -476,7 +476,10 @@ fn render_skirmish_shell_with_atlas(
         .choose_map_modal
         .as_ref()
         .map(|_| {
-            crate::app::frontend::shell_layout::choose_map_layout(&state.renderer, &state.frontend)
+            crate::app::frontend::shell_layout::choose_map_layout(
+                &state.renderer,
+                &state.frontend,
+            )
         });
     // `0x105` and the seed browser each replace the page beneath them, and both
     // the sprite pass and the text pass need the same rects: one layout per page
@@ -499,7 +502,10 @@ fn render_skirmish_shell_with_atlas(
         .setups_browser
         .as_ref()
         .map(|_| {
-            crate::app::frontend::shell_layout::setups_layout(&state.renderer, &state.frontend)
+            crate::app::frontend::shell_layout::setups_layout(
+                &state.renderer,
+                &state.frontend,
+            )
         });
     let setup_layout = state
         .frontend

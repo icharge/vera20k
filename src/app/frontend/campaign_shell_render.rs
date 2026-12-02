@@ -268,8 +268,9 @@ fn wide_grounds(
         let size = [lines.width, lines.height].map(|side| (side as f32 * factor).ceil() as i32);
         text_shade(label.rect, (size[0], size[1]), false, layout.scale)
     };
-    let caption =
-        |label: &&PaintLabel<'_>| label.align == ShellAlign::H_CENTER && !label.text.is_empty();
+    let caption = |label: &&PaintLabel<'_>| {
+        label.align == ShellAlign::H_CENTER && !label.text.is_empty()
+    };
     let mut grounds = vec![layout.difficulty_ground(menu)];
     grounds.extend(labels.iter().filter(caption).map(shade));
     if let Some(list) = menu.list().map(|list| layout.list(list)) {
@@ -502,7 +503,8 @@ fn render_catalog(
     );
     let is_wide = layout.page.is_wide();
     frame.backdrop = !is_wide;
-    frame.wide = main_menu::wide_still_draws(renderer, frontend, &layout.page, WidePage::Campaign);
+    frame.wide =
+        main_menu::wide_still_draws(renderer, frontend, &layout.page, WidePage::Campaign);
     let controller = &frontend.shell_controller;
     frame.buttons = controller
         .root_in(CAMPAIGN_DIALOG)
