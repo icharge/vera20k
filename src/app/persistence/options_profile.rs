@@ -545,7 +545,7 @@ impl Default for RetailOptionsProfile {
             chat_translation: Default::default(),
             language: None,
             menu_demo_map: String::new(),
-            menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
+            menu_style: crate::ui::main_menu_shell::MenuStyle::Vanilla,
             menu_style_pack: String::new(),
             modern_tv_picture: Default::default(),
             modern_hide_menu: Default::default(),
@@ -2573,7 +2573,7 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         let startup = RetailStartupOptions::default();
         assert_eq!(
             load_snapshot(&startup, b"").retained_profile.menu_style,
-            MenuStyle::Classic
+            MenuStyle::Vanilla
         );
         let input = b"[VERA]\nMenuStyle=battletv\n";
         let profile = load_snapshot(&startup, input).retained_profile;

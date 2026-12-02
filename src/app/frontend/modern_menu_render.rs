@@ -1,4 +1,4 @@
-//! VERA's Modern menus (`MenuStyle::Modern`, docs/menu-styles.md): the
+//! VERA's Modern menus (`MenuStyle::Steel`, docs/menu-styles.md): the
 //! battle inside the steel and red frame, its grid and digital bar alive,
 //! and the page's buttons on the menu panel under the game logo, in the
 //! Modern art (`render::modern_menu`) at the places
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn the_logo_glides_from_the_middle_to_its_slot_over_the_panel() {
-        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Modern);
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Steel);
         let rest = logo_rect(&layout, (400, 160), 0.0).unwrap();
         let shown = logo_rect(&layout, (400, 160), 1.0).unwrap();
         assert!((rest.x + rest.w / 2 - 640).abs() <= 1);

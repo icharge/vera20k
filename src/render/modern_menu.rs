@@ -1,4 +1,4 @@
-//! The art of the Modern menu style (`MenuStyle::Modern`,
+//! The art of the Modern menu style (`MenuStyle::Steel`,
 //! docs/menu-styles.md): the window frame, the menu panel, its buttons and
 //! the digital bar's lit stripes.
 //!

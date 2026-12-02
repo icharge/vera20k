@@ -1,4 +1,4 @@
-//! VERA's Modern menus (`MenuStyle::Modern`, docs/menu-styles.md): where
+//! VERA's Modern menus (`MenuStyle::Steel`, docs/menu-styles.md): where
 //! their art goes in a window of any size and shape. The battle fills the
 //! window inside the steel and red frame (its psi plate at the bottom left);
 //! the status help sits above the psi plate at the bottom left, and
@@ -300,7 +300,7 @@ mod tests {
             (1600, 300),
         ];
         for (w, h) in sizes {
-            let layout = modern_panel_layout(w, h, 7, super::super::MenuStyle::Modern);
+            let layout = modern_panel_layout(w, h, 7, super::super::MenuStyle::Steel);
             assert!(
                 inside(layout.screen, layout.panel),
                 "{w}x{h}: {:?}",
@@ -326,7 +326,7 @@ mod tests {
     fn the_built_in_files_keep_each_styles_layout() {
         use super::super::MenuStyle;
         let rect = RectPx::new;
-        let modern = modern_panel_layout(1600, 900, 7, MenuStyle::Modern);
+        let modern = modern_panel_layout(1600, 900, 7, MenuStyle::Steel);
         assert_eq!(modern.panel, rect(1111, 283, 413, 519));
         assert_eq!(modern.buttons[0], rect(1153, 398, 330, 43));
         assert_eq!(modern.buttons[6], rect(1153, 698, 330, 43));
@@ -342,7 +342,7 @@ mod tests {
     fn a_degenerate_window_still_lays_out() {
         for (w, h) in [(0, 0), (1, 1), (-5, 40)] {
             assert_eq!(
-                modern_panel_layout(w, h, 7, super::super::MenuStyle::Modern)
+                modern_panel_layout(w, h, 7, super::super::MenuStyle::Steel)
                     .buttons
                     .len(),
                 7

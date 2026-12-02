@@ -456,7 +456,7 @@ fn copy_demo_world_left_of_sidebar(
     // out their own way: the wide option is Classic's.
     let layout =
         crate::app::frontend::shell_layout::main_menu_layout(gpu, renderer.menu_style, false);
-    let modern = renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let modern = renderer.menu_style == crate::ui::main_menu_shell::MenuStyle::Steel;
     let all = i32::try_from(destination.width()).unwrap_or(i32::MAX);
     let (page, column) = match area {
         // VERA's Modern pages lay their own translucent panel over the

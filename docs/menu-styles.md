@@ -1,31 +1,32 @@
 # Menu styles
 
 VERA can draw its front-end menus several ways. The setting is presentation only: it
-never reaches the simulation, the rules digest or an online match, and Classic, the
+never reaches the simulation, the rules digest or an online match, and Vanilla, the
 default, is the retail shell gamemd draws.
 
 ```ini
 [VERA]
-MenuStyle=Classic
+MenuStyle=Vanilla
 ```
 
 | Value | What the menus look like |
 | --- | --- |
-| `Classic` | The retail 800x600 shell, scaled to fit the window at its own shape, over the retail movie. No battle plays behind it. |
+| `Vanilla` | The retail 800x600 shell, scaled to fit the window at its own shape, over the retail movie. No battle plays behind it. |
 | `BattleTv` | **Battle TV**: the main menu's own art, its right-hand button column at the window's right edge and its movie frame spread over the rest of a wide window, with the battle playing inside the RA2TS movie's television where its picture would be. |
-| `Modern` | The way C&C Generals opens: the battle fills the window with the game logo in the middle, and the first mouse move, click or key brings in the retail main menu over it. |
-| `Radar` | Modern's menu over an animated radar instead of a battle: a neon map, a turning sweep, blips that flash as it passes and pulse rings, with the game logo at the radar's middle. |
+| `Steel` | The way C&C Generals opens: the battle fills the window with the game logo in the middle, and the first mouse move, click or key brings in the retail main menu over it. |
+| `Radar` | Steel's menu over an animated radar instead of a battle: a neon map, a turning sweep, blips that flash as it passes and pulse rings, with the game logo at the radar's middle. |
 
-An unknown value reads as `Classic`; `Widescreen`, the Classic widescreen style earlier
-builds had, reads as `BattleTv`, which keeps its layout and battle. Options shows the setting as **Menu Style** on the
+An unknown value reads as `Vanilla`. The styles' earlier names still read: `Classic` as
+`Vanilla`, `Modern` as `Steel` (also in a `menu.ini`'s `Base=`), and `Widescreen`, the
+Classic widescreen style earlier builds had, as `BattleTv`, which keeps its layout and battle. Options shows the setting as **Menu Style** on the
 **Experimental** page (the styles are made for modders for now; the in-game menu does
 not offer them), and a pick applies at once.
 
 ## What each style covers
 
-* **Classic** is the retail menu: it never plays a battle, whatever `MenuDemoMap`
+* **Vanilla** is the retail menu: it never plays a battle, whatever `MenuDemoMap`
   says. Picking it in Options stops a battle on screen.
-* **Battle TV** and **Modern** are drawn over a battle
+* **Battle TV** and **Steel** are drawn over a battle
   (`frontend::menu_demo`), never the RA2TS movie: the setting's battle, or the Allied
   campaign's first mission when it names none. While the battle loads, the menu shows
   its background without the movie (Battle TV: the television with a black picture);
@@ -66,13 +67,13 @@ not offer them), and a pick applies at once.
   BattleTvPicture=CrtGrid ; Clear | Crt | CrtGrid
   ```
 * Every other page (Skirmish, Options, Campaign, the online pages, the score pages
-  and the rest) keeps its own layout. In Battle TV and Modern those pages always take
+  and the rest) keeps its own layout. In Battle TV and Steel those pages always take
   a wide window's whole width, as upstream's **Widescreen Menus**
   (`[VERA] WideMainMenu=`) lays them out, the battle under them and no black at the
-  sides (`MenuStyle::wide_menus`); in Classic they do when that option is on. The
+  sides (`MenuStyle::wide_menus`); in Vanilla they do when that option is on. The
   main menu, Single Player and Movies & Credits keep the menu style's own layout.
 
-* **Modern** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
+* **Steel** (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`)
   opens on the battle alone: it fills the window inside a red steel frame, the
   game's logo (Yuri's Revenge's, or in RA2 mode Red Alert 2's, with a drop
   shadow; built into the game, `src/render/modern_menu/logo_*.png`) sits in the middle and a line under
@@ -100,11 +101,11 @@ not offer them), and a pick applies at once.
   the reveal's and a resized window's too, eases in over about a tenth of a
   second); Skirmish, Options, the online pages
   and the rest keep their own layout: the frame fades out as one opens (and back
-  in on returning to a Modern page), the battle shows only
+  in on returning to a Steel page), the battle shows only
   through the page itself (black at its sides), and its sound fades out while such a
-  page shows and back in on the Modern pages.
+  page shows and back in on the Steel pages.
 
-  Modern's art is YuriNET's Modern menu set (frame, panel and buttons), cut
+  Steel's art is YuriNET's Steel menu set (frame, panel and buttons), cut
   for the game by `tools/modern_menu_art.py` (which also turns the frame's red
   into a fine HUD grid over a slightly see-through red, so the battle shows
   through it) and embedded
@@ -116,15 +117,15 @@ not offer them), and a pick applies at once.
   the logo drops out where there is no room for it. The art is
   resampled to the window's scale whenever that changes, so it stays sharp.
 
-* **Radar** (`render::radar_menu`) is Modern without the battle and without its
+* **Radar** (`render::radar_menu`) is Steel without the battle and without its
   frame: a neon red map of north-eastern North America covers the window, and a
   radar (rings, spokes, compass ticks and bearings) lies over it with the game
   logo at its middle. The sweep turns clockwise once every 4.5 s; each blip
   lights as the sweep's leading edge reaches it and fades over the next 1.6 s,
-  and a pulse ring ripples out from it. Its panel is narrower than Modern's (300 design pixels, not 380) with slightly
+  and a pulse ring ripples out from it. Its panel is narrower than Steel's (300 design pixels, not 380) with slightly
   shorter buttons, and drawn see-through: dark red glass with thin red radar
-  lines (`radar_menu/panel.png` and `button_*.png`, cut to Modern's geometry). It
-  fades in where it stands rather than sliding. Everything else is Modern's: the logo
+  lines (`radar_menu/panel.png` and `button_*.png`, cut to Steel's geometry). It
+  fades in where it stands rather than sliding. Everything else is Steel's: the logo
   and hint at rest, the first input bringing in the panel from the right, the
   hide timer (`ModernHideMenu=`), Single Player and Movies & Credits on the
   panel, and the other pages in their own layout (with neither battle nor
@@ -142,7 +143,7 @@ not offer them), and a pick applies at once.
 
 ## Your own pictures
 
-A mod, or a player without one, can replace any picture of the **Modern** and **Radar**
+A mod, or a player without one, can replace any picture of the **Steel** and **Radar**
 styles. Put a PNG with the built-in picture's name in a `menus/<Style>/` folder:
 
 ```
@@ -150,7 +151,7 @@ Mods/
   My Mod/
     mod.ini
     menus/
-      Modern/
+      Steel/
         frame.png
         panel.png
         button_normal.png
@@ -158,7 +159,8 @@ Mods/
         map.png
 ```
 
-The game asks the selected mod's folder first, then `menus/<Style>/` in the settings
+Steel's folder is `menus/Steel/`; one made for an earlier build as `menus/Modern/` needs
+the new name. The game asks the selected mod's folder first, then `menus/<Style>/` in the settings
 folder beside `VERA.INI` (for a player with **No mod**), and uses the picture built into
 the game where neither has one. It does this file by file, so a pack can replace one
 picture and keep the rest. The pictures only change what one player sees: they are not
@@ -166,7 +168,7 @@ part of the rules a match compares.
 
 | Style | File names |
 | --- | --- |
-| `Modern` | `frame.png`, `frame_grid.png` (the frame's grid lines, white on clear, which the scan lights show through), `panel.png`, `button_normal.png`, `button_hover.png`, `button_pressed.png`, `button_disabled.png` |
+| `Steel` | `frame.png`, `frame_grid.png` (the frame's grid lines, white on clear, which the scan lights show through), `panel.png`, `button_normal.png`, `button_hover.png`, `button_pressed.png`, `button_disabled.png` |
 | `Radar` | `map.png`, `grid.png`, `sweep.png`, `blip.png`, `pulse.png`, `panel.png` and the four `button_*.png` |
 | Both | `logo_yr.png`, and for RA2 mode `logo_ra2.png`: the game logo over that style's menu, at any size. Without one, the logo built into the game shows |
 
@@ -185,14 +187,14 @@ start from a copy of them.
 * While the menu shows, the game looks at the folder again about once a second: a
   saved picture or `menu.ini` shows without a restart.
 
-Battle TV keeps the built-in logo, and Classic is never restyled.
+Battle TV keeps the built-in logo, and Vanilla is never restyled.
 
 ### Where the layout comes from
 
-Modern's and Radar's layout is data, not code: two INI files built into the game,
+Steel's and Radar's layout is data, not code: two INI files built into the game,
 [`menu_modern.ini`](../src/ui/main_menu_shell/menu_modern.ini) and
 [`menu_radar.ini`](../src/ui/main_menu_shell/menu_radar.ini), which
-`ui::main_menu_shell::style_spec` reads. Radar's file is written over Modern's, so it
+`ui::main_menu_shell::style_spec` reads. Radar's file is written over Steel's, so it
 holds only what differs: a narrower panel in the window's middle, shorter buttons and a
 centred logo.
 
@@ -227,7 +229,7 @@ The selected mod's `menu.ini` is used, or else the one in the settings folder; t
 are not mixed.
 
 ```ini
-; menus/Modern/menu.ini: Modern with a narrower panel in the middle of the window
+; menus/Steel/menu.ini: Steel with a narrower panel in the middle of the window
 [Panel]
 Hold=Middle
 Width=300
@@ -247,20 +249,20 @@ A folder under `menus/` with a name of your own and a `menu.ini` is a new style.
 shows in Options, Experimental, **Menu Style**, under the built-in styles.
 
 ```ini
-; menus/Steel/menu.ini
+; menus/Blue/menu.ini
 [Style]
-Base=Modern
+Base=Steel
 Name=Blue steel
 ```
 
 | Key in `[Style]` | Meaning | Left out |
 | --- | --- | --- |
-| `Base` | The built-in style it starts from: `Modern` or `Radar` | `Modern` |
+| `Base` | The built-in style it starts from: `Steel` or `Radar` | `Steel` |
 | `Name` | Its row in Options, up to 48 characters | The folder's name |
 
 Every other key and every picture works as in the sections above: the file is read over
 the base style's built-in layout, and a picture the folder lacks is the base style's.
-[`docs/examples/menus/Steel`](examples/menus/Steel/menu.ini) is a sample to copy.
+[`docs/examples/menus/Blue`](examples/menus/Blue/menu.ini) is a sample to copy.
 
 * The folder's name is letters, digits, spaces, `-` and `_`, up to 32 characters, and
   not a built-in style's name. Other folders are not listed.
@@ -271,8 +273,8 @@ the base style's built-in layout, and a picture the folder lacks is the base sty
 
   ```ini
   [VERA]
-  MenuStyle=Modern
-  MenuStylePack=Steel
+  MenuStyle=Steel
+  MenuStylePack=Blue
   ```
 
   A pack whose folder is gone (its mod is not selected) draws as its base style and
@@ -280,7 +282,7 @@ the base style's built-in layout, and a picture the folder lacks is the base sty
 
 ### Edit a style in the game
 
-On the Modern or Radar main menu, with the menu showing, press **F2**. A line at the
+On the Steel or Radar main menu, with the menu showing, press **F2**. A line at the
 top left says the edit is on.
 
 1. Drag the menu panel or the logo with the left mouse button. It follows the cursor.
@@ -334,7 +336,7 @@ game calls it once for every frame the menu draws.
 
 ```
 menus/
-  Steel/
+  Blue/
     menu.ini
     menu.wasm
     badge.png
@@ -380,7 +382,7 @@ cp target/wasm32-unknown-unknown/release/menu_swap.wasm "<a style's folder>/menu
 ### In the browser
 
 The browser game reads styles only from the mod it plays: put the folder at
-`menus/<Style>/` inside the mod's files (`import_mod_file(mod, "menus/Steel/menu.ini",
+`menus/<Style>/` inside the mod's files (`import_mod_file(mod, "menus/Blue/menu.ini",
 bytes)` and so on, then `set_mod(mod)` before Start). The style then appears under
 Options with its name, and its pictures, layout and `menu.wasm` work as on the
 desktop.
@@ -393,7 +395,7 @@ size or one that is no PNG, a file no style reads, a folder name the game would 
 list, and a layout whose buttons do not fit their panel. It needs no game files.
 
 ```sh
-asset menu-check "Mods/My Mod/menus/Steel"
+asset menu-check "Mods/My Mod/menus/Blue"
 ```
 
 It prints one JSON object. `ok` is `true` when the folder is sound and `problems` lists
@@ -405,8 +407,8 @@ script can stop on it.
 `[VERA] MenuDemoMap=` picks what plays behind the menus (docs/menu-demo.md). Options
 shows it as **Battle Behind Menus**: Random battle, or any mission of the
 campaign list (`[Battles]`); left empty, it is the Allied campaign's first mission.
-Battle TV shows it in its television, Modern across the window, and
-Classic not at all.
+Battle TV shows it in its television, Steel across the window, and
+Vanilla not at all.
 
 ## Residuals
 

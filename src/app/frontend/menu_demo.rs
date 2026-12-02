@@ -623,7 +623,7 @@ mod tests {
             ..RetailOptionsProfile::default()
         };
         assert_eq!(super::configured_background(&profile), MenuBackground::Off);
-        for style in [MenuStyle::BattleTv, MenuStyle::Modern] {
+        for style in [MenuStyle::BattleTv, MenuStyle::Steel] {
             profile.menu_style = style;
             assert_eq!(
                 super::configured_background(&profile),

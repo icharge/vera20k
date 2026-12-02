@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn a_module_places_its_button_gets_its_click_and_moves_the_panel() {
-        let spec = StyleSpec::built_in(MenuStyle::Modern);
+        let spec = StyleSpec::built_in(MenuStyle::Steel);
         let mut nodes = MenuNodes::new(spec.own_placement());
         let mut store = storage();
         let mut host = Host {
@@ -743,7 +743,7 @@ mod tests {
 
         assert_eq!(nodes.placement().unwrap().panel_offset, (-300.0, 0.0));
         // Its place and size are design pixels, scaled as the style is.
-        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Modern);
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Steel);
         let px = |v: f32| (v * layout.unit).round() as i32;
         let (_, rect) = nodes.placed(&layout).next().unwrap();
         assert_eq!(
@@ -764,7 +764,7 @@ mod tests {
 
     #[test]
     fn a_module_may_only_look_and_log_while_it_initialises() {
-        let spec = StyleSpec::built_in(MenuStyle::Modern);
+        let spec = StyleSpec::built_in(MenuStyle::Steel);
         let mut nodes = MenuNodes::new(spec.own_placement());
         let mut store = storage();
         let mut host = Host {

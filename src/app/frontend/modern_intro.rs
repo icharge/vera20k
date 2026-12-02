@@ -1,4 +1,4 @@
-//! VERA's Modern main menu (`MenuStyle::Modern`, docs/menu-styles.md, and
+//! VERA's Modern main menu (`MenuStyle::Steel`, docs/menu-styles.md, and
 //! `MenuStyle::Radar`, which shares it): it opens as C&C Generals does, the
 //! battle behind the menus filling the window with only the game logo in the
 //! middle. The first mouse move, click, wheel

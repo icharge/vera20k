@@ -346,7 +346,7 @@ impl FrontendState {
     pub(crate) fn modern_art(&self) -> Option<(&crate::render::modern_menu::ModernMenuArt, f32)> {
         self.modern_menu_art
             .as_ref()
-            .filter(|_| self.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern)
+            .filter(|_| self.menu_style == crate::ui::main_menu_shell::MenuStyle::Steel)
             .map(|art| {
                 let alpha = self
                     .modern_frame

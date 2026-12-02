@@ -1532,7 +1532,7 @@ impl Default for LauncherOptionsValues {
             color_vision: ColorVisionMode::default(),
             hd_look: HdLook::default(),
             hd_look_available: false,
-            menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
+            menu_style: crate::ui::main_menu_shell::MenuStyle::Vanilla,
             modern_tv_picture: Default::default(),
             modern_hide_menu: Default::default(),
         }

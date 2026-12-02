@@ -10,7 +10,7 @@
 pub(crate) enum MenuStyle {
     /// The retail 800x600 shell, scaled to fit the window at its own shape.
     #[default]
-    Classic,
+    Vanilla,
     /// Battle TV: the retail shell with its right-hand column at the
     /// window's right edge, the movie frame spread over the rest of a wide
     /// window, and the battle playing inside the RA2TS movie's television
@@ -21,7 +21,7 @@ pub(crate) enum MenuStyle {
     /// the first input brings in VERA's own panel of buttons under the logo
     /// (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`).
     /// Single Player and Movies & Credits show the same way.
-    Modern,
+    Steel,
     /// Modern's menu panel and logo over VERA's animated radar instead of a
     /// battle: a neon map, a turning sweep, blips and pulses, the logo at
     /// the radar's middle (`render::radar_menu`).
@@ -29,7 +29,7 @@ pub(crate) enum MenuStyle {
 }
 
 impl MenuStyle {
-    const ALL: [Self; 4] = [Self::Classic, Self::BattleTv, Self::Modern, Self::Radar];
+    const ALL: [Self; 4] = [Self::Vanilla, Self::BattleTv, Self::Steel, Self::Radar];
 
     /// The Options list's rows, top to bottom; the first is the default.
     pub(crate) fn choices() -> Vec<Self> {
@@ -38,9 +38,9 @@ impl MenuStyle {
 
     pub(crate) fn label(self) -> String {
         crate::i18n::tr(match self {
-            Self::Classic => "VERA:MenuStyleClassic",
+            Self::Vanilla => "VERA:MenuStyleVanilla",
             Self::BattleTv => "VERA:MenuStyleBattleTv",
-            Self::Modern => "VERA:MenuStyleModern",
+            Self::Steel => "VERA:MenuStyleSteel",
             Self::Radar => "VERA:MenuStyleRadar",
         })
     }
@@ -48,21 +48,25 @@ impl MenuStyle {
     /// The `[VERA] MenuStyle=` value.
     pub(crate) const fn ini_value(self) -> &'static str {
         match self {
-            Self::Classic => "Classic",
+            Self::Vanilla => "Vanilla",
             Self::BattleTv => "BattleTv",
-            Self::Modern => "Modern",
+            Self::Steel => "Steel",
             Self::Radar => "Radar",
         }
     }
 
-    /// A value this build does not know reads as Classic, so a hand-edited
-    /// INI never hides the retail menu. `Widescreen`, the Classic
-    /// widescreen style this build no longer has, reads as Battle TV, which
-    /// keeps its layout and its battle.
+    /// A value this build does not know reads as Vanilla, so a hand-edited
+    /// INI never hides the retail menu. The styles' earlier names still
+    /// read: `Classic` as Vanilla and `Modern` as Steel; `Widescreen`, the
+    /// Classic widescreen style this build no longer has, as Battle TV,
+    /// which keeps its layout and its battle.
     pub(crate) fn from_ini_value(value: &str) -> Self {
         let value = value.trim();
-        if value.eq_ignore_ascii_case("Widescreen") {
-            return Self::BattleTv;
+        if let Some((_, style)) = OLD_NAMES
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(value))
+        {
+            return *style;
         }
         Self::ALL
             .into_iter()
@@ -76,27 +80,27 @@ impl MenuStyle {
     /// (Battle TV, Modern and Radar), and in Classic when
     /// `[VERA] WideMainMenu=` asks.
     pub(crate) const fn wide_menus(self, wide_main_menu: bool) -> bool {
-        wide_main_menu || !matches!(self, Self::Classic)
+        wide_main_menu || !matches!(self, Self::Vanilla)
     }
 
     /// Whether the movie-frame pages (main menu, Single Player, Movies &
     /// Credits) spread over a wide window: Battle TV and Modern.
     pub(crate) const fn spreads(self) -> bool {
-        !matches!(self, Self::Classic)
+        !matches!(self, Self::Vanilla)
     }
 
     /// Whether the menus are drawn over a battle (`frontend::menu_demo`)
     /// instead of the RA2TS movie. Classic is the retail menu; Radar draws
     /// its radar instead.
     pub(crate) const fn plays_battle(self) -> bool {
-        !matches!(self, Self::Classic | Self::Radar)
+        !matches!(self, Self::Vanilla | Self::Radar)
     }
 
     /// Whether the main menu, Single Player and Movies & Credits put their
     /// buttons on Modern's panel under the game logo, which the first input
     /// brings in (`frontend::modern_intro`): Modern and Radar.
     pub(crate) const fn modern_panel(self) -> bool {
-        matches!(self, Self::Modern | Self::Radar)
+        matches!(self, Self::Steel | Self::Radar)
     }
 }
 
@@ -129,8 +133,18 @@ pub(crate) fn pack_name_ok(name: &str) -> bool {
         && !MenuStyle::ALL
             .iter()
             .any(|style| style.ini_value().eq_ignore_ascii_case(name))
-        && !name.eq_ignore_ascii_case("Widescreen")
+        && !OLD_NAMES
+            .iter()
+            .any(|(old, _)| old.eq_ignore_ascii_case(name))
 }
+
+/// Names the built-in styles had before, which `[VERA] MenuStyle=` still
+/// reads, and the style each now is.
+const OLD_NAMES: [(&str, MenuStyle); 3] = [
+    ("Classic", MenuStyle::Vanilla),
+    ("Modern", MenuStyle::Steel),
+    ("Widescreen", MenuStyle::BattleTv),
+];
 
 /// A row of the Menu Style list: a built-in style, or with `pack` a style
 /// of a mod's or the player's own that starts from `style`.
@@ -395,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_packs_name_can_never_leave_the_menus_folder_or_shadow_a_built_in_style() {
-        for name in ["Steel", "My Style-2", "blue_hud"] {
+        for name in ["Blue", "My Style-2", "blue_hud"] {
             assert!(pack_name_ok(name), "{name}");
         }
         for name in [
@@ -404,8 +418,11 @@ mod tests {
             "a/b",
             "a\\b",
             "C:x",
-            " Steel",
+            " Blue",
+            "steel",
+            "Vanilla",
             "modern",
+            "Classic",
             "RADAR",
             "Widescreen",
             "a-name-that-is-far-too-long-for-a-folder",
@@ -417,7 +434,7 @@ mod tests {
     #[test]
     fn a_saved_pack_the_list_lacks_keeps_its_row_under_its_own_name() {
         let packs = [MenuStylePack {
-            name: "Steel".to_owned(),
+            name: "Blue".to_owned(),
             base: MenuStyle::Radar,
             label: "Blue steel".to_owned(),
         }];
@@ -427,11 +444,11 @@ mod tests {
         let steel = rows.last().unwrap();
         assert_eq!(
             (steel.style, steel.pack.as_str()),
-            (MenuStyle::Radar, "Steel")
+            (MenuStyle::Radar, "Blue")
         );
         assert_eq!(steel.label(&packs), "Blue steel");
         let gone = MenuStyleChoice {
-            style: MenuStyle::Modern,
+            style: MenuStyle::Steel,
             pack: "Gone".to_owned(),
         };
         let rows = MenuStyleChoice::choices(&packs, &gone);
@@ -441,7 +458,8 @@ mod tests {
 
     #[test]
     fn an_unknown_style_reads_as_the_retail_menu() {
-        assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Modern);
+        assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Steel);
+        assert_eq!(MenuStyle::from_ini_value("Classic"), MenuStyle::Vanilla);
         assert_eq!(MenuStyle::from_ini_value("battletv"), MenuStyle::BattleTv);
         assert_eq!(MenuStyle::from_ini_value("RADAR"), MenuStyle::Radar);
         // The removed Classic widescreen keeps its layout and battle.
@@ -449,8 +467,8 @@ mod tests {
             MenuStyle::from_ini_value(" Widescreen "),
             MenuStyle::BattleTv
         );
-        assert_eq!(MenuStyle::from_ini_value(""), MenuStyle::Classic);
-        assert_eq!(MenuStyle::from_ini_value("Fancy"), MenuStyle::Classic);
+        assert_eq!(MenuStyle::from_ini_value(""), MenuStyle::Vanilla);
+        assert_eq!(MenuStyle::from_ini_value("Fancy"), MenuStyle::Vanilla);
         for style in MenuStyle::choices() {
             assert_eq!(MenuStyle::from_ini_value(style.ini_value()), style);
         }

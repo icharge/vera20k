@@ -39,7 +39,7 @@ fn check(folder: &Path) -> Result<serde_json::Value, String> {
 
     // A built-in style's own folder restyles that style; any other is a
     // style of its own, which needs a name the game lists and a menu.ini.
-    let built_in = [MenuStyle::Modern, MenuStyle::Radar]
+    let built_in = [MenuStyle::Steel, MenuStyle::Radar]
         .into_iter()
         .find(|style| style.ini_value().eq_ignore_ascii_case(&name));
     let layout_path = folder.join(LAYOUT_FILE);
@@ -59,7 +59,7 @@ fn check(folder: &Path) -> Result<serde_json::Value, String> {
         }
     }
     let heading = layout.as_deref().map(StyleSpec::pack_heading);
-    let base = built_in.unwrap_or_else(|| heading.as_ref().map_or(MenuStyle::Modern, |h| h.0));
+    let base = built_in.unwrap_or_else(|| heading.as_ref().map_or(MenuStyle::Steel, |h| h.0));
     let label = heading
         .and_then(|heading| heading.1)
         .unwrap_or_else(|| name.clone());
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn a_sound_style_passes_and_each_kind_of_mistake_is_named() {
         let good = folder(
-            "Steel",
+            "Blue",
             &[(LAYOUT_FILE, b"[Style]\nBase=Radar\nName=Blue steel\n")],
         );
         let report = check(&good).expect("a menu.ini alone is a whole style");

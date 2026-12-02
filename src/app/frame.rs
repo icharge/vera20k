@@ -354,7 +354,7 @@ impl App {
         if let Some(sfx) = &mut state.audio.sfx_player {
             let scale = if !restoring && state.frontend.menu_demo.is_running() {
                 let heard = !crate::app::frontend::menu_demo::MenuDemo::held(&state.frontend)
-                    && (state.frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::Modern
+                    && (state.frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::Steel
                         || crate::app::frontend::modern_menu_render::panel_page(&state.frontend));
                 let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
                 state.frontend.menu_demo.sound_scale(heard, now)

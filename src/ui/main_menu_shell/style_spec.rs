@@ -381,8 +381,8 @@ impl StyleSpec {
     }
 
     /// What a pack's `menu.ini` (`file`, its bytes) says of itself: the
-    /// built-in style it starts from (`[Style] Base=Modern` or `Radar`;
-    /// Modern without one) and its name for Options (`[Style] Name=`).
+    /// built-in style it starts from (`[Style] Base=Steel` or `Radar`;
+    /// Steel without one) and its name for Options (`[Style] Name=`).
     pub(crate) fn pack_heading(file: &[u8]) -> (super::MenuStyle, Option<String>) {
         let own = parse(file);
         let mut reader = Reader {
@@ -394,11 +394,13 @@ impl StyleSpec {
                 "Style",
                 "Base",
                 &[
-                    ("Modern", super::MenuStyle::Modern),
+                    ("Steel", super::MenuStyle::Steel),
                     ("Radar", super::MenuStyle::Radar),
+                    // The name Steel had before.
+                    ("Modern", super::MenuStyle::Steel),
                 ],
             )
-            .unwrap_or(super::MenuStyle::Modern);
+            .unwrap_or(super::MenuStyle::Steel);
         let name = reader
             .texts("Style", "Name")
             .into_iter()
@@ -794,7 +796,7 @@ mod tests {
             assert_eq!(StyleSpec::read(files).1, []);
         }
         let (modern, radar) = (
-            StyleSpec::of(crate::ui::main_menu_shell::MenuStyle::Modern),
+            StyleSpec::of(crate::ui::main_menu_shell::MenuStyle::Steel),
             StyleSpec::of(crate::ui::main_menu_shell::MenuStyle::Radar),
         );
         assert_eq!(modern.frame.edges, [320.0, 110.0, 320.0, 110.0]);
@@ -847,11 +849,11 @@ mod tests {
         // Without a base, or with one that is no style with a panel: Modern.
         assert_eq!(
             StyleSpec::pack_heading(b"[Panel]\nWidth=300\n"),
-            (MenuStyle::Modern, None)
+            (MenuStyle::Steel, None)
         );
         assert_eq!(
             StyleSpec::pack_heading(b"[Style]\nBase=Classic\n").0,
-            MenuStyle::Modern
+            MenuStyle::Steel
         );
         // A style may name the battle behind its menus, a map of its own too.
         let own = IniFile::from_str("[Style]\nBattle=Invasion,Map:steel.map\n");
@@ -860,7 +862,7 @@ mod tests {
             battle.map(|battle| battle.ini_value()).as_deref(),
             Some("Invasion,Map:steel.map")
         );
-        assert_eq!(StyleSpec::built_in(MenuStyle::Modern).battle, None);
+        assert_eq!(StyleSpec::built_in(MenuStyle::Steel).battle, None);
     }
 
     #[test]
@@ -871,7 +873,7 @@ mod tests {
              [Style]\nReveal=0\n[Radar]\nBlips=10,20 x,5\nEdge=400\n",
         );
         let (spec, problems) = StyleSpec::read(&[&MODERN_INI, &own]);
-        let modern = StyleSpec::of(crate::ui::main_menu_shell::MenuStyle::Modern);
+        let modern = StyleSpec::of(crate::ui::main_menu_shell::MenuStyle::Steel);
         // Capitals don't count, and a good value is taken.
         assert_eq!(spec.panel_width, 420.0);
         assert_eq!(spec.panel_hold, modern.panel_hold);

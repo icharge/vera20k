@@ -433,23 +433,23 @@ mod tests {
         let built_in = png(4, 2, [1, 1, 1, 255]);
         put(
             mod_dir.path(),
-            "Modern",
+            "Steel",
             "frame.png",
             &png(4, 2, [9, 0, 0, 255]),
         );
         put(
             settings.path(),
-            "Modern",
+            "Steel",
             "frame.png",
             &png(4, 2, [0, 9, 0, 255]),
         );
         put(
             settings.path(),
-            "Modern",
+            "Steel",
             "panel.png",
             &png(4, 2, [0, 0, 9, 255]),
         );
-        let pack = MenuPack::find("Modern", Some(mod_dir.path()), Some(settings.path()));
+        let pack = MenuPack::find("Steel", Some(mod_dir.path()), Some(settings.path()));
         let mut notes = Vec::new();
         let mut first = |name: &str| {
             pack.picture(name, &built_in, PictureSize::Exactly(4, 2), &mut notes)
@@ -472,12 +472,12 @@ mod tests {
         let built_in = png(4, 2, [1, 1, 1, 255]);
         put(
             settings.path(),
-            "Modern",
+            "Steel",
             "frame.png",
             &png(8, 2, [9, 0, 0, 255]),
         );
-        put(settings.path(), "Modern", "panel.png", b"not a picture");
-        let pack = MenuPack::find("Modern", None, Some(settings.path()));
+        put(settings.path(), "Steel", "panel.png", b"not a picture");
+        let pack = MenuPack::find("Steel", None, Some(settings.path()));
         let mut notes = Vec::new();
         for name in ["frame.png", "panel.png", "frame.png"] {
             let picture = pack
@@ -509,7 +509,7 @@ mod tests {
             .unwrap();
         assert_eq!(notes.len(), 3, "{notes:?}");
         // The size each name must have comes from the style's layout.
-        let modern = StyleSpec::of(MenuStyle::Modern);
+        let modern = StyleSpec::of(MenuStyle::Steel);
         assert_eq!(
             picture_size("frame.png", modern),
             Some(PictureSize::Exactly(1672, 941))
@@ -532,13 +532,13 @@ mod tests {
         let (mod_dir, settings) = (TempFolder::new("ini-mod"), TempFolder::new("ini-settings"));
         put(
             settings.path(),
-            "Modern",
+            "Steel",
             LAYOUT_FILE,
             b"[Panel]
 Width=300
 ",
         );
-        let find = || MenuPack::find("Modern", Some(mod_dir.path()), Some(settings.path()));
+        let find = || MenuPack::find("Steel", Some(mod_dir.path()), Some(settings.path()));
         let before = find();
         assert_eq!(
             before.layout_file().as_deref(),
@@ -552,7 +552,7 @@ Width=300
         assert_eq!(find().stamp, before.stamp);
         put(
             mod_dir.path(),
-            "Modern",
+            "Steel",
             LAYOUT_FILE,
             b"[Panel]
 Width=420
@@ -572,7 +572,7 @@ Width=420
         assert!(after.own_picture("logo_yr.png").is_none());
         put(
             settings.path(),
-            "Modern",
+            "Steel",
             "logo_yr.png",
             &png(6, 3, [7, 7, 7, 255]),
         );
@@ -583,7 +583,7 @@ Width=420
         // A file far too large for a layout is skipped for the next one.
         put(
             mod_dir.path(),
-            "Modern",
+            "Steel",
             LAYOUT_FILE,
             &vec![b';'; MAX_LAYOUT_BYTES as usize + 1],
         );
@@ -602,13 +602,13 @@ Width=300
         let (mod_dir, settings) = (TempFolder::new("named-mod"), TempFolder::new("named-own"));
         put(
             mod_dir.path(),
-            "Steel",
+            "Blue",
             LAYOUT_FILE,
             b"[Style]\nBase=Radar\nName=Blue steel\n",
         );
         put(
             settings.path(),
-            "Steel",
+            "Blue",
             LAYOUT_FILE,
             b"[Style]\nName=The player's\n",
         );
@@ -621,7 +621,7 @@ Width=300
         // Not styles: a built-in style's own folder, and one with no file.
         put(
             settings.path(),
-            "Modern",
+            "Steel",
             LAYOUT_FILE,
             b"[Panel]\nWidth=300\n",
         );
@@ -639,8 +639,8 @@ Width=300
         assert_eq!(
             rows,
             [
-                ("Amber", MenuStyle::Modern, "Amber"),
-                ("Steel", MenuStyle::Radar, "Blue steel"),
+                ("Amber", MenuStyle::Steel, "Amber"),
+                ("Blue", MenuStyle::Radar, "Blue steel"),
             ]
         );
         // A name that could leave the folder finds nothing to read.
@@ -650,7 +650,7 @@ Width=300
                 .is_empty()
         );
         assert_eq!(
-            MenuPack::find("Steel", Some(mod_dir.path()), None)
+            MenuPack::find("Blue", Some(mod_dir.path()), None)
                 .folders
                 .len(),
             1

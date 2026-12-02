@@ -174,7 +174,7 @@ pub(crate) fn main_menu_layout(
         fills_window(gpu) || !crate::ui::main_menu_shell::retail_column_fits(w as i32, h as i32);
     match style {
         MenuStyle::BattleTv => crate::ui::main_menu_shell::compute_modern_layout(w, h),
-        MenuStyle::Modern | MenuStyle::Radar => {
+        MenuStyle::Steel | MenuStyle::Radar => {
             crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h, style)
         }
         _ => match wide.then(|| compute_wide_layout(w, h)).flatten() {

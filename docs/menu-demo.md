@@ -154,7 +154,7 @@ the map rather than editing it.
 * The battlefield's own effects and voices play at **30%** of the profile's
   `SoundVolume`/`VoiceVolume` (`menu_demo::DEMO_SOUND_SHARE`), so the menu stays
   in front. The menu's music and interface sounds keep their settings. They fade
-  out over 0.6 s while a movie or the credits play, and in the Modern style while
+  out over 0.6 s while a movie or the credits play, and in the Steel style while
   a page in the traditional layout shows, and back in after.
 * The battle **holds still** while a movie or the credits play over the menus,
   and carries on from where it was afterwards rather than catching up.
