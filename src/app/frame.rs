@@ -316,6 +316,7 @@ impl App {
                 &state.strings,
                 &mut state.audio,
                 &state.persistence,
+                &state.random,
             );
             return RuntimeServiceResult {
                 screen_shake_offset: (state.frontend.screen == GameScreen::InGame).then(|| {
@@ -544,6 +545,7 @@ impl App {
                 &state.process_assets,
                 &mut state.audio,
                 &state.persistence,
+                &state.random,
                 scenario_now_ms,
             );
             if in_game && simulation_allowed {
@@ -591,6 +593,7 @@ impl App {
                 &state.process_assets,
                 &mut state.audio,
                 &state.persistence,
+                &state.random,
                 scenario_now_ms,
             );
             let frame_stopped = state.match_state.frame_stopped;
@@ -658,6 +661,7 @@ impl App {
                 &state.process_assets,
                 &mut state.audio,
                 &state.persistence,
+                &state.random,
                 scenario_now_ms,
             );
             main_tick_admitted = sim_tick::advance_in_game_runtime(state, scenario_now_ms, false);
@@ -812,6 +816,7 @@ impl App {
                 &state.process_assets,
                 &mut state.audio,
                 &state.persistence,
+                &state.random,
                 scenario_now_ms,
             );
         }
@@ -1173,13 +1178,14 @@ impl App {
     fn show_os_cursor_only_without_game_cursor(
         platform: &mut PlatformState,
         renderer: &RendererState,
-        frontend: &mut FrontendState,
+        frontend: &FrontendState,
         match_state: &MatchState,
         persistence: &PersistenceState,
+        startup: &mut crate::app::startup::Startup,
         run: &dyn crate::app::RunHost,
         battlefield_drawn: bool,
     ) {
-        let status_screen_drawn = std::mem::take(&mut frontend.status_screen_drawn);
+        let status_screen_drawn = startup.take_status_drawn();
         let arrow = !platform.owns_pointer()
             || if platform.pointer.confined() {
                 // Confined: the game owns the pointer through its
@@ -1334,7 +1340,7 @@ impl App {
         // battle is ready, so the menu opens on it with no dark wait between.
         // The splash returns before the runtime pass that otherwise starts it.
         if !startup_movie_playing
-            && state.frontend.startup_splash.is_some()
+            && state.startup.shows_splash()
             && state.frontend.menu_demo.wants_start()
         {
             state.frontend.menu_style = state.persistence.options_profile.menu_style;
@@ -1344,18 +1350,13 @@ impl App {
         }
         let demo_loading = state.frontend.menu_demo.is_loading();
         if !startup_movie_playing
-            && state
-                .frontend
-                .startup_splash
-                .as_ref()
-                .is_some_and(|splash| demo_loading || splash.is_active(Instant::now()))
+            && let Some(splash) = state.startup.active_splash(Instant::now()).or_else(|| {
+                demo_loading
+                    .then(|| state.startup.held_splash())
+                    .flatten()
+            })
         {
             state.diag.frame_timer.sample(Instant::now());
-            let splash = state
-                .frontend
-                .startup_splash
-                .as_ref()
-                .expect("active startup splash exists");
             let presented = startup_splash::render_and_present(
                 &state.renderer.gpu,
                 &state.renderer.batch_renderer,
@@ -1364,6 +1365,7 @@ impl App {
                 &state.renderer.performance_overlay,
                 &state.renderer.bit_font,
                 Some(splash),
+                state.match_state.sim_runtime.simulation_thread_cpu(),
             )?;
             if presented {
                 state.platform.frame_pacer.record_presented(
@@ -1371,12 +1373,7 @@ impl App {
                     None,
                     crate::util::time::Duration::ZERO,
                 );
-                state
-                    .frontend
-                    .startup_splash
-                    .as_mut()
-                    .expect("active startup splash exists")
-                    .mark_presented(Instant::now());
+                state.startup.mark_splash_presented(Instant::now());
                 if demo_loading {
                     crate::app::loading::pump::advance_background_loading(state)?;
                 }
@@ -1400,10 +1397,10 @@ impl App {
             });
         }
         if !startup_movie_playing {
-            state.frontend.startup_splash = None;
+            state.startup.end_splash();
             // `0x0052CB50` (from `0x0052CA65`) plays the first-run intro after
             // the splash and before the shell's first paint.
-            if std::mem::take(&mut state.frontend.startup_intro_pending) {
+            if state.startup.take_intro() {
                 Self::start_fullscreen_movie(
                     state,
                     crate::app::frontend::fullscreen_movie::STARTUP_INTRO_MOVIE,
@@ -1825,6 +1822,7 @@ impl App {
                     &state.match_state.input,
                     &state.process_assets,
                     &state.strings,
+                    &mut state.startup,
                     &mut encoder,
                     &view,
                 )?;
@@ -2108,6 +2106,7 @@ impl App {
                         &state.match_state.input,
                         &state.process_assets,
                         &state.strings,
+                        &mut state.startup,
                         encoder,
                         &view,
                     )?,
@@ -2164,9 +2163,10 @@ impl App {
                                     .to_string();
                             crate::app::frontend::status_screen::render(
                                 &state.renderer,
-                                &mut state.frontend,
+                                &state.frontend.screen,
                                 &state.match_state.input,
                                 &state.strings,
+                                &mut state.startup,
                                 &mut encoder,
                                 &view,
                                 &crate::i18n::tr("VERA:Loading"),
@@ -2217,9 +2217,10 @@ impl App {
                     == crate::ui::pause_menu::InGameMenuState::AbortConfirm;
                 crate::app::frontend::status_screen::render(
                     &state.renderer,
-                    &mut state.frontend,
+                    &state.frontend.screen,
                     &state.match_state.input,
                     &state.strings,
+                    &mut state.startup,
                     &mut encoder,
                     &view,
                     &crate::i18n::tr(if abort {
@@ -2411,9 +2412,10 @@ impl App {
                 } else {
                     crate::app::frontend::status_screen::render(
                         &state.renderer,
-                        &mut state.frontend,
+                        &state.frontend.screen,
                         &state.match_state.input,
                         &state.strings,
+                        &mut state.startup,
                         &mut encoder,
                         &view,
                         &title,
@@ -2436,6 +2438,7 @@ impl App {
                 &state.match_state,
                 &state.persistence,
             ),
+            state.match_state.sim_runtime.simulation_thread_cpu(),
         );
         if state.frontend.screen == GameScreen::InGame
             && let Some(offset_px) = runtime_pass.screen_shake_offset
@@ -2457,9 +2460,10 @@ impl App {
         Self::show_os_cursor_only_without_game_cursor(
             &mut state.platform,
             &state.renderer,
-            &mut state.frontend,
+            &state.frontend,
             &state.match_state,
             &state.persistence,
+            &mut state.startup,
             run,
             game_render_output.is_some(),
         );

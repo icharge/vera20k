@@ -1462,6 +1462,22 @@ pub(crate) fn firing_occupant_id(entity: &GameEntity, obj: &ObjectType) -> Optio
         .copied()
 }
 
+/// NPATCH (#2982, NPExt changelog item 66): the occupant a garrison kill
+/// credits — the rotation slot one step back from the post-advance fire index,
+/// i.e. the shooter. FireAt advanced the index before its bullet killed.
+pub(crate) fn garrison_shooter_id(entity: &GameEntity, obj: &ObjectType) -> Option<u64> {
+    if !is_occupied(entity, obj) {
+        return None;
+    }
+    let occupants = entity.passenger_role().occupants();
+    let count = occupants.ids().len();
+    if count == 0 {
+        return None;
+    }
+    let advanced = usize::try_from(occupants.fire_index()).ok()?;
+    occupants.ids().get((advanced + count - 1) % count).copied()
+}
+
 /// GetWeapon's WeaponType projection. Record metadata is resolved by the
 /// same owner that GetFLH consumes, [`get_weapon_record`].
 pub fn get_weapon<'r>(
@@ -1629,7 +1645,7 @@ mod tests {
         .unwrap();
         assert_eq!((selected.index, selected.weapon_id), (1, "SECOND"));
         assert_eq!(
-            world.power_down_building_upgrade(1, &rules, &mut Default::default()),
+            world.power_down_building_upgrade_for_test(1, &rules),
             world.interner.get("UP2")
         );
         let host = world.substrate.entities.get(1).unwrap();
@@ -1645,7 +1661,7 @@ mod tests {
             .is_none()
         );
         assert_eq!(
-            world.power_down_building_upgrade(1, &rules, &mut Default::default()),
+            world.power_down_building_upgrade_for_test(1, &rules),
             world.interner.get("UP1")
         );
         let host = world.substrate.entities.get(1).unwrap();

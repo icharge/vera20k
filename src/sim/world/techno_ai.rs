@@ -161,8 +161,14 @@ pub(crate) fn wave_update_context(
         None
     };
     // Ares WaveClass_Update_Beam (Ares.dll 10057290) asks GetFLH for the
-    // owner's wave slot (TechnoExt+8), not index 0.
+    // owner's wave slot (TechnoExt+8), not index 0. NPatch item 14 (#2944)
+    // asks for the emitting FireAt slot instead.
     let flh_index = |entity: &crate::sim::game_entity::GameEntity| {
+        if rules.npatch_fixes()
+            && let Some(index) = wave.emitting_weapon_index()
+        {
+            return index;
+        }
         ares_weapon.map_or(0, |_| i32::from(entity.ares_wave_weapon_slot()))
     };
 
@@ -1902,12 +1908,7 @@ fn techno_ai_shell(
             // BuildingClass::Update consumes the shared C4/PostMortem latch at
             // its late tail. Keep the forced receiver inline in this object's
             // LogicVector visit so nested death effects precede the next slot.
-            outcome.bridge_state_changed |= sim.tick_pending_building_detonation(
-                id,
-                rules,
-                ctx.overlay_registry,
-                &mut ctx.effects,
-            );
+            sim.tick_pending_building_detonation(id, rules, ctx.overlay_registry, &mut ctx.effects);
             // Ares BuildingClass_Update_FirestormWall (10014B40, hook
             // 0x440378) ahead of the range drop: a `Firestorm.Wall` section's
             // flicker and victims (`UpdateFirewall(false)`).

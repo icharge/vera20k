@@ -1469,13 +1469,18 @@ fn app_state_contains_only_named_owners() {
         "strings",
         "audio",
         "persistence",
+        "random",
+        "startup",
+        "exit",
+        "device_loss",
     ];
     assert_eq!(
         fields, expected,
         "AppState must contain exactly the owners listed here, in this order. A \
          new per-match fact belongs in MatchState (or one of its owners); a new \
          process fact belongs in the platform/renderer/diagnostics/frontend/\
-         process-assets/strings/audio/persistence owner it is scoped to."
+         process-assets/strings/audio/persistence/random/startup/exit/device-loss \
+         owner it is scoped to."
     );
 }
 
@@ -1541,7 +1546,7 @@ const MAX_PASS_OWNERS: usize = 24;
 /// data what it wants done to what it does not own, and that owner applies it
 /// afterwards), callback given its owners or pin narrowed takes functions off
 /// this count, which only falls.
-const KNOT_COUNT: usize = 781;
+const KNOT_COUNT: usize = 766;
 
 /// A function in the production sim sources that takes the world: `&self` or
 /// `&mut self` of `Simulation`, a `Simulation` parameter, or a method of a
@@ -1664,6 +1669,19 @@ fn ident_before(code: &str, end: usize) -> Option<&str> {
 /// Every `impl` block in blanked `code`: its self type's last path segment
 /// and the range of its body.
 fn impl_blocks(code: &str) -> Vec<(String, usize, usize)> {
+    impl_block_paths(code)
+        .into_iter()
+        .map(|(path, _, open, close)| {
+            let name = path.rsplit("::").next().unwrap_or("").trim();
+            (name.to_string(), open, close)
+        })
+        .collect()
+}
+
+/// Every `impl` block in blanked `code`: its self type's path without
+/// generic arguments, whether it implements a trait, and the range of its
+/// body.
+fn impl_block_paths(code: &str) -> Vec<(&str, bool, usize, usize)> {
     let bytes = code.as_bytes();
     let mut out = Vec::new();
     for (at, _) in code.match_indices("impl") {
@@ -1706,6 +1724,7 @@ fn impl_blocks(code: &str) -> Vec<(String, usize, usize)> {
                 header = header[close + 1..].trim();
             }
         }
+        let of_trait = header.contains(" for ");
         if let Some((_, ty)) = header.split_once(" for ") {
             header = ty.trim();
         }
@@ -1713,8 +1732,7 @@ fn impl_blocks(code: &str) -> Vec<(String, usize, usize)> {
             header = header[..at].trim();
         }
         let base = header.split('<').next().unwrap_or("").trim();
-        let name = base.rsplit("::").next().unwrap_or("").trim();
-        out.push((name.to_string(), open, close));
+        out.push((base, of_trait, open, close));
     }
     out
 }
@@ -4057,3 +4075,6 @@ mod outside_data;
 
 // Ratchets that keep the client's ownership from getting worse while it is untangled.
 mod client_owners;
+
+// The client's layers, and a ratchet that keeps its code from naming a layer above its own.
+mod client_layers;

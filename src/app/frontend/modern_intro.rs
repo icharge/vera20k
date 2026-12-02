@@ -81,8 +81,10 @@ impl ModernIntro {
     }
 }
 
-/// Whether the Modern intro owns the main menu now: the style is Modern and
-/// the main menu itself shows, with no page, box or dialog over it.
+/// Whether the Steel intro owns the main menu now: the style has the panel
+/// and the main menu itself shows, with no page, box or dialog over it. The
+/// startup splash is over by then: the frame and the window events reach
+/// the menu only after it (`Startup::shows_splash`).
 pub(crate) fn active(frontend: &FrontendState) -> bool {
     frontend.menu_style.modern_panel()
         && frontend.screen == crate::ui::game_screen::GameScreen::MainMenu
@@ -93,7 +95,6 @@ pub(crate) fn active(frontend: &FrontendState) -> bool {
         && frontend.quit_cascade.is_none()
         && frontend.fullscreen_movie.is_none()
         && frontend.credits_roll.is_none()
-        && frontend.startup_splash.is_none()
 }
 
 /// Whether the main menu's dialog is hidden behind the Modern logo.

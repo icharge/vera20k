@@ -611,6 +611,7 @@ pub(crate) use follow_ups::{
     SelfDestructTail, Teardown,
 };
 pub(crate) use gap_generator::building_operational_state;
+pub(crate) use gap_generator::building_operational_state_ignoring_construction;
 pub(crate) use gap_generator::building_power_outage;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use house_base::append_house_base_building_for_test;
@@ -1088,9 +1089,9 @@ pub struct Simulation {
     #[serde(skip)]
     mission_spawned_entities: Forked<bool>,
     /// What the frame's end owes navigation: an ice run's Recalc_Ice changed
-    /// land (`ice`, docs/ts-ice.md), a damage commit destroyed a structure or
-    /// changed a bridge. The frame tail rebuilds or publishes once. Derived
-    /// frame output, like `mission_spawned_entities`.
+    /// land (`ice`, docs/ts-ice.md), a damage commit destroyed a structure, or
+    /// a bridge changed state. The frame tail rebuilds or publishes once.
+    /// Derived frame output, like `mission_spawned_entities`.
     #[serde(skip)]
     navigation_requests: Forked<NavigationRequests>,
     /// The shared ownership chokepoint's report, drained into the tick's

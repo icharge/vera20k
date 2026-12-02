@@ -474,6 +474,12 @@ pub(crate) fn place_production_with_overlays<'k>(
         let Some(producer) = producer else {
             return Err(CommandRefusal::CannotPlace);
         };
+        // NPatch item 49 (#2954): the same construction hold as the exit
+        // owner, applied before the selector's accept/refund tail so a
+        // manual PLACE keeps the finished object held instead of releasing it.
+        if super::production_queue::npatch_holds_unfinished_factory(sim, rules, producer) {
+            return Err(CommandRefusal::CannotPlace);
+        }
         let exit = super::production_queue::exit_produced_object(
             sim,
             rules,
@@ -532,11 +538,15 @@ pub(crate) fn place_production_with_overlays<'k>(
         } else {
             // Exit0 or Exit1 with producer+524zero: the original selector
             // decides whether Abandon refunds/disposes the held object.
-            super::factory_lifecycle::refund_failed_delivery(
+            // HousePlace4FB663 forwards it after terminal mobile failure; a
+            // matching finished object refunds its whole Cost_Of and may
+            // start a successor.
+            let _ = super::cancel_production_for_owner(
                 sim,
                 rules,
                 owner_id,
                 cancellation,
+                false,
                 effects,
             );
         }
@@ -848,12 +858,9 @@ pub(crate) fn place_production_with_overlays<'k>(
         rules,
         effects,
     );
-    held.abandon_after_placement(
-        sim,
-        rules,
-        selection.expect("tactical PLACE has a selector"),
-        effects,
-    );
+    let (abandon_owner, abandon) =
+        held.abandon_after_placement(selection.expect("tactical PLACE has a selector"));
+    let _ = super::cancel_production_for_owner(sim, rules, abandon_owner, abandon, false, effects);
     // `0x004FB2CC..0x004FB314`: BuildingSlam follows every successful
     // Unlimbo, before the yard's FirstContact BREAK, whatever the release.
     sim.sound_events

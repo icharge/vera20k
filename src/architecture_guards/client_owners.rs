@@ -43,6 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use super::shared_state::std_cell_uses;
 use super::{
@@ -94,7 +95,7 @@ const OTHER_SOURCES: &[&str] = &[
 /// (path from `src/`, production text) of the client's production files.
 /// Fails when a source file is in no listed root, so a new client module
 /// cannot fall outside the scans.
-fn client_files() -> Vec<(&'static str, &'static str)> {
+pub(super) fn client_files() -> Vec<(&'static str, &'static str)> {
     let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let unlisted: Vec<&str> = source_files(&src_root)
         .iter()
@@ -136,7 +137,8 @@ fn app_state_takers_are_pinned_per_file() {
         APP_STATE_TAKERS.iter().map(|&(file, _)| file),
         "APP_STATE_TAKERS",
     );
-    let (changes, lines) = exact_pin_changes(&found, APP_STATE_TAKERS);
+    let (changes, lines) =
+        exact_pin_changes(&found, APP_STATE_TAKERS, |file| format!("\"{file}\""));
     let standing: Vec<String> = names
         .iter()
         .map(|stand| match stand.file {
@@ -201,7 +203,7 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
     ("app/diagnostics/tactical_capture/session.rs", 4),
     ("app/frame.rs", 5),
     ("app/frontend/skirmish_shell_render.rs", 3),
-    ("app/frontend/status_screen.rs", 2),
+    ("app/frontend/status_screen.rs", 1),
     ("app/graphics_lost.rs", 2),
     ("app/graphics_recovery.rs", 7),
     ("app/handler.rs", 23),
@@ -307,28 +309,13 @@ const APP_STATE_TAKERS: &[(&str, usize)] = &[
 /// return value; the callback type written there counts.
 #[test]
 fn app_state_closures_are_pinned_per_file() {
-    let files = client_files();
-    let names = standing_names(&files, &["AppState"], true);
-    let callbacks = callback_names(&files, &names);
-    let slots = callback_slots(&files, &names, &callbacks);
-    let mut found: BTreeMap<&str, (&str, Vec<(&str, usize)>)> = BTreeMap::new();
-    for &(file, code) in &files {
-        let closures = app_state_closures(
-            code,
-            &visible_names(&names, file),
-            &visible_names(&callbacks, file),
-            &slots,
-        );
-        if !closures.is_empty() {
-            found.insert(file, (code, closures));
-        }
-    }
+    let ClosureScan { callbacks, found } = client_closure_scan();
     assert_sorted(
         APP_STATE_CLOSURES.iter().map(|&(file, _)| file),
         "APP_STATE_CLOSURES",
     );
-    let (changes, lines) = exact_pin_changes(&found, APP_STATE_CLOSURES);
-    let callbacks: Vec<&str> = callbacks.iter().map(|stand| stand.name.as_str()).collect();
+    let (changes, lines) =
+        exact_pin_changes(found, APP_STATE_CLOSURES, |file| format!("\"{file}\""));
     assert!(
         changes.is_empty(),
         "closures and callback types over AppState, through the callback names \
@@ -453,6 +440,7 @@ struct Why(&'static str, &'static str);
 #[rustfmt::skip]
 const KEPT_CELLS: &[(&str, usize, Why)] = &[
     ("app/frontend/skirmish_shell_render/text.rs", 1, FN_CALLBACK),
+    ("app/graphics_recovery.rs", 4, BROWSER_GPU),
     ("app/initialize.rs", 5, BROWSER_GPU),
     ("app/loading/init.rs", 1, FN_CALLBACK),
     ("app/presentation/health_templates.rs", 6, THREAD_SCRATCH),
@@ -477,7 +465,6 @@ const CELLS_TO_REMOVE: &[(&str, usize, Why)] = &[
     ("app/diagnostics/performance_overlay.rs", 3, SHARED_DRAW),
     ("app/frontend/skirmish_shell_render/preview.rs", 6, PAINT_STATE),
     ("app/frontend/state.rs", 1, PAINT_STATE),
-    ("app/graphics_recovery.rs", 7, GPU_RECOVERY),
     ("app/input/chat.rs", 3, OWNERLESS),
     ("app/input/ferry.rs", 2, KEPT_ANSWER),
     ("app/input/guard_zone.rs", 2, KEPT_ANSWER),
@@ -589,11 +576,6 @@ const SIM_HOST: Why = Why(
     "the answers `home_answer` keeps and the snapshot costs are cells because draws hold the \
      host through `&`; the presentation frame's `OnceCell`, captured on its first read after a \
      write, stays",
-);
-const GPU_RECOVERY: Why = Why(
-    "GPU_RECOVERY",
-    "the recovery's state is a thread-local instead of its owner's; the pending device, which \
-     the browser's async GPU request shares by `Rc`, stays",
 );
 
 /// The kinds a client `static` is pinned by, besides `static mut` and
@@ -727,13 +709,9 @@ const KEPT_STATICS: &[(&str, &str, usize, Why)] = &[
 /// owner in a comment: a later chain gives each to it, until none is left.
 #[rustfmt::skip]
 const STATICS_TO_REMOVE: &[(&str, &str, usize, Why)] = &[
-    ("app/diagnostics/thread_load.rs", "Atomic*", 1, PLAY_STATE), // `SimHost`: the worker's time can come back with each job, for the performance panel
-    ("app/input/mac_pointer.rs", "Atomic*", 1, PLAY_STATE), // `PlatformState` (`OsPointer`)
-    ("app/quit_guard.rs", "Atomic*", 2, PLAY_STATE), // `PlatformState`: the key monitor's block can hold what it reads
-    ("app/restart.rs", "Atomic*", 1, PLAY_STATE), // the frame loop's exit, handed to `entry::finish`
     ("i18n/mod.rs", "Atomic*", 3, PLAY_STATE), // `Strings`
     ("i18n/mod.rs", "LazyLock", 1, PLAY_STATE), // `Strings`
-    ("render/hd_art.rs", "Atomic*", 2, OWNER_COPY), // ACTIVE: `PersistenceState` (the Options' HD art); PACK_AVAILABLE: `ProcessAssets` (the mod folder)
+    ("render/hd_art.rs", "Atomic*", 1, OWNER_COPY), // PACK_AVAILABLE: `ProcessAssets` (the mod folder)
     ("render/locomotor_visual.rs", "Atomic*", 1, OWNER_COPY), // `PlatformState` (`GameConfig`'s `[graphics]`)
     ("render/vxl_raster.rs", "Atomic*", 2, OWNER_COPY), // `RendererState` (`hd_art_zoom` and the camera's zoom)
 ];
@@ -794,6 +772,7 @@ const PLAY_STATE: Why = Why(
 #[rustfmt::skip]
 const CLIENT_OWNERS: &[(&str, &str)] = &[
     ("app/audio_runtime.rs", "AppAudioRuntime"),
+    ("app/device_loss.rs", "DeviceLoss"),
     ("app/diagnostics/state.rs", "DiagnosticsState"),
     ("app/frontend/state.rs", "FrontendState"),
     ("app/input/state.rs", "MatchInputState"),
@@ -804,7 +783,10 @@ const CLIENT_OWNERS: &[(&str, &str)] = &[
     ("app/persistence/options_profile.rs", "RetailOptionsProfile"),
     ("app/presentation/state.rs", "MatchPresentationState"),
     ("app/process_assets.rs", "ProcessAssets"),
+    ("app/process_exit.rs", "ProcessExit"),
+    ("app/process_random.rs", "ProcessRandom"),
     ("app/renderer_state.rs", "RendererState"),
+    ("app/startup.rs", "Startup"),
     ("app/state/platform.rs", "PlatformState"),
     ("app/strings.rs", "Strings"),
     ("ui/skirmish_shell/state/player_name.rs", "SkirmishShellState"),
@@ -895,20 +877,16 @@ fn client_owner_slots_are_owner_types_or_pinned_open() {
 /// owner: (struct, field), sorted.
 #[rustfmt::skip]
 const OPEN_SLOTS: &[(&str, &str)] = &[
-    ("FrontendState", "browser_exit_pending"),
     ("FrontendState", "campaign_art"),
     ("FrontendState", "campaign_score_art"),
     ("FrontendState", "campaign_score_page"),
-    ("FrontendState", "campaign_speed_control"),
     ("FrontendState", "choose_map_last_mode_row"),
     ("FrontendState", "coop_score_page"),
     ("FrontendState", "credits_roll"),
     ("FrontendState", "external_launch"),
     ("FrontendState", "external_launch_error"),
     ("FrontendState", "external_progress"),
-    ("FrontendState", "finished_game_count"),
     ("FrontendState", "frontend_rules"),
-    ("FrontendState", "graphics_lost"),
     ("FrontendState", "keyboard_dialog"),
     ("FrontendState", "lan"),
     ("FrontendState", "load_saved_game"),
@@ -923,8 +901,6 @@ const OPEN_SLOTS: &[(&str, &str)] = &[
     ("FrontendState", "movie_list_selection"),
     ("FrontendState", "multiplayer_setup"),
     ("FrontendState", "native_shell_ui"),
-    ("FrontendState", "network_goodbye_deadline"),
-    ("FrontendState", "next_match_correlation"),
     ("FrontendState", "options_reopen_at"),
     ("FrontendState", "panel_statics"),
     ("FrontendState", "room_limits"),
@@ -940,10 +916,6 @@ const OPEN_SLOTS: &[(&str, &str)] = &[
     ("FrontendState", "skirmish_preview_texture"),
     ("FrontendState", "skirmish_shell_chrome"),
     ("FrontendState", "skirmish_shell_state"),
-    ("FrontendState", "startup_files"),
-    ("FrontendState", "startup_intro_pending"),
-    ("FrontendState", "startup_rng_seed"),
-    ("FrontendState", "status_screen_drawn"),
     ("FrontendState", "wide_menus"),
     ("FrontendState", "wol"),
     ("FrontendState", "wol_account"),
@@ -1224,7 +1196,10 @@ fn open_slots(
 
 /// Fails unless `keys` ascend strictly: each pin list stays sorted, one
 /// line per entry.
-fn assert_sorted<K: Ord + std::fmt::Debug>(keys: impl IntoIterator<Item = K>, list: &str) {
+pub(super) fn assert_sorted<K: Ord + std::fmt::Debug>(
+    keys: impl IntoIterator<Item = K>,
+    list: &str,
+) {
     let keys: Vec<K> = keys.into_iter().collect();
     for pair in keys.windows(2) {
         assert!(
@@ -1235,34 +1210,39 @@ fn assert_sorted<K: Ord + std::fmt::Debug>(keys: impl IntoIterator<Item = K>, li
     }
 }
 
-/// What a scan found in each file, as (text, its finds as (label, offset)),
-/// against exact pins by file: (each changed file with its pin, its count
-/// and its finds as `label:line`; the lines to paste).
-fn exact_pin_changes(
-    found: &BTreeMap<&str, (&str, Vec<(&str, usize)>)>,
-    pins: &[(&str, usize)],
+/// What a scan found by key (a file, or a file and layer), as (text, its
+/// finds as (label, offset)), against exact pins by key: (each changed key
+/// with its pin, its count and its finds as `label:line`; the lines to
+/// paste). `fields` spells a key as its pin line starts.
+pub(super) fn exact_pin_changes<K: Copy + Ord, L: std::fmt::Display>(
+    found: &BTreeMap<K, (&str, Vec<(L, usize)>)>,
+    pins: &[(K, usize)],
+    fields: impl Fn(K) -> String,
 ) -> (Vec<String>, Vec<String>) {
-    let pinned: BTreeMap<&str, usize> = pins.iter().copied().collect();
-    let files: BTreeSet<&str> = found.keys().chain(pinned.keys()).copied().collect();
+    let pinned: BTreeMap<K, usize> = pins.iter().copied().collect();
+    let keys: BTreeSet<K> = found.keys().chain(pinned.keys()).copied().collect();
     let mut changes = Vec::new();
     let mut lines = Vec::new();
-    for file in files {
-        let pin = pinned.get(file).copied().unwrap_or(0);
-        let (count, list) = found.get(file).map_or((0, String::new()), |(code, finds)| {
-            let list: Vec<String> = finds
-                .iter()
-                .map(|&(label, at)| format!("{label}:{}", line_of(code, at)))
-                .collect();
-            (finds.len(), list.join(", "))
-        });
+    for key in keys {
+        let pin = pinned.get(&key).copied().unwrap_or(0);
+        let finds = found.get(&key);
+        let count = finds.map_or(0, |(_, finds)| finds.len());
         if count == pin {
             continue;
         }
-        changes.push(format!("{file}: {pin} -> {count} [{list}]"));
+        let list = finds.map_or(String::new(), |(code, finds)| {
+            let list: Vec<String> = finds
+                .iter()
+                .map(|(label, at)| format!("{label}:{}", line_of(code, *at)))
+                .collect();
+            list.join(", ")
+        });
+        let named = fields(key);
+        changes.push(format!("{named}: {pin} -> {count} [{list}]"));
         lines.push(if count == 0 {
-            format!("delete (\"{file}\", {pin}),")
+            format!("delete ({named}, {pin}),")
         } else {
-            format!("    (\"{file}\", {count}),")
+            format!("    ({named}, {count}),")
         });
     }
     (changes, lines)
@@ -1502,7 +1482,7 @@ fn identifier_positions(text: &str, ident: &str) -> Vec<usize> {
 }
 
 /// The byte offset of `part`, a slice of `code`, in `code`.
-fn offset_in(code: &str, part: &str) -> usize {
+pub(super) fn offset_in(code: &str, part: &str) -> usize {
     part.as_ptr() as usize - code.as_ptr() as usize
 }
 
@@ -1941,6 +1921,62 @@ fn app_state_closures(
     }
     out.sort_unstable_by_key(|&(_, at)| at);
     out
+}
+
+/// What [`app_state_closures_are_pinned_per_file`] finds in `files` (path
+/// from `src/`, production text).
+pub(super) struct ClosureScan<'a> {
+    /// The names of callback types over AppState it went through.
+    pub(super) callbacks: Vec<String>,
+    /// Each file's text and its closures and callback types over AppState,
+    /// as (`closure` or `callback`, offset).
+    pub(super) found: BTreeMap<&'a str, (&'a str, Vec<(&'static str, usize)>)>,
+}
+
+/// [`app_state_closures`] of each of `files` (path from `src/`, production
+/// text), through the names that stand for AppState in any of them.
+pub(super) fn closure_scan<'a>(files: &[(&'a str, &'a str)]) -> ClosureScan<'a> {
+    let names = standing_names(files, &["AppState"], true);
+    let callbacks = callback_names(files, &names);
+    let slots = callback_slots(files, &names, &callbacks);
+    let mut found = BTreeMap::new();
+    for &(file, code) in files {
+        let closures = app_state_closures(
+            code,
+            &visible_names(&names, file),
+            &visible_names(&callbacks, file),
+            &slots,
+        );
+        if !closures.is_empty() {
+            found.insert(file, (code, closures));
+        }
+    }
+    ClosureScan {
+        callbacks: callbacks.into_iter().map(|stand| stand.name).collect(),
+        found,
+    }
+}
+
+/// [`closure_scan`] of the client's production files, once per test
+/// process: this guard pins the closures, and the layer guard
+/// (`client_layers.rs`) exempts the code inside them.
+pub(super) fn client_closure_scan() -> &'static ClosureScan<'static> {
+    static SCAN: OnceLock<ClosureScan<'static>> = OnceLock::new();
+    SCAN.get_or_init(|| closure_scan(&client_files()))
+}
+
+/// Where each closure among `finds` (as [`app_state_closures`] lists them)
+/// in `code` runs: from the `|` that opens its parameters to the end of its
+/// body.
+pub(super) fn closure_spans(code: &str, finds: &[(&str, usize)]) -> Vec<(usize, usize)> {
+    finds
+        .iter()
+        .filter(|&&(kind, _)| kind == "closure")
+        .filter_map(|&(_, at)| {
+            let end = params_end(code, at + 1)?;
+            Some((at, closure_body(code, end + 1).1))
+        })
+        .collect()
 }
 
 /// The parameters that take a callback over the whole client, by the name

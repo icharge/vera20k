@@ -939,6 +939,8 @@ impl App {
                 &performance_overlay,
                 &bit_font,
                 splash.as_deref(),
+                // No simulation host, and so no simulation thread, yet.
+                crate::util::time::Duration::ZERO,
             ) {
                 Ok(true) => {
                     if let Some(splash) = splash {
@@ -1421,9 +1423,6 @@ impl App {
             },
             frontend: crate::app::frontend::state::FrontendState {
                 shell_dialog_background: None,
-                asset_import: Default::default(),
-                status_card: Default::default(),
-                campaign_speed_control: startup_options.campaign_speed_control,
                 external_launch: false,
                 external_launch_error: None,
                 external_rules_mismatch: None,
@@ -1431,19 +1430,10 @@ impl App {
                 match_result_at: None,
                 match_winners: None,
                 external_progress: Default::default(),
-                network_goodbye_deadline: None,
-                #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-                graphics_lost: None,
-                #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
-                browser_exit_pending: false,
                 screen: GameScreen::default(),
                 scenario_catalog,
                 skirmish_modes,
                 loading_session: None,
-                frontend_main_rng: crate::sim::rng::MainRng::new(u64::from(frontend_seed.value)),
-                startup_rng_seed: frontend_seed.value,
-                legacy_crt_rng: crate::util::legacy_crt_rng::LegacyCrtRng::default(),
-                next_match_correlation: 1,
                 random_map_generation: None,
                 random_map_retention: RandomMapGenerationRetention::default(),
                 skirmish_preview_texture: None,
@@ -1485,8 +1475,6 @@ impl App {
                 modern_page: None,
                 modern_frame: None,
                 menu_style: Default::default(),
-                startup_files,
-                status_screen_drawn: false,
                 wide_menus: false,
                 in_game_pictures: Default::default(),
                 shell_first_paint_slide: None,
@@ -1502,8 +1490,6 @@ impl App {
                 loading_box: Default::default(),
                 shell_exit: None,
                 quit_cascade: None,
-                startup_splash,
-                startup_intro_pending: false,
                 shell_message_box: None,
                 options_dialog: None,
                 options_reopen_at: None,
@@ -1539,7 +1525,6 @@ impl App {
                 coop_score_page: None,
                 score_art: None,
                 campaign_score_art: None,
-                finished_game_count: 0,
                 shell_route: Default::default(),
             },
             renderer: crate::app::renderer_state::RendererState::assemble(
@@ -1576,6 +1561,14 @@ impl App {
                     }
                 },
             ),
+            random: crate::app::process_random::ProcessRandom::new(frontend_seed.value),
+            startup: crate::app::startup::Startup::new(
+                startup_files,
+                startup_splash,
+                startup_options.campaign_speed_control,
+            ),
+            exit: Default::default(),
+            device_loss: Default::default(),
         };
 
                 // The saved cursor-lock choice; the first focus applies it.
@@ -1592,7 +1585,7 @@ impl App {
                 // then presents the splash (`0x0052C5F3`); the frame loop
                 // starts the first-run intro once the splash hold ends.
                 if process_movies && state.frontend.screen == GameScreen::MainMenu {
-                    state.frontend.startup_intro_pending = play_intro;
+                    state.startup.queue_intro(play_intro);
                     if play_startup {
                         Self::start_fullscreen_movie(
                             &mut state,

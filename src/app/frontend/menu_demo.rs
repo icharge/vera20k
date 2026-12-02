@@ -428,7 +428,7 @@ fn begin_mission(state: &mut AppState, id: &str, scenario: Option<&str>) -> Resu
         state.persistence.options_profile.difficulty,
         scenario,
         crate::app::match_bootstrap::CampaignLaunchOptions::for_speed_control(
-            state.frontend.campaign_speed_control,
+            state.startup.campaign_speed_control(),
             state.persistence.options_profile.game_speed,
         ),
         &mut clock,
