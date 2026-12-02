@@ -7,7 +7,10 @@ import { LightingLabReport } from "./types.js";
 
 type LabLighting = { ambient: number; red: number; green: number; blue: number; ground: number; level: number };
 type Shader = "classic" | "enhanced";
-type DynamicLights = { shader: Shader; headlights: number; glow: number; strength: number };
+type DynamicLights = {
+  shader: Shader; headlights: number; glow: number; strength: number;
+  shadows: number; sun: number; shadow_length: number;
+};
 export type LightingCommand =
   | { cmd: "set_lighting"; lighting: LabLighting | null }
   | { cmd: "set_dynamic_lights"; lights: DynamicLights };
@@ -51,6 +54,9 @@ function lights(): DynamicLights {
     headlights: Number(el<HTMLInputElement>("lab-headlights").value),
     glow: Number(el<HTMLInputElement>("lab-glow").value),
     strength: Number(el<HTMLInputElement>("lab-strength").value),
+    shadows: Number(el<HTMLInputElement>("lab-shadows").value),
+    sun: Number(el<HTMLInputElement>("lab-sun").value),
+    shadow_length: Number(el<HTMLInputElement>("lab-shadow-length").value),
   };
 }
 
@@ -103,7 +109,7 @@ function build(): void {
     });
     presets.append(button);
   }
-  for (const id of ["lab-shader", "lab-headlights", "lab-glow", "lab-strength"]) {
+  for (const id of ["lab-shader", "lab-headlights", "lab-glow", "lab-strength", "lab-shadows", "lab-sun", "lab-shadow-length"]) {
     el<HTMLElement>(id).addEventListener("input", () => send?.({ cmd: "set_dynamic_lights", lights: lights() }));
   }
 }
@@ -127,6 +133,9 @@ function sync(): void {
   if (!held("lab-headlights")) el<HTMLInputElement>("lab-headlights").value = String(report.headlights);
   if (!held("lab-glow")) el<HTMLInputElement>("lab-glow").value = String(report.glow);
   if (!held("lab-strength")) el<HTMLInputElement>("lab-strength").value = String(report.strength);
+  if (!held("lab-shadows")) el<HTMLInputElement>("lab-shadows").value = String(report.shadows);
+  if (!held("lab-sun")) el<HTMLInputElement>("lab-sun").value = String(report.sun);
+  if (!held("lab-shadow-length")) el<HTMLInputElement>("lab-shadow-length").value = String(report.shadow_length);
 }
 
 export function setupLightingLab(sender: (command: LightingCommand) => void): void {

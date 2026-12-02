@@ -71,6 +71,9 @@ pub(super) struct DrawPassData<'a> {
     pub surface_effects: crate::render::terrain_draw::SurfaceLineBatch,
     pub tactical_lines: crate::render::terrain_draw::SurfaceLineBatch,
     pub persistent_lights: std::ops::Range<usize>,
+    /// VERA's dynamic lights and soft shadows (`dynamic_lights`), drawn on
+    /// the ground before the object layers.
+    pub ground_lights: std::ops::Range<usize>,
     pub sidebar_unavailable: &'a [SpriteInstance],
     pub sidebar_flash: &'a [SpriteInstance],
     pub sidebar_gclock: &'a [SpriteInstance],
@@ -763,6 +766,20 @@ pub(super) fn dispatch_draw_passes(
     renderer
         .terrain_draw_renderer
         .note_external_passes(encoder, 1);
+    // VERA's dynamic lights and soft shadows (debug lighting lab) edit the
+    // ground and building bases before any body draws over them. Empty, as
+    // with the Classic shader, it draws nothing.
+    if !data.ground_lights.is_empty() {
+        let records: Vec<_> = data.ground_lights.clone().collect();
+        let passes = renderer.combat_light_renderer.draw_records(
+            encoder,
+            [tac_x, tac_y, tac_w, tac_h],
+            &records,
+        );
+        renderer
+            .terrain_draw_renderer
+            .note_external_passes(encoder, passes);
+    }
     for layer in 0..=3 {
         merge_passes::draw_native_object_pass(
             encoder,

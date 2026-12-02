@@ -742,7 +742,12 @@ pub(crate) fn render_game(
                 .combat_lights
                 .draw_records(&mut presentation.detail.borrow_mut()),
         );
-        // VERA's dynamic lights (debug lighting lab), after the native vector.
+    }
+    let persistent_lights = persistent_light_start..combat_lights.len();
+    // VERA's dynamic lights and shadows (debug lighting lab): on the ground,
+    // drawn before the objects (`draw_passes`).
+    {
+        let presentation = &state.match_state.match_presentation;
         if let (Some(frame), Some(runtime)) = (
             state.match_state.sim_runtime.frame(),
             state.match_state.sim_runtime.presentation(),
@@ -760,7 +765,7 @@ pub(crate) fn render_game(
             ));
         }
     }
-    let persistent_lights = persistent_light_start..combat_lights.len();
+    let ground_lights = persistent_lights.end..combat_lights.len();
     if let Some(runtime) = state.match_state.sim_runtime.presentation() {
         state.renderer.combat_light_renderer.set_spotlight_radius(
             &state.renderer.gpu.queue,
@@ -1104,6 +1109,7 @@ pub(crate) fn render_game(
             surface_effects,
             tactical_lines,
             persistent_lights,
+            ground_lights,
             sidebar_unavailable: &sidebar.unavailable,
             sidebar_flash: &sidebar.flash,
             sidebar_gclock: &sidebar.gclock,

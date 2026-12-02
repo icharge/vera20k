@@ -94,6 +94,9 @@ pub(crate) fn lighting_report(
         headlights: lights.headlights,
         glow: lights.glow,
         strength: lights.strength,
+        shadows: lights.shadows,
+        sun: lights.sun,
+        shadow_length: lights.shadow_length,
     }
 }
 

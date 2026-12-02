@@ -25,9 +25,13 @@ const MASK_WIDTH: u32 = 256;
 const MASK_HEIGHT: u32 = 128;
 const NORMAL_MASK_LAYER_COUNT: u32 = 64;
 /// Native surfaces 0..73, then VERA's headlight beams
-/// ([`crate::render::headlight_beam`]).
+/// ([`crate::render::headlight_beam`]) and sun shadows
+/// ([`crate::render::sun_shadow`]).
 const MASK_LAYER_COUNT: u32 =
-    crate::render::headlight_beam::FIRST_LAYER + crate::render::headlight_beam::COUNT;
+    crate::render::sun_shadow::FIRST_LAYER + crate::render::sun_shadow::COUNT;
+/// `combat_light.wgsl`'s flags for VERA's own records: additive light and
+/// strength-scaled darkening. Native records set neither.
+const VERA_FLAGS: u32 = 16 | 32;
 /// Lights one pass draws: combat_light.wgsl's `lights` array.
 const PASS_LIGHTS: usize = 64;
 /// Bytes of one pass's bound `lights` array.
@@ -353,7 +357,7 @@ impl CombatLightRenderer {
             // retained System or persistent light still addresses its own row.
             // The beams past them belong to VERA's additive dynamic lights
             // alone (flag 16), so a native index there stays missing.
-            let layers = if record.flags & 16 != 0 {
+            let layers = if record.flags & VERA_FLAGS != 0 {
                 MASK_LAYER_COUNT
             } else {
                 crate::render::headlight_beam::FIRST_LAYER
@@ -725,6 +729,29 @@ fn create_native_mask_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgp
             width: MASK_WIDTH,
             height: MASK_HEIGHT,
             depth_or_array_layers: crate::render::headlight_beam::COUNT,
+        },
+    );
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: crate::render::sun_shadow::FIRST_LAYER,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        &crate::render::sun_shadow::build_masks(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(MASK_WIDTH),
+            rows_per_image: Some(MASK_HEIGHT),
+        },
+        wgpu::Extent3d {
+            width: MASK_WIDTH,
+            height: MASK_HEIGHT,
+            depth_or_array_layers: crate::render::sun_shadow::COUNT,
         },
     );
     texture

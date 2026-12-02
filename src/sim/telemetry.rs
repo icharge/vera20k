@@ -637,6 +637,9 @@ pub struct LightingLabReport {
     pub headlights: i32,
     pub glow: i32,
     pub strength: i32,
+    pub shadows: i32,
+    pub sun: i32,
+    pub shadow_length: i32,
 }
 
 /// Original contributor's trainer readback, bounded to the local house.

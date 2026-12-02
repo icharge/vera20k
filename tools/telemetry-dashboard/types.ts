@@ -259,6 +259,9 @@ export interface LightingLabReport {
   headlights: number;
   glow: number;
   strength: number;
+  shadows: number;
+  sun: number;
+  shadow_length: number;
 }
 
 /** Process-level resources, filled by the app layer. */

@@ -99,7 +99,18 @@ fn added(destination: vec4u, mask: u32, flags: u32) -> vec4u {
     return quantize_565(vec4u(min(destination.rgb + add, vec3u(255u)), destination.a));
 }
 
+// VERA's soft sun shadows (`app::presentation::dynamic_lights`, flag 32):
+// darken by the mask times the strength in bits 8..15 (255 is full).
+fn shaded(destination: vec4u, mask: u32, flags: u32) -> vec4u {
+    let darkness = (mask * ((flags >> 8u) & 0xffu)) >> 8u;
+    let keep = 256u - min(darkness, 255u);
+    return quantize_565(vec4u((destination.rgb * keep) >> vec3u(8u), destination.a));
+}
+
 fn lit(destination: vec4u, mask: u32, flags: u32) -> vec4u {
+    if ((flags & 32u) != 0u) {
+        return shaded(destination, mask, flags);
+    }
     if ((flags & 16u) != 0u) {
         return added(destination, mask, flags);
     }

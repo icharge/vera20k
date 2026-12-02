@@ -21,6 +21,8 @@ use crate::sim::projectile::ProjectileCoord;
 const MAX_MASK: i32 = 63;
 /// `combat_light.wgsl`'s additive light flag; the colour rides in bits 8..31.
 const ADDITIVE: u32 = 16;
+/// `combat_light.wgsl`'s shadow flag; the strength rides in bits 8..15.
+const SHADE: u32 = 32;
 /// The warm light round lit buildings, 0..=255 a channel.
 const BUILDING_COLOUR: [i32; 3] = [255, 170, 90];
 /// A headlight's warm white, 0..=255 a channel.
@@ -51,6 +53,13 @@ pub(crate) struct DynamicLights {
     pub glow: i32,
     /// How many times each light draws, 1..=3: each draw brightens again.
     pub strength: i32,
+    /// Soft sun shadow strength, percent, 0..=100; 0 is none.
+    pub shadows: i32,
+    /// Where the sun stands, degrees clockwise from north, 0..=359: shadows
+    /// fall the other way.
+    pub sun: i32,
+    /// Shadow length in steps, 1..=4: a low sun casts longer shadows.
+    pub shadow_length: i32,
 }
 
 impl Default for DynamicLights {
@@ -60,11 +69,14 @@ impl Default for DynamicLights {
             headlights: 18,
             glow: 100,
             strength: 1,
+            shadows: 45,
+            sun: 225,
+            shadow_length: 2,
         })
     }
 }
 
-/// `VERA20K_LIGHTING_LAB=<ambient>,<red>,<green>,<blue>[;enhanced,<headlights>,<glow>,<strength>]`
+/// `VERA20K_LIGHTING_LAB=<ambient>,<red>,<green>,<blue>[;enhanced,<headlights>,<glow>,<strength>[,<shadows>,<sun>,<shadow length>]]`
 /// starts every match with those lab values (percent; the map keeps its own
 /// Ground and Level) and dynamic lights, for captures, which have no debug
 /// dashboard. Unset or unparsable leaves the lab off.
@@ -89,7 +101,10 @@ fn parse_env_lab(value: &str) -> (Option<[i32; 4]>, Option<DynamicLights>) {
         .and_then(|n| <[i32; 4]>::try_from(n).ok());
     let lights = parts.next().and_then(|part| {
         let (shader, rest) = part.split_once(',')?;
-        let [headlights, glow, strength] = <[i32; 3]>::try_from(numbers(rest)?).ok()?;
+        let values = numbers(rest)?;
+        let [headlights, glow, strength] = <[i32; 3]>::try_from(values.get(..3)?).ok()?;
+        let [shadows, sun, shadow_length] =
+            <[i32; 3]>::try_from(values.get(3..6).unwrap_or(&[45, 225, 2])).ok()?;
         Some(
             DynamicLights {
                 shader: match shader.trim() {
@@ -99,6 +114,9 @@ fn parse_env_lab(value: &str) -> (Option<[i32; 4]>, Option<DynamicLights>) {
                 headlights,
                 glow,
                 strength,
+                shadows,
+                sun,
+                shadow_length,
             }
             .clamped(),
         )
@@ -114,6 +132,9 @@ impl DynamicLights {
             headlights: self.headlights.clamp(0, MAX_MASK),
             glow: self.glow.clamp(0, 200),
             strength: self.strength.clamp(1, 3),
+            shadows: self.shadows.clamp(0, 100),
+            sun: self.sun.rem_euclid(360),
+            shadow_length: self.shadow_length.clamp(1, 4),
         }
     }
 }
@@ -139,7 +160,7 @@ pub(crate) fn records(
 ) -> Vec<CombatLightDrawRecord> {
     let mut records = Vec::new();
     let dark = darkness(lit);
-    if settings.shader != LabShader::Enhanced || dark <= 0.05 {
+    if settings.shader != LabShader::Enhanced {
         return records;
     }
     let repeat = settings.strength.clamp(1, 3) as usize;
@@ -161,6 +182,62 @@ pub(crate) fn records(
             flags: additive(light_colour(light.tint), 0.55 * dark),
         };
         records.extend(std::iter::repeat_n(record, repeat));
+    }
+    // Soft sun shadows, under everything the lights add: strongest by day,
+    // a faint moon shadow at night.
+    let shade = f64::from(settings.shadows) / 100.0 * (1.0 - 0.6 * dark);
+    if shade >= 0.02 {
+        // The sun's direction as a DirStruct; shadows fall the other way.
+        let away = ((settings.sun + 180).rem_euclid(360) as u32 * 65536 / 360) as u16;
+        let [dx, dy] = ahead(away);
+        let step = crate::render::sun_shadow::STEP_LEPTONS;
+        let layer = crate::render::sun_shadow::layer_for(away);
+        let mut cast = |x: i32, y: i32, z: i32, strength: f64| {
+            for step_index in 0..settings.shadow_length {
+                let reach = f64::from(step * step_index);
+                records.push(CombatLightDrawRecord {
+                    coord: ProjectileCoord::new(
+                        x + (dx * reach) as i32,
+                        y + (dy * reach) as i32,
+                        z,
+                    ),
+                    surface_index: layer,
+                    flags: SHADE | (((strength * 255.0).clamp(0.0, 255.0) as u32) << 8),
+                });
+            }
+        };
+        for (object, _) in crate::app::presentation::instances::drawn_display_entities(frame) {
+            if object.in_tube || object.on_carryall {
+                continue;
+            }
+            let coord = crate::sim::movement::ground_pose::position_world_coord(&object.position);
+            match object.category() {
+                EntityCategory::Unit => cast(coord.x, coord.y, coord.z, shade),
+                EntityCategory::Infantry => cast(coord.x, coord.y, coord.z, shade * 0.5),
+                EntityCategory::Structure => {
+                    let Some((width, height)) = types.and_then(|(interner, rules)| {
+                        interner
+                            .object_type(object.type_ref(), rules)
+                            .map(|kind| kind.foundation.dimensions())
+                    }) else {
+                        continue;
+                    };
+                    // Each foundation cell casts; their overlap darkens the
+                    // middle, so a building's shadow keeps its shape.
+                    for cell_x in 0..i32::from(width) {
+                        for cell_y in 0..i32::from(height) {
+                            cast(
+                                coord.x + cell_x * 256,
+                                coord.y + cell_y * 256,
+                                coord.z,
+                                shade * 0.55,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     // Warm light spilling round lit buildings, as wide as their foundation.
     // VERA's look, not a gamemd light: every structure bigger than a wall.
@@ -196,7 +273,15 @@ pub(crate) fn records(
     let beam = f64::from(settings.headlights) / 18.0 * dark;
     if beam >= 0.1 {
         for (object, _) in crate::app::presentation::instances::drawn_display_entities(frame) {
-            if object.category() != EntityCategory::Unit || object.in_tube || object.on_carryall {
+            // A sleeping vehicle (mission Sleep) keeps its lights off; any
+            // other order, moving or guarding, turns them on.
+            let asleep = object.mission.effective().known()
+                == Some(crate::rules::mission_data::MissionType::Sleep);
+            if object.category() != EntityCategory::Unit
+                || object.in_tube
+                || object.on_carryall
+                || asleep
+            {
                 continue;
             }
             let coord = crate::sim::movement::ground_pose::position_world_coord(&object.position);

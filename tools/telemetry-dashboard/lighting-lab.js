@@ -33,6 +33,9 @@ function lights() {
         headlights: Number(el("lab-headlights").value),
         glow: Number(el("lab-glow").value),
         strength: Number(el("lab-strength").value),
+        shadows: Number(el("lab-shadows").value),
+        sun: Number(el("lab-sun").value),
+        shadow_length: Number(el("lab-shadow-length").value),
     };
 }
 function label(spec, value) {
@@ -83,7 +86,7 @@ function build() {
         });
         presets.append(button);
     }
-    for (const id of ["lab-shader", "lab-headlights", "lab-glow", "lab-strength"]) {
+    for (const id of ["lab-shader", "lab-headlights", "lab-glow", "lab-strength", "lab-shadows", "lab-sun", "lab-shadow-length"]) {
         el(id).addEventListener("input", () => send?.({ cmd: "set_dynamic_lights", lights: lights() }));
     }
 }
@@ -112,6 +115,12 @@ function sync() {
         el("lab-glow").value = String(report.glow);
     if (!held("lab-strength"))
         el("lab-strength").value = String(report.strength);
+    if (!held("lab-shadows"))
+        el("lab-shadows").value = String(report.shadows);
+    if (!held("lab-sun"))
+        el("lab-sun").value = String(report.sun);
+    if (!held("lab-shadow-length"))
+        el("lab-shadow-length").value = String(report.shadow_length);
 }
 export function setupLightingLab(sender) {
     send = sender;
