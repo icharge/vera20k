@@ -68,7 +68,7 @@ impl Default for DynamicLights {
             glow: 100,
             strength: 1,
             shadows: 80,
-            sun: 225,
+            sun: 200,
             shadow_length: 2,
         })
     }
@@ -102,7 +102,7 @@ fn parse_env_lab(value: &str) -> (Option<[i32; 4]>, Option<DynamicLights>) {
         let values = numbers(rest)?;
         let [headlights, glow, strength] = <[i32; 3]>::try_from(values.get(..3)?).ok()?;
         let [shadows, sun, shadow_length] =
-            <[i32; 3]>::try_from(values.get(3..6).unwrap_or(&[80, 225, 2])).ok()?;
+            <[i32; 3]>::try_from(values.get(3..6).unwrap_or(&[80, 200, 2])).ok()?;
         Some(
             DynamicLights {
                 shader: match shader.trim() {
@@ -167,8 +167,8 @@ pub(crate) fn shadow_lean(settings: DynamicLights) -> [f32; 4] {
     [
         (screen[0] / length) as f32,
         (screen[1] / length) as f32,
-        0.5 * settings.shadow_length as f32,
-        0.55,
+        0.35 * settings.shadow_length as f32,
+        0.6,
     ]
 }
 

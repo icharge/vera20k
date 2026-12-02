@@ -45,7 +45,11 @@ fn vs_mark(@builtin(vertex_index) idx: u32, instance: Instance) -> MarkOutput {
     );
     let local = quad[idx];
     let world = instance.position + local * instance.size;
-    let height = (instance.position.y + instance.size.y) - world.y;
+    // A voxel picture's ground contact sits about 62% down its quad (the
+    // rows below are the lower hull seen from above); only what stands above
+    // it casts.
+    let contact = instance.position.y + 0.62 * instance.size.y;
+    let height = max(contact - world.y, 0.0);
     let laid = world + vec2f(0.0, lean.w * height) + lean.xy * lean.z * height;
     let pixel = (laid - camera.camera_pos) * camera.zoom;
     var out: MarkOutput;
