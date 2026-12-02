@@ -77,6 +77,10 @@ pub(crate) struct FrontendState {
     pub(crate) menu_demo: super::menu_demo::MenuDemo,
     /// VERA's Modern main menu: whether its menu shows over the battle.
     pub(crate) modern_intro: super::modern_intro::ModernIntro,
+    /// Where the Modern or Radar style's pictures come from: the selected
+    /// mod's or the player's `menus/<Style>/` folder over the built-in art
+    /// (`render::menu_pack`).
+    pub(crate) menu_pack: Option<crate::render::menu_pack::MenuPack>,
     /// VERA's Modern menu art at the scale the window last asked for
     /// (`render::modern_menu`); built on the first Modern page.
     pub(crate) modern_menu_art: Option<crate::render::modern_menu::ModernMenuArt>,

@@ -79,9 +79,20 @@ pub(crate) fn panel_page(frontend: &crate::app::frontend::state::FrontendState) 
 pub(crate) fn ensure_art(
     frontend: &mut crate::app::frontend::state::FrontendState,
     renderer: &crate::app::renderer_state::RendererState,
+    settings_dir: Option<&std::path::Path>,
 ) {
     if !frontend.menu_style.modern_panel() {
         return;
+    }
+    // The style's own pictures (`render::menu_pack`): another style, mod or
+    // settings folder builds the art again from its pictures.
+    if crate::render::menu_pack::MenuPack::ensure(
+        &mut frontend.menu_pack,
+        frontend.menu_style.ini_value(),
+        settings_dir,
+    ) {
+        frontend.modern_menu_art = None;
+        frontend.radar_menu_art = None;
     }
     let (w, h) = crate::app::frontend::shell_layout::shell_screen_size(&renderer.gpu);
     let layout = crate::ui::main_menu_shell::modern_panel_layout(
@@ -96,11 +107,16 @@ pub(crate) fn ensure_art(
     let panel_page = panel_page(frontend);
     let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
     frontend.modern_frame = Some(FrameFade::step(frontend.modern_frame, panel_page, now_ms));
-    if frontend.menu_style == MenuStyle::Radar && panel_page {
+    if let Some(pack) = frontend
+        .menu_pack
+        .as_ref()
+        .filter(|_| frontend.menu_style == MenuStyle::Radar && panel_page)
+    {
         RadarMenuArt::ensure(
             &mut frontend.radar_menu_art,
             &renderer.gpu,
             &renderer.batch_renderer,
+            pack,
         );
         if let Some(radar) = frontend.radar_menu_art.as_mut() {
             radar.turn(&renderer.gpu, now_ms);
@@ -108,6 +124,9 @@ pub(crate) fn ensure_art(
     }
     let frame = layout.frame_scale;
     glide_logo(frontend, renderer, panel_page);
+    let Some(pack) = frontend.menu_pack.as_ref() else {
+        return;
+    };
     ModernMenuArt::ensure(
         &mut frontend.modern_menu_art,
         &renderer.gpu,
@@ -119,6 +138,7 @@ pub(crate) fn ensure_art(
             radar: 1.0,
             see_through: frontend.menu_style == MenuStyle::Radar,
         },
+        pack,
     );
 }
 

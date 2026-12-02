@@ -1502,6 +1502,7 @@ impl App {
                 main_menu_movie_clock: Default::default(),
                 menu_demo: Default::default(),
                 modern_intro: Default::default(),
+                menu_pack: None,
                 modern_menu_art: None,
                 radar_menu_art: None,
                 modern_logo: None,

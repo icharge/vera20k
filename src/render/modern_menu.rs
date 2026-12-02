@@ -16,6 +16,7 @@ use image::{ImageFormat, RgbaImage};
 use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
 use crate::render::chrome_atlas::{ChromeAtlasEntry, ChromePiece, pack_chrome_atlas};
 use crate::render::gpu::GpuContext;
+use crate::render::menu_pack::{MenuPack, PictureSize};
 use crate::render::shell_paint;
 use crate::ui::main_menu_shell::{FRAME_ART, PANEL_ART};
 use crate::ui::shell::geom::RectPx;
@@ -28,6 +29,14 @@ const BUTTON_PNGS: [&[u8]; 4] = [
     include_bytes!("modern_menu/button_hover.png"),
     include_bytes!("modern_menu/button_pressed.png"),
     include_bytes!("modern_menu/button_disabled.png"),
+];
+/// The buttons' file names in a style's own folder (`render::menu_pack`),
+/// in `BUTTON_PNGS` order.
+const BUTTON_NAMES: [&str; 4] = [
+    "button_normal.png",
+    "button_hover.png",
+    "button_pressed.png",
+    "button_disabled.png",
 ];
 /// The Radar style's own panel and buttons (`tools/radar_menu_art.py`):
 /// see-through, with thin red radar lines, cut to Modern's geometry so the
@@ -129,13 +138,6 @@ fn bar_stripes(scale: f32) -> ChromePiece {
     }
 }
 
-fn decode(bytes: &[u8]) -> Option<RgbaImage> {
-    image::load_from_memory_with_format(bytes, ImageFormat::Png)
-        .map_err(|error| log::warn!("Could not decode the Modern menu art: {error}"))
-        .ok()
-        .map(|image| image.into_rgba8())
-}
-
 /// `image` resampled by `scale`, at least one pixel each way.
 fn resampled(image: &RgbaImage, scale: f32, label: &str) -> ChromePiece {
     let w = ((image.width() as f32 * scale).round() as u32).clamp(1, 4096);
@@ -150,22 +152,32 @@ fn resampled(image: &RgbaImage, scale: f32, label: &str) -> ChromePiece {
 }
 
 impl ModernMenuArt {
-    /// The art at `scale`, kept when `current` already has it.
+    /// The art at `scale`, kept when `current` already has it. Each
+    /// picture is `pack`'s own where it has one of the built-in picture's
+    /// size, since the slice lines are measured on that.
     pub(crate) fn ensure(
         current: &mut Option<Self>,
         gpu: &GpuContext,
         batch: &BatchRenderer,
         scale: ArtScale,
+        pack: &MenuPack,
     ) {
         if current.as_ref().is_none_or(|art| art.key != scale.key()) {
             // A failure keeps the old art rather than none.
-            if let Some(art) = Self::build(gpu, batch, scale) {
+            if let Some(art) = Self::build(gpu, batch, scale, pack) {
                 *current = Some(art);
             }
         }
     }
 
-    fn build(gpu: &GpuContext, batch: &BatchRenderer, scale: ArtScale) -> Option<Self> {
+    fn build(
+        gpu: &GpuContext,
+        batch: &BatchRenderer,
+        scale: ArtScale,
+        pack: &MenuPack,
+    ) -> Option<Self> {
+        let decode =
+            |name: &str, built_in: &[u8]| pack.picture(name, built_in, PictureSize::AsBuiltIn);
         let key = scale.key();
         let [fs, ps, bs, _, _] = key.map(|k| k as f32 / 128.0);
         let (panel_png, button_pngs) = if scale.see_through {
@@ -174,14 +186,18 @@ impl ModernMenuArt {
             (PANEL_PNG, BUTTON_PNGS)
         };
         let mut pieces = vec![
-            resampled(&decode(FRAME_PNG)?, fs, "frame"),
-            resampled(&decode(panel_png)?, ps, "panel"),
+            resampled(&decode("frame.png", FRAME_PNG)?, fs, "frame"),
+            resampled(&decode("panel.png", panel_png)?, ps, "panel"),
             bar_stripes(fs),
         ];
-        for png in button_pngs {
-            pieces.push(resampled(&decode(png)?, bs, "button"));
+        for (name, png) in BUTTON_NAMES.into_iter().zip(button_pngs) {
+            pieces.push(resampled(&decode(name, png)?, bs, "button"));
         }
-        pieces.push(resampled(&decode(FRAME_GRID_PNG)?, fs, "frame-grid"));
+        pieces.push(resampled(
+            &decode("frame_grid.png", FRAME_GRID_PNG)?,
+            fs,
+            "frame-grid",
+        ));
         let (texture, entries) = pack_chrome_atlas(gpu, batch, "Modern menu art", &pieces)?;
         let edges = |edges: [f32; 4], scale: f32| edges.map(|e| (e * scale).round().max(1.0));
         let button = |i: usize| {

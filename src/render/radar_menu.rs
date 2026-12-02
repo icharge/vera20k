@@ -19,6 +19,7 @@ use image::{ImageFormat, RgbaImage};
 
 use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
 use crate::render::gpu::GpuContext;
+use crate::render::menu_pack::{MenuPack, PictureSize};
 use crate::render::shell_paint;
 use crate::ui::shell::geom::RectPx;
 
@@ -98,13 +99,6 @@ pub(crate) struct RadarMenuArt {
     pixels: Vec<u8>,
     /// The angle step the sweep picture was last drawn at.
     drawn_at: Option<usize>,
-}
-
-fn decode(bytes: &[u8]) -> Option<RgbaImage> {
-    image::load_from_memory_with_format(bytes, ImageFormat::Png)
-        .map_err(|error| log::warn!("Could not decode the Radar menu art: {error}"))
-        .ok()
-        .map(|image| image.into_rgba8())
 }
 
 /// The compass bearing of `(dx, dy)` (screen axes, y down) as a share of a
@@ -210,18 +204,30 @@ pub(crate) struct RadarScene<'a> {
 }
 
 impl RadarMenuArt {
-    /// The art, built once.
-    pub(crate) fn ensure(current: &mut Option<Self>, gpu: &GpuContext, batch: &BatchRenderer) {
+    /// The art, built once. Each picture is `pack`'s own where it has one:
+    /// the map at any size (it covers the window), the others at the
+    /// built-in picture's size, since they are placed on the radar's canvas.
+    pub(crate) fn ensure(
+        current: &mut Option<Self>,
+        gpu: &GpuContext,
+        batch: &BatchRenderer,
+        pack: &MenuPack,
+    ) {
         if current.is_none() {
-            *current = Self::build(gpu, batch);
+            *current = Self::build(gpu, batch, pack);
         }
     }
 
-    fn build(gpu: &GpuContext, batch: &BatchRenderer) -> Option<Self> {
-        let map = decode(MAP_PNG)?;
-        let grid = decode(GRID_PNG)?;
-        let sweep = decode(SWEEP_PNG)?;
-        let (blip, pulse) = (decode(BLIP_PNG)?, decode(PULSE_PNG)?);
+    fn build(gpu: &GpuContext, batch: &BatchRenderer, pack: &MenuPack) -> Option<Self> {
+        let decode =
+            |name: &str, built_in: &[u8]| pack.picture(name, built_in, PictureSize::AsBuiltIn);
+        let map = pack.picture("map.png", MAP_PNG, PictureSize::Any)?;
+        let grid = decode("grid.png", GRID_PNG)?;
+        let sweep = decode("sweep.png", SWEEP_PNG)?;
+        let (blip, pulse) = (
+            decode("blip.png", BLIP_PNG)?,
+            decode("pulse.png", PULSE_PNG)?,
+        );
         let mut sprites = RgbaImage::new(256, 128);
         image::imageops::replace(&mut sprites, &blip, 0, 0);
         image::imageops::replace(&mut sprites, &pulse, 128, 0);

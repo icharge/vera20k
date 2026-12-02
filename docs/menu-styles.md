@@ -140,6 +140,51 @@ not offer them), and a pick applies at once.
   looks each pixel's angle and radius up in it, drawn scaled with linear
   filtering.
 
+## Your own pictures
+
+A mod, or a player without one, can replace any picture of the **Modern** and **Radar**
+styles. Put a PNG with the built-in picture's name in a `menus/<Style>/` folder:
+
+```
+Mods/
+  My Mod/
+    mod.ini
+    menus/
+      Modern/
+        frame.png
+        panel.png
+        button_normal.png
+      Radar/
+        map.png
+```
+
+The game asks the selected mod's folder first, then `menus/<Style>/` in the settings
+folder beside `VERA.INI` (for a player with **No mod**), and uses the picture built into
+the game where neither has one. It does this file by file, so a pack can replace one
+picture and keep the rest. The pictures only change what one player sees: they are not
+part of the rules a match compares.
+
+| Style | File names |
+| --- | --- |
+| `Modern` | `frame.png`, `frame_grid.png` (the frame's grid lines, white on clear, which the scan lights show through), `panel.png`, `button_normal.png`, `button_hover.png`, `button_pressed.png`, `button_disabled.png` |
+| `Radar` | `map.png`, `grid.png`, `sweep.png`, `blip.png`, `pulse.png`, `panel.png` and the four `button_*.png` |
+
+The built-in pictures are in `src/render/modern_menu/` and `src/render/radar_menu/`;
+start from a copy of them.
+
+* A picture must be exactly as large as the built-in one, because the style's slice
+  lines and layout are measured on it. Radar's `map.png` is the exception: it covers
+  the window at any size.
+* A picture of another size, one that does not decode, or one over the client art
+  limits (4096 pixels a side) is skipped with a line in the game log naming the file,
+  and the next source is used. A mistake never stops the menu.
+* The pictures are read when the style is first shown. Restart the game, or pick the
+  style again in Options, after changing them.
+
+This is the first step of the menu style packs (`render::menu_pack`). Not yet: a
+`menu.ini` for a style's layout, slice lines and animations, pictures of other sizes,
+the logo, and styles of a mod's own name.
+
 ## The battle behind the menu
 
 `[VERA] MenuDemoMap=` picks what plays behind the menus (docs/menu-demo.md). Options
