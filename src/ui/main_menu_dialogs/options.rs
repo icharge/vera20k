@@ -841,15 +841,6 @@ pub(crate) enum LauncherComboId {
     /// The `[VERA] GraphicsAPI=` list: the renderer, from the next start;
     /// on the page where it chooses anything ([`HAS_GRAPHICS_API`]).
     GraphicsApi,
-    /// How the menus look (`[VERA] MenuStyle=`), applied at once.
-    MenuStyle,
-    /// What plays behind the menus (`[VERA] MenuDemoMap=`): Off, a random
-    /// battle or a campaign mission, from the next time the main menu rests.
-    MenuBackground,
-    /// What lies over the battle in it (`[VERA] BattleTvPicture=`).
-    ModernTvPicture,
-    /// When the Modern main menu hides again (`[VERA] ModernHideMenu=`).
-    ModernHideMenu,
     /// The `[VERA] AudioOutput=` list: the system default, or one playback
     /// device; applied at once ([`HAS_AUDIO_OUTPUT`]).
     AudioOutput,
@@ -1281,10 +1272,6 @@ pub(crate) const ROWS: &[Row] = {
         row!(General, Checkbox(HdMapPreviews), "HdMapPreviews"),
         row!(General, Checkbox(VeraIcon), "VeraIcon"),
         row!(General, Checkbox(SkipIntro), "SkipIntro"),
-        row!(General, List(MenuStyle), "MenuStyle"),
-        row!(General, List(MenuBackground), "MenuBackground"),
-        row!(General, List(ModernTvPicture), "ModernTvPicture"),
-        row!(General, List(ModernHideMenu), "ModernHideMenu"),
         row!(General, Checkbox(ShowStringKeys), "ShowStringKeys"),
         // The caption is the in-game menu's own; the help retail's for the Game
         // Options speed slider.
@@ -1417,15 +1404,6 @@ pub(crate) enum LauncherOptionsEvent {
     ColorVisionModeSelected(ColorVisionMode),
     /// The HD art list's pick, applied to the next frame.
     HdLookSelected(HdLook),
-    /// The Menu Style list's pick, applied to the next frame: a built-in
-    /// style, or a style of a mod's or the player's own.
-    MenuStyleSelected(crate::ui::main_menu_shell::MenuStyleChoice),
-    /// The Menu Background list's pick.
-    MenuBackgroundSelected(crate::ui::main_menu_shell::MenuBackground),
-    /// The Modern television's shape and picture, applied to the next frame.
-    ModernTvPictureSelected(crate::ui::main_menu_shell::TvPicture),
-    /// When the Modern main menu hides again.
-    ModernHideMenuSelected(crate::ui::main_menu_shell::MenuHideAfter),
     DisplaySelected(DisplayTarget),
     /// The Output Device list's pick: a device id, empty for the system
     /// default. Both outputs move to it at once.
@@ -1498,9 +1476,6 @@ pub(crate) struct LauncherOptionsValues {
     /// Whether the running mod brings an HD art pack: without one the list
     /// offers only Off and its help names what it needs.
     pub(crate) hd_look_available: bool,
-    pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
-    pub(crate) modern_tv_picture: crate::ui::main_menu_shell::TvPicture,
-    pub(crate) modern_hide_menu: crate::ui::main_menu_shell::MenuHideAfter,
 }
 
 impl Default for LauncherOptionsValues {
@@ -1532,9 +1507,6 @@ impl Default for LauncherOptionsValues {
             color_vision: ColorVisionMode::default(),
             hd_look: HdLook::default(),
             hd_look_available: false,
-            menu_style: crate::ui::main_menu_shell::MenuStyle::Vanilla,
-            modern_tv_picture: Default::default(),
-            modern_hide_menu: Default::default(),
         }
     }
 }
@@ -1612,16 +1584,6 @@ pub(crate) struct OptionsDialogState {
     /// use. Set by [`Self::set_languages`]; empty until then.
     languages: Vec<crate::i18n::LanguageChoice>,
     language: String,
-    /// The campaign records the Menu Background list offers, and its pick.
-    /// Set by [`Self::set_menu_backgrounds`]; empty and Off until then.
-    menu_missions: Vec<String>,
-    menu_background: crate::ui::main_menu_shell::MenuBackground,
-    /// The styles of a mod's or the player's own the Menu Style list offers
-    /// under the built-in ones, and its pick. Set by
-    /// [`Self::set_menu_styles`]; no packs and the profile's built-in style
-    /// until then.
-    menu_style_packs: Vec<crate::ui::main_menu_shell::MenuStylePack>,
-    menu_style_pick: crate::ui::main_menu_shell::MenuStyleChoice,
     /// The playback devices the Output Device list offers, the system
     /// default's name, and the saved pick (empty: the default). Set by
     /// [`Self::set_audio_outputs`]; empty until then.
@@ -1704,10 +1666,6 @@ impl OptionsDialogState {
             display,
             languages: Vec::new(),
             language: String::new(),
-            menu_missions: Vec::new(),
-            menu_background: Default::default(),
-            menu_style_packs: Vec::new(),
-            menu_style_pick: Default::default(),
             audio_outputs: Vec::new(),
             audio_output_default: None,
             audio_output: String::new(),
@@ -1735,57 +1693,6 @@ impl OptionsDialogState {
     ) {
         self.languages = languages;
         self.language = language;
-    }
-
-    /// The campaign records the Menu Background list offers, and the
-    /// background the profile names.
-    pub(crate) fn set_menu_backgrounds(
-        &mut self,
-        missions: Vec<String>,
-        saved: crate::ui::main_menu_shell::MenuBackground,
-    ) {
-        self.menu_missions = missions;
-        self.menu_background = saved;
-    }
-
-    /// The styles of a mod's or the player's own that the Menu Style list
-    /// offers, and the style the profile names.
-    pub(crate) fn set_menu_styles(
-        &mut self,
-        packs: Vec<crate::ui::main_menu_shell::MenuStylePack>,
-        saved: crate::ui::main_menu_shell::MenuStyleChoice,
-    ) {
-        self.menu_style_packs = packs;
-        self.menu_style_pick = saved;
-    }
-
-    /// The Menu Style list's rows, its pick, and the packs that name them.
-    pub(crate) fn menu_style_choices(
-        &self,
-    ) -> (
-        Vec<crate::ui::main_menu_shell::MenuStyleChoice>,
-        &crate::ui::main_menu_shell::MenuStyleChoice,
-        &[crate::ui::main_menu_shell::MenuStylePack],
-    ) {
-        let rows = crate::ui::main_menu_shell::MenuStyleChoice::choices(
-            &self.menu_style_packs,
-            &self.menu_style_pick,
-        );
-        (rows, &self.menu_style_pick, &self.menu_style_packs)
-    }
-
-    /// The Menu Background list's rows and its pick.
-    pub(crate) fn menu_background_choices(
-        &self,
-    ) -> (
-        Vec<crate::ui::main_menu_shell::MenuBackground>,
-        &crate::ui::main_menu_shell::MenuBackground,
-    ) {
-        let rows = crate::ui::main_menu_shell::MenuBackground::choices(
-            &self.menu_missions,
-            &self.menu_background,
-        );
-        (rows, &self.menu_background)
     }
 
     /// What the Output Device list offers: the playback devices, the name of
@@ -2041,16 +1948,6 @@ impl OptionsDialogState {
             E::GraphicsApiSelected(api) => v.graphics_api = *api,
             E::ColorVisionModeSelected(mode) => v.color_vision = *mode,
             E::HdLookSelected(look) => v.hd_look = *look,
-            E::MenuStyleSelected(choice) => {
-                v.menu_style = choice.style;
-                self.menu_style_pick = choice.clone();
-            }
-            E::ModernTvPictureSelected(picture) => v.modern_tv_picture = *picture,
-            E::ModernHideMenuSelected(hide) => v.modern_hide_menu = *hide,
-            E::MenuBackgroundSelected(background) if *background == self.menu_background => {
-                return;
-            }
-            E::MenuBackgroundSelected(background) => self.menu_background = background.clone(),
             E::DisplaySelected(display) if *display == self.display => return,
             E::DisplaySelected(display) => self.display = display.clone(),
             E::AudioOutputSelected(id) if *id == self.audio_output => return,
@@ -2340,9 +2237,8 @@ mod tests {
         );
         assert_eq!(
             count(|s| matches!(s, Setting::List(_))),
-            // HD art's list included, and the menu style's, background's and
-            // the Modern television's two.
-            14 + usize::from(HAS_GRAPHICS_API) + usize::from(HAS_AUDIO_OUTPUT)
+            // HD art's list included.
+            10 + usize::from(HAS_GRAPHICS_API) + usize::from(HAS_AUDIO_OUTPUT)
         );
         for (index, setting) in placed.iter().enumerate() {
             assert!(!placed[index + 1..].contains(setting), "{setting:?}");

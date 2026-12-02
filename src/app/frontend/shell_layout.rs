@@ -160,8 +160,8 @@ pub(crate) fn on_wide<L>(
 }
 
 /// Main menu dialog `0xE2`, for painting and for the pointer alike, in the
-/// player's menu style ([`MenuStyle`]): the YuriNET styles (Classic
-/// widescreen, Battle TV, Modern) lay it out their own way; Classic is the
+/// player's menu style ([`MenuStyle`]): VERA's menu styles (Battle TV,
+/// Steel and Radar) lay it out their own way; Vanilla is the
 /// retail page, docked wide where `wide` (`[VERA] WideMainMenu=`) asks and
 /// the window is wider than 4:3.
 pub(crate) fn main_menu_layout(

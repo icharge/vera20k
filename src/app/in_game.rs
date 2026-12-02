@@ -591,7 +591,6 @@ impl App {
                 &renderer.performance_overlay,
                 frontend,
                 match_state,
-                process_assets,
                 strings,
                 audio.launcher_audio_available(),
                 &persistence.options_profile,

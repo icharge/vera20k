@@ -22,8 +22,7 @@ Values (case-insensitive):
   16): each time the battle on screen starts over (a VERA battle's ten-minute
   restart, a lost mission, a random battle's twelve minutes), the next one in
   the list takes its place, and after the last the first again. Empty and
-  `Off` entries are left out. Options offers Frontline + Invasion as a row
-  and keeps any other saved list as its own row.
+  `Off` entries are left out.
 * `Allied`, `Soviet` or `BootCamp`: that campaign's first mission.
 * A campaign record of `[Battles]`, such as `ALL5` or `SOV3`: that mission.
 * `Random`: a battle between computer armies. Up to four armies of random sides
@@ -31,15 +30,13 @@ Values (case-insensitive):
   and the player watches (an observer). After 12 minutes another random
   battle takes its place. The observer's house counts as beaten from the start,
   so no outcome marks the battle's end; the clock does.
-* Empty or `Off`: Frontline behind Battle TV and Modern;
-  Classic never plays a battle.
+* Empty or `Off`: the style's own battle (`[Style] Battle=`), else Frontline,
+  behind Battle TV, Steel and Radar's panel pages; Vanilla never plays a battle.
 
 A record the campaign list lacks logs the refusal and keeps the retail menu.
-Options shows the setting as **Battle Behind Menus** on the Experimental page (Frontline, Random battle,
-then every mission of the campaign list; an empty setting shows as Frontline). A pick
-there starts the next time the main menu is at rest. Which menus show the battle is
-the menu style's (docs/menu-styles.md): Classic never plays one, and Battle TV
-and Modern play Frontline when the setting is empty or `Off`.
+A change starts the next time the main menu is at rest. Which menus show the battle is
+the menu style's (docs/menu-styles.md): Vanilla never plays one, and Battle TV
+and Steel play the style's battle or Frontline when the setting is empty or `Off`.
 
 ## Frontline
 
@@ -175,7 +172,7 @@ the map rather than editing it.
   strip, controls, captions and cursor draw opaque in their retail colours.
   The battlefield shows only on the page, left of the sidebar: a window too
   tall or narrow to spread the page keeps the retail page with black bars,
-  as Classic does, and the battle stays inside it.
+  as Vanilla does, and the battle stays inside it.
 * Mission-camera pans (`FocusOn`) move the battle's view in whole-pixel
   steps once per game frame, which at the menus' slow pans reads as a
   shake; the menu draws the view eased toward those steps
@@ -185,7 +182,7 @@ the map rather than editing it.
   show floats for its camera as well as its picture (it is part of the
   sidebar spec while the demo loads or runs), and a resize keeps the
   middle of the view in the middle.
-* Modern's battle fills the window before its menu comes in; as the menu
+* Steel's battle fills the window before its menu comes in; as the menu
   comes in, the battle's foot rises to the lower strip, so a window taller
   than the menu's frame shows no battle below it.
 * The battle draws at the window's size and never through the match's

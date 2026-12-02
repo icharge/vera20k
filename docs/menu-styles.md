@@ -18,14 +18,13 @@ MenuStyle=Vanilla
 
 An unknown value reads as `Vanilla`. The styles' earlier names still read: `Classic` as
 `Vanilla`, `Modern` as `Steel` (also in a `menu.ini`'s `Base=`), and `Widescreen`, the
-Classic widescreen style earlier builds had, as `BattleTv`, which keeps its layout and battle. Options shows the setting as **Menu Style** on the
-**Experimental** page (the styles are made for modders for now; the in-game menu does
-not offer them), and a pick applies at once.
+Classic widescreen style earlier builds had, as `BattleTv`, which keeps its layout and battle. The style is set in `VERA.INI` before
+the game starts; the Options pages do not list it.
 
 ## What each style covers
 
 * **Vanilla** is the retail menu: it never plays a battle, whatever `MenuDemoMap`
-  says. Picking it in Options stops a battle on screen.
+  says.
 * **Battle TV** and **Steel** are drawn over a battle
   (`frontend::menu_demo`), never the RA2TS movie: the setting's battle, or the Allied
   campaign's first mission when it names none. While the battle loads, the menu shows
@@ -58,7 +57,7 @@ not offer them), and a pick applies at once.
   outer 43% each, `TV_EDGE_V`) and its straight sides run longer, the picture's
   opening and the radar grid following (`tv_y`).
 
-  **TV Picture** (Options, Experimental) picks what lies over
+  `[VERA] ModernTvPicture=` picks what lies over
   the battle in it: **Clear** is the battle alone, **Crt** adds faint scanlines, and
   **CrtGrid** (the default) scanlines and a light red radar grid.
 
@@ -93,7 +92,7 @@ not offer them), and a pick applies at once.
   ModernHideMenu=60 ; Never | 30 | 60 (seconds without input)
   ```
 
-  Options shows it as **Hide Menu** on the Experimental page. Back from a page, a box or a
+  Back from a page, a box or a
   match the menu shows at once. Single Player and Movies & Credits show the same
   way, their buttons on the panel under the logo. Moving between these pages, the
   panel slides out to the right over the page's exit and the next page's panel
@@ -105,7 +104,7 @@ not offer them), and a pick applies at once.
   through the page itself (black at its sides), and its sound fades out while such a
   page shows and back in on the Steel pages.
 
-  Steel's art is YuriNET's Steel menu set (frame, panel and buttons), cut
+  Steel's art is VERA's own Steel menu set (frame, panel and buttons), cut
   for the game by `tools/modern_menu_art.py` (which also turns the frame's red
   into a fine HUD grid over a slightly see-through red, so the battle shows
   through it) and embedded
@@ -134,7 +133,7 @@ not offer them), and a pick applies at once.
   room above it. No battle loads (`MenuDemoMap=` is ignored) and the RA2TS
   movie does not play.
 
-  The art is the radar set made for YuriNET, prepared by
+  The art is VERA's own radar set, prepared by
   `tools/radar_menu_art.py` and embedded; none of it is retail art. The batch
   draws no rotated quads, so the sweep is turned on the CPU: its art is read
   once into polar form, and each frame a quarter-size picture of the radar
@@ -245,8 +244,15 @@ A file over 64 KB is skipped.
 
 ### A style of your own
 
-A folder under `menus/` with a name of your own and a `menu.ini` is a new style. It
-shows in Options, Experimental, **Menu Style**, under the built-in styles.
+A folder under `menus/` with a name of your own and a `menu.ini` is a new style. A
+player picks it with two keys, its base style and its folder, so that a game without
+the folder still shows the base:
+
+```ini
+[VERA]
+MenuStyle=Steel
+MenuStylePack=Blue
+```
 
 ```ini
 ; menus/Blue/menu.ini
@@ -258,27 +264,17 @@ Name=Blue steel
 | Key in `[Style]` | Meaning | Left out |
 | --- | --- | --- |
 | `Base` | The built-in style it starts from: `Steel` or `Radar` | `Steel` |
-| `Name` | Its row in Options, up to 48 characters | The folder's name |
+| `Name` | Its name, up to 48 characters, as `asset menu-check` reports it | The folder's name |
 
 Every other key and every picture works as in the sections above: the file is read over
 the base style's built-in layout, and a picture the folder lacks is the base style's.
 [`docs/examples/menus/Blue`](examples/menus/Blue/menu.ini) is a sample to copy.
 
 * The folder's name is letters, digits, spaces, `-` and `_`, up to 32 characters, and
-  not a built-in style's name. Other folders are not listed.
-* The game lists the selected mod's styles and those in the settings folder; of two
-  with one name, the mod's is used. At most 32 are listed.
-* The pick is saved as two keys, so that a game without the style still shows its
-  base:
-
-  ```ini
-  [VERA]
-  MenuStyle=Steel
-  MenuStylePack=Blue
-  ```
-
-  A pack whose folder is gone (its mod is not selected) draws as its base style and
-  keeps its row in the list under its folder's name.
+  not a built-in style's name; the game reads no other.
+* The game looks in the selected mod's folder first, then in the settings folder; of
+  two with one name, the mod's is used.
+* A pack whose folder is gone (its mod is not selected) draws as its base style.
 
 ### Edit a style in the game
 
@@ -383,16 +379,15 @@ cp target/wasm32-unknown-unknown/release/menu_swap.wasm "<a style's folder>/menu
 
 The browser game reads styles only from the mod it plays: put the folder at
 `menus/<Style>/` inside the mod's files (`import_mod_file(mod, "menus/Blue/menu.ini",
-bytes)` and so on, then `set_mod(mod)` before Start). The style then appears under
-Options with its name, and its pictures, layout and `menu.wasm` work as on the
-desktop.
+bytes)` and so on, then `set_mod(mod)` before Start). With `MenuStyle=` and `MenuStylePack=` naming it, its
+pictures, layout and `menu.wasm` work as on the desktop.
 
 ### Check a style without starting the game
 
 `asset menu-check <folder>` reads a style's folder the way the game does and prints what
 is wrong with it: a key of `menu.ini` that takes no such value, a picture of the wrong
 size or one that is no PNG, a file no style reads, a folder name the game would not
-list, and a layout whose buttons do not fit their panel. It needs no game files.
+read, and a layout whose buttons do not fit their panel. It needs no game files.
 
 ```sh
 asset menu-check "Mods/My Mod/menus/Blue"
@@ -404,9 +399,9 @@ script can stop on it.
 
 ## The battle behind the menu
 
-`[VERA] MenuDemoMap=` picks what plays behind the menus (docs/menu-demo.md). Options
-shows it as **Battle Behind Menus**: Random battle, or any mission of the
-campaign list (`[Battles]`); left empty, it is the Allied campaign's first mission.
+`[VERA] MenuDemoMap=` picks what plays behind the menus (docs/menu-demo.md): Frontline,
+Invasion, a random battle, any mission of the campaign list (`[Battles]`) or a map of
+your own; left empty, the style's own battle or Frontline.
 Battle TV shows it in its television, Steel across the window, and
 Vanilla not at all.
 

@@ -1,6 +1,6 @@
 """Prepare the Radar menu style's art (docs/menu-styles.md) for the game.
 
-The art is the radar set Charge supplied for YuriNET: a neon red terrain map
+The art is VERA's radar set: a neon red terrain map
 of north-eastern North America and a radar redrawn in layers on a 1920x1080
 canvas whose pivot is its middle (960, 540): rings, spokes, compass ticks,
 bearing numbers, the sweep, and a single blip and pulse ring. None of it is

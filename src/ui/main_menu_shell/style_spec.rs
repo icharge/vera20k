@@ -859,8 +859,11 @@ mod tests {
         let own = IniFile::from_str("[Style]\nBattle=Invasion,Map:steel.map\n");
         let battle = StyleSpec::read(&[&MODERN_INI, &own]).0.battle;
         assert_eq!(
-            battle.map(|battle| battle.ini_value()).as_deref(),
-            Some("Invasion,Map:steel.map")
+            battle,
+            Some(super::super::MenuBackground::List(vec![
+                super::super::MenuBackground::Invasion,
+                super::super::MenuBackground::Map("steel.map".to_owned()),
+            ]))
         );
         assert_eq!(StyleSpec::built_in(MenuStyle::Steel).battle, None);
     }

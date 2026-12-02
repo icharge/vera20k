@@ -28,18 +28,9 @@ pub(crate) enum TvPicture {
 }
 
 macro_rules! ini_enum {
-    ($name:ident { $($variant:ident => $ini:literal, $key:literal;)* }) => {
+    ($name:ident { $($variant:ident => $ini:literal;)* }) => {
         impl $name {
             const ALL: &'static [Self] = &[$(Self::$variant),*];
-
-            /// The Options list's rows, top to bottom.
-            pub(crate) fn choices() -> Vec<Self> {
-                Self::ALL.to_vec()
-            }
-
-            pub(crate) fn label(self) -> String {
-                crate::i18n::tr(match self { $(Self::$variant => $key),* })
-            }
 
             /// The `[VERA]` value.
             pub(crate) const fn ini_value(self) -> &'static str {
@@ -59,9 +50,9 @@ macro_rules! ini_enum {
 }
 
 ini_enum!(TvPicture {
-    Clear => "Clear", "VERA:ModernTvPictureClear";
-    Crt => "Crt", "VERA:ModernTvPictureCrt";
-    CrtGrid => "CrtGrid", "VERA:ModernTvPictureCrtGrid";
+    Clear => "Clear";
+    Crt => "Crt";
+    CrtGrid => "CrtGrid";
 });
 
 /// The share of the television's width at each side that keeps its shape

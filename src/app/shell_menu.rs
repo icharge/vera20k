@@ -149,7 +149,6 @@ impl App {
             platform,
             &renderer.performance_overlay,
             frontend.shell_route,
-            process_assets,
             strings,
             launcher_audio_available,
             options_profile,

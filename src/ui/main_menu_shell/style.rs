@@ -29,21 +29,7 @@ pub(crate) enum MenuStyle {
 }
 
 impl MenuStyle {
-    const ALL: [Self; 4] = [Self::Vanilla, Self::BattleTv, Self::Steel, Self::Radar];
-
-    /// The Options list's rows, top to bottom; the first is the default.
-    pub(crate) fn choices() -> Vec<Self> {
-        Self::ALL.to_vec()
-    }
-
-    pub(crate) fn label(self) -> String {
-        crate::i18n::tr(match self {
-            Self::Vanilla => "VERA:MenuStyleVanilla",
-            Self::BattleTv => "VERA:MenuStyleBattleTv",
-            Self::Steel => "VERA:MenuStyleSteel",
-            Self::Radar => "VERA:MenuStyleRadar",
-        })
-    }
+    pub(crate) const ALL: [Self; 4] = [Self::Vanilla, Self::BattleTv, Self::Steel, Self::Radar];
 
     /// The `[VERA] MenuStyle=` value.
     pub(crate) const fn ini_value(self) -> &'static str {
@@ -104,19 +90,6 @@ impl MenuStyle {
     }
 }
 
-/// A menu style of a mod's or the player's own: a folder under `menus/`
-/// with a `menu.ini` (`render::menu_pack::named_styles`,
-/// docs/menu-styles.md "A style of your own").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MenuStylePack {
-    /// The folder's name, which `[VERA] MenuStylePack=` holds.
-    pub(crate) name: String,
-    /// The built-in style it starts from (`[Style] Base=`).
-    pub(crate) base: MenuStyle,
-    /// Its row in Options (`[Style] Name=`, or the folder's name).
-    pub(crate) label: String,
-}
-
 /// The longest name a style's folder may have.
 pub(crate) const MAX_PACK_NAME: usize = 32;
 
@@ -146,50 +119,6 @@ const OLD_NAMES: [(&str, MenuStyle); 3] = [
     ("Widescreen", MenuStyle::BattleTv),
 ];
 
-/// A row of the Menu Style list: a built-in style, or with `pack` a style
-/// of a mod's or the player's own that starts from `style`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct MenuStyleChoice {
-    pub(crate) style: MenuStyle,
-    /// The pack's folder name (`[VERA] MenuStylePack=`); empty for a
-    /// built-in style.
-    pub(crate) pack: String,
-}
-
-impl MenuStyleChoice {
-    /// The list's rows: the built-in styles, then `packs`. A saved pack the
-    /// list lacks (its mod is not selected now) keeps a row of its own, so
-    /// opening Options never changes the setting.
-    pub(crate) fn choices(packs: &[MenuStylePack], saved: &Self) -> Vec<Self> {
-        let mut rows: Vec<Self> = MenuStyle::ALL
-            .into_iter()
-            .map(|style| Self {
-                style,
-                pack: String::new(),
-            })
-            .collect();
-        rows.extend(packs.iter().map(|pack| Self {
-            style: pack.base,
-            pack: pack.name.clone(),
-        }));
-        if !rows.contains(saved) {
-            rows.push(saved.clone());
-        }
-        rows
-    }
-
-    /// The row's words: the built-in style's, or the pack's own.
-    pub(crate) fn label(&self, packs: &[MenuStylePack]) -> String {
-        if self.pack.is_empty() {
-            return self.style.label();
-        }
-        packs
-            .iter()
-            .find(|pack| pack.name == self.pack)
-            .map_or_else(|| self.pack.clone(), |pack| pack.label.clone())
-    }
-}
-
 /// When the Modern main menu hides again and the logo comes back
 /// (`[VERA] ModernHideMenu=`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -204,19 +133,6 @@ pub(crate) enum MenuHideAfter {
 
 impl MenuHideAfter {
     const ALL: [Self; 3] = [Self::Never, Self::After30, Self::After60];
-
-    /// The Options list's rows, top to bottom.
-    pub(crate) fn choices() -> Vec<Self> {
-        Self::ALL.to_vec()
-    }
-
-    pub(crate) fn label(self) -> String {
-        crate::i18n::tr(match self {
-            Self::Never => "VERA:ModernHideMenuNever",
-            Self::After30 => "VERA:ModernHideMenu30",
-            Self::After60 => "VERA:ModernHideMenu60",
-        })
-    }
 
     /// The `[VERA] ModernHideMenu=` value.
     pub(crate) const fn ini_value(self) -> &'static str {
@@ -275,24 +191,6 @@ pub(crate) enum MenuBackground {
 pub(crate) const MAX_MENU_BACKGROUNDS: usize = 16;
 
 impl MenuBackground {
-    /// The `[VERA] MenuDemoMap=` value. `Allied`, `Soviet` and `BootCamp`, the
-    /// first missions, read back as their records.
-    pub(crate) fn ini_value(&self) -> String {
-        match self {
-            Self::Off => String::new(),
-            Self::Frontline => "Frontline".to_owned(),
-            Self::Invasion => "Invasion".to_owned(),
-            Self::Random => "Random".to_owned(),
-            Self::Mission(id) => id.clone(),
-            Self::Map(file) => format!("Map:{file}"),
-            Self::List(items) => items
-                .iter()
-                .map(Self::ini_value)
-                .collect::<Vec<_>>()
-                .join(","),
-        }
-    }
-
     /// An empty value or `Off` keeps the retail menu; the campaign names
     /// stand for their first missions; anything else names a record, which
     /// the demo refuses at start when the campaign list lacks it. A comma
@@ -349,63 +247,11 @@ impl MenuBackground {
             _ => Self::Mission(value.to_ascii_uppercase()),
         }
     }
-
-    /// The Options list's rows: Frontline, Invasion, Random, then each campaign record in
-    /// `missions` (`[Battles]` order). A saved record the list lacks stays
-    /// on the face as its own row, so opening Options never changes it.
-    pub(crate) fn choices(missions: &[String], saved: &Self) -> Vec<Self> {
-        let mut rows = vec![
-            Self::Frontline,
-            Self::Invasion,
-            Self::List(vec![Self::Frontline, Self::Invasion]),
-            Self::Random,
-        ];
-        rows.extend(missions.iter().map(|id| Self::Mission(id.clone())));
-        if !rows.contains(saved) {
-            rows.push(saved.clone());
-        }
-        rows
-    }
-
-    pub(crate) fn label(&self) -> String {
-        match self {
-            Self::Off => crate::i18n::tr("VERA:MenuBackgroundOff"),
-            Self::Frontline => crate::i18n::tr("VERA:MenuBackgroundFrontline"),
-            Self::Invasion => crate::i18n::tr("VERA:MenuBackgroundInvasion"),
-            Self::Random => crate::i18n::tr("VERA:MenuBackgroundRandom"),
-            Self::Mission(id) => mission_label(id),
-            Self::Map(file) => file.clone(),
-            Self::List(items) => items
-                .iter()
-                .map(Self::label)
-                .collect::<Vec<_>>()
-                .join(" + "),
-        }
-    }
-}
-
-/// "Allied mission 3" for `ALL3`, "Soviet mission 7" for `SOV7`, "Boot camp"
-/// for `TUT1`; a record named otherwise shows its id.
-fn mission_label(id: &str) -> String {
-    let upper = id.to_ascii_uppercase();
-    let numbered = |prefix: &str, key: &str| {
-        let number = upper.strip_prefix(prefix)?;
-        (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| crate::i18n::tr_fill(key, &[("number", &number)]))
-    };
-    numbered("ALL", "VERA:MenuBackgroundAllied")
-        .or_else(|| numbered("SOV", "VERA:MenuBackgroundSoviet"))
-        .or_else(|| {
-            upper
-                .starts_with("TUT")
-                .then(|| crate::i18n::tr("VERA:MenuBackgroundBootCamp"))
-        })
-        .unwrap_or_else(|| id.to_owned())
 }
 
 #[cfg(all(test, tests_ui))]
 mod tests {
-    use super::{MenuBackground, MenuStyle, MenuStyleChoice, MenuStylePack, pack_name_ok};
+    use super::{MenuBackground, MenuStyle, pack_name_ok};
 
     #[test]
     fn a_packs_name_can_never_leave_the_menus_folder_or_shadow_a_built_in_style() {
@@ -432,31 +278,6 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_pack_the_list_lacks_keeps_its_row_under_its_own_name() {
-        let packs = [MenuStylePack {
-            name: "Blue".to_owned(),
-            base: MenuStyle::Radar,
-            label: "Blue steel".to_owned(),
-        }];
-        let built_in = MenuStyleChoice::default();
-        let rows = MenuStyleChoice::choices(&packs, &built_in);
-        assert_eq!(rows.len(), MenuStyle::ALL.len() + 1);
-        let steel = rows.last().unwrap();
-        assert_eq!(
-            (steel.style, steel.pack.as_str()),
-            (MenuStyle::Radar, "Blue")
-        );
-        assert_eq!(steel.label(&packs), "Blue steel");
-        let gone = MenuStyleChoice {
-            style: MenuStyle::Steel,
-            pack: "Gone".to_owned(),
-        };
-        let rows = MenuStyleChoice::choices(&packs, &gone);
-        assert_eq!(rows.last(), Some(&gone));
-        assert_eq!(gone.label(&packs), "Gone");
-    }
-
-    #[test]
     fn an_unknown_style_reads_as_the_retail_menu() {
         assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Steel);
         assert_eq!(MenuStyle::from_ini_value("Classic"), MenuStyle::Vanilla);
@@ -469,7 +290,7 @@ mod tests {
         );
         assert_eq!(MenuStyle::from_ini_value(""), MenuStyle::Vanilla);
         assert_eq!(MenuStyle::from_ini_value("Fancy"), MenuStyle::Vanilla);
-        for style in MenuStyle::choices() {
+        for style in MenuStyle::ALL {
             assert_eq!(MenuStyle::from_ini_value(style.ini_value()), style);
         }
     }
@@ -499,7 +320,6 @@ mod tests {
             list,
             MenuBackground::List(vec![MenuBackground::Frontline, mission("ALL5")])
         );
-        assert_eq!(list.ini_value(), "Frontline,ALL5");
         assert_eq!(
             MenuBackground::from_ini_value("Invasion,off"),
             MenuBackground::Invasion
@@ -507,7 +327,6 @@ mod tests {
         // A map of a mod's or the player's own, by its file's name alone.
         let map = MenuBackground::from_ini_value("map: MyBattle.map ");
         assert_eq!(map, MenuBackground::Map("MyBattle.map".to_owned()));
-        assert_eq!(map.ini_value(), "Map:MyBattle.map");
         for bad in ["Map:", "Map:../x.map", "Map:a\\b.map", "Map:notes.txt"] {
             assert_eq!(
                 MenuBackground::from_ini_value(bad),
@@ -518,17 +337,5 @@ mod tests {
         for off in ["", "  ", "Off", "no"] {
             assert_eq!(MenuBackground::from_ini_value(off), MenuBackground::Off);
         }
-    }
-
-    #[test]
-    fn a_saved_mission_the_list_lacks_keeps_its_row() {
-        let missions = vec!["ALL1".to_owned(), "SOV1".to_owned()];
-        let saved = MenuBackground::Mission("XYZ9".to_owned());
-        let rows = MenuBackground::choices(&missions, &saved);
-        assert_eq!(rows.len(), 7);
-        assert_eq!(rows.last(), Some(&saved));
-        let rows = MenuBackground::choices(&missions, &MenuBackground::Random);
-        assert_eq!(rows.len(), 6);
-        assert_eq!(rows.first(), Some(&MenuBackground::Frontline));
     }
 }

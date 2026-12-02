@@ -1,6 +1,6 @@
 """Prepare the Modern menu style's art (docs/menu-styles.md) for the game.
 
-The art is the YuriNET Modern menu set: a window frame, a menu panel, a
+The art is VERA's Steel menu set: a window frame, a menu panel, a
 button in its normal and lit looks. This cuts each piece to what
 the game draws, makes the frame's red a see-through HUD grid, removes the panel's
 baked-in heading (the game writes the page's own) and derives the pressed and

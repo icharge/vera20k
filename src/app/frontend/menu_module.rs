@@ -45,8 +45,6 @@ const PANEL: u32 = 1;
 const LOGO: u32 = 2;
 /// The first serial of a module's own nodes.
 const FIRST_OWN: u32 = 16;
-/// The nine holds of `veraui.ini`, by their `Hold` value.
-const HOLD_MIDDLE: u8 = 4;
 
 /// What a node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

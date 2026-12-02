@@ -970,7 +970,6 @@ impl App {
             platform,
             &renderer.performance_overlay,
             frontend.shell_route,
-            process_assets,
             strings,
             audio.launcher_audio_available(),
             options_profile,
@@ -989,7 +988,6 @@ impl App {
         platform: &PlatformState,
         performance_overlay: &PerformanceOverlay,
         shell_route: ShellRoute,
-        process_assets: &ProcessAssets,
         strings: &Strings,
         launcher_audio_available: bool,
         options_profile: &RetailOptionsProfile,
@@ -1012,31 +1010,6 @@ impl App {
             displays,
         );
         dialog.set_languages(crate::i18n::choices(), crate::i18n::selected_language());
-        // The Menu Background list offers every campaign mission there is.
-        let missions = process_assets
-            .campaigns()
-            .map(|campaigns| {
-                campaigns
-                    .iter()
-                    .filter(|campaign| campaign.enabled() && !campaign.scenario().is_empty())
-                    .map(|campaign| campaign.id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        dialog.set_menu_backgrounds(
-            missions,
-            crate::app::persistence::options::launcher::shown_background(options_profile),
-        );
-        // The Menu Style list offers the styles of the selected mod's and
-        // the player's own (`menus/<Name>/menu.ini`) under the built-in ones.
-        dialog.set_menu_styles(
-            crate::render::menu_pack::MenuPack::named_styles(
-                platform
-                    .game_config()
-                    .map(|config| config.paths.settings_dir()),
-            ),
-            crate::app::persistence::options::launcher::saved_menu_style(options_profile),
-        );
         // VERA's Output Device list reads the devices plugged in now.
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         read_audio_outputs(&mut dialog, options_profile.audio_output.clone());

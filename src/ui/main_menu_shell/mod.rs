@@ -30,6 +30,6 @@ pub use state::{
     action_for_control, hovered_control, pressed_control, return_code_for_action,
 };
 pub(crate) use style::{
-    MenuBackground, MenuHideAfter, MenuStyle, MenuStyleChoice, MenuStylePack, pack_name_ok,
+    MenuBackground, MenuHideAfter, MenuStyle, pack_name_ok,
 };
 pub use typed_codes::{MainMenuTypedCode, MainMenuTypedCodes, VideoCodeFlags};

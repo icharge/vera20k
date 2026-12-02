@@ -581,15 +581,6 @@ impl LauncherOptionsLayout {
                 // The clips play in a skirmish only (`app::commander_feedback`),
                 // and under FF's group a 640x480 page has no row left for the box.
                 Setting::Checkbox(LauncherCheckboxId::CommanderFeedback) => !internet,
-                // YuriNET's menu styles are the main menu's, and an
-                // experiment for modders (Options, Experimental): the Esc
-                // menu does not offer them.
-                Setting::List(
-                    LauncherComboId::MenuStyle
-                    | LauncherComboId::MenuBackground
-                    | LauncherComboId::ModernTvPicture
-                    | LauncherComboId::ModernHideMenu,
-                ) => false,
                 _ => true,
             })
             .collect();
@@ -1059,31 +1050,6 @@ impl OptionsDialogState {
                 |s| super::npatch_label(*s),
                 E::NpatchSelected,
             ),
-            LauncherComboId::MenuStyle => {
-                let (rows, shown, packs) = self.menu_style_choices();
-                LauncherList::new(rows, shown, |row| row.label(packs), E::MenuStyleSelected)
-            }
-            LauncherComboId::ModernHideMenu => LauncherList::new(
-                crate::ui::main_menu_shell::MenuHideAfter::choices(),
-                &v.modern_hide_menu,
-                |hide| hide.label(),
-                E::ModernHideMenuSelected,
-            ),
-            LauncherComboId::ModernTvPicture => LauncherList::new(
-                crate::ui::main_menu_shell::TvPicture::choices(),
-                &v.modern_tv_picture,
-                |picture| picture.label(),
-                E::ModernTvPictureSelected,
-            ),
-            LauncherComboId::MenuBackground => {
-                let (rows, shown) = self.menu_background_choices();
-                LauncherList::new(
-                    rows,
-                    shown,
-                    |background| background.label(),
-                    E::MenuBackgroundSelected,
-                )
-            }
             LauncherComboId::GraphicsApi => LauncherList::new(
                 super::GraphicsApi::choices(),
                 &v.graphics_api,

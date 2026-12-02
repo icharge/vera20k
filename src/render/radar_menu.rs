@@ -3,7 +3,7 @@
 //! blips that flash as it passes them and pulse rings that ripple out from
 //! them.
 //!
-//! The PNGs are the radar set made for YuriNET, prepared by
+//! The PNGs are VERA's own radar set, prepared by
 //! `tools/radar_menu_art.py` and embedded; none of it is retail art. The
 //! radar is drawn on a 1920x1080 canvas whose pivot is its middle: the map
 //! covers the window, and the radar's layers are placed so their pivot sits

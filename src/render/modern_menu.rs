@@ -2,7 +2,7 @@
 //! docs/menu-styles.md): the window frame, the menu panel, its buttons and
 //! the digital bar's lit stripes.
 //!
-//! The PNGs are YuriNET's Modern menu set, cut for the game by
+//! The PNGs are VERA's Steel menu set, cut for the game by
 //! `tools/modern_menu_art.py`, and embedded. They are drawn at the scale the
 //! window's layout asks for: the sources are resampled on the CPU to that
 //! scale and packed into a small atlas, so the shell's nearest-texel draw

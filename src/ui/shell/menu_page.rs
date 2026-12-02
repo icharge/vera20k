@@ -256,7 +256,7 @@ impl MenuPageLayout {
     /// Whether this is a wide page, whose panel stands away from the
     /// centred shell.
     pub fn is_wide(&self) -> bool {
-        // YuriNET's menu styles anchor their page right too, on their own
+        // VERA's menu styles anchor their page right too, on their own
         // height-filling mapping, and draw the battle where a wide page
         // draws its pictures: they are not wide pages.
         self.scale.is_anchored_right() && !self.scale.is_filling_height()

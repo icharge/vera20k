@@ -66,29 +66,6 @@ fn stored_box(profile: &mut RetailOptionsProfile, id: C) -> Option<&mut bool> {
     })
 }
 
-/// The Menu Style list's pick as the profile saves it: its style, with the
-/// pack of a mod's or the player's own where it names one.
-pub(crate) fn saved_menu_style(
-    profile: &RetailOptionsProfile,
-) -> crate::ui::main_menu_shell::MenuStyleChoice {
-    crate::ui::main_menu_shell::MenuStyleChoice {
-        style: profile.menu_style,
-        pack: profile.menu_style_pack.clone(),
-    }
-}
-
-/// The battle the Battle Behind Menus list shows: the setting's, or the
-/// mission the menus play when it names none.
-pub(crate) fn shown_background(
-    profile: &RetailOptionsProfile,
-) -> crate::ui::main_menu_shell::MenuBackground {
-    use crate::ui::main_menu_shell::MenuBackground;
-    match MenuBackground::from_ini_value(&profile.menu_demo_map) {
-        MenuBackground::Off => crate::app::frontend::menu_demo::DEFAULT_BACKGROUND,
-        background => background,
-    }
-}
-
 /// Project the retained signed profile into the fresh native-shaped controls.
 ///
 /// gamemd-derived: launcher primary-proc setup at
@@ -113,9 +90,6 @@ pub(crate) fn launcher_values_from_profile(
             profile.hd_art_on && crate::render::hd_art::pack_available(),
         ),
         hd_look_available: crate::render::hd_art::pack_available(),
-        menu_style: profile.menu_style,
-        modern_tv_picture: profile.modern_tv_picture,
-        modern_hide_menu: profile.modern_hide_menu,
         ..Default::default()
     };
     let mut stored = profile.clone();
@@ -156,20 +130,14 @@ pub(crate) fn launcher_dialog_from_profile(
     let mut values = launcher_values_from_profile(profile);
     values[C::FullScreen] = full_screen;
     values[C::PerformanceStats] = performance_stats;
-    let mut dialog = OptionsDialogState::new(
+    OptionsDialogState::new(
         labels,
         values,
         profile.zoom,
         launcher_audio_available,
         displays,
         profile.display.clone(),
-    );
-    // The main menu's opener lists the campaign's missions as well.
-    dialog.set_menu_backgrounds(Vec::new(), shown_background(profile));
-    // The main menu's opener lists the styles of a mod's or the player's
-    // own as well.
-    dialog.set_menu_styles(Vec::new(), saved_menu_style(profile));
-    dialog
+    )
 }
 
 /// Dispatch one already-ordered UI event without an INI write. The three audio
@@ -215,29 +183,6 @@ pub(crate) fn dispatch_launcher_preview_event(
         E::ColorVisionModeSelected(mode) => profile.color_vision = mode,
         // The frame reads the switch every frame.
         E::HdLookSelected(look) => profile.hd_art_on = look.is_on(),
-        // The menus read the style every frame.
-        // Modern plays a battle behind it even with the background off: the
-        // demo looks again at the main menu's next rest.
-        // The Modern menus read the television's settings every frame.
-        E::ModernTvPictureSelected(picture) => profile.modern_tv_picture = picture,
-        E::ModernHideMenuSelected(hide) => profile.modern_hide_menu = hide,
-        // Classic stops the battle; the other styles start it at the main
-        // menu's next rest.
-        E::MenuStyleSelected(choice) => {
-            let style = choice.style;
-            profile.menu_style = style;
-            profile.menu_style_pack = choice.pack;
-            if style.plays_battle() {
-                frontend.menu_demo.reconfigure();
-            } else {
-                frontend.menu_demo.stop();
-            }
-        }
-        // The demo takes it up the next time the main menu is at rest.
-        E::MenuBackgroundSelected(background) => {
-            profile.menu_demo_map = background.ini_value();
-            frontend.menu_demo.reconfigure();
-        }
         // Applied at once, like Full Screen: the window moves to the picked
         // screen (or back to the system's choice) before the page is accepted.
         E::DisplaySelected(display) => {
