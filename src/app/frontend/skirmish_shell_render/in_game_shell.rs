@@ -11,9 +11,9 @@ use crate::app::input::ime::ImeState;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::presentation::state::MatchPresentationState;
-use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::app::state::PlatformState;
+use crate::app::strings::Strings;
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::hud_paint::{HudPaint, Material};
@@ -273,7 +273,7 @@ impl<'a> InGamePaint<'a> {
         bit_font: &BitFont,
         frontend: &FrontendState,
         match_state: &MatchState,
-        process_assets: &ProcessAssets,
+        strings: &Strings,
         ui: &DialogController,
         ids: &[u16],
         style: super::gui_paint::GuiStyle<'_>,
@@ -284,7 +284,7 @@ impl<'a> InGamePaint<'a> {
                 bit_font,
                 frontend,
                 match_state,
-                process_assets,
+                strings,
                 ui.gui(),
                 root,
                 ids,
@@ -301,7 +301,7 @@ impl<'a> InGamePaint<'a> {
         bit_font: &BitFont,
         frontend: &FrontendState,
         match_state: &MatchState,
-        process_assets: &ProcessAssets,
+        strings: &Strings,
         gui: &vera20k_gui::Gui,
         root: vera20k_gui::NodeId,
         ids: &[u16],
@@ -325,7 +325,7 @@ impl<'a> InGamePaint<'a> {
                 bit_font,
                 frontend,
                 match_state,
-                process_assets,
+                strings,
                 atlas,
                 gui,
                 node,
@@ -354,7 +354,7 @@ pub(super) fn paint_dialog(
     renderer: &RendererState,
     frontend: &FrontendState,
     match_state: &MatchState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     dialog: &InGameDialog,
     extras: impl FnOnce(&mut InGamePaint<'_>, &DialogController),
@@ -376,10 +376,10 @@ pub(super) fn paint_dialog(
         match u16::try_from(id).ok()? {
             TITLE => dialog
                 .title
-                .map(|(key, fallback)| process_assets.csf_label(key, fallback)),
+                .map(|(key, fallback)| strings.label(key, fallback)),
             FOOTER => crate::app::input::dialog_page::help(ui, under)
-                .map(|key| process_assets.csf_label(key, (dialog.help_fallback)(key))),
-            _ => Some(process_assets.csf_label(key, fallback)),
+                .map(|key| strings.label(key, (dialog.help_fallback)(key))),
+            _ => Some(strings.label(key, fallback)),
         }
     };
     let style = super::gui_paint::GuiStyle {
@@ -394,7 +394,7 @@ pub(super) fn paint_dialog(
         bit_font,
         frontend,
         match_state,
-        process_assets,
+        strings,
         ui,
         &[lower, TITLE],
         style,
@@ -405,7 +405,7 @@ pub(super) fn paint_dialog(
         bit_font,
         frontend,
         match_state,
-        process_assets,
+        strings,
         ui,
         &[FOOTER],
         style,
@@ -457,14 +457,15 @@ fn wide_picture<'a>(
     if !frontend.wide_menus || shell.width * 3 <= shell.height * 4 {
         return None;
     }
-    let theme = crate::app::presentation::sidebar_render::current_sidebar_theme(
-        frontend,
-        match_state,
-    );
+    let theme =
+        crate::app::presentation::sidebar_render::current_sidebar_theme(frontend, match_state);
     let pictures = &frontend.in_game_pictures;
     let page = WidePage::in_game(theme);
     let picture = pictures.own(&renderer.gpu, &renderer.batch_renderer, page)?;
-    Some((picture, shell.layout.with_battlefield_background().background))
+    Some((
+        picture,
+        shell.layout.with_battlefield_background().background,
+    ))
 }
 
 /// VERA: the pictures of the match's menus ([`wide_picture`]), from the folder
@@ -694,16 +695,16 @@ pub(super) fn render_shell_frame(
         let gpu = &renderer.gpu;
         let surface = renderer.in_game_shell_surface.get_or_insert_with(|| {
             ScaledSurface::new(
-                &gpu.device,
+                gpu.device(),
                 "In-Game Shell Surface",
-                gpu.surface_format,
+                gpu.surface_format(),
                 (width, height),
                 Some(wgpu::TextureFormat::Depth32Float),
             )
         });
-        surface.resize(&gpu.device, (width, height));
+        surface.resize(gpu.device(), (width, height));
         surface.place(
-            &gpu.queue,
+            gpu.queue(),
             frame.layout_origin(),
             frame.scale(),
             frame.is_sharp(),
@@ -789,9 +790,9 @@ pub(super) fn render_shell_frame(
         let quad = background.instance(screen, super::SHELL_PARENT_BACKGROUND_DEPTH);
         Some((background, vec![quad]))
     };
-    let wide_score = wide_score.or_else(blurred_score).and_then(|(picture, quads)| {
-        Some((picture, batch.create_instance_buffer(gpu, &quads)?))
-    });
+    let wide_score = wide_score
+        .or_else(blurred_score)
+        .and_then(|(picture, quads)| Some((picture, batch.create_instance_buffer(gpu, &quads)?)));
     let backdrop_buffer = score_backdrop
         .as_ref()
         .and_then(|instance| batch.create_instance_buffer(gpu, &[*instance]));
@@ -811,13 +812,7 @@ pub(super) fn render_shell_frame(
         });
     let in_game = (sidebar_frame.as_ref())
         .and_then(|_| {
-            current_in_game_shell_layout(
-                platform,
-                renderer,
-                frontend,
-                match_state,
-                persistence,
-            )
+            current_in_game_shell_layout(platform, renderer, frontend, match_state, persistence)
         })
         .and_then(|shell| {
             let (picture, area) = wide_picture(renderer, frontend, match_state, &shell)?;
@@ -866,7 +861,7 @@ pub(super) fn render_shell_frame(
     let shell_surface = sidebar_frame.and(renderer.in_game_shell_surface.as_ref());
     let (color, depth) = match shell_surface {
         Some(surface) => (surface.color_view(), surface.depth_view()),
-        None => (&source, &renderer.depth_view),
+        None => (&source, renderer.depth_target.view()),
     };
     let color_load = match art {
         ShellFrameArt::Retained => wgpu::LoadOp::Load,
@@ -877,12 +872,7 @@ pub(super) fn render_shell_frame(
     // window's); the frame is their top-left corner.
     pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
     if let Some((background, (buffer, count))) = &wide_background {
-        batch.draw_with_buffer_passthrough(
-            &mut pass,
-            background.batch_texture(),
-            buffer,
-            *count,
-        );
+        batch.draw_with_buffer_passthrough(&mut pass, background.batch_texture(), buffer, *count);
     }
     if let (Some((buffer, count)), Some(art)) =
         (&backdrop_buffer, frontend.campaign_score_art.as_ref())
@@ -962,7 +952,7 @@ pub(super) fn render_shell_frame(
             encoder,
             label,
             &source,
-            &renderer.depth_view,
+            renderer.depth_target.view(),
             wgpu::LoadOp::Clear(wgpu::Color::BLACK),
             CLEAR_DEPTH,
         );
@@ -973,7 +963,7 @@ pub(super) fn render_shell_frame(
     if matches!(art, ShellFrameArt::Sidebar | ShellFrameArt::Launcher) {
         presenter.stage_cursor_free_composition(
             &renderer.retail_screenshot_frame_cache,
-            &gpu.device,
+            gpu.device(),
             encoder,
             (width, height),
         );
@@ -985,7 +975,7 @@ pub(super) fn render_shell_frame(
             encoder,
             "Shell cursor after retained composition",
             &source,
-            &renderer.depth_view,
+            renderer.depth_target.view(),
             wgpu::LoadOp::Load,
             wgpu::LoadOp::Load,
         );
@@ -1004,8 +994,8 @@ pub(super) fn render_shell_frame(
                 crate::ui::shell::geom::RectPx::new(
                     0,
                     0,
-                    renderer.gpu.config.width as i32,
-                    renderer.gpu.config.height as i32,
+                    renderer.gpu.config().width as i32,
+                    renderer.gpu.config().height as i32,
                 ),
             );
             if !crate::app::frontend::shell_pass::present_shell_over_battlefield(

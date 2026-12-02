@@ -31,6 +31,7 @@ use crate::app::frontend::state::FrontendState;
 use crate::app::input::ime::ImeState;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::process_assets::ProcessAssets;
+use crate::app::strings::Strings;
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::gpu::GpuContext;
@@ -259,9 +260,8 @@ pub(crate) struct PanelState {
 }
 
 /// The CSF text of a status help key; empty off every control.
-pub(crate) fn help_text(process_assets: &ProcessAssets, key: Option<&str>) -> String {
-    key.map(|key| process_assets.csf_text(key))
-        .unwrap_or_default()
+pub(crate) fn help_text(strings: &Strings, key: Option<&str>) -> String {
+    key.map(|key| strings.text(key)).unwrap_or_default()
 }
 
 /// The slide and statics of a family page other than `0xE2`: its teardown
@@ -271,7 +271,7 @@ pub(crate) fn help_text(process_assets: &ProcessAssets, key: Option<&str>) -> St
 /// statics stay blank and the monitor window shows the right panel's own art.
 pub(crate) fn page_panel_state(
     frontend: &mut FrontendState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     kind: ShellSlideKind,
     monitor: bool,
     status_key: impl FnOnce(&FrontendState) -> Option<String>,
@@ -296,7 +296,7 @@ pub(crate) fn page_panel_state(
         None
     };
     let title = frontend.shell_page_title.paint(Instant::now());
-    let text = help_text(process_assets, status_key(frontend).as_deref());
+    let text = help_text(strings, status_key(frontend).as_deref());
     let status = paint_shell_status_line(&mut frontend.shell_status_line, text, status_rect);
     PanelState {
         leaving: false,
@@ -383,7 +383,7 @@ pub(crate) fn paint_panel_statics(
     bit_font: &BitFont,
     frontend: &FrontendState,
     match_state: &MatchState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     statics: [Option<PanelStatic<'_>>; 2],
     scale: crate::ui::shell::geom::ShellScale,
 ) -> Vec<crate::render::shell_text::ShellTextDraw> {
@@ -426,7 +426,7 @@ pub(crate) fn paint_panel_statics(
         bit_font,
         frontend,
         match_state,
-        process_assets,
+        strings,
         None,
         gui,
         root,
@@ -474,7 +474,7 @@ pub(crate) fn paint_shell_status_line(
 /// Heading text of the menu page a first-paint slide belongs to.
 pub(crate) fn active_page_title_text(
     frontend: &FrontendState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     kind: crate::app::frontend::shell_transition::ShellSlideKind,
 ) -> String {
     use crate::app::frontend::shell_transition::ShellSlideKind;
@@ -531,7 +531,7 @@ pub(crate) fn active_page_title_text(
             return String::new();
         }
     };
-    process_assets.csf_text(key)
+    strings.text(key)
 }
 
 fn wol_login_title_key(policy: Option<crate::ui::wol_login::LoginPolicy>) -> &'static str {
@@ -548,6 +548,7 @@ pub(crate) fn render_active_menu_page(
     frontend: &mut FrontendState,
     match_state: &mut MatchState,
     process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -559,6 +560,7 @@ pub(crate) fn render_active_menu_page(
             frontend,
             match_state,
             process_assets,
+            strings,
             persistence,
             encoder,
             destination,
@@ -575,6 +577,7 @@ pub(crate) fn render_menu_page(
     frontend: &mut FrontendState,
     match_state: &mut MatchState,
     process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -628,7 +631,7 @@ pub(crate) fn render_menu_page(
     movie::sync_wide_backdrop(renderer, frontend, &layout, page.wide_page());
     let panel = page_panel_state(
         frontend,
-        process_assets,
+        strings,
         page.slide_kind(),
         true,
         |frontend| page.status_key(&frontend.shell_controller),
@@ -698,7 +701,7 @@ pub(crate) fn render_menu_page(
         super::modern_menu_render::modern_frame(
             &mut frame,
             frontend,
-            process_assets,
+            strings,
             page.dialog(),
             title,
             String::new(),
@@ -711,7 +714,7 @@ pub(crate) fn render_menu_page(
         renderer,
         frontend,
         match_state,
-        process_assets,
+        strings,
         persistence,
         encoder,
         destination,
@@ -847,7 +850,7 @@ pub(crate) fn encode_family_page(
     renderer: &RendererState,
     frontend: &FrontendState,
     match_state: &mut MatchState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -961,7 +964,7 @@ pub(crate) fn encode_family_page(
                 &renderer.bit_font,
                 frontend,
                 match_state,
-                process_assets,
+                strings,
                 gui,
                 root,
                 ids,
@@ -973,7 +976,7 @@ pub(crate) fn encode_family_page(
     };
     let title = panel.title.map(|window| {
         let rect = layout.right_panel.family_title_caption(layout.title);
-        let text = process_assets.csf_text(title_key);
+        let text = strings.text(title_key);
         PanelStatic::title(text, rect, ShellAlign::ART_CAPTION, window)
     });
     let mut text = shell_paint::paint_labels_scaled(
@@ -987,7 +990,7 @@ pub(crate) fn encode_family_page(
         &renderer.bit_font,
         frontend,
         match_state,
-        process_assets,
+        strings,
         [title, status],
         scale,
     ));
@@ -1080,7 +1083,7 @@ mod tests {
     fn the_wol_login_heading_comes_from_the_drawn_page() {
         use crate::ui::wol_login::LoginPolicy;
         assert_eq!(
-            wol_login_title_key(Some(LoginPolicy::ChooseEntry)),
+            wol_login_title_key(Some(LoginPolicy::Account)),
             "VERA:OnlineTitle"
         );
         assert_eq!(

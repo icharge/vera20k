@@ -50,8 +50,6 @@ use super::helpers::{
 pub use super::helpers::{OverlayClassification, default_minimap_rect};
 use super::helpers::{OverlayPixel, TerrainPixels};
 pub(crate) use super::helpers::{minimap_overlay_datum, overlay_classification};
-#[cfg(test)]
-use super::projection::minimap_screen_point_to_camera_top_left;
 use super::projection::{MinimapPlayfieldProjection, aperture_pixel, generated_primary_copy_frame};
 use super::terrain::NativeRadarTerrainSurface;
 use super::terrain_updates::{
@@ -401,8 +399,8 @@ impl MinimapRenderer {
         // The next `set_hd_scale` builds the HD radar for the new surface.
         install_base_picture(
             &mut self.compositor,
-            &gpu.device,
-            &gpu.queue,
+            gpu.device(),
+            gpu.queue(),
             self.native_radar_terrain.as_ref(),
             &self.base_terrain_rgba,
         );
@@ -1028,14 +1026,6 @@ fn install_base_picture(
     }
     compositor.set_visibility(device, queue, RadarVisibility::Revealed);
     compositor.set_stores(device, queue, &[]);
-}
-
-#[cfg(test)]
-fn minimap_entity_in_playfield(
-    playfield_authority_configured: bool,
-    entity: &crate::sim::game_entity::GameEntity,
-) -> bool {
-    !playfield_authority_configured || entity.in_playfield()
 }
 
 /// Create a 2x2 solid white texture for drawing lines and rectangles.

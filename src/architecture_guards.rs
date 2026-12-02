@@ -526,6 +526,8 @@ fn engine_platform_and_process_reads_have_pinned_files() {
                 "map/rmg/saved_seeds.rs",
                 "map/scenario_sources.rs",
                 "map/source/cache.rs",
+                // Old log archives are pruned by sorted name.
+                "util/logging.rs",
                 // Mod package staging: the game-root check asks whether any
                 // entry is an asset, parts are sorted by name before they
                 // merge, and copies land at their own names.
@@ -1418,7 +1420,7 @@ fn bare_and_aliased_app_imports_cannot_evade_the_scan() {
     assert!(!group_contains_root("use crate::{apple, ui::x};\n", "app"));
 }
 
-/// AppState holds exactly eight named owners; unrelated flat state must not return.
+/// AppState holds exactly its named owners; unrelated flat state must not return.
 #[test]
 fn app_state_contains_only_named_owners() {
     let state_rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/state.rs");
@@ -1464,15 +1466,16 @@ fn app_state_contains_only_named_owners() {
         "frontend",
         "match_state",
         "process_assets",
+        "strings",
         "audio",
         "persistence",
     ];
     assert_eq!(
         fields, expected,
-        "AppState must contain exactly the eight F12 owners. A new per-match \
-         fact belongs in MatchState (or one of its owners); a new process fact \
-         belongs in the platform/process/renderer/audio/frontend/persistence/\
-         diagnostics owner it is scoped to."
+        "AppState must contain exactly the owners listed here, in this order. A \
+         new per-match fact belongs in MatchState (or one of its owners); a new \
+         process fact belongs in the platform/renderer/diagnostics/frontend/\
+         process-assets/strings/audio/persistence owner it is scoped to."
     );
 }
 
@@ -1538,7 +1541,7 @@ const MAX_PASS_OWNERS: usize = 24;
 /// data what it wants done to what it does not own, and that owner applies it
 /// afterwards), callback given its owners or pin narrowed takes functions off
 /// this count, which only falls.
-const KNOT_COUNT: usize = 984;
+const KNOT_COUNT: usize = 796;
 
 /// A function in the production sim sources that takes the world: `&self` or
 /// `&mut self` of `Simulation`, a `Simulation` parameter, or a method of a
@@ -2650,6 +2653,7 @@ fn macro_arguments<'a>(source: &'a str, code: &str, start: usize) -> &'a str {
 const ROOTS: &[(&str, &str)] = &[
     ("sim/world/mod.rs", "Simulation"),
     ("sim/world/substrate.rs", "ObjectSubstrate"),
+    ("sim/world/world_map.rs", "WorldMap"),
     ("sim/game_entity.rs", "GameEntity"),
 ];
 
@@ -2670,6 +2674,18 @@ fn composition_root_slots_are_owner_types() {
             "Simulation",
             "substrate",
             "the object root, whose own slots are checked as ObjectSubstrate",
+        ),
+        (
+            "Simulation",
+            "map",
+            "the map root, whose own slots are checked as WorldMap; the object pass counts \
+             it as one owner",
+        ),
+        (
+            "WorldMap",
+            "ice_cracks",
+            "Firestorm's cracked-ice list, private to `sim::world` as it was on the world: \
+             `pub(super)` reaches only that module, whose `ice` part changes it",
         ),
         (
             "GameEntity",
@@ -4038,3 +4054,6 @@ mod shared_state;
 
 // Panic guards for the readers of outside data.
 mod outside_data;
+
+// Ratchets that keep the client's ownership from getting worse while it is untangled.
+mod client_owners;

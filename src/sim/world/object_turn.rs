@@ -12,6 +12,7 @@ use crate::sim::aircraft::carryall::carryall_carry_cargo;
 use crate::sim::aircraft::emit_aircraft_trailer;
 use crate::sim::aircraft::remove_aircraft_off_map;
 use crate::sim::ares_firestorm::FirestormHouses;
+use crate::sim::ares_firestorm::ares_foot_firestorm;
 use crate::sim::ares_tiberium::ares_foot_tiberium_heal;
 use crate::sim::cloak_disguise::update_unit_disguise;
 use crate::sim::entity_store::EntityStore;
@@ -26,15 +27,18 @@ use crate::sim::movement::complete_pending_order;
 use crate::sim::movement::foot_idle_scatter;
 use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::foot_mark::foot_mark_remove;
+use crate::sim::movement::infantry_action::infantry_crash_impact;
 use crate::sim::movement::locomotor_owner::try_end_piggyback;
 use crate::sim::movement::path_batch::finish_batched_path_searches;
 use crate::sim::movement::run_walk_boundary;
 use crate::sim::movement::teleport_movement::teleport_warp_out;
+use crate::sim::movement::track_turn::track_process_rest_tail;
 use crate::sim::movement::{self, teleport_movement};
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
 use crate::sim::trigger_runtime::dispatch_airborne_cell_tag_event;
+use crate::sim::visceroid::unit_update_visceroid;
 use crate::sim::vision::FogState;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
@@ -63,6 +67,7 @@ use crate::sim::world::turn_streams::begin_turn_streams;
 use crate::sim::world::turn_streams::end_turn_streams;
 use crate::sim::world::turn_streams::enter_turn_stream;
 use crate::sim::world::turn_streams::leave_turn_stream;
+use crate::sim::world::unit_repair_seek::unit_ai_seek_repair;
 use crate::sim::world::world_spawn::entity_object_type;
 
 /// Whether this Foot visit reaches the shared body-counter cadence.
@@ -395,8 +400,8 @@ impl Simulation {
                     &self.session,
                     &self.house_alliances,
                     &self.houses,
-                    self.resolved_terrain.as_ref(),
-                    self.overlay_grid.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.overlay_grid.as_ref(),
                     stable_id,
                     rules,
                 );
@@ -426,8 +431,8 @@ impl Simulation {
                     &self.session,
                     &self.house_alliances,
                     &self.houses,
-                    self.resolved_terrain.as_ref(),
-                    self.overlay_grid.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.overlay_grid.as_ref(),
                     stable_id,
                     rules,
                 );
@@ -472,8 +477,8 @@ impl Simulation {
             &self.session,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             stable_id,
             rules,
         );
@@ -518,7 +523,33 @@ impl Simulation {
             // The Infantry notice keeps the infantryman: its class AI runs on
             // to the sequencer and locomotion actions.
             self.substrate.aircraft_tracker_remove(stable_id);
-            self.infantry_crash_impact(stable_id, rules, effects);
+            infantry_crash_impact(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &self.building_upgrade_art_names,
+                &self.terrain_objects,
+                &self.session,
+                &self.debug_tools,
+                &mut self.scenario_rng,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &self.team_script_vm,
+                &mut self.houses,
+                &mut self.map,
+                &mut self.dirty_cells,
+                &mut self.power_states,
+                &self.ares_firestorm,
+                &self.trigger_runtime,
+                stable_id,
+                rules,
+                effects,
+            );
+            self.apply_call_follow_ups(rules, effects);
             return Ok(process);
         }
         // The impact UnInits the object; `FootClass::AI` returns on the
@@ -568,8 +599,8 @@ impl Simulation {
             &self.session,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             stable_id,
             rules,
         );
@@ -584,7 +615,7 @@ impl Simulation {
             .is_some_and(|state| state.phase() == teleport_movement::TeleportPhase::Relocate);
         // Teleport Process 0x007197AF: already on the destination, no warp.
         let teleport_reached = sim.substrate.entities.get(stable_id).is_some_and(|entity| {
-            teleport_movement::warp_destination_reached(entity, sim.resolved_terrain.as_ref())
+            teleport_movement::warp_destination_reached(entity, sim.map.resolved_terrain.as_ref())
         });
         let teleport_relocating = teleport_armed && !teleport_reached;
         if teleport_relocating {
@@ -600,10 +631,10 @@ impl Simulation {
                 &sim.substrate.particle_systems,
                 &sim.interner,
                 &sim.terrain_objects,
-                *sim.object_placement_scope_depth,
+                sim.object_placement_scope.depth(),
                 &mut sim.projectiles,
-                sim.resolved_terrain.as_ref(),
-                sim.smudge_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.smudge_grid.as_ref(),
                 stable_id,
                 rules,
             );
@@ -622,10 +653,10 @@ impl Simulation {
                 &mut sim.sound_events,
                 &mut sim.projectiles,
                 &mut sim.waves,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &mut sim.alpha_shapes,
                 stable_id,
@@ -652,11 +683,11 @@ impl Simulation {
                 &mut sim.substrate,
                 &sim.interner,
                 &mut sim.lifecycle_test_events,
-                &mut sim.zone_grid,
-                &mut sim.path_grid,
-                &sim.structure_navigation_cells,
-                &mut sim.resolved_terrain,
-                &mut sim.overlay_grid,
+                &mut sim.map.zone_grid,
+                &mut sim.map.path_grid,
+                &sim.map.structure_navigation_cells,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.overlay_grid,
                 stable_id,
                 rules,
                 overlay_registry,
@@ -664,7 +695,7 @@ impl Simulation {
             Self::teleport_warp_sound(
                 &mut sim.interner,
                 &sim.substrate,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &mut sim.sound_events,
                 stable_id,
                 teleport_movement::WarpSound::Out,
@@ -682,11 +713,11 @@ impl Simulation {
                 &sim.fog,
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
-                &mut sim.zone_grid,
-                &mut sim.path_grid,
-                &sim.structure_navigation_cells,
-                &mut sim.resolved_terrain,
-                &mut sim.overlay_grid,
+                &mut sim.map.zone_grid,
+                &mut sim.map.path_grid,
+                &sim.map.structure_navigation_cells,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.overlay_grid,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
                 stable_id,
@@ -716,11 +747,11 @@ impl Simulation {
                 &mut sim.sound_events,
                 &sim.team_script_vm,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                &sim.path_grid,
-                &sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                sim.map.overlay_grid.as_ref(),
                 &sim.ares_firestorm,
                 &sim.ares_tunnels,
                 &sim.trigger_runtime,
@@ -734,7 +765,7 @@ impl Simulation {
             Self::teleport_warp_sound(
                 &mut sim.interner,
                 &sim.substrate,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &mut sim.sound_events,
                 stable_id,
                 teleport_movement::WarpSound::In,
@@ -790,11 +821,11 @@ impl Simulation {
                 &mut sim.sound_events,
                 &sim.team_script_vm,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                &sim.path_grid,
-                &sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                sim.map.overlay_grid.as_ref(),
                 &sim.ares_firestorm,
                 &sim.ares_tunnels,
                 &sim.trigger_runtime,
@@ -817,10 +848,10 @@ impl Simulation {
                 &mut sim.sound_events,
                 &mut sim.projectiles,
                 &mut sim.waves,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &mut sim.alpha_shapes,
                 stable_id,
@@ -871,7 +902,7 @@ impl Simulation {
         grid: Option<&crate::sim::pathfinding::PathGrid>,
         registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
     ) -> Result<movement::MovementTickStats, super::FrameAdvanceError> {
-        install_fixture_path_grid(&mut self.path_grid, grid);
+        install_fixture_path_grid(&mut self.map.path_grid, grid);
         self.process_ground_locomotor_stats_for_test(id, rules, registry)
     }
 
@@ -932,7 +963,7 @@ impl Simulation {
             self.idle_sleep.locomotor += 1;
             sample_ground_locomotor_slope(
                 &mut self.substrate.entities,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 self.session.binary_frame(),
                 stable_id,
             );
@@ -947,8 +978,8 @@ impl Simulation {
             &self.session,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             stable_id,
             rules,
         );
@@ -1048,7 +1079,7 @@ impl Simulation {
         }
         sample_ground_locomotor_slope(
             &mut sim.substrate.entities,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             stable_id,
         );
@@ -1061,7 +1092,21 @@ impl Simulation {
         )? {
             movement::track_turn::TrackProcessEntry::Movement => {}
             movement::track_turn::TrackProcessEntry::Tail => {
-                sim.track_process_rest_tail(stable_id, rules, effects);
+                track_process_rest_tail(
+                    &mut sim.substrate.entities,
+                    &mut sim.substrate.call_follow_ups,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.house_alliances,
+                    &sim.houses,
+                    &sim.map,
+                    stable_id,
+                    rules,
+                );
+                sim.apply_call_follow_ups(rules, effects);
+                movement::track_turn::track_rest_speed_tail(&mut sim.substrate.entities, stable_id);
                 return Ok(outcome);
             }
             movement::track_turn::TrackProcessEntry::Return => return Ok(outcome),
@@ -1071,9 +1116,9 @@ impl Simulation {
         let mut pending_movement = movement::movement_tick::begin_movement(
             &mut sim.substrate.entities,
             stable_id,
-            sim.path_grid.as_deref(),
+            sim.map.path_grid.as_deref(),
             sim.session.binary_frame(),
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             *sim.playfield_bounds,
             &sim.interner,
             rules,
@@ -1103,8 +1148,8 @@ impl Simulation {
                         &mut sim.substrate.entities,
                         &sim.interner,
                         &sim.houses,
-                        sim.path_grid.as_deref(),
-                        sim.resolved_terrain.as_ref(),
+                        sim.map.path_grid.as_deref(),
+                        sim.map.resolved_terrain.as_ref(),
                         sim.session.binary_frame(),
                         movement::movement_tick::MoverReentry::FootPath(request),
                         rules,
@@ -1195,8 +1240,8 @@ impl Simulation {
                 &sim.session,
                 &sim.house_alliances,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 invocation.entity_id,
                 invocation.family,
                 rules,
@@ -1210,8 +1255,8 @@ impl Simulation {
                 &mut sim.substrate.entities,
                 &sim.interner,
                 &sim.houses,
-                sim.path_grid.as_deref(),
-                sim.resolved_terrain.as_ref(),
+                sim.map.path_grid.as_deref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 movement::movement_tick::MoverReentry::AfterTrackEnd(invocation.entity_id),
                 rules,
@@ -1232,11 +1277,11 @@ impl Simulation {
                 &sim.fog,
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
-                &mut sim.zone_grid,
-                &mut sim.path_grid,
-                &sim.structure_navigation_cells,
-                &mut sim.resolved_terrain,
-                &mut sim.overlay_grid,
+                &mut sim.map.zone_grid,
+                &mut sim.map.path_grid,
+                &sim.map.structure_navigation_cells,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.overlay_grid,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
                 id,
@@ -1253,7 +1298,21 @@ impl Simulation {
                 pending_movement,
             ));
         if process_tail {
-            sim.track_process_rest_tail(stable_id, rules, effects);
+            track_process_rest_tail(
+                &mut sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &sim.houses,
+                &sim.map,
+                stable_id,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, effects);
+            movement::track_turn::track_rest_speed_tail(&mut sim.substrate.entities, stable_id);
         }
         Ok(outcome)
     }
@@ -1275,7 +1334,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.sound_events,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.super_weapons,
             stable_id,
             quiet,
@@ -1383,7 +1442,29 @@ impl Simulation {
             .get(stable_id)
             .is_some_and(|entity| !entity.is_warping_in() && entity.pending_entry().is_some())
         {
-            crate::sim::docking::building_dock::try_pending_entry(sim, rules, stable_id, effects);
+            crate::sim::docking::building_dock::try_pending_entry(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &sim.object_placement_scope,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &sim.team_script_vm,
+                &sim.houses,
+                &sim.map,
+                &sim.ares_firestorm,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
+                rules,
+                stable_id,
+            );
             sim.apply_call_follow_ups(rules, effects);
         }
         // FootClass::AI tail 0x004DAEE1..0x004DAEF3, after the piggyback swap:
@@ -1405,7 +1486,7 @@ impl Simulation {
     ) {
         let scans = batched_scans(
             self.scan_batch.as_ref(),
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             self.session.binary_frame(),
             rules,
             overlay_registry,
@@ -1437,10 +1518,10 @@ impl Simulation {
                     &world.active_wave_links,
                     &world.team_script_vm,
                     &world.houses,
-                    world.zone_grid.as_ref(),
-                    world.path_grid.as_deref(),
-                    world.resolved_terrain.as_ref(),
-                    world.overlay_grid.as_ref(),
+                    world.map.zone_grid.as_ref(),
+                    world.map.path_grid.as_deref(),
+                    world.map.resolved_terrain.as_ref(),
+                    world.map.overlay_grid.as_ref(),
                     &world.power_states,
                     &world.planning,
                     index,
@@ -1473,10 +1554,10 @@ impl Simulation {
                         &world.active_wave_links,
                         &world.team_script_vm,
                         &world.houses,
-                        world.zone_grid.as_ref(),
-                        world.path_grid.as_deref(),
-                        world.resolved_terrain.as_ref(),
-                        world.overlay_grid.as_ref(),
+                        world.map.zone_grid.as_ref(),
+                        world.map.path_grid.as_deref(),
+                        world.map.resolved_terrain.as_ref(),
+                        world.map.overlay_grid.as_ref(),
                         &world.power_states,
                         &world.planning,
                         index,
@@ -1572,7 +1653,7 @@ impl Simulation {
             &self.object_custom_sounds,
             &self.houses,
             &self.idle_sleep,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             rules,
         );
         Ok(outcome)
@@ -1628,8 +1709,8 @@ fn visit_live_object(
         &sim.team_script_vm,
         &sim.houses,
         &sim.idle_sleep,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &sim.power_states,
         &sim.planning,
         &sim.trigger_runtime,
@@ -1754,7 +1835,7 @@ impl Simulation {
                     &sim.house_alliances,
                     &mut sim.sound_events,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                     &sim.super_weapons,
                     stable_id,
                     false,
@@ -1789,17 +1870,23 @@ impl Simulation {
                 )
             })
         {
-            outcome.bridge_state_changed |= sim.ares_foot_firestorm(
+            ares_foot_firestorm(
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.interner,
+                &sim.map,
+                &sim.ares_firestorm,
                 stable_id,
                 rules,
-                overlay_registry,
-                &mut object_ctx.effects,
+                overlay_registry.is_some(),
             );
+            sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
             ares_foot_tiberium_heal(
                 &mut sim.substrate.entities,
                 &sim.interner,
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 sim.session.binary_frame(),
                 stable_id,
                 rules,
@@ -1863,7 +1950,7 @@ impl Simulation {
                 sim.playfield_bounds(),
                 &mut sim.substrate.entities,
                 &sim.interner,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 stable_id,
                 rules,
             );
@@ -1880,8 +1967,8 @@ impl Simulation {
                 &sim.house_alliances,
                 &mut sim.houses,
                 &mut sim.reveal_viewers,
-                &sim.path_grid,
-                &sim.resolved_terrain,
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
                 &mut sim.dirty_cells,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
@@ -1893,7 +1980,7 @@ impl Simulation {
                 &sim.substrate.entities,
                 &mut sim.substrate.call_follow_ups,
                 &sim.interner,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.trigger_runtime,
                 sim.session.binary_frame(),
                 stable_id,
@@ -2002,7 +2089,7 @@ impl Simulation {
                         hover_attack,
                         deploy_to_land,
                         air_rate,
-                        sim.resolved_terrain.as_ref(),
+                        sim.map.resolved_terrain.as_ref(),
                         frame,
                     )
                 });
@@ -2045,7 +2132,7 @@ impl Simulation {
         foot_idle_scatter(
             &sim.substrate.entities,
             &mut sim.substrate.call_follow_ups,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             stable_id,
         );
@@ -2057,7 +2144,7 @@ impl Simulation {
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             stable_id,
             rules,
@@ -2088,7 +2175,7 @@ impl Simulation {
             &mut sim.scenario_rng,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             stable_id,
             rules,
         )
@@ -2136,10 +2223,10 @@ impl Simulation {
                 &mut sim.sound_events,
                 &mut sim.projectiles,
                 &mut sim.waves,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &mut sim.alpha_shapes,
                 stable_id,
@@ -2178,7 +2265,7 @@ impl Simulation {
                 &sim.substrate.entities,
                 &mut sim.substrate.call_follow_ups,
                 &sim.interner,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.ares_firestorm,
                 stable_id,
                 rules,
@@ -2221,7 +2308,7 @@ impl Simulation {
                 &sim.terrain_objects,
                 &sim.session,
                 &sim.team_script_vm,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 stable_id,
                 rules,
             ) {
@@ -2251,7 +2338,29 @@ impl Simulation {
             outcome.bridge_state_changed |= receipt.bridge_state_changed;
             outcome.destroyed_structure |= receipt.structure_destroyed;
             // Unit73666B..736685: a visceroid's UpdateVisceroid737180.
-            sim.unit_update_visceroid(stable_id, rules, &mut object_ctx.effects);
+            unit_update_visceroid(
+                sim.playfield_bounds(),
+                &sim.substrate.occupancy,
+                &sim.substrate.raw_cell_occupation,
+                &mut sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &sim.object_placement_scope,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &sim.team_script_vm,
+                &sim.houses,
+                &sim.map,
+                &sim.ares_firestorm,
+                stable_id,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
             // Firestorm 2.0 follows it with the Limpet Drone's Stage wrap.
             wrap_drone_stage(&mut sim.substrate.entities, &sim.interner, stable_id, rules);
             // UnitAI736689 Reload+424 follows FireAtTarget/Facing and
@@ -2280,21 +2389,45 @@ impl Simulation {
                 &mut sim.substrate,
                 &sim.interner,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 stable_id,
                 rules,
             );
             // Unit73671F..736817 follows that Commence (the CTF flag block
             // between them is unreachable).
-            sim.unit_ai_seek_repair(stable_id, rules, &mut object_ctx.effects);
-            // Unit73681D..73697B, the last block of UnitClass::AI.
-            crate::sim::miner::miner_system::unit_ai_nudge_off_refinery_pad(
-                sim,
+            unit_ai_seek_repair(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &sim.houses,
+                &sim.map,
+                &sim.ares_tunnels,
+                &sim.ext_modules,
                 stable_id,
                 rules,
-                &mut object_ctx.effects,
             );
+            sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
+            // Unit73681D..73697B, the last block of UnitClass::AI.
+            crate::sim::miner::miner_system::unit_ai_nudge_off_refinery_pad(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &sim.houses,
+                &sim.map,
+                &sim.ares_tunnels,
+                stable_id,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, &mut object_ctx.effects);
         }
         if category == Some(EntityCategory::Aircraft) {
             aircraft_crash_smoke(
@@ -2312,10 +2445,10 @@ impl Simulation {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.houses,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &mut sim.alpha_shapes,
                 stable_id,
@@ -2331,11 +2464,11 @@ impl Simulation {
                 &sim.fog,
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
-                &mut sim.zone_grid,
-                &mut sim.path_grid,
-                &sim.structure_navigation_cells,
-                &mut sim.resolved_terrain,
-                &mut sim.overlay_grid,
+                &mut sim.map.zone_grid,
+                &mut sim.map.path_grid,
+                &sim.map.structure_navigation_cells,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.overlay_grid,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
                 stable_id,

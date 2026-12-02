@@ -15,7 +15,7 @@
 //! radius up in it, turned by the sweep's angle. The picture is drawn
 //! scaled with linear filtering, which keeps the soft sweep smooth.
 
-use image::{ImageFormat, RgbaImage};
+use image::RgbaImage;
 
 use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
 use crate::render::gpu::GpuContext;
@@ -207,7 +207,7 @@ impl RadarMenuArt {
         let mut sprites = RgbaImage::new(256, 128);
         image::imageops::replace(&mut sprites, &blip, 0, 0);
         image::imageops::replace(&mut sprites, &pulse, 128, 0);
-        let limit = gpu.device.limits().max_texture_dimension_2d;
+        let limit = gpu.device().limits().max_texture_dimension_2d;
         if map.width().max(map.height()).max(grid.width()) > limit {
             log::warn!("The Radar menu art is larger than this GPU's {limit} px textures");
             return None;
@@ -215,8 +215,8 @@ impl RadarMenuArt {
         let texture = |image: &RgbaImage| {
             batch
                 .create_updatable_texture(
-                    &gpu.device,
-                    &gpu.queue,
+                    gpu.device(),
+                    gpu.queue(),
                     image.as_raw(),
                     image.width(),
                     image.height(),
@@ -226,8 +226,8 @@ impl RadarMenuArt {
         };
         let pixels = vec![0; (SWEEP_W * SWEEP_H * 4) as usize];
         let (sweep_texture, sweep_batch) = batch.create_updatable_texture(
-            &gpu.device,
-            &gpu.queue,
+            gpu.device(),
+            gpu.queue(),
             &pixels,
             SWEEP_W,
             SWEEP_H,
@@ -267,7 +267,7 @@ impl RadarMenuArt {
             };
             px.copy_from_slice(&[255, 0, 0, alpha]);
         }
-        gpu.queue.write_texture(
+        gpu.queue().write_texture(
             self.sweep_texture.as_image_copy(),
             &self.pixels,
             wgpu::TexelCopyBufferLayout {

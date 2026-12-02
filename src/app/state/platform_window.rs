@@ -2,9 +2,9 @@
 //!
 //! A normal launch owns a `winit` window. The Android map-picture helper
 //! renders offscreen in a service with no activity, and winit cannot make a
-//! window there; [`PlatformWindow::Headless`] answers every window question
+//! window there; [`PlatformWindow::headless`] answers every window question
 //! from the run's own frame size and makes the presentation calls no-ops. The
-//! game's own builds always hold `Winit`.
+//! game's own builds always hold a winit window.
 
 use std::sync::Arc;
 
@@ -12,8 +12,14 @@ use winit::dpi::{PhysicalSize, Position, Size};
 use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
-/// The window the game draws to.
-pub(crate) enum PlatformWindow {
+/// The window the game draws to. Its operations are the window calls the
+/// game makes; which window it is stays private.
+pub(crate) struct PlatformWindow {
+    surface: Surface,
+}
+
+/// What a [`PlatformWindow`] draws to.
+enum Surface {
     /// A real winit window.
     Winit(Arc<Window>),
     /// A hidden run's frame: no OS window, no surface, this many pixels.
@@ -22,22 +28,32 @@ pub(crate) enum PlatformWindow {
 
 impl Clone for PlatformWindow {
     fn clone(&self) -> Self {
-        match self {
-            Self::Winit(window) => Self::Winit(window.clone()),
-            Self::Headless(size) => Self::Headless(*size),
-        }
+        let surface = match &self.surface {
+            Surface::Winit(window) => Surface::Winit(window.clone()),
+            Surface::Headless(size) => Surface::Headless(*size),
+        };
+        Self { surface }
     }
 }
 
 impl PlatformWindow {
+    /// A real winit window.
+    pub(crate) fn from_winit(window: Arc<Window>) -> Self {
+        Self {
+            surface: Surface::Winit(window),
+        }
+    }
+
     pub(crate) fn headless(size: PhysicalSize<u32>) -> Self {
-        Self::Headless(size)
+        Self {
+            surface: Surface::Headless(size),
+        }
     }
 
     fn winit(&self) -> Option<&Arc<Window>> {
-        match self {
-            Self::Winit(window) => Some(window),
-            Self::Headless(_) => None,
+        match &self.surface {
+            Surface::Winit(window) => Some(window),
+            Surface::Headless(_) => None,
         }
     }
 
@@ -60,6 +76,36 @@ impl PlatformWindow {
         self.winit().is_some_and(|window| window.has_focus())
     }
 
+    /// X11's input focus stays on the window during a global shortcut's
+    /// keyboard grab, even though winit reports `Focused(false)`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_x11_input_focus(&self) -> bool {
+        use raw_window_handle::{
+            HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+        };
+
+        let Some(window) = self.winit() else {
+            return false;
+        };
+        let (Ok(display), Ok(handle)) = (window.display_handle(), window.window_handle()) else {
+            return false;
+        };
+        let (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) =
+            (display.as_raw(), handle.as_raw())
+        else {
+            return false;
+        };
+        let (Some(display), Ok(xlib)) = (display.display, x11_dl::xlib::Xlib::open()) else {
+            return false;
+        };
+        let (mut focused, mut revert_to) = (0, 0);
+        // SAFETY: winit's borrowed display handle is live, and Xlib writes
+        // the focus window and revert policy to the two stack slots.
+        let ok =
+            unsafe { (xlib.XGetInputFocus)(display.as_ptr().cast(), &mut focused, &mut revert_to) };
+        ok != 0 && focused == handle.window
+    }
+
     pub(crate) fn scale_factor(&self) -> f64 {
         self.winit().map_or(1.0, |window| window.scale_factor())
     }
@@ -69,16 +115,16 @@ impl PlatformWindow {
     }
 
     pub(crate) fn inner_size(&self) -> PhysicalSize<u32> {
-        match self {
-            Self::Winit(window) => window.inner_size(),
-            Self::Headless(size) => *size,
+        match &self.surface {
+            Surface::Winit(window) => window.inner_size(),
+            Surface::Headless(size) => *size,
         }
     }
 
     pub(crate) fn id(&self) -> WindowId {
-        match self {
-            Self::Winit(window) => window.id(),
-            Self::Headless(_) => WindowId::dummy(),
+        match &self.surface {
+            Surface::Winit(window) => window.id(),
+            Surface::Headless(_) => WindowId::dummy(),
         }
     }
 
@@ -173,9 +219,9 @@ impl PlatformWindow {
 
     /// The size with the window's frame; a hidden run has no frame.
     pub(crate) fn outer_size(&self) -> PhysicalSize<u32> {
-        match self {
-            Self::Winit(window) => window.outer_size(),
-            Self::Headless(size) => *size,
+        match &self.surface {
+            Surface::Winit(window) => window.outer_size(),
+            Surface::Headless(size) => *size,
         }
     }
 

@@ -7,7 +7,7 @@
 //! ## Dependency rules
 //! - Internal to `presentation::render` — only called from mod.rs.
 
-use crate::app::diagnostics::debug_overlays;
+use crate::app::diagnostics::debug_overlays::{self, DebugOverlay, DebugOverlays};
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
 use crate::app::input::commands::preferred_local_owner;
@@ -37,6 +37,7 @@ mod ferry_lines;
 mod guard_zone_lines;
 #[path = "planning_lines.rs"]
 mod planning_lines;
+use crate::app::strings::Strings;
 
 // ---------------------------------------------------------------------------
 // Phase structs — group related instance vectors for clean data flow
@@ -263,6 +264,7 @@ pub(super) fn build_world_instances(
     frontend: &FrontendState,
     match_state: &mut MatchState,
     process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     sw: f32,
     sh: f32,
@@ -384,7 +386,7 @@ pub(super) fn build_world_instances(
     let smudge = smudges.instances;
 
     let objects_started = Instant::now();
-    renderer.vxl_pose_frame_cache.borrow_mut().begin_frame();
+    renderer.unit_frame.poses().borrow_mut().begin_frame();
     // Every voxel render shares the renderer's buffers and the UseBuffer
     // latch (`crate::render::voxel_image_cache`), so the objects draw in
     // the order Tactical draws them: the Display members, layer by layer
@@ -882,7 +884,7 @@ pub(super) fn build_world_instances(
         renderer,
         frontend,
         match_state,
-        process_assets,
+        strings,
         persistence,
         &building_body_opportunities,
     );
@@ -962,7 +964,9 @@ pub(super) fn build_world_instances(
                 sim,
                 frame,
                 rules: crate::app::state::active_rules(frontend, match_state),
-                player: local_owner.as_deref().and_then(|name| sim.interner().get(name)),
+                player: local_owner
+                    .as_deref()
+                    .and_then(|name| sim.interner().get(name)),
                 hovered: crate::app::presentation::ui_overlays::health_hover_target(hover),
                 viewport: crate::app::presentation::ui_overlays::StatusViewport {
                     camera: [match_state.input.camera_x, match_state.input.camera_y],
@@ -1163,13 +1167,13 @@ fn build_smudge_instances(
 
 /// Build debug visualization instances (only when toggled on via hotkeys).
 pub(super) fn build_debug_instances(
-    diag: &DiagnosticsState,
+    overlays: &DebugOverlays,
     match_state: &MatchState,
     bit_font: &crate::render::bit_font::BitFont,
     sw: f32,
     sh: f32,
 ) -> DebugInstances {
-    let foot_path = if diag.debug_show_foot_path {
+    let foot_path = if overlays.shows(DebugOverlay::FootPath) {
         debug_overlays::build_foot_path_overlay_instances(match_state, bit_font, sw, sh)
     } else {
         debug_overlays::FootPathInstances {
@@ -1179,17 +1183,17 @@ pub(super) fn build_debug_instances(
         }
     };
     DebugInstances {
-        pathgrid: if diag.debug_show_pathgrid {
-            debug_overlays::build_terrain_cost_overlay_instances(diag, match_state, sw, sh)
+        pathgrid: if overlays.shows(DebugOverlay::TerrainCosts) {
+            debug_overlays::build_terrain_cost_overlay_instances(overlays, match_state, sw, sh)
         } else {
             Vec::new()
         },
-        cell_grid: if diag.debug_show_cell_grid {
+        cell_grid: if overlays.shows(DebugOverlay::CellGrid) {
             debug_overlays::build_cell_grid_overlay_instances(match_state, sw, sh)
         } else {
             Vec::new()
         },
-        path: if diag.debug_show_pathgrid {
+        path: if overlays.shows(DebugOverlay::TerrainCosts) {
             debug_overlays::build_path_overlay_instances(match_state, sw, sh)
         } else {
             Vec::new()
@@ -1197,7 +1201,7 @@ pub(super) fn build_debug_instances(
         foot_stroke: foot_path.stroke,
         foot_nodes: foot_path.nodes,
         foot_text: foot_path.text,
-        heightmap: if diag.debug_show_heightmap {
+        heightmap: if overlays.shows(DebugOverlay::Heightmap) {
             debug_overlays::build_heightmap_overlay_instances(match_state, sw, sh)
         } else {
             Vec::new()
@@ -1257,7 +1261,7 @@ pub(super) fn update_minimap(
     // VERA's HD radar draws at the sidebar's whole scale while it is on; a
     // fractional surface has none (a 1.5x radar has no whole pixel grid).
     let hd_scale = persistence
-        .hd_radar(platform.capture_choices())
+        .hd_radar(platform.capture.choices())
         .then(|| {
             crate::app::state::sidebar_frame(
                 platform,
@@ -1272,8 +1276,8 @@ pub(super) fn update_minimap(
         .map(|scale| scale as u32);
     if let Some(minimap) = match_state.match_presentation.minimap.as_mut() {
         minimap.set_hd_scale(
-            &renderer.gpu.device,
-            &renderer.gpu.queue,
+            renderer.gpu.device(),
+            renderer.gpu.queue(),
             &renderer.batch_renderer,
             hd_scale,
         );
@@ -1294,8 +1298,8 @@ pub(super) fn update_minimap(
             let view = runtime.view();
             Ok::<_, std::convert::Infallible>(
                 minimap.update_unit_dots(
-                    &renderer.gpu.device,
-                    &renderer.gpu.queue,
+                    renderer.gpu.device(),
+                    renderer.gpu.queue(),
                     frame,
                     view.logic_order(),
                     view.houses(),
@@ -1712,8 +1716,8 @@ fn build_placement_ghost(
     let presentation = &match_state.match_presentation;
     let mut art = presentation.placement_preview_art.borrow_mut();
     art.build_instance(
-        &renderer.gpu.device,
-        &renderer.gpu.queue,
+        renderer.gpu.device(),
+        renderer.gpu.queue(),
         &renderer.batch_renderer,
         assets,
         rules,
@@ -1742,7 +1746,7 @@ pub(super) fn build_sidebar_instances(
     renderer: &RendererState,
     frontend: &FrontendState,
     match_state: &mut MatchState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
 ) -> SidebarInstances {
     // Nothing below changes the retained view; the minimap build and the
@@ -1793,15 +1797,23 @@ pub(super) fn build_sidebar_instances(
 
     let (minimap, viewport_rect, content_boundary) = if minimap_visible {
         let markers = match_state.ui_modules.as_ref().map(|ui| {
-            let sim = match_state.sim_runtime.presentation().map(|rt| &rt.simulation);
+            let sim = match_state
+                .sim_runtime
+                .presentation()
+                .map(|rt| &rt.simulation);
             let frame = match_state.sim_runtime.frame();
             let player = crate::app::input::commands::preferred_local_owner_name(match_state);
-            let player = sim.and_then(|sim| player.as_deref().and_then(|name| sim.interner().get(name)));
+            let player =
+                sim.and_then(|sim| player.as_deref().and_then(|name| sim.interner().get(name)));
             let rules = crate::app::state::active_rules(frontend, match_state);
             crate::app::ui_modules::field::radar_markers(ui, |id| {
                 let entity = frame?.object(id)?;
                 crate::app::presentation::ui_overlays::module_status_anchor(
-                    sim?, entity, rules, player, match_state.sandbox_full_visibility,
+                    sim?,
+                    entity,
+                    rules,
+                    player,
+                    match_state.sandbox_full_visibility,
                 )?;
                 Some((entity.position.rx(), entity.position.ry()))
             })
@@ -1996,7 +2008,7 @@ pub(super) fn build_sidebar_instances(
                     )
                 })
                 .map_or(layout_spec.sidebar_width, |plate| plate.pixel_size[0]),
-            &process_assets.csf_text("TXT_TIME_FORMAT_HOURS"),
+            &strings.text("TXT_TIME_FORMAT_HOURS"),
             shown.as_deref(),
             money.align,
             // The layout's `[Money] Color=`.
@@ -2018,7 +2030,7 @@ pub(super) fn build_sidebar_instances(
         renderer,
         frontend,
         match_state,
-        process_assets,
+        strings,
         persistence,
     );
     let layout_parts = &mut match_state.match_presentation.added_part_huds.side;

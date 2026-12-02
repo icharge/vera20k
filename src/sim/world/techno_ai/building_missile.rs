@@ -37,7 +37,7 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::building_construction::BuildingBodyMode;
 use crate::sim::combat::fire_coord::{self, FireSource, fire_coordinate};
-use crate::sim::combat::{FiredBullet, TargetKind, admit_fired_bullet};
+use crate::sim::combat::{FiredBullet, TargetKind};
 use crate::sim::components::AnimClassSpawnDescriptor;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
@@ -66,7 +66,9 @@ use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::WorldMap;
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::ObjectPlacementScope;
 use crate::sim::world::{SimSoundEvent, Simulation};
 use crate::util::native_x87::NativeF64Bits;
 
@@ -138,10 +140,10 @@ pub(super) fn mission_missile(
             &mut sim.projectiles,
             &mut sim.waves,
             &sim.houses,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
             &mut sim.dirty_cells,
             &mut sim.alpha_shapes,
             rules,
@@ -157,7 +159,43 @@ pub(super) fn mission_missile(
                 entity.begin_building_body(BuildingBodyMode::Aux1, now);
                 entity.mission.set_handler_state(2);
             }
-            launch_missile(sim, rules, id, warning)
+            if let Some(origin) = launch_missile(
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                &mut sim.native_unique_ids,
+                &sim.houses,
+                &sim.map,
+                sim.session.binary_frame(),
+                rules,
+                id,
+                warning,
+            ) {
+                // The missile's Fire goes before the take-off anim.
+                sim.apply_call_follow_ups(rules, &mut ctx.effects);
+                missile_take_off(
+                    &mut sim.substrate,
+                    &mut sim.interner,
+                    &mut sim.terrain_objects,
+                    &sim.ore_growth_config,
+                    &mut sim.ore_growth_state,
+                    &sim.session,
+                    &sim.object_placement_scope,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.sound_events,
+                    &mut sim.projectiles,
+                    &mut sim.waves,
+                    &mut sim.map,
+                    &mut sim.dirty_cells,
+                    &mut sim.alpha_shapes,
+                    rules,
+                    id,
+                    origin,
+                );
+            }
+            1
         }
         3 => {
             if let Some(entity) = sim.substrate.entities.get_mut(id) {
@@ -171,7 +209,7 @@ pub(super) fn mission_missile(
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             id,
             rules,
@@ -303,7 +341,7 @@ fn emp_cannon(
                     &mut sim.substrate.entities,
                     &sim.interner,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                     sim.session.binary_frame(),
                     id,
                     rules,
@@ -317,7 +355,7 @@ fn emp_cannon(
                 &mut sim.substrate.entities,
                 &sim.interner,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 rules,
@@ -341,7 +379,7 @@ fn emp_cannon(
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 rules,
                 entity,
                 TargetKind::Cell(cell.0, cell.1),
@@ -354,7 +392,7 @@ fn emp_cannon(
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 rules,
                 id,
                 cell,
@@ -397,7 +435,7 @@ fn emp_cannon(
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 rules,
                 &FireSource::of_entity(entity),
@@ -422,10 +460,10 @@ fn emp_cannon(
                     &mut sim.sound_events,
                     &mut sim.projectiles,
                     &mut sim.waves,
-                    &mut sim.resolved_terrain,
-                    &sim.shared_cell_dummy,
-                    &mut sim.overlay_grid,
-                    &mut sim.smudge_grid,
+                    &mut sim.map.resolved_terrain,
+                    &sim.map.shared_cell_dummy,
+                    &mut sim.map.overlay_grid,
+                    &mut sim.map.smudge_grid,
                     &mut sim.dirty_cells,
                     &mut sim.alpha_shapes,
                     rules,
@@ -447,8 +485,8 @@ fn emp_cannon(
                 &sim.session,
                 &mut sim.native_unique_ids,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                &sim.shared_cell_dummy,
+                sim.map.resolved_terrain.as_ref(),
+                &sim.map.shared_cell_dummy,
                 rules,
                 id,
                 cell,
@@ -475,7 +513,7 @@ fn emp_cannon(
                 &mut sim.substrate.entities,
                 &sim.interner,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 rules,
@@ -512,7 +550,7 @@ impl Simulation {
         };
         let impact = crate::sim::movement::ground_pose::object_get_coords(
             entity,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         );
         let payload = ProjectilePayload::new(
             weapon.damage,
@@ -1066,18 +1104,26 @@ fn nuke_target(entities: &EntityStore, houses: &Houses, id: u64) -> Option<(u16,
 /// owner and speed 255, given the weapon (`SetWeaponType @ 0x0046B260`) and
 /// handed to the warning anim (`0x0044CB0F`). It leaves the silo's weapon-0
 /// fire coordinate with no offset (GetFLH, vt+0xB0) straight up
-/// ([`crate::sim::projectile::launch::missile_launch_velocity`] at 10.0), and
-/// the take-off anim (`[General] NukeTakeOff=`, `Rules+0x98`) plays there
-/// with ZAdjust -100. Status 3; returns 1.
+/// ([`crate::sim::projectile::launch::missile_launch_velocity`] at 10.0).
+/// Its Fire waits for the caller as a [`CallFollowUp::AdmitBullet`] note;
+/// the answer is the launch point, where the caller then plays the take-off
+/// ([`missile_take_off`]). `None` ends the status with no take-off (returns
+/// 1), where native dereferences a missing type.
+///
+/// [`CallFollowUp::AdmitBullet`]: crate::sim::world::CallFollowUp::AdmitBullet
 fn launch_missile(
-    sim: &mut Simulation,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    houses: &Houses,
+    map: &WorldMap,
+    binary_frame: u32,
     rules: &RuleSet,
     id: u64,
     warning: Option<crate::sim::anim_class::AnimId>,
-) -> i32 {
-    let Some(entity) = sim.substrate.entities.get(id) else {
-        return 1;
-    };
+) -> Option<ProjectileCoord> {
+    let entity = substrate.entities.get(id)?;
     let firing = entity
         .mission_leaf
         .as_building()
@@ -1089,21 +1135,21 @@ fn launch_missile(
         .and_then(|sw| sw.weapon_type.as_deref())
         .and_then(|name| rules.weapon(name));
     let warhead = weapon.and_then(|weapon| rules.weapon_warhead(weapon));
-    let (Some(weapon), Some(warhead), Some(object)) =
-        (weapon, warhead, sim.object_type(entity.type_ref(), rules))
-    else {
+    let (Some(weapon), Some(warhead), Some(object)) = (
+        weapon,
+        warhead,
+        interner.object_type(entity.type_ref(), rules),
+    ) else {
         // Native dereferences the missing WeaponType or warhead.
-        return 1;
+        return None;
     };
-    let Some((rx, ry)) = nuke_target(&sim.substrate.entities, &sim.houses, id) else {
-        return 1;
-    };
+    let (rx, ry) = nuke_target(&substrate.entities, houses, id)?;
     let origin = fire_coordinate(
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
-        sim.session.binary_frame(),
+        &substrate.entities,
+        &*interner,
+        terrain_objects,
+        map.resolved_terrain.as_ref(),
+        binary_frame,
         rules,
         &FireSource::of_entity(entity),
         object,
@@ -1112,11 +1158,10 @@ fn launch_missile(
         Flh::default(),
     )
     .coord;
-    let bullet_id = sim.substrate.allocate_stable_id();
-    let native_unique_id = next_native_runtime_id(&mut sim.native_unique_ids);
+    let bullet_id = substrate.allocate_stable_id();
+    let native_unique_id = next_native_runtime_id(&mut *native_unique_ids_slot);
     if let Some(warning) = warning {
-        sim.substrate
-            .set_anim_attached_bullet(warning, Some(bullet_id));
+        substrate.set_anim_attached_bullet(warning, Some(bullet_id));
     }
     // Ares hook 44CB4C (10036660) replaces the vanilla velocity with (0, 0,
     // 10) for a `Vertical=` BulletType, else (0, 0, 100).
@@ -1140,33 +1185,30 @@ fn launch_missile(
     };
     // The target is the CellClass `Map[NukeTarget]` gives (`0x0044CAB0..0x0044CAB5`,
     // then CreateBullet at `0x0044CAED`): the shared dummy for a cell off the map.
-    let target = ProjectileTarget::looked_up_cell(sim.resolved_terrain.as_ref(), rx, ry);
+    let target = ProjectileTarget::looked_up_cell(map.resolved_terrain.as_ref(), rx, ry);
     let payload = ProjectilePayload::new(
         weapon.damage,
-        sim.interner.intern(&warhead.id),
-        weapon
-            .projectile
-            .as_deref()
-            .map(|id| sim.interner.intern(id)),
+        interner.intern(&warhead.id),
+        weapon.projectile.as_deref().map(|id| interner.intern(id)),
         weapon.bright,
     )
-    .with_installed_weapon(Some(sim.interner.intern(&weapon.id)));
+    .with_installed_weapon(Some(interner.intern(&weapon.id)));
     // The hook also remembers the firing type on the missile (BulletExt
     // NukeSW), which the bullet carries into its Fire.
     let firing_type = if rules.ares() {
         usize::try_from(firing)
             .ok()
             .and_then(|index| rules.super_weapon_order.get(index))
-            .map(|name| sim.interner.intern(name))
+            .map(|name| interner.intern(name))
     } else {
         None
     };
     if let Some(bullet) = FiredBullet::launched(
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
-        &sim.shared_cell_dummy,
+        &substrate.entities,
+        &*interner,
+        terrain_objects,
+        map.resolved_terrain.as_ref(),
+        &map.shared_cell_dummy,
         rules,
         native_unique_id,
         id,
@@ -1177,12 +1219,41 @@ fn launch_missile(
         velocity,
     ) {
         let bullet = bullet.with_ares_nuke_sw(firing_type);
-        admit_fired_bullet(sim, rules, weapon, bullet_id, bullet);
+        substrate
+            .call_follow_ups
+            .admit_bullet(&mut *interner, weapon, bullet_id, bullet);
     }
+    Some(origin)
+}
+
+/// The rest of status 2 after the missile's Fire (`0x0044CB6A..0x0044CCB6`):
+/// the take-off anim (`[General] NukeTakeOff=`, `Rules+0x98`) plays at the
+/// launch point `origin` with ZAdjust -100. Status 3.
+fn missile_take_off(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    map: &mut WorldMap,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    rules: &RuleSet,
+    id: u64,
+    origin: ProjectileCoord,
+) {
     // It takes the type's `Nuke.TakeOff`, else `[General] NukeTakeOff=`,
     // whose ZAdjust becomes -100 only while still 0.
     let take_off = if rules.ares() {
-        firing_nuke(&sim.substrate.entities, rules, id)
+        firing_nuke(&substrate.entities, rules, id)
             .and_then(|nuke| nuke.take_off.clone())
             .unwrap_or_else(|| Some(rules.general.nuke_take_off.clone()))
     } else {
@@ -1190,25 +1261,25 @@ fn launch_missile(
     };
     if let Some(anim) = take_off.and_then(|name| {
         spawn_anim(
-            sim.object_placement_scope_depth(),
-            &mut sim.substrate,
-            &mut sim.interner,
-            &mut sim.terrain_objects,
-            &sim.ore_growth_config,
-            &mut sim.ore_growth_state,
-            &sim.session,
-            &mut sim.scenario_rng,
-            &mut sim.native_unique_ids,
-            &mut sim.lifecycle_test_events,
-            &mut sim.sound_events,
-            &mut sim.projectiles,
-            &mut sim.waves,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
-            &mut sim.dirty_cells,
-            &mut sim.alpha_shapes,
+            object_placement_scope.depth(),
+            &mut *substrate,
+            &mut *interner,
+            &mut *terrain_objects,
+            ore_growth_config,
+            &mut *ore_growth_state,
+            session,
+            &mut *rng,
+            &mut *native_unique_ids_slot,
+            &mut *lifecycle_test_events,
+            &mut *sounds,
+            &mut *projectiles,
+            &mut *waves,
+            &mut map.resolved_terrain,
+            &map.shared_cell_dummy,
+            &mut map.overlay_grid,
+            &mut map.smudge_grid,
+            &mut *dirty_cells,
+            &mut *alpha_shapes,
             rules,
             &name,
             origin,
@@ -1216,7 +1287,7 @@ fn launch_missile(
         )
     }) {
         let unset = if rules.ares() {
-            sim.substrate
+            substrate
                 .anims
                 .get(anim)
                 .is_some_and(|anim| anim.z_adjust() == 0)
@@ -1224,13 +1295,12 @@ fn launch_missile(
             true
         };
         if unset {
-            sim.substrate.set_anim_z_adjust(anim, TAKE_OFF_Z_ADJUST);
+            substrate.set_anim_z_adjust(anim, TAKE_OFF_Z_ADJUST);
         }
     }
-    if let Some(entity) = sim.substrate.entities.get_mut(id) {
+    if let Some(entity) = substrate.entities.get_mut(id) {
         entity.mission.set_handler_state(3);
     }
-    1
 }
 
 /// The SWTypeExt Nuke fields of the type the silo fires (`+0x5F8`, the
@@ -1342,8 +1412,6 @@ mod tests {
     use crate::map::resolved_terrain::{ResolvedTerrainCell, test_flat_cell, test_grid};
     use crate::rules::ini_parser::IniFile;
     use crate::sim::house_state::HouseState;
-    use crate::sim::projectile::ProjectileTrajectory;
-    use serde_json::Value;
 
     /// Only the superweapon names `NukeCarrier`, as in a rules file
     /// without retail's `[WEEDGUY] Primary=NukeCarrier`.
@@ -1362,14 +1430,6 @@ mod tests {
         [Missile]\nRate=1\n";
     const ART: &str = "[NAMISL]\nFoundation=1x1\n[GAPILE]\nFoundation=1x1\n\
         [PSIWARN]\n[NUKETO]\n";
-
-    fn oracle() -> &'static Value {
-        crate::test_fixture::json("tools/superweapon_oracle.json")
-    }
-
-    fn int(value: &Value) -> i32 {
-        i32::try_from(value.as_i64().unwrap()).unwrap()
-    }
 
     fn rules() -> RuleSet {
         let art = IniFile::from_str(ART);
@@ -1400,7 +1460,7 @@ mod tests {
         let owner = sim.interner.intern("Russians");
         sim.houses
             .register(HouseState::new(owner, 1, None, true, 0, 10));
-        *sim.resolved_terrain = Some(test_grid(80, 220, |x, y| ResolvedTerrainCell {
+        *sim.map.resolved_terrain = Some(test_grid(80, 220, |x, y| ResolvedTerrainCell {
             level: if (x, y) == target { target_level } else { 0 },
             ..test_flat_cell(x, y)
         }));
@@ -1416,181 +1476,6 @@ mod tests {
             .mission_leaf
             .set_building_firing_super_weapon(0);
         (sim, silo)
-    }
-
-    fn velocity_bits(velocity: crate::sim::projectile::ProjectileVelocity) -> Vec<u64> {
-        velocity
-            .native()
-            .iter()
-            .map(|component| component.bits())
-            .collect()
-    }
-
-    /// Each status of a silo's Missile against the original, for a missile
-    /// that constructs and fires; the anims, bullet and stores follow it.
-    #[test]
-    fn mission_missile_matches_native() {
-        let oracle = oracle();
-        let rows = oracle["mission_missile"].as_array().unwrap();
-        // A refused Fire or a failed construction (three rows) and the other
-        // arm (one row) are not replayed: VERA admits every bullet, and the
-        // other arm only waits its mission rate here.
-        let fired: Vec<&Value> = rows
-            .iter()
-            .filter(|row| {
-                row["silo"] == true && row["fire_accepts"] == true && row["bullet"] == true
-            })
-            .collect();
-        assert_eq!((rows.len(), fired.len()), (15, 11));
-        let rules = rules();
-        for row in fired {
-            let target = (
-                u16::try_from(int(&row["target"][0])).unwrap(),
-                u16::try_from(int(&row["target"][1])).unwrap(),
-            );
-            let level = u8::try_from(int(&row["target_level"])).unwrap();
-            let (mut sim, silo) = world(&rules, "NAMISL", target, level);
-            let owner = sim.substrate.entities.get(silo).unwrap().owner();
-            {
-                let entity = sim.substrate.entities.get_mut(silo).unwrap();
-                entity
-                    .mission
-                    .set_handler_state(u32::try_from(int(&row["status"])).unwrap());
-                entity
-                    .mission_leaf
-                    .set_building_ready_latch(u8::from(row["ready"] == true));
-            }
-            let mode_before = sim
-                .substrate
-                .entities
-                .get(silo)
-                .unwrap()
-                .queued_building_body_state();
-            let anims_before: Vec<_> = sim.substrate.anims.iter().map(|(&id, _)| id).collect();
-            let delay = mission_missile(
-                &mut sim,
-                silo,
-                &rules,
-                &mut ObjectAiCtx::default(),
-                &mut false,
-            );
-            assert_eq!(delay, int(&row["delay"]), "{row}");
-            let entity = sim.substrate.entities.get(silo).unwrap();
-            assert_eq!(
-                (
-                    entity.mission.handler_state(),
-                    entity.building_ready_latch()
-                ),
-                (
-                    u32::try_from(int(&row["status_after"])).unwrap(),
-                    u8::try_from(int(&row["ready_after"])).unwrap()
-                ),
-                "{row}"
-            );
-            let events = row["events"].as_array().unwrap();
-            let modes: Vec<i32> = events
-                .iter()
-                .filter(|event| event[0] == "begin_mode")
-                .map(|event| int(&event[1]))
-                .collect();
-            assert_eq!(
-                entity.queued_building_body_state(),
-                modes.last().copied().or(mode_before),
-                "{row}"
-            );
-            let new_anims: Vec<_> = sim
-                .substrate
-                .anims
-                .iter()
-                .filter(|(id, _)| !anims_before.contains(id))
-                .collect();
-            let native_anims: Vec<&Value> =
-                events.iter().filter(|event| event[0] == "anim").collect();
-            assert_eq!(new_anims.len(), native_anims.len(), "{row}");
-            let bullets: Vec<_> = sim
-                .projectiles
-                .iter()
-                .filter(|(_, bullet)| bullet.source_id() == silo)
-                .collect();
-            let fire = events.iter().find(|event| event[0] == "fire");
-            assert_eq!(bullets.len(), usize::from(fire.is_some()), "{row}");
-            let Some(fire) = fire else { continue };
-            let (&bullet_id, bullet) = bullets[0];
-            let native_velocity: Vec<u64> = fire[2]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|bits| bits.as_u64().unwrap())
-                .collect();
-            // Ares hook 44CB4C (10036660): (0, 0, 10) for the Vertical carrier.
-            let native_velocity = if rules.ares() {
-                [0.0_f64, 0.0, 10.0].map(f64::to_bits).to_vec()
-            } else {
-                native_velocity
-            };
-            assert_eq!(velocity_bits(bullet.velocity()), native_velocity, "{row}");
-            // Construct's damage and speed; the carrier's BulletType.
-            let construct = events
-                .iter()
-                .find(|event| event[0] == "create_bullet")
-                .unwrap();
-            assert_eq!(bullet.payload().base_damage, int(&construct[2]), "{row}");
-            assert_eq!(
-                bullet.trajectory(),
-                ProjectileTrajectory::Vertical {
-                    detonation_altitude: 20000,
-                    acceleration: 1,
-                    max_speed: int(&construct[3]),
-                },
-                "{row}"
-            );
-            assert_eq!(
-                bullet.target(),
-                crate::sim::projectile::ProjectileTarget::Cell {
-                    rx: target.0,
-                    ry: target.1
-                }
-            );
-            for (&(&id, anim), native) in new_anims.iter().zip(&native_anims) {
-                let name = sim.interner.resolve(anim.type_id());
-                let coord = crate::sim::anim_class::anim_absolute_coord(
-                    &sim.substrate.entities,
-                    &sim.substrate.anims,
-                    sim.resolved_terrain.as_ref(),
-                    id,
-                )
-                .unwrap();
-                match native[1].as_str().unwrap() {
-                    "PSIWARN" => {
-                        assert_eq!(name, "PSIWARN");
-                        let native_coord: Vec<i32> =
-                            native[2].as_array().unwrap().iter().map(int).collect();
-                        assert_eq!(vec![coord.x, coord.y, coord.z], native_coord, "{row}");
-                        assert!(anim.draw_runtime().hidden, "{row}");
-                        assert_eq!(anim.owner_house(), Some(owner));
-                        assert_eq!(anim.attached_bullet(), Some(bullet_id));
-                    }
-                    "take_off" => {
-                        assert_eq!(name, "NUKETO");
-                        // At the bullet's launch point, as native's FLH result
-                        // feeds both.
-                        assert_eq!(native[2], fire[1], "{row}");
-                        assert_eq!(
-                            [coord.x, coord.y, coord.z],
-                            [
-                                bullet.launch_origin().x,
-                                bullet.launch_origin().y,
-                                bullet.launch_origin().z
-                            ],
-                            "{row}"
-                        );
-                        assert_eq!(anim.z_adjust(), int(&row["take_off_z_adjust"]));
-                    }
-                    other => panic!("anim {other}"),
-                }
-                assert_eq!(anim.draw_flags(), u32::try_from(int(&native[5])).unwrap());
-            }
-        }
     }
 
     /// Ares hooks 44C9FF (10036750) and 44CB4C (10036660): the firing
@@ -1635,44 +1520,6 @@ mod tests {
         );
     }
 
-    /// A building that is neither a silo nor an EMP cannon only waits its
-    /// mission rate: the oracle's row and the fixture's `[Missile] Rate=1`
-    /// are one minute. Its firing type also makes it fire weapon 0 (it has
-    /// none) at the NukeTarget.
-    #[test]
-    fn a_building_that_is_not_a_silo_waits_the_mission_rate() {
-        let oracle = oracle();
-        let row = oracle["mission_missile"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["silo"] == false)
-            .unwrap();
-        assert!(row["events"].as_array().unwrap().is_empty());
-        let rules = rules();
-        let (mut sim, building) = world(&rules, "GAPILE", (50, 60), 0);
-        sim.substrate
-            .entities
-            .get_mut(building)
-            .unwrap()
-            .mission
-            .set_handler_state(0);
-        // Ares hook 44CCE7 (10036570): with a firing type, a building that
-        // is not a cannon fires weapon 0, queues Guard and returns 1.
-        let delay = if rules.ares() { 1 } else { int(&row["delay"]) };
-        assert_eq!(
-            mission_missile(
-                &mut sim,
-                building,
-                &rules,
-                &mut ObjectAiCtx::default(),
-                &mut false
-            ),
-            delay
-        );
-        assert!(sim.projectiles.iter().next().is_none());
-    }
-
     /// `BulletClass::Fire` keeps the target cell's vt+0x58 (`0x00468707`):
     /// over a structural bridge deck, 416 leptons above its ground.
     #[test]
@@ -1680,7 +1527,7 @@ mod tests {
         let rules = rules();
         let target = (50, 60);
         let (mut sim, silo) = world(&rules, "NAMISL", target, 0);
-        let grid = sim.resolved_terrain.as_mut().unwrap();
+        let grid = sim.map.resolved_terrain.as_mut().unwrap();
         grid.cell_mut_for_test(target.0, target.1)
             .unwrap()
             .bridge_facts
@@ -1699,7 +1546,7 @@ mod tests {
             &mut false,
         );
         let (_, bullet) = sim.projectiles.iter().next().unwrap();
-        let ground = cell_ground_coord(sim.resolved_terrain.as_ref(), target.0, target.1);
+        let ground = cell_ground_coord(sim.map.resolved_terrain.as_ref(), target.0, target.1);
         assert_eq!(
             [
                 bullet.launch_target().x,

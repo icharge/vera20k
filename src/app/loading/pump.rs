@@ -10,6 +10,7 @@
 //! in the private `tests` child.
 
 mod render;
+use crate::app::ui_sound::{UiSounds, play_ui_sounds};
 pub(crate) use render::push_progress_meter;
 
 #[cfg(all(test, tests_app))]
@@ -1306,6 +1307,7 @@ pub(crate) fn cancel_network_loading(state: &mut AppState, text: &str) -> bool {
             &mut state.frontend,
             &state.match_state,
             &state.process_assets,
+            &state.strings,
             crate::ui::lan_shell::LanChatLine {
                 text: text.encode_utf16().collect(),
                 color: u32::MAX,
@@ -1455,6 +1457,7 @@ pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
         &state.frontend,
         &mut state.match_state,
         &state.process_assets,
+        &state.strings,
         &mut state.audio,
         &state.persistence,
         wall_ms,
@@ -1492,8 +1495,7 @@ pub(crate) fn begin_loading(state: &mut AppState, request: LoadingRequest) {
     let mut session = LoadingSession::from_request(request);
     session.job.ra2_dir = state
         .platform
-        .game_config
-        .as_ref()
+        .game_config()
         .map(|config| config.paths.ra2_dir.clone());
     // Resolve the backing fill from the live rules `[Colors]` schemes now that
     // `state.rules` is reachable (the native ctor only sees the launch session).
@@ -1793,7 +1795,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                 && let Some(mut network) = crate::app::lan_service::LoadingNetworkService::borrow(
                     &mut state.match_state.session,
                     state.match_state.lan_service.as_mut(),
-                    state.platform.capture_client_size.is_some(),
+                    state.platform.capture.running(),
                 )?
             {
                 return network.resume(&mut native.progress_row);
@@ -1869,7 +1871,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
         let network = match crate::app::lan_service::LoadingNetworkService::borrow(
             &mut state.match_state.session,
             state.match_state.lan_service.as_mut(),
-            state.platform.capture_client_size.is_some(),
+            state.platform.capture.running(),
         ) {
             Ok(network) => network,
             Err(error) => {
@@ -1891,8 +1893,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                 false,
                 state
                     .platform
-                    .game_config
-                    .as_ref()
+                    .game_config()
                     .map(|c| c.paths.ra2_dir.clone()),
                 network,
             ) {
@@ -1943,8 +1944,8 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
         // native.progress &mut, native.atlas shared, request shared) all
         // hold simultaneously.
         let render_size = [
-            state.renderer.gpu.config.width,
-            state.renderer.gpu.config.height,
+            state.renderer.gpu.config().width,
+            state.renderer.gpu.config().height,
         ];
         let scale = loading_scale(&state.renderer.gpu);
         // The pre-parse swallowed the loader's raw 8 so it could not present
@@ -1958,7 +1959,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                 show_progress,
                 &state.renderer.gpu,
                 &state.renderer.shell_surface_presenter,
-                &state.renderer.depth_view,
+                state.renderer.depth_target.view(),
                 &state.renderer.batch_renderer,
                 &state.renderer.bit_font,
                 &state.renderer.performance_overlay,
@@ -1969,7 +1970,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                 crate::app::lan_service::LoadingNetworkService::borrow(
                     &mut state.match_state.session,
                     state.match_state.lan_service.as_mut(),
-                    state.platform.capture_client_size.is_some(),
+                    state.platform.capture.running(),
                 )?,
             )?;
         }
@@ -2011,7 +2012,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
             let network = crate::app::lan_service::LoadingNetworkService::borrow(
                 &mut state.match_state.session,
                 state.match_state.lan_service.as_mut(),
-                state.platform.capture_client_size.is_some(),
+                state.platform.capture.running(),
             )?;
             let mut progress = LoadingPhaseProgress::select(
                 native.as_mut(),
@@ -2024,7 +2025,7 @@ fn pump_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<Loa
                         network,
                         &state.renderer.gpu,
                         &state.renderer.shell_surface_presenter,
-                        &state.renderer.depth_view,
+                        state.renderer.depth_target.view(),
                         &state.renderer.batch_renderer,
                         &state.renderer.bit_font,
                         &state.renderer.performance_overlay,
@@ -2190,7 +2191,7 @@ fn pump_map_construction(
     mut session: LoadingSession,
     show_progress: bool,
 ) -> anyhow::Result<LoadingPump> {
-    let render_size = [renderer.gpu.config.width, renderer.gpu.config.height];
+    let render_size = [renderer.gpu.config().width, renderer.gpu.config().height];
     let scale = loading_scale(&renderer.gpu);
     let step = (|| {
         let LoadingStage::ConstructingScenario(constructing) = &mut session.stage else {
@@ -2214,7 +2215,7 @@ fn pump_map_construction(
         let network = crate::app::lan_service::LoadingNetworkService::borrow(
             &mut match_state.session,
             match_state.lan_service.as_mut(),
-            platform.capture_client_size.is_some(),
+            platform.capture.running(),
         )?;
         #[cfg(not(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown")))]
         let network = None;
@@ -2229,7 +2230,7 @@ fn pump_map_construction(
                     network,
                     &renderer.gpu,
                     &renderer.shell_surface_presenter,
-                    &renderer.depth_view,
+                    renderer.depth_target.view(),
                     &renderer.batch_renderer,
                     &renderer.bit_font,
                     &renderer.performance_overlay,
@@ -2313,7 +2314,7 @@ fn publish_load_complete(
     native: &mut Option<NativeLoadingScreenState>,
     result: &mut MapLoadResult,
 ) -> anyhow::Result<()> {
-    let render_size = [renderer.gpu.config.width, renderer.gpu.config.height];
+    let render_size = [renderer.gpu.config().width, renderer.gpu.config().height];
     let scale = loading_scale(&renderer.gpu);
     if let Some(native) = native.as_mut() {
         result.scenario.campaign_names = native.campaign_names.take();
@@ -2322,7 +2323,7 @@ fn publish_load_complete(
             show_progress,
             &renderer.gpu,
             &renderer.shell_surface_presenter,
-            &renderer.depth_view,
+            renderer.depth_target.view(),
             &renderer.batch_renderer,
             &renderer.bit_font,
             &renderer.performance_overlay,
@@ -2333,7 +2334,7 @@ fn publish_load_complete(
             crate::app::lan_service::LoadingNetworkService::borrow(
                 &mut match_state.session,
                 match_state.lan_service.as_mut(),
-                platform.capture_client_size.is_some(),
+                platform.capture.running(),
             )?,
         )?;
     }
@@ -2414,10 +2415,7 @@ fn ensure_job_asset_manager(
     let result = ensure_session_job_asset_manager(
         process_assets,
         &mut session,
-        platform
-            .game_config
-            .as_ref()
-            .map(|c| c.paths.ra2_dir.clone()),
+        platform.game_config().map(|c| c.paths.ra2_dir.clone()),
     );
     frontend.loading_session = Some(session);
     result
@@ -2516,7 +2514,7 @@ fn poll_network_load_wait(
         };
         session.stage = LoadingStage::ReadyToInstall { result };
         // Captures keep their timing; players see the full bar a moment.
-        if state.platform.capture_client_size.is_none() {
+        if !state.platform.capture.running() {
             session.install_after_ms = Some(
                 crate::app::match_runtime::frame_pacer::wall_clock_ms() + NETWORK_LOADED_HOLD_MS,
             );
@@ -2533,7 +2531,7 @@ fn poll_network_load_wait(
             // Retire the held result and its asset lease through the normal
             // failure path before the world can be installed.
             state.frontend.loading_session = Some(session);
-            let text = state.process_assets.csf_text("TXT_SYSTEM_NOT_RESPONDING");
+            let text = state.strings.text("TXT_SYSTEM_NOT_RESPONDING");
             return Ok(LoadingPump::Failed(anyhow::anyhow!(text)));
         }
         let LoadingStage::AwaitingPeers { result, .. } = session.stage else {
@@ -2771,10 +2769,7 @@ fn prepare_scenario_initial_before_first_frame(
             .map(|runtime| &mut runtime.simulation),
         session,
         true,
-        platform
-            .game_config
-            .as_ref()
-            .map(|c| c.paths.ra2_dir.clone()),
+        platform.game_config().map(|c| c.paths.ra2_dir.clone()),
         None,
     )?);
     Ok(())
@@ -2877,7 +2872,7 @@ pub(crate) fn selected_map_start_assignments(
 fn ensure_loading_composition_snapshot(
     gpu: &GpuContext,
     frontend: &mut crate::app::frontend::state::FrontendState,
-    process_assets: &crate::app::process_assets::ProcessAssets,
+    strings: &crate::app::strings::Strings,
 ) {
     let snapshot = {
         let Some(session) = frontend.loading_session.as_ref() else {
@@ -2902,7 +2897,7 @@ fn ensure_loading_composition_snapshot(
         let initial = &prepared.initial;
         let launch_session = context.stock_offline_launch().session();
         let projection = context.stock_offline_projection();
-        let render_size = [gpu.config.width, gpu.config.height];
+        let render_size = [gpu.config().width, gpu.config().height];
         let scale = loading_scale(gpu);
         match native.progress_cadence {
             NativeLoadingProgressCadence::SelectedMap => {
@@ -2910,7 +2905,7 @@ fn ensure_loading_composition_snapshot(
                 build_loading_composition(
                     initial.map_data(),
                     launch_session,
-                    process_assets.csf.as_ref(),
+                    strings.table(),
                     render_size,
                     scale,
                     &assignments,
@@ -2927,7 +2922,7 @@ fn ensure_loading_composition_snapshot(
                 let assignments = selected_map_start_assignments(launch_session, Some(projection));
                 build_random_map_loading_composition(
                     launch_session,
-                    process_assets.csf.as_ref(),
+                    strings.table(),
                     render_size,
                     scale,
                     preview,
@@ -2947,7 +2942,7 @@ fn ensure_loading_composition_snapshot(
         let snapshot = {
             let mut snapshot = snapshot;
             if let Some(country) = native.late_country_loading.as_ref() {
-                snapshot.bind_country_loading(country, process_assets.csf.as_ref());
+                snapshot.bind_country_loading(country, strings.table());
             }
             snapshot
         };
@@ -2991,6 +2986,7 @@ pub(crate) fn ensure_native_loading_atlas(
     frontend: &mut crate::app::frontend::state::FrontendState,
     match_state: &mut crate::app::match_runtime::state::MatchState,
     process_assets: &mut crate::app::process_assets::ProcessAssets,
+    strings: &crate::app::strings::Strings,
     audio: &mut crate::app::audio_runtime::AppAudioRuntime,
 ) -> anyhow::Result<()> {
     if !is_native_loading_session(frontend) {
@@ -3043,7 +3039,7 @@ pub(crate) fn ensure_native_loading_atlas(
             .ok_or_else(|| anyhow::anyhow!("campaign loading lost its asset manager"))?;
         let mut metadata = crate::rules::campaign_loading::CampaignLoadingMetadata::default();
         let mut names = match_state.campaign_names.clone();
-        let csf = process_assets.csf.as_ref().ok_or_else(|| {
+        let csf = strings.table().ok_or_else(|| {
             anyhow::anyhow!("campaign loading requires the initialized CSF table")
         })?;
         // Original Full_Init686D46 opens MISSIONMD for the current filename.
@@ -3085,7 +3081,7 @@ pub(crate) fn ensure_native_loading_atlas(
         let presentation = super::campaign_presentation::CampaignLoadingPresentation::new(
             &metadata,
             csf,
-            [renderer.gpu.config.width, renderer.gpu.config.height],
+            [renderer.gpu.config().width, renderer.gpu.config().height],
             loading_scale(&renderer.gpu),
         );
         let atlas = crate::render::loading_screen_chrome::build_campaign_loading_screen_atlas(
@@ -3117,7 +3113,7 @@ pub(crate) fn ensure_native_loading_atlas(
         return Ok(());
     }
     let variant = selected_loading_art_variant(frontend);
-    ensure_loading_composition_snapshot(&renderer.gpu, frontend, process_assets);
+    ensure_loading_composition_snapshot(&renderer.gpu, frontend, strings);
     // DrawLoading553311..5533C0 asks the current mode's Cooperative slot,
     // then selects by ScenarioName rather than the active progress record.
     let cooperative_background = frontend
@@ -3148,7 +3144,7 @@ pub(crate) fn ensure_native_loading_atlas(
     // loads the 800px set and grows it, exactly as the shell family's pages do.
     let width = LoadingScreenWidth::for_render_width(
         loading_authored_size(
-            [renderer.gpu.config.width, renderer.gpu.config.height],
+            [renderer.gpu.config().width, renderer.gpu.config().height],
             loading_scale(&renderer.gpu),
         )[0],
     );
@@ -3319,6 +3315,7 @@ pub(crate) fn render_loading_screen(
         &mut state.frontend,
         &mut state.match_state,
         &mut state.process_assets,
+        &state.strings,
         &mut state.audio,
         encoder,
         destination,
@@ -3337,6 +3334,7 @@ fn encode_loading_screen(
     frontend: &mut crate::app::frontend::state::FrontendState,
     match_state: &mut crate::app::match_runtime::state::MatchState,
     process_assets: &mut crate::app::process_assets::ProcessAssets,
+    strings: &crate::app::strings::Strings,
     audio: &mut crate::app::audio_runtime::AppAudioRuntime,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -3358,6 +3356,7 @@ fn encode_loading_screen(
         frontend,
         match_state,
         process_assets,
+        strings,
         audio,
     )?;
     if let Some(session) = frontend.loading_session.as_mut()
@@ -3420,6 +3419,7 @@ pub(crate) fn prepare_background_loading(state: &mut AppState) -> anyhow::Result
         &mut state.frontend,
         &mut state.match_state,
         &mut state.process_assets,
+        &state.strings,
         &mut state.audio,
     )
 }
@@ -3444,6 +3444,7 @@ pub(crate) fn advance_hidden_network_loading(state: &mut AppState) {
         &mut state.frontend,
         &mut state.match_state,
         &mut state.process_assets,
+        &state.strings,
         &mut state.audio,
     )
     .and_then(|()| advance_loading(state, false))
@@ -3472,16 +3473,24 @@ fn advance_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<
             log::debug!(target: "vera20k::loading_attempt", "install_begin show_progress={show_progress}");
             super::transitions::finish_fresh_scenario_read(state, *result);
             for destroyed in disconnected {
+                let mut sounds = UiSounds::default();
                 crate::app::match_runtime::network_match::post_connection_line(
                     &state.platform,
                     &state.renderer,
                     &state.diag,
                     &state.frontend,
                     &mut state.match_state,
-                    &state.process_assets,
-                    &mut state.audio.sfx_player,
+                    &state.strings,
+                    &mut sounds,
                     &state.persistence,
                     destroyed,
+                );
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    sounds,
                 );
             }
             log::debug!(target: "vera20k::loading_attempt", "install_end screen={:?} assets_available={} accepted={}", state.frontend.screen, state.process_assets.is_available(), state.match_state.startup.accepted().is_some());
@@ -3609,6 +3618,7 @@ fn fail_loading_with(
                 &state.renderer,
                 &mut state.frontend,
                 &state.process_assets,
+                &state.strings,
                 &state.persistence.options_profile,
                 text,
             );
@@ -3657,6 +3667,7 @@ pub(crate) fn present_saved_game_loading(
     frontend: &mut crate::app::frontend::state::FrontendState,
     match_state: &mut crate::app::match_runtime::state::MatchState,
     process_assets: &crate::app::process_assets::ProcessAssets,
+    strings: &crate::app::strings::Strings,
     persistence: &crate::app::persistence::PersistenceState,
 ) -> anyhow::Result<bool> {
     if !crate::app::App::ensure_skirmish_shell_chrome(
@@ -3674,19 +3685,20 @@ pub(crate) fn present_saved_game_loading(
     else {
         return Ok(false);
     };
-    let mut encoder = renderer
-        .gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Saved Game Loading"),
-        });
+    let mut encoder =
+        renderer
+            .gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Saved Game Loading"),
+            });
     renderer.window_ui.begin_frame();
     crate::app::frontend::skirmish_shell_render::render_saved_game_loading(
         platform,
         renderer,
         frontend,
         match_state,
-        process_assets,
+        strings,
         persistence,
         &mut encoder,
         &output.texture,
@@ -3702,8 +3714,11 @@ pub(crate) fn present_saved_game_loading(
     renderer
         .gpu
         .encode_color_vision(&mut encoder, &output.texture);
-    renderer.gpu.queue.submit(std::iter::once(encoder.finish()));
-    output.present(&renderer.gpu.queue);
+    renderer
+        .gpu
+        .queue()
+        .submit(std::iter::once(encoder.finish()));
+    output.present(renderer.gpu.queue());
     Ok(true)
 }
 
@@ -3833,7 +3848,7 @@ fn wide_loading_picture(
 fn loading_scale(gpu: &GpuContext) -> ShellScale {
     loading_screen_scale(
         crate::app::frontend::shell_layout::fills_window(gpu),
-        [gpu.config.width, gpu.config.height],
+        [gpu.config().width, gpu.config().height],
     )
 }
 

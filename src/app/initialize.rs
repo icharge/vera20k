@@ -8,9 +8,9 @@ use crate::app::frontend::startup_options::{RetailStartupOptions, ScreenSize};
 use crate::app::persistence::options_profile::{RetailOptionsLoad, RetailOptionsProfile};
 
 use super::{
-    ActiveEventLoop, App, AppState, Arc, AssetManager, BTreeMap, BasicSection, BatchRenderer,
-    BitFont, GameConfig, GameScreen, GpuContext, HashMap, HouseRoster, Instant, PhysicalSize,
-    PlatformState, RandomMapGenerationRetention, Result, SidebarChromeLayoutSpec, SidebarTab,
+    ActiveEventLoop, App, AppState, Arc, AssetManager, BTreeMap, BasicSection, BitFont, GameConfig,
+    GameScreen, GpuContext, HashMap, HouseRoster, Instant, PhysicalSize, PlatformState,
+    RandomMapGenerationRetention, Result, SidebarChromeLayoutSpec, SidebarTab,
     StartupAudioDisposition, Window, WindowAttributes, frontend::startup_splash,
 };
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -108,7 +108,7 @@ impl InitializationStep {
             wake.request_redraw();
         });
         Ok(Self::Pending(InitializationJob {
-            window: super::state::PlatformWindow::Winit(window),
+            window: super::state::PlatformWindow::from_winit(window),
             resume: Box::new(move || {
                 resume(
                     result
@@ -423,7 +423,9 @@ impl App {
                 && let Err(error) =
                     crate::assets::ice_pack::install_editor_files(config.paths.settings_dir())
             {
-                log::warn!("Could not copy the installed terrain files for the map editor: {error}");
+                log::warn!(
+                    "Could not copy the installed terrain files for the map editor: {error}"
+                );
             }
             crate::map::source::set_downloaded_maps_dir(maps_dir);
             crate::render::locomotor_visual::set_high_terrain_building_lift(
@@ -754,7 +756,7 @@ impl App {
             ),
         );
         let platform_window = match window {
-            Some(window) => super::state::PlatformWindow::Winit(window),
+            Some(window) => super::state::PlatformWindow::from_winit(window),
             None => super::state::PlatformWindow::headless(PhysicalSize::new(
                 window_width,
                 window_height,
@@ -812,34 +814,17 @@ impl App {
         kratos_setting: crate::util::kratos_launch::KratosSetting,
         npatch_setting: crate::util::npatch_launch::NpatchSetting,
     ) -> Result<InitializationStep> {
-        let batch_renderer: BatchRenderer = BatchRenderer::new(&gpu);
-        let status_screen_fill = batch_renderer.create_texture(&gpu, &[255; 4], 1, 1);
-        let status_card_glow =
-            crate::app::frontend::status_screen::build_button_glow(&gpu, &batch_renderer);
-        let mut terrain_draw_renderer = crate::render::terrain_draw::TerrainDrawRenderer::new(
-            &gpu.device,
-            &gpu.queue,
-            gpu.surface_format,
-            &batch_renderer,
-        );
-        terrain_draw_renderer.generate_ion_blast_frames(&gpu.device, &gpu.queue);
-        terrain_draw_renderer.set_gpu_timer(gpu.timer.clone());
-        if gpu.shared_memory_graphics() {
-            terrain_draw_renderer.set_passes_per_submission(
-                crate::render::terrain_draw::SHARED_MEMORY_PASSES_PER_SUBMISSION,
-            );
-        }
-        let combat_light_renderer = crate::render::combat_light::CombatLightRenderer::new(&gpu);
-        let performance_overlay =
-            crate::app::diagnostics::performance_overlay::PerformanceOverlay::new(
-                &gpu,
-                &batch_renderer,
-            );
-        let window_ui =
-            crate::app::presentation::window_ui::WindowUi::new(&gpu.device, &batch_renderer);
-        let depth_view: wgpu::TextureView = gpu.create_depth_texture();
-        let shell_surface_presenter =
-            crate::render::shell_surface_present::ShellSurfacePresenter::new(&gpu)?;
+        let crate::app::renderer_state::RendererParts {
+            batch_renderer,
+            status_screen_fill,
+            status_card_glow,
+            terrain_draw_renderer,
+            combat_light_renderer,
+            performance_overlay,
+            window_ui,
+            depth_view,
+            shell_surface_presenter,
+        } = crate::app::renderer_state::RendererParts::new(&gpu)?;
         let input_delay_ticks: u64 = game_config
             .as_ref()
             .map(|cfg| u64::from(cfg.gameplay.input_delay_ticks))
@@ -855,7 +840,7 @@ impl App {
                     &resources.archives,
                 )
                 .and_then(|assets| assets.with_resource_config(&resources))
-                    .with_context(|| crate::i18n::tr("VERA:CannotLoadArchives")),
+                .with_context(|| crate::i18n::tr("VERA:CannotLoadArchives")),
                 &mut main_menu_shell_error,
             )
         });
@@ -895,8 +880,8 @@ impl App {
             .as_ref()
             .and_then(crate::render::shell_ui_style_assets::load_game_font);
         let bit_font = match startup_fnt.as_ref() {
-            Some(fnt) => BitFont::from_fnt(&gpu.device, &gpu.queue, &batch_renderer, fnt),
-            None => BitFont::without_fnt(&gpu.device, &gpu.queue, &batch_renderer),
+            Some(fnt) => BitFont::from_fnt(gpu.device(), gpu.queue(), &batch_renderer, fnt),
+            None => BitFont::without_fnt(gpu.device(), gpu.queue(), &batch_renderer),
         };
         let outcome_banner_art = startup_asset_manager.as_ref().and_then(|assets| {
             crate::app::presentation::outcome_banner::OutcomeBannerArt::build(
@@ -923,8 +908,8 @@ impl App {
                     assets,
                     startup_csf.as_ref(),
                     &bit_font,
-                    gpu.config.width,
-                    gpu.config.height,
+                    gpu.config().width,
+                    gpu.config().height,
                     options_profile.plays_yr_original_style(),
                 )
                 .map_err(|err| log::warn!("Could not build retail startup splash: {err:#}"))
@@ -987,7 +972,7 @@ impl App {
             .with_ares_setting(ares_setting)
             .with_kratos_setting(kratos_setting)
             .with_npatch_setting(npatch_setting);
-            process_assets.csf = startup_csf;
+            let strings = crate::app::strings::Strings::new(startup_csf);
             let (startup_rules, startup_rules_projection) = startup_asset_manager
                 .as_ref()
                 .and_then(|assets| {
@@ -1031,7 +1016,7 @@ impl App {
                             scenario_sources::list_skirmish_scenario_records_with_assets(
                                 &config.paths.ra2_dir,
                                 assets,
-                                process_assets.csf.as_ref(),
+                                strings.table(),
                             )
                         }
                         _ => Ok(Vec::new()),
@@ -1200,33 +1185,21 @@ impl App {
                     .initialize_sfx_output
                     .then(|| SfxPlayer::on_output(&options_profile.audio_output))
                     .flatten();
-                let launcher_audio_available =
-                    crate::app::audio_runtime::derive_launcher_audio_available(
-                        startup_options.audio_enabled,
-                        music_player.is_some(),
-                        sfx_player.is_some(),
-                    );
                 // Player-supplied in-match music: read once at startup from
                 // <settings>/musics/music.ini. Any absence or error keeps the
                 // retail playlist; this is a VERA-only, data-gated extension.
-                let custom_music = game_config
-                    .as_ref()
-                    .and_then(|config| crate::audio::custom_music::load(&config.paths.musics_dir()));
+                let custom_music = game_config.as_ref().and_then(|config| {
+                    crate::audio::custom_music::load(&config.paths.musics_dir())
+                });
                 let mut startup_theme = crate::audio::theme::ThemeRuntime::default();
                 startup_theme.set_custom_music(custom_music);
-                let mut startup_audio_runtime = crate::app::audio_runtime::AppAudioRuntime {
-                    theme: startup_theme,
-                    service_clock: crate::audio::arbiter::AudioServiceClock::default(),
+                let mut startup_audio_runtime = crate::app::audio_runtime::AppAudioRuntime::new(
+                    startup_theme,
                     music_player,
                     sfx_player,
-                    launcher_audio_available,
-                    theme_startup_suppressed: startup_options.theme_and_eva_quiet,
-                    master_groups: Default::default(),
-                    restore_muted: false,
-                };
-                if let Some(sfx) = startup_audio_runtime.sfx_player.as_mut() {
-                    sfx.set_eva_quiet(startup_options.theme_and_eva_quiet);
-                }
+                    startup_options.audio_enabled,
+                    startup_options.theme_and_eva_quiet,
+                );
                 if let Some(assets) = startup_asset_manager.as_ref() {
                     startup_audio_runtime.initialize_theme(assets);
                 }
@@ -1260,371 +1233,379 @@ impl App {
                         crate::app::persistence::intro_play::consume(config.paths.settings_dir())
                     });
                 let mut state = AppState {
-            platform: PlatformState::new(
-                window,
-                game_config,
-                capture_dimensions.map(|(w, h)| PhysicalSize::new(w, h)),
-                launch_window_size,
-            ),
-            match_state: crate::app::match_runtime::state::MatchState {
-                campaign_names: Default::default(),
-                session: Default::default(),
-                network_wait: Default::default(),
-                network_failure: None,
-                frame_stopped: false,
-                live_network: None,
-                lan_service: None,
-                startup: Default::default(),
-                sim_runtime: Default::default(),
-                input: crate::app::input::state::MatchInputState::new(hotkey_bindings),
-                match_presentation: crate::app::presentation::state::MatchPresentationState {
-                    sinking_waterlines: Default::default(),
-                    voxel_images: Default::default(),
-                    zshape_skips: Default::default(),
-                    building_zshape: None,
-                    power_bar_anim: crate::ui::sidebar::PowerBarAnimState::new(),
-                    sidebar_gadget_state: crate::ui::sidebar::gadget_flash::SidebarGadgetState::new(
+                    platform: PlatformState::new(
+                        window,
+                        game_config,
+                        capture_dimensions.map(|(w, h)| PhysicalSize::new(w, h)),
+                        launch_window_size,
                     ),
-                    in_game_chrome: Default::default(),
-                    sidebar_projection: Default::default(),
-                    active_sidebar_tab: SidebarTab::default_active_tab(),
-                    sidebar_layout_spec,
-                    match_layouts: crate::ui::match_layout::MatchLayoutFile::none(),
-                    mod_layout_ini: None,
-                    player_layout_text: Vec::new(),
-                    layout_edit: None,
-                    added_parts: Default::default(),
-                    stock_parts: Default::default(),
-                    added_part_huds: Default::default(),
-                    chrome_paint: Default::default(),
-                    sidebar_huds: Default::default(),
-                    minimap_hud: Default::default(),
-                    added_grid_scroll: Vec::new(),
-                    tooltips: startup_tooltips,
-                    tooltip_epoch: Instant::now(),
-                    // The Constructor `0x005D39D0` (from Session's static
-                    // constructor `0x00697256`) leaves an empty list that
-                    // nothing posts to before Read_Scenario's Init.
-                    message_list: crate::ui::messages::MessageList::scenario(),
-                    chat: Default::default(),
-                    beacons: Default::default(),
-                    in_game_menu: crate::ui::pause_menu::InGameMenuState::default(),
-                    modal_latch: true,
-                    pause_menu_has_saves: false,
-                    dialog_ui: Default::default(),
-                    connection_ui: Default::default(),
-                    pause_menu_template: Default::default(),
-                    internet_pause: Default::default(),
-                    options_page: None,
-                    options_page_category: None,
-                    abort_secondary: Default::default(),
-                    sound_dialog: None,
-                    diplomacy_page: Default::default(),
-                    restate_text: String::new(),
-                    saved_game_browser: None,
-                    in_game_options: startup_in_game_options,
-                    combat_lights: Default::default(),
-                    screen_shake: Default::default(),
-                    line_trails: Default::default(),
-                    lasers: Default::default(),
-                    flying_credits: Default::default(),
-                    talk_bubble: Default::default(),
-                    electric_bolts: Default::default(),
-                    radiation_beams: Default::default(),
-                    tactical_composite: Default::default(),
-                    unit_motion: Default::default(),
-                    airstrike_shades: Default::default(),
-                    placement_range_pulse: Default::default(),
-                    superweapon_range_pulse: Default::default(),
-                    detail: Default::default(),
-                    ares_fps_counter: false,
-                    pixel_fx: Default::default(),
-                    hidden_super_anims: Default::default(),
-                    super_timer_blinks: Default::default(),
-                    super_timer_next_flip_ms: None,
-                    super_timer_dock: Default::default(),
-                    super_timer_frame: Default::default(),
-                    super_timer_hud: crate::app::presentation::text_hud::TextHud::named("Timers"),
-                    message_hud: crate::app::presentation::text_hud::TextHud::named("Messages"),
-                    tooltip_hud: Default::default(),
-                    layout_edit_hud: Default::default(),
-                    outcome_banner_huds: Default::default(),
-                    minimap: None,
-                    radar_anim: None,
-                    radar_movies: Default::default(),
-                    commander_feedback: Default::default(),
-                    chrono_screen: Default::default(),
-                    scenario_pause: Default::default(),
-                    narrative_sync: Default::default(),
-                    radar_animation_source: None,
-                    radar_content_insets: None,
-                    has_radar: false,
-                    loaded_radar_housing: None,
-                    selection_overlay: None,
-                    #[cfg(feature = "phobos")]
-                    digital_display_enabled: phobos_client.digital_display_enabled,
-                    #[cfg(feature = "phobos")]
-                    show_placement_preview: phobos_client.show_placement_preview,
-                    #[cfg(feature = "phobos")]
-                    show_flash_on_selecting: phobos_client.show_flash_on_selecting,
-                    #[cfg(feature = "phobos")]
-                    center_pause_menu_background: false,
-                    #[cfg(feature = "phobos")]
-                    show_power_plant_enhancer_range: phobos_client
-                        .show_power_plant_enhancer_range,
-                    #[cfg(feature = "phobos")]
-                    placement_preview_art: Default::default(),
-                    #[cfg(feature = "phobos")]
-                    sw_sidebar: crate::app::presentation::sw_sidebar::SwSidebarState {
-                        required_significance: phobos_client
-                            .superweapon_sidebar_required_significance,
-                        ..Default::default()
+                    match_state: crate::app::match_runtime::state::MatchState {
+                        campaign_names: Default::default(),
+                        session: Default::default(),
+                        network_wait: Default::default(),
+                        network_failure: None,
+                        frame_stopped: false,
+                        live_network: None,
+                        lan_service: None,
+                        startup: Default::default(),
+                        sim_runtime: Default::default(),
+                        input: crate::app::input::state::MatchInputState::new(hotkey_bindings),
+                        match_presentation:
+                            crate::app::presentation::state::MatchPresentationState {
+                                sinking_waterlines: Default::default(),
+                                voxel_images: Default::default(),
+                                zshape_skips: Default::default(),
+                                building_zshape: None,
+                                power_bar_anim: crate::ui::sidebar::PowerBarAnimState::new(),
+                                sidebar_gadget_state:
+                                    crate::ui::sidebar::gadget_flash::SidebarGadgetState::new(),
+                                in_game_chrome: Default::default(),
+                                sidebar_projection: Default::default(),
+                                active_sidebar_tab: SidebarTab::default_active_tab(),
+                                sidebar_layout_spec,
+                                match_layouts: crate::ui::match_layout::MatchLayoutFile::none(),
+                                mod_layout_ini: None,
+                                player_layout_text: Vec::new(),
+                                layout_edit: None,
+                                added_parts: Default::default(),
+                                stock_parts: Default::default(),
+                                added_part_huds: Default::default(),
+                                chrome_paint: Default::default(),
+                                sidebar_huds: Default::default(),
+                                minimap_hud: Default::default(),
+                                added_grid_scroll: Vec::new(),
+                                tooltips: startup_tooltips,
+                                tooltip_epoch: Instant::now(),
+                                // The Constructor `0x005D39D0` (from Session's static
+                                // constructor `0x00697256`) leaves an empty list that
+                                // nothing posts to before Read_Scenario's Init.
+                                message_list: crate::ui::messages::MessageList::scenario(),
+                                chat: Default::default(),
+                                beacons: Default::default(),
+                                in_game_menu: crate::ui::pause_menu::InGameMenuState::default(),
+                                modal_latch: true,
+                                pause_menu_has_saves: false,
+                                dialog_ui: Default::default(),
+                                connection_ui: Default::default(),
+                                pause_menu_template: Default::default(),
+                                internet_pause: Default::default(),
+                                options_page: None,
+                                options_page_category: None,
+                                abort_secondary: Default::default(),
+                                sound_dialog: None,
+                                diplomacy_page: Default::default(),
+                                restate_text: String::new(),
+                                saved_game_browser: None,
+                                in_game_options: startup_in_game_options,
+                                combat_lights: Default::default(),
+                                screen_shake: Default::default(),
+                                line_trails: Default::default(),
+                                lasers: Default::default(),
+                                flying_credits: Default::default(),
+                                talk_bubble: Default::default(),
+                                electric_bolts: Default::default(),
+                                radiation_beams: Default::default(),
+                                tactical_composite: Default::default(),
+                                unit_motion: Default::default(),
+                                airstrike_shades: Default::default(),
+                                placement_range_pulse: Default::default(),
+                                superweapon_range_pulse: Default::default(),
+                                detail: Default::default(),
+                                ares_fps_counter: false,
+                                pixel_fx: Default::default(),
+                                hidden_super_anims: Default::default(),
+                                super_timer_blinks: Default::default(),
+                                super_timer_next_flip_ms: None,
+                                super_timer_dock: Default::default(),
+                                super_timer_frame: Default::default(),
+                                super_timer_hud: crate::app::presentation::text_hud::TextHud::named(
+                                    "Timers",
+                                ),
+                                message_hud: crate::app::presentation::text_hud::TextHud::named(
+                                    "Messages",
+                                ),
+                                tooltip_hud: Default::default(),
+                                layout_edit_hud: Default::default(),
+                                outcome_banner_huds: Default::default(),
+                                minimap: None,
+                                radar_anim: None,
+                                radar_movies: Default::default(),
+                                commander_feedback: Default::default(),
+                                chrono_screen: Default::default(),
+                                scenario_pause: Default::default(),
+                                narrative_sync: Default::default(),
+                                radar_animation_source: None,
+                                radar_content_insets: None,
+                                has_radar: false,
+                                loaded_radar_housing: None,
+                                selection_overlay: None,
+                                #[cfg(feature = "phobos")]
+                                digital_display_enabled: phobos_client.digital_display_enabled,
+                                #[cfg(feature = "phobos")]
+                                show_placement_preview: phobos_client.show_placement_preview,
+                                #[cfg(feature = "phobos")]
+                                show_flash_on_selecting: phobos_client.show_flash_on_selecting,
+                                #[cfg(feature = "phobos")]
+                                center_pause_menu_background: false,
+                                #[cfg(feature = "phobos")]
+                                show_power_plant_enhancer_range: phobos_client
+                                    .show_power_plant_enhancer_range,
+                                #[cfg(feature = "phobos")]
+                                placement_preview_art: Default::default(),
+                                #[cfg(feature = "phobos")]
+                                sw_sidebar: crate::app::presentation::sw_sidebar::SwSidebarState {
+                                    required_significance: phobos_client
+                                        .superweapon_sidebar_required_significance,
+                                    ..Default::default()
+                                },
+                                #[cfg(feature = "phobos")]
+                                sw_sidebar_art: None,
+                                beacon_art: None,
+                                shroud_buffer: None,
+                                theater_name: "TEMPERATE".to_string(),
+                                theater_ext: "tem".to_string(),
+                                target_lines: startup_target_lines,
+                                cached_cell_body_instances: Vec::new(),
+                                cached_terrain_instances: Vec::new(),
+                                terrain_grid: None,
+                                overlays: Default::default(),
+                                terrain_objects: Vec::new(),
+                                overlay_names: BTreeMap::new(),
+                                overlay_radar_colors: HashMap::new(),
+                                house_color_map: HashMap::new(),
+                                house_roster: HouseRoster::default(),
+                                relation_colors: false,
+                                team_colors: false,
+                                team_by_owner: None,
+                                superweapon_building_timers: false,
+                                convenience_help: false,
+                                relation_color_map: None,
+                                relation_color_generation: 0,
+                                lighting: Default::default(),
+                                tile_atlas: None,
+                                unit_atlas: None,
+                                palette_set: None,
+                                surface_palette: Default::default(),
+                                sprite_atlas: None,
+                                atlas_growth: Default::default(),
+                                atlas_check: Default::default(),
+                                atlas_refresh_owed: false,
+                                overlay_atlas: None,
+                                bridge_atlas: None,
+                                sidebar_cameo_atlas: None,
+                                sidebar_chrome: None,
+                                outcome_banner_side_art: None,
+                                ares_status_texts: None,
+                                status_texts: Default::default(),
+                                end_game_banner: None,
+                                outcome_banner_presentation: Default::default(),
+                                software_cursor: startup_software_cursor,
+                            },
+                        match_audio: Default::default(),
+                        match_diagnostics: Default::default(),
+                        network_quality: Default::default(),
+                        #[cfg(feature = "telemetry-dashboard")]
+                        telemetry_timing: Default::default(),
+                        #[cfg(feature = "telemetry-dashboard")]
+                        telemetry_history: Default::default(),
+                        #[cfg(feature = "telemetry-dashboard")]
+                        report_history: Default::default(),
+                        #[cfg(feature = "telemetry-dashboard")]
+                        telemetry_tick_rate: Default::default(),
+                        map_basic: BasicSection::default(),
+                        map_ranking: crate::map::ranking::RankingSection::default(),
+                        loaded_map_source: None,
+                        loaded_map_hash: None,
+                        scenario_outcome: None,
+                        scenario_exit: None,
+                        scenario_restart_requested: false,
+                        scenario_elapsed_clock:
+                            crate::app::match_runtime::frame_pacer::ScenarioElapsedClock::new(),
+                        configured_input_delay_ticks: input_delay_ticks,
+                        sandbox_full_visibility: false,
+                        debug_pause: false,
+                        ui_modules: None,
                     },
-                    #[cfg(feature = "phobos")]
-                    sw_sidebar_art: None,
-                    beacon_art: None,
-                    shroud_buffer: None,
-                    theater_name: "TEMPERATE".to_string(),
-                    theater_ext: "tem".to_string(),
-                    target_lines: startup_target_lines,
-                    cached_cell_body_instances: Vec::new(),
-                    cached_terrain_instances: Vec::new(),
-                    terrain_grid: None,
-                    overlays: Default::default(),
-                    terrain_objects: Vec::new(),
-                    overlay_names: BTreeMap::new(),
-                    overlay_radar_colors: HashMap::new(),
-                    house_color_map: HashMap::new(),
-                    house_roster: HouseRoster::default(),
-                    relation_colors: false,
-                    team_colors: false,
-                    team_by_owner: None,
-                    superweapon_building_timers: false,
-                    convenience_help: false,
-                    relation_color_map: None,
-                    relation_color_generation: 0,
-                    lighting: Default::default(),
-                    tile_atlas: None,
-                    unit_atlas: None,
-                    palette_set: None,
-                    surface_palette: Default::default(),
-                    sprite_atlas: None,
-                    atlas_growth: Default::default(),
-                    atlas_check: Default::default(),
-                    atlas_refresh_owed: false,
-                    overlay_atlas: None,
-                    bridge_atlas: None,
-                    sidebar_cameo_atlas: None,
-                    sidebar_chrome: None,
-                    outcome_banner_side_art: None,
-                    ares_status_texts: None,
-                    status_texts: Default::default(),
-                    end_game_banner: None,
-                    outcome_banner_presentation: Default::default(),
-                    software_cursor: startup_software_cursor,
-                },
-                match_audio: Default::default(),
-                match_diagnostics: Default::default(),
-                network_quality: Default::default(),
-                #[cfg(feature = "telemetry-dashboard")]
-                telemetry_timing: Default::default(),
-                #[cfg(feature = "telemetry-dashboard")]
-                telemetry_history: Default::default(),
-                #[cfg(feature = "telemetry-dashboard")]
-                report_history: Default::default(),
-                #[cfg(feature = "telemetry-dashboard")]
-                telemetry_tick_rate: Default::default(),
-                map_basic: BasicSection::default(),
-                map_ranking: crate::map::ranking::RankingSection::default(),
-                loaded_map_source: None,
-                loaded_map_hash: None,
-                scenario_outcome: None,
-                scenario_exit: None,
-                scenario_restart_requested: false,
-                scenario_elapsed_clock:
-                    crate::app::match_runtime::frame_pacer::ScenarioElapsedClock::new(),
-                configured_input_delay_ticks: input_delay_ticks,
-                sandbox_full_visibility: false,
-                debug_pause: false,
-                ui_modules: None,
-            },
-            frontend: crate::app::frontend::state::FrontendState {
-                shell_dialog_background: None,
-                asset_import: Default::default(),
-                status_card: Default::default(),
-                campaign_speed_control: startup_options.campaign_speed_control,
-                external_launch: false,
-                external_launch_error: None,
-                external_rules_mismatch: None,
-                match_result: None,
-                match_result_at: None,
-                match_winners: None,
-                external_progress: Default::default(),
-                network_goodbye_deadline: None,
-                #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-                graphics_lost: None,
-                #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
-                browser_exit_pending: false,
-                screen: GameScreen::default(),
-                scenario_catalog,
-                skirmish_modes,
-                loading_session: None,
-                frontend_main_rng: crate::sim::rng::MainRng::new(u64::from(frontend_seed.value)),
-                startup_rng_seed: frontend_seed.value,
-                legacy_crt_rng: crate::util::legacy_crt_rng::LegacyCrtRng::default(),
-                next_match_correlation: 1,
-                random_map_generation: None,
-                random_map_retention: RandomMapGenerationRetention::default(),
-                skirmish_preview_texture: None,
-                preview_zoom: None,
-                loading_progress:
-                    crate::app::loading::pump::LoadingProgressState::standard_skirmish(),
-                frontend_rules: startup_rules,
-                shell_preview_overlay_registry: None,
-                map_library: Default::default(),
-                login_info: Default::default(),
-                map_pictures: Default::default(),
-                language_files: Default::default(),
-                mods,
-                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-                updater: Default::default(),
-                skirmish_shell_state,
-                choose_map_last_mode_row: None,
-                multiplayer_shell_runtime,
-                skirmish_shell_chrome,
-                main_menu_shell_state: crate::ui::main_menu_shell::MainMenuShellState::default(),
-                single_player_shell_state:
-                    crate::ui::single_player_shell::SinglePlayerShellState::default(),
-                shell_controller: crate::ui::shell::controller::DialogController::default(),
-                main_menu_shell_chrome,
-                main_menu_movie: None,
-                main_menu_movie_identity: None,
-                main_menu_movie_clock: Default::default(),
-                menu_demo: Default::default(),
-                modern_intro: Default::default(),
-                menu_pack: None,
-                menu_pack_notes: Vec::new(),
-                menu_module: None,
-                menu_module_images: Vec::new(),
-                menu_edit: None,
-                menu_edit_note: None,
-                modern_menu_art: None,
-                radar_menu_art: None,
-                modern_logo: None,
-                modern_page: None,
-                modern_frame: None,
-                menu_style: Default::default(),
-                main_menu_shell_error,
-                startup_files,
-                status_screen_drawn: false,
-                wide_menus: false,
-                in_game_pictures: Default::default(),
-                shell_first_paint_slide: None,
-                shell_slide_active_shell: None,
-                shell_monitor: Default::default(),
-                shell_page_title: crate::ui::shell::static_reveal::PresentedKind1Static::new(
-                    crate::ui::shell::static_reveal::HEADING_KIND1,
-                ),
-                shell_status_line: crate::ui::shell::static_reveal::PresentedKind1Static::new(
-                    crate::ui::shell::static_reveal::STATUS_LINE_KIND1,
-                ),
-                panel_statics: Default::default(),
-                loading_box: Default::default(),
-                shell_exit: None,
-                quit_cascade: None,
-                startup_splash,
-                startup_intro_pending: false,
-                shell_message_box: None,
-                options_dialog: None,
-                options_reopen_at: None,
-                keyboard_dialog: None,
-                movie_list: None,
-                movie_list_selection: -1,
-                fullscreen_movie: None,
-                credits_roll: None,
-                campaign: None,
-                campaign_art: None,
-                load_saved_game: None,
-                wol: None,
-                online_cleanup: Default::default(),
-                wol_account: Default::default(),
-                wol_test_credentials: Vec::new(),
-                native_shell_ui: false,
-                wol_capture_provider: None,
-                lan: None,
-                multiplayer_setup: None,
-                room_limits: Default::default(),
-                wol_room_name: None,
-                wol_room_unranked: false,
-                wol_room_watching: Default::default(),
-                network_setup_protocol: None,
-                wol_art: Vec::new(),
-                wol_buddies: Default::default(),
-                wol_test_buddies: crate::app::shell_wol::test_service_buddies(),
-                wol_test_guest: Default::default(),
-                wol_lobby_globals: Default::default(),
-                wol_preferences: Default::default(),
-                score_page: None,
-                campaign_score_page: None,
-                coop_score_page: None,
-                score_art: None,
-                campaign_score_art: None,
-                finished_game_count: 0,
-                shell_route: Default::default(),
-            },
-            renderer: crate::app::renderer_state::RendererState {
-                gpu,
-                batch_renderer,
-                performance_overlay,
-                combat_light_renderer,
-                screen_presentation:
-                    crate::render::screen_presentation::ScreenPresentationPass::new(),
-                terrain_draw_renderer,
-                pass_log: Default::default(),
-                instance_pool: crate::render::batch::InstanceBufferPool::new(),
-                depth_view,
-                shell_surface_presenter,
-                upscale_pass: None,
-                sidebar_surface: None,
-                in_game_shell_surface: None,
-                menu_demo_active: false,
-                menu_style: Default::default(),
-                wide_menus: false,
-                modern_reveal: None,
-                status_screen_fill,
-                status_card_glow,
-                bit_font,
-                window_ui,
-                outcome_banner_art,
-                vxl_pose_frame_cache: std::cell::RefCell::new(Default::default()),
-                model_frame: Default::default(),
-                retail_screenshot_frame_cache: Default::default(),
-                terrain_picture: Default::default(),
-                native_z_seed: Default::default(),
-                hd_voxels_seen: false,
-                hd_art_zoom_pending: true,
-            },
-            process_assets,
-            audio: startup_audio_runtime,
-            persistence: crate::app::persistence::PersistenceState::new(options_profile),
-            diag: crate::app::diagnostics::state::DiagnosticsState::new(
-                match crate::sim::parity_digest::ParityDigestSink::from_env() {
-                    Ok(sink) => {
-                        if let Some(sink) = sink.as_ref() {
-                            log::info!("parity digest capture -> {}", sink.path().display());
-                        }
-                        sink
-                    }
-                    Err(error) => {
-                        log::error!("parity digest sink could not be opened: {error}");
-                        None
-                    }
-                },
-            ),
-        };
+                    frontend: crate::app::frontend::state::FrontendState {
+                        shell_dialog_background: None,
+                        asset_import: Default::default(),
+                        status_card: Default::default(),
+                        campaign_speed_control: startup_options.campaign_speed_control,
+                        external_launch: false,
+                        external_launch_error: None,
+                        external_rules_mismatch: None,
+                        match_result: None,
+                        match_result_at: None,
+                        match_winners: None,
+                        external_progress: Default::default(),
+                        network_goodbye_deadline: None,
+                        #[cfg(not(all(
+                            feature = "wasm",
+                            target_arch = "wasm32",
+                            target_os = "unknown"
+                        )))]
+                        graphics_lost: None,
+                        #[cfg(all(
+                            feature = "wasm",
+                            target_arch = "wasm32",
+                            target_os = "unknown"
+                        ))]
+                        browser_exit_pending: false,
+                        screen: GameScreen::default(),
+                        scenario_catalog,
+                        skirmish_modes,
+                        loading_session: None,
+                        frontend_main_rng: crate::sim::rng::MainRng::new(u64::from(
+                            frontend_seed.value,
+                        )),
+                        startup_rng_seed: frontend_seed.value,
+                        legacy_crt_rng: crate::util::legacy_crt_rng::LegacyCrtRng::default(),
+                        next_match_correlation: 1,
+                        random_map_generation: None,
+                        random_map_retention: RandomMapGenerationRetention::default(),
+                        skirmish_preview_texture: None,
+                        preview_zoom: None,
+                        loading_progress:
+                            crate::app::loading::pump::LoadingProgressState::standard_skirmish(),
+                        frontend_rules: startup_rules,
+                        shell_preview_overlay_registry: None,
+                        map_library: Default::default(),
+                        login_info: Default::default(),
+                        map_pictures: Default::default(),
+                        mods,
+                        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                        updater: Default::default(),
+                        skirmish_shell_state,
+                        choose_map_last_mode_row: None,
+                        multiplayer_shell_runtime,
+                        skirmish_shell_chrome,
+                        main_menu_shell_state:
+                            crate::ui::main_menu_shell::MainMenuShellState::default(),
+                        single_player_shell_state:
+                            crate::ui::single_player_shell::SinglePlayerShellState::default(),
+                        shell_controller: crate::ui::shell::controller::DialogController::default(),
+                        main_menu_shell_chrome,
+                        main_menu_movie: None,
+                        main_menu_movie_identity: None,
+                        main_menu_movie_clock: Default::default(),
+                        menu_demo: Default::default(),
+                        modern_intro: Default::default(),
+                        menu_pack: None,
+                        menu_pack_notes: Vec::new(),
+                        menu_module: None,
+                        menu_module_images: Vec::new(),
+                        menu_edit: None,
+                        menu_edit_note: None,
+                        modern_menu_art: None,
+                        radar_menu_art: None,
+                        modern_logo: None,
+                        modern_page: None,
+                        modern_frame: None,
+                        menu_style: Default::default(),
+                        main_menu_shell_error,
+                        startup_files,
+                        status_screen_drawn: false,
+                        wide_menus: false,
+                        in_game_pictures: Default::default(),
+                        shell_first_paint_slide: None,
+                        shell_slide_active_shell: None,
+                        shell_monitor: Default::default(),
+                        shell_page_title:
+                            crate::ui::shell::static_reveal::PresentedKind1Static::new(
+                                crate::ui::shell::static_reveal::HEADING_KIND1,
+                            ),
+                        shell_status_line:
+                            crate::ui::shell::static_reveal::PresentedKind1Static::new(
+                                crate::ui::shell::static_reveal::STATUS_LINE_KIND1,
+                            ),
+                        panel_statics: Default::default(),
+                        loading_box: Default::default(),
+                        shell_exit: None,
+                        quit_cascade: None,
+                        startup_splash,
+                        startup_intro_pending: false,
+                        shell_message_box: None,
+                        options_dialog: None,
+                        options_reopen_at: None,
+                        keyboard_dialog: None,
+                        movie_list: None,
+                        movie_list_selection: -1,
+                        fullscreen_movie: None,
+                        credits_roll: None,
+                        campaign: None,
+                        campaign_art: None,
+                        load_saved_game: None,
+                        wol: None,
+                        online_cleanup: Default::default(),
+                        wol_account: Default::default(),
+                        wol_test_credentials: Vec::new(),
+                        native_shell_ui: false,
+                        wol_capture_provider: None,
+                        lan: None,
+                        multiplayer_setup: None,
+                        room_limits: Default::default(),
+                        wol_room_name: None,
+                        wol_room_unranked: false,
+                        wol_room_watching: Default::default(),
+                        network_setup_protocol: None,
+                        wol_art: Vec::new(),
+                        wol_buddies: Default::default(),
+                        wol_test_buddies: crate::app::shell_wol::test_service_buddies(),
+                        wol_test_guest: Default::default(),
+                        wol_lobby_globals: Default::default(),
+                        wol_preferences: Default::default(),
+                        score_page: None,
+                        campaign_score_page: None,
+                        coop_score_page: None,
+                        score_art: None,
+                        campaign_score_art: None,
+                        finished_game_count: 0,
+                        shell_route: Default::default(),
+                    },
+                    renderer: crate::app::renderer_state::RendererState::assemble(
+                        gpu,
+                        crate::app::renderer_state::RendererParts {
+                            batch_renderer,
+                            status_screen_fill,
+                            status_card_glow,
+                            terrain_draw_renderer,
+                            combat_light_renderer,
+                            performance_overlay,
+                            window_ui,
+                            depth_view,
+                            shell_surface_presenter,
+                        },
+                        bit_font,
+                        outcome_banner_art,
+                    ),
+                    process_assets,
+                    strings,
+                    audio: startup_audio_runtime,
+                    persistence: crate::app::persistence::PersistenceState::new(options_profile),
+                    diag: crate::app::diagnostics::state::DiagnosticsState::new(
+                        match crate::sim::parity_digest::ParityDigestSink::from_env() {
+                            Ok(sink) => {
+                                if let Some(sink) = sink.as_ref() {
+                                    log::info!(
+                                        "parity digest capture -> {}",
+                                        sink.path().display()
+                                    );
+                                }
+                                sink
+                            }
+                            Err(error) => {
+                                log::error!("parity digest sink could not be opened: {error}");
+                                None
+                            }
+                        },
+                    ),
+                };
 
                 // The saved cursor-lock choice; the first focus applies it.
-                state.platform.cursor_confined = state.persistence.options_profile.lock_cursor;
+                state
+                    .platform
+                    .pointer
+                    .restore_lock(state.persistence.options_profile.lock_cursor);
                 // Project all three retained profile gains before any player can start
                 // an audible source. Score also initializes Theme's native +0xC gate,
                 // even without a music device. The profile keeps native negative values

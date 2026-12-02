@@ -59,7 +59,7 @@ started with.
 A save records no Ares capability; a save from an older build with the retired `ares`
 feature does not load.
 
-Ares combines with the `phobos` build feature and with NPatch, which every build holds and whose
+Ares combines with Phobos and with NPatch, which every build holds and whose
 game data switches on, and every implemented feature must keep working when they are present.
 The rule and the pattern for two extensions touching one native site are in
 [NPatch](npatch.md#cross-extension-compatibility).
@@ -303,9 +303,10 @@ Supported extensions:
   airburst, `StartInMultiplayer.Types` and `.WithConst`, the aircraft `Dock=`
   click, HunterSeeker flight and terrain fire.
 - [Building hooks](ares-building-hooks.md): the `Wall=` any-wall query, gates on
-  walls, trench lines and trench traversal (event 0x60), custom foundation
-  pips, Ares tunnels (`[TunnelTypes]`, `Tunnel=`), `Passengers.Allowed` and
-  `Passengers.Disallowed`, and the firestorm zone rebuild.
+  walls, trench lines, the trench frame and trench traversal (event 0x60),
+  custom foundation pips, Ares tunnels (`[TunnelTypes]`, `Tunnel=`),
+  `Passengers.Allowed` and `Passengers.Disallowed`, and the firestorm zone
+  rebuild.
 - [Reverse engineering, unit selling and the Secret Lab](ares-reverse-engineering.md):
   grinder reverse engineering with its trigger events and
   `SpyEffect.UndoReverseEngineer`, `UnitSell`/`Unsellable` sales on a depot,

@@ -18,11 +18,13 @@ use super::persistence::options_profile::RetailOptionsProfile;
 use super::presentation::state::MatchPresentationState;
 use super::process_assets::ProcessAssets;
 use super::renderer_state::RendererState;
+use super::strings::Strings;
 use super::{
     ActiveEventLoop, App, AppState, ApplicationHandler, ControlFlow, GameScreen, GpuContext,
     Instant, KeyCode, KeyEventExtModifierSupplement, MouseButton, MouseScrollDelta, PhysicalKey,
     PhysicalSize, PlatformState, SfxPlayer, WindowEvent, WindowId,
 };
+use crate::app::ui_sound::{UiSounds, play_ui_sounds};
 use crate::ui::pause_menu::InGameMenuState;
 use winit::event::{ElementState, KeyEvent};
 
@@ -102,6 +104,7 @@ impl App {
                 &mut state.frontend,
                 &mut state.match_state,
                 &mut state.process_assets,
+                &mut state.strings,
                 &mut state.audio,
                 &mut state.persistence,
             )
@@ -120,7 +123,7 @@ impl App {
                 // Alt+Enter is WM_SYSKEYDOWN, not the IDOK-producing
                 // WM_KEYDOWN path. Winit combines them; retain the native
                 // distinction using the existing modifier owner.
-                && (key != vera20k_gui::Key::Enter || !state.platform.live_modifiers.alt_key())
+                && (key != vera20k_gui::Key::Enter || !state.platform.modifiers.live().alt_key())
             {
                 Self::route_shell_message_box_key(state, key);
             }
@@ -175,27 +178,27 @@ impl App {
         frontend: &mut FrontendState,
         match_state: &mut MatchState,
         process_assets: &ProcessAssets,
+        strings: &Strings,
         audio: &mut AppAudioRuntime,
         persistence: &PersistenceState,
         size: PhysicalSize<u32>,
     ) {
-        let old_size = (renderer.gpu.config.width, renderer.gpu.config.height);
-        renderer.gpu.resize(size.width, size.height);
-        renderer.depth_view = renderer.gpu.create_depth_texture();
+        let old_size = (renderer.gpu.config().width, renderer.gpu.config().height);
+        renderer.resize_surface(size.width, size.height);
         // VERA's battle behind the menus fills the window: a resize keeps
         // what is in the middle of it in the middle, as its camera moves
         // (mission pans, the opening jump) are centred on the window.
         if frontend.menu_demo.is_running() {
             let zoom = match_state.input.zoom_level.max(0.01);
             let shift = |old: u32, new: u32| (old as f32 - new as f32) / (2.0 * zoom);
+            let new_size = (renderer.gpu.config().width, renderer.gpu.config().height);
             let centre = (
-                match_state.input.camera_x + shift(old_size.0, renderer.gpu.config.width),
-                match_state.input.camera_y + shift(old_size.1, renderer.gpu.config.height),
+                match_state.input.camera_x + shift(old_size.0, new_size.0),
+                match_state.input.camera_y + shift(old_size.1, new_size.1),
             );
             crate::app::input::camera::set_camera_position(&mut match_state.input, centre);
             frontend.menu_demo.window_resized();
         }
-        renderer.shell_surface_presenter.resize(&renderer.gpu);
         // The frame-index wave is driven by wall-clock ticks and repaints every
         // frame, so a mid-flight resize simply lets it finish; no snap/cancel.
         Self::invalidate_main_menu_movie_if_base_changed(&renderer.gpu, frontend);
@@ -207,6 +210,7 @@ impl App {
             frontend,
             match_state,
             process_assets,
+            strings,
             audio,
             persistence,
         );
@@ -223,7 +227,7 @@ impl App {
         renderer: &mut RendererState,
         profile: &RetailOptionsProfile,
     ) {
-        let (width, height) = (renderer.gpu.config.width, renderer.gpu.config.height);
+        let (width, height) = (renderer.gpu.config().width, renderer.gpu.config().height);
         let geometry = Self::match_zoom_geometry(platform, &renderer.gpu, profile);
         if geometry.is_whole_window(width, height) {
             renderer.upscale_pass = None;
@@ -245,7 +249,7 @@ impl App {
         gpu: &mut GpuContext,
         profile: &RetailOptionsProfile,
     ) {
-        let vsync = profile.vsync || platform.capture_client_size.is_some();
+        let vsync = profile.vsync || platform.capture.running();
         gpu.set_vsync(vsync);
     }
 
@@ -258,7 +262,7 @@ impl App {
         profile: &RetailOptionsProfile,
     ) -> crate::ui::main_menu_dialogs::options::ZoomGeometry {
         use crate::ui::main_menu_dialogs::options::{FrameShape, ZoomGeometry};
-        let (width, height) = (gpu.config.width, gpu.config.height);
+        let (width, height) = (gpu.config().width, gpu.config().height);
         // The touch HUD lays its overlay over the whole window, so
         // its battlefield fills the window too: never the 4:3 frame's bars.
         #[cfg(any(
@@ -271,8 +275,8 @@ impl App {
             all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
         )))]
         let original_shape = profile.original_shape;
-        let (percent, shape) = if platform.capture_client_size.is_some() {
-            let zoom = platform.capture_presentation.zoom;
+        let (percent, shape) = if let Some(capture) = platform.capture.choices() {
+            let zoom = capture.zoom;
             (zoom.percent(width, height), FrameShape::Window)
         } else if original_shape {
             (profile.zoom.percent(width, height), FrameShape::Original)
@@ -304,7 +308,7 @@ impl App {
             // Full Screen key) leaves full screen to the launch window, not to
             // the placement winit saved on entry. The title-bar button and the
             // system shortcut stay the window system's.
-            Self::restore_launch_window(platform);
+            platform.restore_launch_window();
             return;
         }
         let window = platform.window.clone();
@@ -316,17 +320,6 @@ impl App {
         )));
     }
 
-    /// The main menu Esc menu's Set Window Size button, and the Full Screen switch going
-    /// off: the window as a launch opens it.
-    /// A full-screen window leaves full screen first and macOS animates that,
-    /// so `follow_window_full_screen` does the rest once the window is out.
-    pub(crate) fn restore_launch_window(platform: &mut PlatformState) {
-        if platform.capture_client_size.is_none() {
-            platform.launch_window_owed = true;
-            platform.window.set_fullscreen(None);
-        }
-    }
-
     /// The window owns full screen while the game runs, and can change it by
     /// itself (its title-bar button, the system shortcut). Each event-loop pass
     /// copies its state into the profile and the Options box, so they and the
@@ -334,18 +327,16 @@ impl App {
     /// leaving full screen on macOS: winit clears the state only after the
     /// exit animation's last resize.
     ///
-    /// Leaving full screen also re-asserts the Display choice's screen: winit
-    /// puts the window back at the placement it saved on entry, which is not
-    /// the chosen screen when the choice changed while the window was full
-    /// screen. That restore lands on winit's own thread, so the placement is
-    /// re-asserted every pass until the window really is on that screen.
+    /// Leaving full screen also re-asserts the Display choice's screen, and
+    /// a launch window still owed follows
+    /// (`PlatformState::follow_window_placement`).
     fn follow_window_full_screen(
         platform: &mut PlatformState,
         frontend: &mut FrontendState,
         presentation: &mut MatchPresentationState,
         profile: &mut RetailOptionsProfile,
     ) {
-        if platform.capture_client_size.is_some() {
+        if platform.capture.running() {
             return;
         }
         let full_screen = platform.window.fullscreen().is_some();
@@ -353,39 +344,7 @@ impl App {
         if !full_screen {
             show_menu_bar_and_dock_after_full_screen();
         }
-        if full_screen {
-            platform.recenter_windowed = false;
-        } else {
-            let leaving_full_screen = profile.full_screen;
-            // Only a placement still owed asks the system for its screens: the
-            // list costs a display-list query, too much for every pass.
-            if leaving_full_screen || platform.recenter_windowed {
-                let displays = crate::app::display_target::current_displays(&platform.window);
-                let on_choice = crate::app::display_target::window_is_on(
-                    &platform.window,
-                    &displays,
-                    &profile.display,
-                );
-                if !on_choice {
-                    crate::app::display_target::center_windowed(
-                        &platform.window,
-                        &displays,
-                        &profile.display,
-                    );
-                }
-                platform.recenter_windowed = !on_choice;
-            }
-            if std::mem::take(&mut platform.launch_window_owed) {
-                let displays = crate::app::display_target::current_displays(&platform.window);
-                let size = platform.launch_window_size;
-                crate::app::display_target::restore_launch_placement(
-                    &platform.window,
-                    &displays,
-                    &profile.display,
-                    winit::dpi::LogicalSize::new(size.width, size.height),
-                );
-            }
-        }
+        platform.follow_window_placement(full_screen, profile.full_screen, &profile.display);
         let changed = profile.full_screen != full_screen;
         profile.full_screen = full_screen;
         if let Some(dialog) = frontend.options_dialog.as_mut() {
@@ -417,14 +376,15 @@ impl App {
         frontend: &mut FrontendState,
         match_state: &mut MatchState,
         process_assets: &ProcessAssets,
+        strings: &Strings,
         audio: &mut AppAudioRuntime,
         persistence: &PersistenceState,
     ) {
-        if platform.capture_client_size.is_some() {
+        if platform.capture.running() {
             return;
         }
         let size = platform.window.inner_size();
-        let config = &renderer.gpu.config;
+        let config = renderer.gpu.config();
         if size.width == 0
             || size.height == 0
             || (size.width, size.height) == (config.width, config.height)
@@ -445,11 +405,12 @@ impl App {
             frontend,
             match_state,
             process_assets,
+            strings,
             audio,
             persistence,
             size,
         );
-        crate::app::input::cursor::apply_cursor_confinement(platform);
+        platform.apply_cursor_confinement();
     }
 
     /// The screen page's pointer route: a move (`edge` `None`) or a button
@@ -497,14 +458,21 @@ impl App {
                 }
             },
             ScreenPage::MovieList if left => {
+                let mut sounds = UiSounds::default();
                 let step = Self::handle_movie_list_mouse(
                     &state.renderer.gpu,
                     &mut state.frontend,
                     &state.match_state,
-                    &state.process_assets,
-                    &mut state.audio.sfx_player,
+                    &mut sounds,
                     state.persistence.options_profile.wide_menus(),
                     down,
+                );
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    sounds,
                 );
                 if let Some(step) = step {
                     Self::apply_step(state, step);
@@ -549,13 +517,23 @@ impl App {
                 }
             }
             ScreenPage::CoopScore => match edge {
-                None => crate::app::input::coop_score::cursor_moved(
-                    &state.renderer,
-                    &mut state.frontend,
-                    &state.match_state,
-                    &state.process_assets,
-                    &mut state.audio.sfx_player,
-                ),
+                None => {
+                    let mut sounds = UiSounds::default();
+                    crate::app::input::coop_score::cursor_moved(
+                        &state.renderer,
+                        &mut state.frontend,
+                        &state.match_state,
+                        &state.strings,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
+                        &mut state.audio.sfx_player,
+                        sounds,
+                    );
+                }
                 Some((button, edge)) => {
                     crate::app::input::coop_score::mouse(state, button, edge.is_pressed())
                 }
@@ -626,14 +604,14 @@ impl App {
             (InputLayer::HouseOutcomeWait, _) => return,
             (InputLayer::Page(ModalPage::NetworkFailure), input) => {
                 use crate::app::match_runtime::network_failure;
+                let mut sounds = UiSounds::default();
                 match input {
                     Input::Key(event) => network_failure::key(
                         &state.platform,
                         &state.renderer,
                         &mut state.frontend,
                         &mut state.match_state,
-                        &state.process_assets,
-                        &mut state.audio.sfx_player,
+                        &mut sounds,
                         event,
                     ),
                     Input::Move => network_failure::cursor_moved(
@@ -641,21 +619,26 @@ impl App {
                         &state.renderer,
                         &mut state.frontend,
                         &mut state.match_state,
-                        &state.process_assets,
-                        &mut state.audio.sfx_player,
+                        &mut sounds,
                     ),
                     Input::Button(button, edge) => network_failure::mouse(
                         &state.platform,
                         &state.renderer,
                         &mut state.frontend,
                         &mut state.match_state,
-                        &state.process_assets,
-                        &mut state.audio.sfx_player,
+                        &mut sounds,
                         button,
                         edge.is_pressed(),
                     ),
                     Input::Wheel(_) => {}
                 }
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    sounds,
+                );
                 return;
             }
             _ => {}
@@ -672,7 +655,7 @@ impl App {
                     &state.diag,
                     &mut state.frontend,
                     &mut state.match_state,
-                    &mut state.process_assets,
+                    &mut state.strings,
                     &state.persistence,
                     event,
                 ) =>
@@ -701,7 +684,7 @@ impl App {
                 &state.diag,
                 &state.frontend,
                 &mut state.match_state,
-                &state.process_assets,
+                &state.strings,
                 &state.persistence,
             ),
             Input::Button(..) => tooltips::on_button_event(&state.diag, &mut state.match_state),
@@ -715,15 +698,25 @@ impl App {
             InputLayer::Page(ModalPage::NetworkWait) => {
                 match input {
                     Input::Key(event) => release_held_key(&mut state.match_state.input, event),
-                    Input::Move => crate::app::input::connection::cursor_moved(
-                        &state.platform,
-                        &state.renderer,
-                        &state.frontend,
-                        &mut state.match_state,
-                        &state.process_assets,
-                        &mut state.audio.sfx_player,
-                        &state.persistence,
-                    ),
+                    Input::Move => {
+                        let mut sounds = UiSounds::default();
+                        crate::app::input::connection::cursor_moved(
+                            &state.platform,
+                            &state.renderer,
+                            &state.frontend,
+                            &mut state.match_state,
+                            &state.strings,
+                            &mut sounds,
+                            &state.persistence,
+                        );
+                        play_ui_sounds(
+                            &state.frontend,
+                            &state.match_state,
+                            &state.process_assets,
+                            &mut state.audio.sfx_player,
+                            sounds,
+                        );
+                    }
                     Input::Button(button, edge) => {
                         dispatch::handle_mouse_input(state, button, edge)
                     }
@@ -777,6 +770,7 @@ impl App {
                             &mut state.frontend,
                             &mut state.match_state,
                             &mut state.process_assets,
+                            &mut state.strings,
                             &mut state.audio,
                             &mut state.persistence,
                             None,
@@ -847,7 +841,7 @@ impl App {
         diag: &DiagnosticsState,
         frontend: &mut FrontendState,
         match_state: &mut MatchState,
-        process_assets: &mut ProcessAssets,
+        strings: &mut Strings,
         persistence: &PersistenceState,
         event: &KeyEvent,
     ) -> bool {
@@ -865,7 +859,7 @@ impl App {
                 diag,
                 frontend,
                 match_state,
-                process_assets,
+                strings,
                 persistence,
                 crate::app::input::hotkeys::HotkeyResolution::Unhandled,
                 code,
@@ -882,7 +876,7 @@ impl App {
         // extras ahead of the bindings. All are consumed before retail
         // key dispatch, but a key the Keyboard page is capturing goes
         // to the page.
-        let modifiers = platform.live_modifiers;
+        let modifiers = platform.modifiers.live();
         let fixed = match event.physical_key {
             PhysicalKey::Code(KeyCode::ScrollLock) => Some(HotkeyCommand::LockCursor),
             PhysicalKey::Code(KeyCode::KeyF)
@@ -916,9 +910,9 @@ impl App {
         });
         // A capture keeps its fixed surface, and its Full Screen key
         // goes on to the screen.
-        let Some(command) = window_command.filter(|command| {
-            *command != HotkeyCommand::FullScreen || platform.capture_client_size.is_none()
-        }) else {
+        let Some(command) = window_command
+            .filter(|command| *command != HotkeyCommand::FullScreen || !platform.capture.running())
+        else {
             return false;
         };
         if event.state.is_pressed() && !event.repeat {
@@ -927,12 +921,452 @@ impl App {
                 &mut renderer.performance_overlay,
                 frontend,
                 match_state,
-                process_assets,
+                strings,
                 &persistence.options_profile,
                 command,
             );
         }
         true
+    }
+
+    /// Android: the dialog the current page has open, if any. A page whose
+    /// dialog ignored the press would otherwise run the page's Back and leave
+    /// the page with the dialog still in its state.
+    #[cfg(target_os = "android")]
+    fn android_back_cancel_dialog(state: &mut AppState, event_loop: &ActiveEventLoop) -> bool {
+        // The startup-failure card has no close: its only action besides the
+        // import is Quit, which is what BACK does there.
+        if state.frontend.main_menu_shell_error.is_some() {
+            event_loop.exit();
+            return true;
+        }
+        // The network cards: the failure box has one button, which finishes it,
+        // and the connection wait's only lower button is Quit.
+        if state.match_state.network_failure.is_some() {
+            crate::app::match_runtime::network_failure::acknowledge(&mut state.match_state);
+            return true;
+        }
+        if state.match_state.network_wait.page().is_some() {
+            crate::app::match_runtime::network_match::request_leave(
+                &mut state.match_state.network_wait,
+            );
+            return true;
+        }
+        // The launcher Options page answers BACK as its Back button.
+        if state.frontend.options_dialog.is_some() {
+            Self::back_from_launcher_options(state);
+            return true;
+        }
+        // The skirmish page's own box and pages answer BACK before the page's
+        // Back, each as its own button does.
+        if state.frontend.skirmish_shell_state.setups_browser.is_some() {
+            // A prompt takes BACK first: it is dismissed and the page stays.
+            let prompt_open = state
+                .frontend
+                .skirmish_shell_state
+                .setups_browser
+                .as_ref()
+                .is_some_and(|browser| browser.prompt.is_some());
+            if prompt_open {
+                Self::dismiss_skirmish_setups_prompt(state);
+                return true;
+            }
+            // The saved setups page leaves on Escape (its Back).
+            let mut sounds = UiSounds::default();
+            Self::handle_skirmish_setups_key(
+                &state.platform.window,
+                &state.renderer,
+                &mut state.frontend,
+                &state.match_state,
+                &state.strings,
+                &mut sounds,
+                Some(KeyCode::Escape),
+                None,
+            );
+            play_ui_sounds(
+                &state.frontend,
+                &state.match_state,
+                &state.process_assets,
+                &mut state.audio.sfx_player,
+                sounds,
+            );
+            return true;
+        }
+        if state.frontend.skirmish_shell_state.game_options.is_some() {
+            Self::close_skirmish_game_options(
+                &state.platform,
+                &mut state.frontend,
+                &mut state.process_assets,
+                &mut state.persistence.options_profile,
+            );
+            return true;
+        }
+        // A network room's Game Options box answers BACK as its Cancel; its
+        // second page returns to the first, as 主要選項 does.
+        if state
+            .frontend
+            .multiplayer_setup
+            .as_ref()
+            .is_some_and(|ui| ui.game_options)
+        {
+            use crate::ui::multiplayer_setup::{RoomBox, SetupAction};
+            let page = state
+                .frontend
+                .multiplayer_setup
+                .as_ref()
+                .map(|ui| ui.game_options_page)
+                .unwrap_or_default();
+            crate::app::shell_network_setup::apply_action(
+                state,
+                match page {
+                    RoomBox::MoreOptions => SetupAction::GameOptions(Some(RoomBox::GameOptions)),
+                    RoomBox::GameOptions => SetupAction::GameOptions(None),
+                },
+            );
+            return true;
+        }
+        if state
+            .frontend
+            .skirmish_shell_state
+            .validation_modal
+            .is_some()
+        {
+            Self::close_validation_modal_from_controller(&mut state.frontend);
+            return true;
+        }
+        // The random-map dialog sits over a hidden chooser when it was opened
+        // from Create Random Map, so it answers first.
+        if state
+            .frontend
+            .skirmish_shell_state
+            .random_map_setup_modal
+            .is_some()
+        {
+            use crate::app::frontend::shell_transition::ShellSlideKind;
+            let step = crate::app::shell_main_menu::ClientStep::Leave(
+                ShellSlideKind::RandomMap,
+                Box::new(|state: &mut AppState| {
+                    Self::cancel_random_map_setup(state.platform.game_config(), &mut state.frontend)
+                }),
+            );
+            Self::apply_step(state, step);
+            return true;
+        }
+        if state
+            .frontend
+            .skirmish_shell_state
+            .choose_map_modal
+            .is_some()
+        {
+            use crate::app::frontend::shell_transition::ShellSlideKind;
+            let step = crate::app::shell_main_menu::ClientStep::Leave(
+                ShellSlideKind::ChooseMap,
+                Box::new(|state: &mut AppState| Self::close_choose_map_modal(&mut state.frontend)),
+            );
+            Self::apply_step(state, step);
+            return true;
+        }
+        if state.frontend.keyboard_dialog.is_some() {
+            crate::app::input::keyboard::cancel(state);
+            return true;
+        }
+        if state.frontend.mods.name_dialog.is_some() {
+            Self::answer_name_dialog(state, false);
+            return true;
+        }
+        false
+    }
+
+    /// Android: whether the screen takes BACK at all. A screen without a Back
+    /// (the loading screen, for one) drops the press: the activity never
+    /// finishes the task on BACK (`input::android_back`).
+    #[cfg(target_os = "android")]
+    fn android_back_consumes(state: &AppState) -> bool {
+        if state.frontend.shell_message_box.is_some() || state.frontend.screen == GameScreen::InGame
+        {
+            return true;
+        }
+        let layer = crate::app::input::precedence::input_layer(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &state.match_state,
+            &state.persistence,
+        );
+        let crate::app::input::precedence::InputLayer::Screen(page) = layer else {
+            return false;
+        };
+        matches!(
+            page,
+            ScreenPage::MainMenu
+                | ScreenPage::SinglePlayer
+                | ScreenPage::MoviesAndCredits
+                | ScreenPage::MovieList
+                | ScreenPage::Mods
+                | ScreenPage::Campaign
+                | ScreenPage::LoadSavedGame
+                | ScreenPage::Skirmish
+                | ScreenPage::NetworkSetup
+                | ScreenPage::LanLobby
+                | ScreenPage::Wol
+                | ScreenPage::FullscreenMovie
+                | ScreenPage::CreditsRoll
+                | ScreenPage::Score
+                | ScreenPage::CampaignScore
+                | ScreenPage::CoopScore
+                | ScreenPage::ResultCard
+        )
+    }
+
+    /// Android: one BACK press. A match takes it as Escape; a shell page takes
+    /// it as the page's own Back (the sidebar's last row); the main menu asks
+    /// Exit's confirmation; a movie or the credits roll take their Escape. The
+    /// press is this frame's, so it can never carry into another page.
+    #[cfg(target_os = "android")]
+    fn android_back(state: &mut AppState, event_loop: &ActiveEventLoop) {
+        // A dialog the page has open answers BACK as its Cancel before the
+        // page's own Back runs, or the page would leave with the dialog open.
+        if Self::android_back_cancel_dialog(state, event_loop) {
+            return;
+        }
+        // Start Game's verify dialog (0x130) answers BACK as its cancel: the
+        // start aborts and the room or lobby comes back.
+        if crate::app::shell_network_setup::verify_up(
+            state.frontend.network_setup_protocol.as_ref(),
+        ) {
+            crate::app::shell_wol::start_aborted(state);
+            return;
+        }
+        if !Self::android_back_consumes(state) {
+            return;
+        }
+        // The shell's own box answers Back as its Cancel before any page.
+        if state.frontend.shell_message_box.is_some() {
+            Self::resolve_shell_message_box(state, 1);
+            return;
+        }
+        if state.frontend.screen == GameScreen::InGame {
+            Self::escape_press_in_game(state);
+            return;
+        }
+        let layer = crate::app::input::precedence::input_layer(
+            &state.platform,
+            &state.renderer,
+            &state.frontend,
+            &state.match_state,
+            &state.persistence,
+        );
+        let screen = match layer {
+            crate::app::input::precedence::InputLayer::Screen(page) => page,
+            _ => return,
+        };
+        Self::android_back_page(state, screen);
+    }
+
+    /// Android: the page Back a shell page's own last sidebar row runs.
+    #[cfg(target_os = "android")]
+    fn android_back_page(state: &mut AppState, screen: ScreenPage) {
+        use crate::app::frontend::shell_transition::ShellSlideKind;
+        match screen {
+            // The root keeps Exit's confirmation, as its button does.
+            ScreenPage::MainMenu => {
+                Self::leave_shell_dialog(state, ShellSlideKind::MainMenu, |state| {
+                    Self::handle_main_menu_shell_action(
+                        state,
+                        crate::ui::main_menu_shell::MainMenuShellAction::ExitGame,
+                    )
+                })
+            }
+            ScreenPage::SinglePlayer => {
+                Self::leave_shell_dialog(state, ShellSlideKind::SinglePlayer, |state| {
+                    Self::handle_single_player_shell_action(
+                        state,
+                        crate::ui::single_player_shell::SinglePlayerShellAction::MainMenu,
+                    )
+                })
+            }
+            ScreenPage::MoviesAndCredits => {
+                Self::leave_shell_dialog(state, ShellSlideKind::MoviesAndCredits, |state| {
+                    if let Some(step) = Self::handle_movies_credits_action(
+                        &state.renderer.gpu,
+                        &mut state.frontend,
+                        &state.persistence.options_profile,
+                        crate::ui::movies_credits_shell::MoviesCreditsAction::MainMenu,
+                    ) {
+                        Self::apply_step(state, step);
+                    }
+                })
+            }
+            // The movie list's Back reopens Movies & Credits.
+            ScreenPage::MovieList => {
+                Self::leave_shell_dialog(state, ShellSlideKind::MovieList, |state| {
+                    Self::open_movies_credits_page(&mut state.frontend)
+                })
+            }
+            ScreenPage::Mods => Self::leave_shell_dialog(state, ShellSlideKind::Mods, |state| {
+                Self::close_mods_page(&mut state.frontend);
+                Self::open_launcher_options_dialog(
+                    &state.platform,
+                    &state.renderer,
+                    &mut state.frontend,
+                    &state.process_assets,
+                    &state.strings,
+                    &state.audio,
+                    &state.persistence.options_profile,
+                );
+            }),
+            // VERA's campaign catalog closes on Escape; the retail campaign
+            // page returns to Single Player.
+            ScreenPage::Campaign if state.process_assets.client_campaigns().is_some() => {
+                Self::campaign_catalog_key(state, vera20k_gui::Key::Escape)
+            }
+            ScreenPage::Campaign => {
+                Self::leave_shell_dialog(state, ShellSlideKind::Campaign, |state| {
+                    Self::commit_campaign_back(&mut state.frontend, &state.persistence.repository)
+                })
+            }
+            ScreenPage::LoadSavedGame => {
+                // A name prompt takes BACK as its Escape; otherwise the page
+                // leaves as its Back button does (result 2, state 1).
+                let prompt_open = state
+                    .frontend
+                    .load_saved_game
+                    .as_ref()
+                    .is_some_and(|browser| {
+                        browser.prompt.is_some() || browser.is_naming_conversion()
+                    });
+                if prompt_open {
+                    Self::handle_load_saved_game_key(state, Some(KeyCode::Escape), None);
+                } else {
+                    Self::close_saved_game_browser(state);
+                }
+            }
+            ScreenPage::Skirmish => {
+                let step = Self::handle_skirmish_back(&mut state.frontend);
+                Self::apply_step(state, step);
+            }
+            ScreenPage::NetworkSetup => crate::app::shell_network_setup::apply_action(
+                state,
+                crate::ui::multiplayer_setup::SetupAction::Back,
+            ),
+            ScreenPage::LanLobby => {
+                // The lobby's Create box and notice take BACK first, as their
+                // Cancel and OK do.
+                let boxed = state
+                    .frontend
+                    .lan
+                    .as_ref()
+                    .is_some_and(|lan| lan.creating || lan.modal.is_some());
+                if boxed {
+                    crate::app::shell_lan::key_press(state, Some(KeyCode::Escape), None);
+                    return;
+                }
+                let mut sounds = UiSounds::default();
+                let step = crate::app::shell_lan::dispatch(
+                    &state.platform,
+                    &state.renderer,
+                    &mut state.frontend,
+                    &mut state.match_state,
+                    &state.process_assets,
+                    &state.strings,
+                    &mut sounds,
+                    crate::ui::lan_shell::LanLobbyAction::Back,
+                );
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    sounds,
+                );
+                if let Some(step) = step {
+                    Self::apply_step(state, step);
+                }
+            }
+            ScreenPage::Wol => {
+                // The lobby and its pages answer BACK as their own Back:
+                // popups cancel, Options and Quick Match close, the chat view
+                // returns to the games, the games leave to the welcome page.
+                if Self::back_pressed(state) {
+                    return;
+                }
+                Self::handle_wol_key(state, Some(KeyCode::Escape), true, None)
+            }
+            // The two screens whose Back is their Escape: a movie skips and the
+            // credits roll ends.
+            ScreenPage::FullscreenMovie => {
+                let modifiers = winit::keyboard::ModifiersState::empty();
+                Self::fullscreen_movie_key(
+                    modifiers,
+                    &mut state.frontend.fullscreen_movie,
+                    KeyCode::Escape,
+                    true,
+                );
+                Self::fullscreen_movie_key(
+                    modifiers,
+                    &mut state.frontend.fullscreen_movie,
+                    KeyCode::Escape,
+                    false,
+                );
+            }
+            ScreenPage::CreditsRoll => Self::credits_roll_input(
+                &mut state.frontend.credits_roll,
+                crate::app::frontend::credits_roll::CreditsInput::Escape,
+            ),
+            // The score pages leave on their Continue button, which is what
+            // BACK means there too.
+            ScreenPage::Score | ScreenPage::CampaignScore => Self::leave_shell_dialog(
+                state,
+                ShellSlideKind::Score,
+                Self::leave_mission_result_screen,
+            ),
+            // The co-op result page's sidebar-bottom Quit is what BACK means
+            // there: Continue readies the next round, which is a forward
+            // action, not a back.
+            ScreenPage::CoopScore => crate::app::cooperative_round::apply_action(
+                state,
+                crate::ui::coop_score_shell::CoopScoreAction::Quit,
+            ),
+            // A result with no native score page leaves as its menu does.
+            ScreenPage::ResultCard => Self::leave_mission_result_screen(state),
+            // `android_back_consumes` admits only the pages above.
+            _ => {}
+        }
+    }
+
+    /// Android's BACK press and macOS's Cmd+Q (`app::quit_guard`) in a match
+    /// are the Escape key's press. An open menu closes on it first; otherwise
+    /// the Escape edge runs, whose binding opens the pause menu. A BACK press
+    /// left over when the match ends is dropped (`input::android_back`).
+    #[cfg(any(target_os = "android", target_os = "macos"))]
+    fn escape_press_in_game(state: &mut AppState) {
+        if Self::in_game_menu_owns_escape(&state.match_state.match_presentation) {
+            return Self::route_in_game_menu_escape(
+                &mut state.platform,
+                &mut state.renderer,
+                &state.diag,
+                &mut state.frontend,
+                &mut state.match_state,
+                &mut state.process_assets,
+                &mut state.strings,
+                &mut state.audio,
+                &mut state.persistence,
+            );
+        }
+        let escape = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape);
+        crate::app::input::keyboard::in_game_key_edge(
+            state,
+            crate::app::input::keyboard::InGameKeyEdge {
+                physical: KeyCode::Escape,
+                logical: &escape,
+                unmodified: &escape,
+                location: winit::keyboard::KeyLocation::Standard,
+                state: ElementState::Pressed,
+                repeat: false,
+                text: None,
+            },
+            state.match_state.paused(),
+        );
     }
 
     /// A key on the screen's page, in the order the pages take keys.
@@ -957,7 +1391,8 @@ impl App {
                 &mut state.frontend,
                 &state.match_state,
                 &state.process_assets,
-                state.audio.launcher_audio_available,
+                &state.strings,
+                state.audio.launcher_audio_available(),
                 &state.persistence.options_profile,
                 event,
                 screen,
@@ -1003,23 +1438,30 @@ impl App {
             // ChooseMap's loop has no IsDialogMessage. Only the existing
             // eject prompt consumes its default keys.
             ScreenPage::NetworkSetup => {
-                if fresh_press
-                    && let PhysicalKey::Code(code) = event.physical_key
-                    && !Self::route_validation_modal_key(
+                if fresh_press && let PhysicalKey::Code(code) = event.physical_key {
+                    let mut sounds = UiSounds::default();
+                    let taken = Self::route_validation_modal_key(
                         &state.platform.window,
                         &state.renderer,
                         &mut state.frontend,
+                        &mut sounds,
+                        code,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
                         &state.match_state,
                         &state.process_assets,
                         &mut state.audio.sfx_player,
-                        code,
-                    )
-                    && matches!(
-                        code,
-                        KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
-                    )
-                {
-                    Self::answer_choose_map_prompt_key(state, code != KeyCode::Escape);
+                        sounds,
+                    );
+                    if !taken
+                        && matches!(
+                            code,
+                            KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
+                        )
+                    {
+                        Self::answer_choose_map_prompt_key(state, code != KeyCode::Escape);
+                    }
                 }
                 return;
             }
@@ -1033,29 +1475,46 @@ impl App {
             let browser_key: Option<fn(&mut AppState, Option<KeyCode>, Option<&str>)> =
                 if shell.saved_seed_browser.is_some() {
                     Some(|state, code, text| {
+                        let mut sounds = UiSounds::default();
                         Self::handle_saved_seed_browser_key(
-                            state.platform.game_config.as_ref(),
+                            state.platform.game_config(),
                             &state.renderer,
                             &mut state.frontend,
                             &mut state.match_state,
                             &mut state.process_assets,
-                            &mut state.audio.sfx_player,
+                            &state.strings,
+                            &mut sounds,
                             code,
                             text,
-                        )
+                        );
+                        play_ui_sounds(
+                            &state.frontend,
+                            &state.match_state,
+                            &state.process_assets,
+                            &mut state.audio.sfx_player,
+                            sounds,
+                        );
                     })
                 } else if shell.setups_browser.is_some() {
                     Some(|state, code, text| {
+                        let mut sounds = UiSounds::default();
                         Self::handle_skirmish_setups_key(
                             &state.platform.window,
                             &state.renderer,
                             &mut state.frontend,
                             &state.match_state,
-                            &state.process_assets,
-                            &mut state.audio.sfx_player,
+                            &state.strings,
+                            &mut sounds,
                             code,
                             text,
-                        )
+                        );
+                        play_ui_sounds(
+                            &state.frontend,
+                            &state.match_state,
+                            &state.process_assets,
+                            &mut state.audio.sfx_player,
+                            sounds,
+                        );
                     })
                 } else {
                     None
@@ -1106,7 +1565,7 @@ impl App {
         let in_game = state.frontend.screen == GameScreen::InGame;
         let paused_at_event = in_game && state.match_state.paused();
         let locally_paused_at_event = in_game && state.match_state.local_paused();
-        let modifiers = state.platform.live_modifiers;
+        let modifiers = state.platform.modifiers.live();
         // A shared pause must be resumable without a simulation tick,
         // including while the local Options dialog is open.
         if in_game
@@ -1128,7 +1587,7 @@ impl App {
         match screen {
             ScreenPage::FullscreenMovie => {
                 return Self::fullscreen_movie_key(
-                    state.platform.live_modifiers,
+                    state.platform.modifiers.live(),
                     &mut state.frontend.fullscreen_movie,
                     code,
                     pressed,
@@ -1149,29 +1608,48 @@ impl App {
             }
             _ => {}
         }
-        if Self::handle_main_menu_dialog_key(state, code, pressed, event.repeat)
-            || Self::handle_main_menu_typed_code_key(
+        if Self::handle_main_menu_dialog_key(state, code, pressed, event.repeat) {
+            return;
+        }
+        let mut sounds = UiSounds::default();
+        let typed_code = Self::handle_main_menu_typed_code_key(
+            &mut state.frontend,
+            &mut sounds,
+            &mut state.persistence.options_profile,
+            event,
+        );
+        play_ui_sounds(
+            &state.frontend,
+            &state.match_state,
+            &state.process_assets,
+            &mut state.audio.sfx_player,
+            sounds,
+        );
+        if typed_code {
+            return;
+        }
+        if screen == ScreenPage::Skirmish && fresh_press {
+            let mut sounds = UiSounds::default();
+            let taken = Self::route_validation_modal_key(
+                &state.platform.window,
+                &state.renderer,
                 &mut state.frontend,
+                &mut sounds,
+                code,
+            );
+            play_ui_sounds(
+                &state.frontend,
                 &state.match_state,
                 &state.process_assets,
                 &mut state.audio.sfx_player,
-                &mut state.persistence.options_profile,
-                event,
-            )
-            || (screen == ScreenPage::Skirmish
-                && fresh_press
-                && (Self::route_validation_modal_key(
-                    &state.platform.window,
-                    &state.renderer,
-                    &mut state.frontend,
-                    &state.match_state,
-                    &state.process_assets,
-                    &mut state.audio.sfx_player,
-                    code,
-                ) || (enter_or_escape
-                    && Self::answer_choose_map_prompt_key(state, code != KeyCode::Escape))))
-        {
-            return;
+                sounds,
+            );
+            if taken
+                || (enter_or_escape
+                    && Self::answer_choose_map_prompt_key(state, code != KeyCode::Escape))
+            {
+                return;
+            }
         }
         let menu = state.match_state.match_presentation.in_game_menu;
         match screen {
@@ -1200,6 +1678,7 @@ impl App {
                         &mut state.frontend,
                         &mut state.match_state,
                         &state.process_assets,
+                        &state.strings,
                         &mut state.audio,
                         &mut state.persistence,
                     );
@@ -1228,6 +1707,7 @@ impl App {
                         &mut state.frontend,
                         &mut state.match_state,
                         &state.process_assets,
+                        &state.strings,
                         &mut state.audio,
                         &mut state.persistence,
                         crate::ui::shell::abort::AbortButton::Resume,
@@ -1267,6 +1747,7 @@ impl App {
                 &mut state.frontend,
                 &mut state.match_state,
                 &mut state.process_assets,
+                &mut state.strings,
                 &mut state.audio,
                 &mut state.persistence,
             );
@@ -1322,7 +1803,7 @@ impl App {
                     &state.renderer,
                     &mut state.frontend,
                     &state.match_state,
-                    &state.process_assets,
+                    &state.strings,
                     lines,
                 );
             }
@@ -1460,10 +1941,23 @@ impl App {
                     &mut state.frontend,
                     &mut state.match_state,
                     &state.process_assets,
+                    &state.strings,
                     &mut state.audio,
                     &state.persistence,
                 );
-                if let Some(request) = self.replay_request.take() {
+                // A hidden replay-video run begins the same loading request
+                // from its session: the visible handoff must not install a
+                // second playback cursor or a screenshot capture.
+                #[cfg(feature = "video")]
+                let video_handled = self
+                    .replay_request
+                    .as_ref()
+                    .is_some_and(|request| request.video.is_some());
+                #[cfg(not(feature = "video"))]
+                let video_handled = false;
+                if let Some(request) = self.replay_request.take()
+                    && !video_handled
+                {
                     let loading = request.replay.standalone_startup().and_then(|startup| {
                         crate::app::loading::pump::LoadingRequest::replay(
                             startup,
@@ -1516,7 +2010,7 @@ impl App {
                     session.prepare_state(
                         &mut state.frontend,
                         &mut state.match_state,
-                        &mut state.process_assets,
+                        &mut state.strings,
                         &mut state.persistence,
                     );
                 }
@@ -1543,7 +2037,7 @@ impl App {
                     self.window_event(event_loop, window_id, event);
                 }
                 if let Some(state) = self.state.as_mut() {
-                    crate::app::input::cursor::apply_cursor_confinement(&mut state.platform);
+                    state.platform.apply_cursor_confinement();
                 }
                 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
                 crate::web::status(
@@ -1628,6 +2122,21 @@ fn pump_android_pointer(app: &mut App, event_loop: &ActiveEventLoop) {
                 .map(|job| job.window_id())
         });
     let Some(window_id) = window_id else { return };
+    // The activity hands every BACK press here (`VeraActivity.nativeBackPressed`)
+    // and this pump routes it (`App::android_back`). The in-match flag tells the
+    // activity when to keep the edge gestures and a pointer's BACK off the
+    // match; a press left over when the match ends is dropped.
+    crate::app::input::android_back::set_in_match(
+        app.state
+            .as_ref()
+            .is_some_and(|state| state.frontend.screen == GameScreen::InGame),
+    );
+    if crate::app::input::android_back::take()
+        && let Some(state) = app.state.as_mut()
+    {
+        App::android_back(state, event_loop);
+        state.platform.window.request_redraw();
+    }
     let mut translated = Vec::new();
     for event in crate::app::input::android_mouse::take() {
         let in_game = app.state.as_ref().is_some_and(|state| {
@@ -1654,6 +2163,20 @@ impl ApplicationHandler for App {
         pump_android_pointer(self, _event_loop);
     }
 
+    /// The activity's pointer and BACK wakes. `new_events` does not run for a
+    /// user event, and an idle shell draws no frame of its own, so the pump must
+    /// run here or a BACK press waits for unrelated input.
+    #[cfg(target_os = "android")]
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        pump_android_pointer(self, event_loop);
+        if let Some(state) = self.state.as_ref() {
+            state.platform.window.request_redraw();
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {}
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.pending_initialization.is_some() {
             return;
@@ -1676,6 +2199,7 @@ impl ApplicationHandler for App {
                     &mut state.frontend,
                     &mut state.match_state,
                     &state.process_assets,
+                    &state.strings,
                     &mut state.audio,
                     &state.persistence,
                 );
@@ -1822,7 +2346,7 @@ impl ApplicationHandler for App {
         {
             self.held_window_events.push((_id, event));
             if let Some(state) = self.state.as_mut() {
-                state.platform.window_events_held = true;
+                state.platform.hold_window_events();
             }
             return;
         }
@@ -2010,8 +2534,7 @@ impl ApplicationHandler for App {
                 crate::app::frontend::shell_layout::shell_screen_size(&state.renderer.gpu),
                 state
                     .platform
-                    .game_config
-                    .as_ref()
+                    .game_config()
                     .map(|config| config.paths.settings_dir()),
                 &event,
                 crate::app::match_runtime::frame_pacer::wall_clock_ms(),
@@ -2063,9 +2586,7 @@ impl ApplicationHandler for App {
                         let pressed = event.state.is_pressed();
                         // The modules' hotkeys read Shift/Ctrl/Alt from the
                         // key edges, as a player's keys do below.
-                        crate::app::input::hotkeys::record_modifier_key(
-                            &mut state.platform.held_modifier_keys,
-                            &mut state.platform.live_modifiers,
+                        state.platform.modifiers.record_key(
                             &mut state.match_state.input.hotkey_modifiers,
                             code,
                             pressed,
@@ -2225,6 +2746,7 @@ impl ApplicationHandler for App {
                             &mut state.frontend,
                             &mut state.match_state,
                             &state.process_assets,
+                            &state.strings,
                             &mut state.audio,
                             &state.persistence,
                             size,
@@ -2292,6 +2814,7 @@ impl ApplicationHandler for App {
                             &mut state.frontend,
                             &mut state.match_state,
                             &state.process_assets,
+                            &state.strings,
                             &mut state.audio,
                             &state.persistence,
                             size,
@@ -2388,16 +2911,14 @@ impl ApplicationHandler for App {
         state
             .match_state
             .input
-            .track_pause(paused, state.platform.live_modifiers, key_edge);
+            .track_pause(paused, state.platform.modifiers.live(), key_edge);
         // Key edges own the modifier views on every screen, including utility
         // cards that consume command input. A release there must not stay held
         // after returning to the shell or entering another match.
         if let WindowEvent::KeyboardInput { event, .. } = &event
             && let PhysicalKey::Code(code) = event.physical_key
         {
-            crate::app::input::hotkeys::record_modifier_key(
-                &mut state.platform.held_modifier_keys,
-                &mut state.platform.live_modifiers,
+            state.platform.modifiers.record_key(
                 &mut state.match_state.input.hotkey_modifiers,
                 code,
                 event.state.is_pressed(),
@@ -2454,13 +2975,14 @@ impl ApplicationHandler for App {
                         &mut state.frontend,
                         &mut state.match_state,
                         &state.process_assets,
+                        &state.strings,
                         &mut state.audio,
                         &state.persistence,
                         size,
                     );
                     // A resized window changes the rectangle the cursor is
                     // clipped to, so re-apply the lock (no-op if it is off).
-                    crate::app::input::cursor::apply_cursor_confinement(&mut state.platform);
+                    state.platform.apply_cursor_confinement();
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -2469,6 +2991,10 @@ impl ApplicationHandler for App {
                 state.match_state.input.reset_window_cursor_motion();
             }
             WindowEvent::Focused(active) => {
+                #[cfg(target_os = "linux")]
+                if state.platform.defer_x11_focus_loss(active) {
+                    return;
+                }
                 #[cfg(target_os = "android")]
                 if !active {
                     self.android_pointer = Default::default();
@@ -2477,13 +3003,10 @@ impl ApplicationHandler for App {
                 // The OS drops the cursor clip on alt-tab, so re-apply the
                 // player's confinement choice whenever the window returns.
                 if active {
-                    crate::app::input::cursor::refresh_pointer_in_client(&mut state.platform);
-                    crate::app::input::cursor::apply_cursor_confinement(&mut state.platform);
+                    state.platform.refresh_pointer_in_client();
+                    state.platform.apply_cursor_confinement();
                     // Back from the folder, perhaps with a new mod in it.
-                    Self::refresh_mods_page(
-                        state.platform.game_config.as_ref(),
-                        &mut state.frontend,
-                    );
+                    Self::refresh_mods_page(state.platform.game_config(), &mut state.frontend);
                 }
                 if !active {
                     // Give the arrow back at once: a backgrounded window may
@@ -2492,7 +3015,7 @@ impl ApplicationHandler for App {
                     // `release_in_game_pointer_state` also drops a touch stream
                     // that ended without an `Ended`, so no phantom finger turns
                     // the next tap into a two-finger pan.
-                    crate::app::input::cursor::release_cursor_confinement(&mut state.platform);
+                    state.platform.release_cursor_confinement();
                     Self::release_in_game_pointer_state(&mut state.match_state);
                     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                     super::shell_mod_import::pointer_button(
@@ -2565,7 +3088,7 @@ impl ApplicationHandler for App {
                     &state.diag,
                     &mut state.frontend,
                     &mut state.match_state,
-                    &state.process_assets,
+                    &state.strings,
                     &state.persistence,
                     &mut state.audio,
                     active,
@@ -2590,7 +3113,7 @@ impl ApplicationHandler for App {
                 // The pointer is back over the drawable region: mouse.shp owns it
                 // again and the OS arrow goes. Redraw so the cursor decision and the
                 // clip both follow the edge.
-                state.platform.pointer_in_client = true;
+                state.platform.pointer.enter_client();
                 state.platform.window.request_redraw();
             }
             WindowEvent::CursorLeft { .. } => {
@@ -2612,7 +3135,7 @@ impl ApplicationHandler for App {
                 // system owns the arrow (`DefWindowProc` answers the non-client
                 // `WM_SETCURSOR` with it), so VERA stops drawing mouse.shp rather
                 // than fighting it for the same pixel.
-                state.platform.pointer_in_client = false;
+                state.platform.pointer.leave_client();
                 crate::app::input::tooltips::on_button_event(&state.diag, &mut state.match_state);
                 state.platform.window.request_redraw();
             }
@@ -2654,10 +3177,9 @@ impl ApplicationHandler for App {
                 // freed it, when the Options box keeps it locked. The click
                 // still reaches the game.
                 if edge.is_pressed() {
-                    crate::app::input::cursor::relock_cursor_on_click(
-                        &mut state.platform,
-                        &state.persistence.options_profile,
-                    );
+                    state
+                        .platform
+                        .relock_cursor_on_click(state.persistence.options_profile.lock_cursor);
                 }
                 Self::route_input(state, Input::Button(button, edge));
             }
@@ -2739,6 +3261,19 @@ impl ApplicationHandler for App {
         // For the performance panel's Ticks row.
         if let Some(state) = self.state.as_mut() {
             state.platform.frame_pacer.count_loop_turn();
+            // macOS Cmd+Q during a match is the Escape key's press instead of
+            // a process exit (see `quit_guard`). The monitor only records it
+            // while a match is running; serving it here keeps the request out
+            // of the render path and clears it when the menus are up.
+            #[cfg(target_os = "macos")]
+            {
+                let in_match = state.frontend.screen == GameScreen::InGame;
+                crate::app::quit_guard::set_in_match(in_match);
+                if crate::app::quit_guard::take_quit_request() && in_match {
+                    Self::escape_press_in_game(state);
+                    state.platform.window.request_redraw();
+                }
+            }
         }
         // A tick on the simulation thread has ended (its wake brought this
         // call): finish it, replay the window events it held, then service
@@ -2752,9 +3287,17 @@ impl ApplicationHandler for App {
                     && state.match_state.sim_runtime.pass_may_run(false)
             });
         self.release_held_events(event_loop);
+        #[cfg(target_os = "linux")]
+        if let Some(state) = self.state.as_mut()
+            && state.platform.focus.take_due_x11_focus_recheck()
+        {
+            // Use the normal focus handler, including deferral behind a tick.
+            let window = state.platform.window.id();
+            self.window_event(event_loop, window, WindowEvent::Focused(false));
+        }
         if tick_back
             && let Some(state) = self.state.as_mut()
-            && !state.platform.window_hidden
+            && !state.platform.focus.window_hidden()
         {
             let pass = Self::service_match_runtime(state, event_loop, true, true, false);
             if pass.quit_requested {
@@ -2772,6 +3315,8 @@ impl ApplicationHandler for App {
             if Self::poll_browser_exit(state, event_loop) {
                 return;
             }
+            #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+            Self::recover_graphics(state, event_loop);
             #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
             if Self::poll_network_goodbye(state, event_loop)
                 || Self::close_after_graphics_loss(state, event_loop)
@@ -2787,7 +3332,7 @@ impl ApplicationHandler for App {
             // cursor lock: the OS drops the clip on focus loss /
             // Windows key, so re-assert the player's choice every frame while
             // the window is focused. Presentation-only, never part of the sim.
-            crate::app::input::cursor::reassert_cursor_confinement(&mut state.platform);
+            state.platform.reassert_cursor_confinement();
             // Captures keep their sealed input; they never ask for an IME.
             // The browser's composed text waits with the window events a
             // tick on the simulation worker holds, so it cannot overtake a
@@ -2803,13 +3348,15 @@ impl ApplicationHandler for App {
             {
                 crate::app::input::ime::sync(state);
             }
+            let mut sounds = UiSounds::default();
             Self::update_saved_seed_browser_scroll(
-                state.platform.game_config.as_ref(),
+                state.platform.game_config(),
                 &state.renderer,
                 &mut state.frontend,
                 &mut state.match_state,
                 &mut state.process_assets,
-                &mut state.audio.sfx_player,
+                &state.strings,
+                &mut sounds,
                 false,
             );
             Self::update_skirmish_setups_scroll(
@@ -2817,12 +3364,21 @@ impl ApplicationHandler for App {
                 &state.renderer,
                 &mut state.frontend,
                 &state.match_state,
+                &state.strings,
+                &mut sounds,
+                false,
+            );
+            play_ui_sounds(
+                &state.frontend,
+                &state.match_state,
                 &state.process_assets,
                 &mut state.audio.sfx_player,
-                false,
+                sounds,
             );
             type Poll = fn(&mut AppState) -> Option<Instant>;
             let polls: &[Poll] = &[
+                #[cfg(target_os = "linux")]
+                |state| state.platform.focus.x11_focus_recheck(),
                 |state| {
                     crate::app::input::keyboard::poll_scroll_repeat(
                         &state.platform.window,
@@ -2851,6 +3407,7 @@ impl ApplicationHandler for App {
                         &mut state.frontend,
                         &mut state.match_state,
                         &state.process_assets,
+                        &state.strings,
                     )
                 },
                 crate::app::input::multiplayer_setup::poll,
@@ -2886,6 +3443,7 @@ impl ApplicationHandler for App {
                         &state.renderer,
                         &mut state.frontend,
                         &state.process_assets,
+                        &state.strings,
                         &state.persistence.options_profile,
                     )
                 },
@@ -2903,6 +3461,7 @@ impl ApplicationHandler for App {
                         &mut state.frontend,
                         &mut state.match_state,
                         &state.process_assets,
+                        &state.strings,
                         &mut state.audio,
                         &state.persistence,
                     )
@@ -2928,7 +3487,7 @@ impl ApplicationHandler for App {
                         &state.platform,
                         &mut state.frontend,
                         &mut state.match_state,
-                        &mut state.process_assets,
+                        &mut state.strings,
                     )
                 },
                 |state| Self::campaign_score_animation_deadline(&state.frontend),
@@ -2971,6 +3530,7 @@ impl ApplicationHandler for App {
                         &mut state.frontend,
                         &state.match_state,
                         &state.process_assets,
+                        &state.strings,
                         &state.persistence,
                     )
                 },
@@ -3110,7 +3670,7 @@ impl ApplicationHandler for App {
         } else if let Some(state) = self.state.as_mut() {
             if Self::next_online_render_frame(
                 &state.platform,
-                &state.diag,
+                &state.diag.frame_step,
                 &state.frontend,
                 &state.match_state,
             )
@@ -3158,7 +3718,7 @@ impl ApplicationHandler for App {
             } else if state.platform.frame_pacer.render_deferred() {
                 event_loop.set_control_flow(ControlFlow::Poll);
                 state.platform.window.request_redraw();
-            } else if state.platform.window_hidden {
+            } else if state.platform.focus.window_hidden() {
                 if Self::match_runs_while_hidden(
                     &state.platform,
                     &state.frontend,

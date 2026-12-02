@@ -17,6 +17,7 @@ use crate::app::shell_wol::{
     SERVER_STATUS_READY, WolApiStatus, WolLoginAccepted, WolProvider, WolServer, WolServerList,
     WolServiceEvent, WolServiceRequest, service_event,
 };
+use crate::app::strings::Strings;
 use crate::ui::chat_translation::{ChatLanguage, ChatTranslation};
 use crate::ui::shell::geom::RectPx;
 use crate::ui::wol_chat::WolChatLine;
@@ -41,8 +42,12 @@ mod test_service;
 pub enum WolTarget {
     /// `0x10F` settled after a controlled server list, empty fields.
     LoginSteady,
-    /// VERA Online's initial guest/account chooser; nothing is sent.
+    /// VERA Online's sign-in page as Internet opens it; nothing is sent.
     ModernLoginPage,
+    /// That page's Back, sliding out to the main menu; nothing is sent.
+    ModernLoginBack,
+    /// Escape on that page, as Back; nothing is sent.
+    ModernLoginEscape,
     /// A message box over the online backdrop; nothing is sent.
     ModernMessage,
     /// Its sign-in form with a username and password typed and Remember
@@ -395,6 +400,8 @@ impl WolTarget {
         matches!(
             self,
             Self::ModernLoginPage
+                | Self::ModernLoginBack
+                | Self::ModernLoginEscape
                 | Self::ModernMessage
                 | Self::ModernLogin
                 | Self::ModernUsername
@@ -411,6 +418,8 @@ impl WolTarget {
             self,
             Self::LoginSteady
                 | Self::ModernLoginPage
+                | Self::ModernLoginBack
+                | Self::ModernLoginEscape
                 | Self::ModernMessage
                 | Self::ModernLogin
                 | Self::ModernUsername
@@ -689,6 +698,8 @@ impl WolTarget {
 pub(crate) const WOL_CHECKPOINTS: &[(&str, WolTarget)] = &[
     ("wol-0x10f-steady", WolTarget::LoginSteady),
     ("wol-modern-login-page", WolTarget::ModernLoginPage),
+    ("wol-modern-login-back", WolTarget::ModernLoginBack),
+    ("wol-modern-login-escape", WolTarget::ModernLoginEscape),
     ("wol-modern-message", WolTarget::ModernMessage),
     ("wol-modern-login", WolTarget::ModernLogin),
     ("wol-modern-username", WolTarget::ModernUsername),
@@ -1030,7 +1041,7 @@ impl WolCapture {
         );
         let message = player_card::layout(state.frontend.wol.as_ref(), &state.renderer.gpu).message;
         let countries = |state: &AppState| {
-            player_card::view(&state.frontend, &state.process_assets, &state.renderer.gpu)
+            player_card::view(&state.frontend, &state.strings, &state.renderer.gpu)
                 .and_then(|view| view.countries.map(|list| (view.rows, list)))
         };
         // The open list's row for `locale` and the top row it should open at.
@@ -1212,7 +1223,7 @@ impl WolCapture {
 
     pub(super) fn receipt(
         &self,
-        game_config: &Option<GameConfig>,
+        game_config: Option<&GameConfig>,
         frontend: &FrontendState,
     ) -> Value {
         let visit = frontend.wol.as_ref();
@@ -1225,7 +1236,7 @@ impl WolCapture {
             "shell_route": format!("{:?}", frontend.shell_route),
             "mode": visit.and_then(|visit| visit.mode()).map(|mode| mode.native()),
             "authenticated": visit.is_some_and(|visit| visit.authenticated()),
-            "wolinfo": game_config.as_ref().and_then(|config| {
+            "wolinfo": game_config.and_then(|config| {
                 std::fs::read_to_string(config.paths.settings_dir().join(WOLINFO_INI)).ok()
             }),
             "login": visit.and_then(|visit| visit.login()).map(|login| {
@@ -1407,14 +1418,14 @@ fn options_button(state: &mut AppState, id: u16) -> Result<()> {
     Ok(())
 }
 
-fn settings_path(game_config: &Option<GameConfig>) -> Result<std::path::PathBuf> {
-    let config = game_config.as_ref().context("capture game config")?;
+fn settings_path(game_config: Option<&GameConfig>) -> Result<std::path::PathBuf> {
+    let config = game_config.context("capture game config")?;
     Ok(crate::app::persistence::profile_file::path(
         config.paths.settings_dir(),
     ))
 }
 
-fn read_settings(game_config: &Option<GameConfig>) -> Result<Option<Vec<u8>>> {
+fn read_settings(game_config: Option<&GameConfig>) -> Result<Option<Vec<u8>>> {
     let path = settings_path(game_config)?;
     match std::fs::read(&path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -1423,7 +1434,7 @@ fn read_settings(game_config: &Option<GameConfig>) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn restore_settings(game_config: &Option<GameConfig>, bytes: Option<Vec<u8>>) -> Result<()> {
+fn restore_settings(game_config: Option<&GameConfig>, bytes: Option<Vec<u8>>) -> Result<()> {
     let path = settings_path(game_config)?;
     match bytes {
         Some(bytes) => std::fs::write(&path, bytes),
@@ -1529,13 +1540,13 @@ fn player_row_rect(gpu: &GpuContext, wol: Option<&WolVisit>, name: &str) -> Resu
 
 /// Three IRC records; the preferred-server draw left record 1 selected.
 /// `wolinfoMD.ini` beside the isolated VERA.INI.
-fn info_file(game_config: &Option<GameConfig>) -> Result<WolInfoFile> {
-    let config = game_config.as_ref().context("capture game config")?;
+fn info_file(game_config: Option<&GameConfig>) -> Result<WolInfoFile> {
+    let config = game_config.context("capture game config")?;
     Ok(WolInfoFile::in_directory(config.paths.settings_dir()))
 }
 
 /// The target's persona file, only in the separately marked settings root.
-fn write_wolinfo(game_config: &Option<GameConfig>, target: WolTarget) -> Result<()> {
+fn write_wolinfo(game_config: Option<&GameConfig>, target: WolTarget) -> Result<()> {
     let root = super::lan::LanCapture::isolated_settings_root(game_config)?;
     std::fs::write(root.join(WOLINFO_INI), target.wolinfo()).context("write wolinfoMD.ini")
 }
@@ -1613,8 +1624,9 @@ fn setup_view(
     frontend: &FrontendState,
     match_state: &MatchState,
     process_assets: &ProcessAssets,
+    strings: &Strings,
 ) -> Result<crate::ui::multiplayer_setup::SetupView> {
-    setup::view(renderer, frontend, match_state, process_assets).context("C2/C9 view")
+    setup::view(renderer, frontend, match_state, process_assets, strings).context("C2/C9 view")
 }
 
 /// Row `row`'s combo in `column` and the page row it stands on: VERA's room
@@ -1634,7 +1646,7 @@ fn row_combo(
 /// The joined game's host options again, naming a version of its map this
 /// guest cannot verify (another digest).
 fn unverified_host_options(
-    game_config: &Option<GameConfig>,
+    game_config: Option<&GameConfig>,
     scenario_catalog: &ScenarioCatalog,
     session: &MatchSession,
     process_assets: &ProcessAssets,
@@ -1642,7 +1654,7 @@ fn unverified_host_options(
     let launch = session.network_setup().context("C9 setup")?.clone();
     let file = launch.selected_map_file.clone().context("host map")?;
     let mut map_metadata = crate::app::shell_network_setup::local_map_metadata(
-        game_config.as_ref(),
+        game_config,
         scenario_catalog,
         process_assets,
         &file,
@@ -1690,6 +1702,7 @@ fn press_header(
         &state.frontend,
         &state.match_state,
         &state.process_assets,
+        &state.strings,
     )?;
     let row = view
         .headers
@@ -1701,6 +1714,7 @@ fn press_header(
         &state.frontend,
         &state.match_state,
         &state.process_assets,
+        &state.strings,
     )
     .header_controls[row]
         .0;
@@ -1714,6 +1728,7 @@ fn setup_button(state: &mut AppState, id: u16) -> Result<()> {
         &state.frontend,
         &state.match_state,
         &state.process_assets,
+        &state.strings,
     )
     .page
     .buttons

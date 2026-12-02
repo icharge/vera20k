@@ -41,6 +41,7 @@ use crate::sim::house_threat::spatial_threat_before_owner_change;
 use crate::sim::house_tracking::phobos_tracking_change_owner;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::assign_null_destination;
+use crate::sim::powered_unit::powered_center_removed;
 use crate::sim::production::production_spawn::is_weapons_factory;
 use crate::sim::radar_jammer::clear_registered_jammers;
 use crate::sim::radar_jammer::unjam_all;
@@ -231,7 +232,7 @@ impl Simulation {
     /// owner's house, priced like [`Self::house_added_to_game`]. Between its
     /// sidebar update and its class switch, a counted `PowersUnit=` building
     /// stops counting (`0x0050263B..0x00502776`,
-    /// [`Self::powered_center_removed`]). The prefix counters precede that
+    /// [`crate::sim::powered_unit::powered_center_removed`]). The prefix counters precede that
     /// callback; class/type/capacity reads follow it on the same receiving House.
     /// A Building invalidates its house's power regardless of
     /// DontScore (`0x005027FA`).
@@ -249,7 +250,16 @@ impl Simulation {
         if let Some(house) = self.houses.get_mut(&owner) {
             house.remove_from_game_tracking_prefix(entity);
         }
-        self.powered_center_removed(stable_id, rules, effects);
+        powered_center_removed(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.interner,
+            &mut self.houses,
+            stable_id,
+            rules,
+        );
+        // LostPoweredCenter's Deactivates and line, before the rest.
+        self.apply_call_follow_ups(rules, effects);
         //50277B resumes after the callback prelude. Pin the original House
         // receiver, but reborrow the live object/type at this actual phase.
         if let Some(entity) = self.substrate.entities.get(stable_id)
@@ -435,9 +445,9 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.houses,
                 &self.reveal_viewers,
-                &self.path_grid,
-                &self.resolved_terrain,
-                &mut self.native_allocated_cell_cursor,
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
+                &mut self.map.native_allocated_cell_cursor,
                 &mut self.dirty_cells,
                 &mut self.power_states,
                 &self.trigger_runtime,
@@ -481,9 +491,9 @@ impl Simulation {
             &mut self.sound_events,
             &mut self.houses,
             &self.reveal_viewers,
-            &self.path_grid,
-            &self.resolved_terrain,
-            &mut self.native_allocated_cell_cursor,
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &mut self.map.native_allocated_cell_cursor,
             &mut self.dirty_cells,
             &mut self.power_states,
             &self.trigger_runtime,
@@ -895,7 +905,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.substrate,
                 &self.houses,
-                &self.resolved_terrain,
+                &self.map.resolved_terrain,
                 stable_id,
             );
             release_object_sight_with_context(
@@ -911,8 +921,8 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.houses,
                 &self.reveal_viewers,
-                &self.path_grid,
-                self.resolved_terrain.as_ref(),
+                &self.map.path_grid,
+                self.map.resolved_terrain.as_ref(),
                 &mut self.dirty_cells,
                 &mut self.power_states,
                 &self.trigger_runtime,
@@ -1025,7 +1035,7 @@ impl Simulation {
                 &self.house_alliances,
                 &self.sound_events,
                 &self.houses,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 &self.super_weapons,
                 stable_id,
                 rules,
@@ -1066,11 +1076,11 @@ impl Simulation {
             &mut self.sound_events,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            &self.path_grid,
-            &self.resolved_terrain,
-            &self.shared_cell_dummy,
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            self.map.overlay_grid.as_ref(),
             &self.ares_firestorm,
             &self.ares_tunnels,
             &self.trigger_runtime,
@@ -1225,12 +1235,12 @@ impl Simulation {
                 &self.interner,
                 &self.session,
                 &mut self.lifecycle_test_events,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &mut self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                self.bridge_state.as_ref(),
-                &mut self.overlay_grid,
+                &mut self.map.zone_grid,
+                &mut self.map.path_grid,
+                &mut self.map.structure_navigation_cells,
+                &mut self.map.resolved_terrain,
+                self.map.bridge_state.as_ref(),
+                &mut self.map.overlay_grid,
                 stable_id,
                 mark_context.reborrow(),
             );
@@ -1252,7 +1262,7 @@ impl Simulation {
             &self.interner,
             &self.house_alliances,
             &mut self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             stable_id,
             rules,
         );
@@ -1273,8 +1283,8 @@ impl Simulation {
             &self.house_alliances,
             &mut self.houses,
             &self.reveal_viewers,
-            &self.path_grid,
-            self.resolved_terrain.as_ref(),
+            &self.map.path_grid,
+            self.map.resolved_terrain.as_ref(),
             &mut self.dirty_cells,
             &mut self.power_states,
             &self.trigger_runtime,
@@ -1419,10 +1429,10 @@ impl Simulation {
                 &self.interner,
                 &self.terrain_objects,
                 &mut self.houses,
-                self.zone_grid.as_ref(),
-                self.path_grid.as_deref(),
-                self.resolved_terrain.as_ref(),
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                self.map.path_grid.as_deref(),
+                self.map.resolved_terrain.as_ref(),
+                self.map.overlay_grid.as_ref(),
                 self.session.binary_frame(),
                 stable_id,
                 old_owner,
@@ -1475,8 +1485,8 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.houses,
                 &self.reveal_viewers,
-                &self.path_grid,
-                self.resolved_terrain.as_ref(),
+                &self.map.path_grid,
+                self.map.resolved_terrain.as_ref(),
                 &mut self.dirty_cells,
                 &mut self.power_states,
                 &self.trigger_runtime,
@@ -1551,7 +1561,7 @@ impl Simulation {
         foot_neighbors_after_owner_change(
             &mut self.substrate,
             &self.interner,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             stable_id,
             rules,
         );
@@ -1579,7 +1589,7 @@ impl Simulation {
             &self.house_alliances,
             &self.houses,
             &self.reveal_viewers,
-            &self.resolved_terrain,
+            &self.map.resolved_terrain,
             &self.power_states,
             stable_id,
             rules,
@@ -1591,7 +1601,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.ares_tunnels,
             self.session.binary_frame(),
             stable_id,
@@ -1703,7 +1713,7 @@ impl Simulation {
                     || docked_at_dock_coord(
                         &self.substrate.entities,
                         &self.interner,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         building,
                         contact,
                         rules,
@@ -1961,11 +1971,11 @@ impl Simulation {
             &mut self.sound_events,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            &self.path_grid,
-            &self.resolved_terrain,
-            &self.shared_cell_dummy,
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            self.map.overlay_grid.as_ref(),
             &self.ares_firestorm,
             &self.ares_tunnels,
             &self.trigger_runtime,

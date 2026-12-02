@@ -228,8 +228,8 @@ fn encode_composition(
     let batch = &renderer.batch_renderer;
     batch.update_camera(
         gpu,
-        gpu.config.width as f32,
-        gpu.config.height as f32,
+        gpu.config().width as f32,
+        gpu.config().height as f32,
         0.0,
         0.0,
         1.0,
@@ -263,7 +263,7 @@ fn encode_composition(
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &renderer.depth_view,
+            view: renderer.depth_target.view(),
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
                 store: wgpu::StoreOp::Store,
@@ -290,15 +290,15 @@ fn encode_composition(
         renderer.bit_font.atlas(),
         text,
         &text_buffers,
-        (gpu.config.width, gpu.config.height),
+        (gpu.config().width, gpu.config().height),
     );
     drop(pass);
     let presenter = &renderer.shell_surface_presenter;
     presenter.stage_cursor_free_composition(
         &renderer.retail_screenshot_frame_cache,
-        &gpu.device,
+        gpu.device(),
         encoder,
-        (gpu.config.width, gpu.config.height),
+        (gpu.config().width, gpu.config().height),
     );
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Shell cursor after retained composition"),
@@ -312,7 +312,7 @@ fn encode_composition(
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &renderer.depth_view,
+            view: renderer.depth_target.view(),
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Load,
                 store: wgpu::StoreOp::Store,
@@ -329,7 +329,7 @@ fn encode_composition(
     drop(pass);
     match effects {
         Some(effects) => {
-            presenter.encode_present_with_effects(&gpu.queue, encoder, destination, effects)
+            presenter.encode_present_with_effects(gpu.queue(), encoder, destination, effects)
         }
         None => presenter.encode_present(encoder, destination),
     }
@@ -347,7 +347,7 @@ pub(crate) fn encode_sprite_pass(
     label: &str,
     draws: &[TexturedDraw<'_>],
 ) {
-    let (width, height) = (gpu.config.width as f32, gpu.config.height as f32);
+    let (width, height) = (gpu.config().width as f32, gpu.config().height as f32);
     let flat = crate::render::batch::DepthAxis::NONE;
     batch.update_camera(gpu, width, height, 0.0, 0.0, 1.0, flat);
     let buffers: Vec<_> = draws
@@ -409,7 +409,7 @@ fn demo_world_copy_rect(window: (u32, u32), page: RectPx, sidebar_x: i32) -> [u3
 /// Widescreen Menus (`[VERA] WideMainMenu=`) in a window wider than 4:3 the
 /// whole width, its panel docked at the right edge.
 fn fitted_page_rect(renderer: &RendererState) -> (RectPx, crate::ui::shell::geom::ShellScale) {
-    let size = (renderer.gpu.config.width, renderer.gpu.config.height);
+    let size = (renderer.gpu.config().width, renderer.gpu.config().height);
     let docked = renderer
         .wide_menus
         .then(|| crate::ui::shell::menu_page::wide_scale(size.0 as i32, size.1 as i32))
@@ -481,7 +481,7 @@ fn copy_demo_world_left_of_sidebar(
         demo_world_copy_rect((destination.width(), destination.height()), page, column);
     let sidebar_x = x + width;
     let mut copy = gpu
-        .device
+        .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Menu demo battlefield copy"),
         });
@@ -526,7 +526,7 @@ fn copy_demo_world_left_of_sidebar(
             },
         );
     }
-    gpu.queue.submit([copy.finish()]);
+    gpu.queue().submit([copy.finish()]);
     Some(sidebar_x)
 }
 
@@ -552,10 +552,10 @@ pub(crate) fn present_shell_over_battlefield(
     let gpu = &renderer.gpu;
     let batch = &renderer.batch_renderer;
     let page = batch.existing_texture_page(
-        &gpu.device,
+        gpu.device(),
         renderer.shell_surface_presenter.source_texture(),
     );
-    let (width, height) = (gpu.config.width as f32, gpu.config.height as f32);
+    let (width, height) = (gpu.config().width as f32, gpu.config().height as f32);
     // The page's rect; its right column is opaque. Widescreen Menus
     // (`[VERA] WideMainMenu=`) lays a fitted page over the whole width, its
     // panel docked at the window's right edge.
@@ -602,7 +602,7 @@ pub(crate) fn present_shell_over_battlefield(
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: &renderer.depth_view,
+            view: &renderer.depth_target.view(),
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
                 store: wgpu::StoreOp::Store,
@@ -629,7 +629,7 @@ pub(crate) fn present_shell_over_battlefield(
         batch.draw_chrome(&mut pass, &page, buffer, *count, false);
     }
     // The frame along the window's edges, over the battle and the page.
-    pass.set_scissor_rect(0, 0, gpu.config.width, gpu.config.height);
+    pass.set_scissor_rect(0, 0, gpu.config().width, gpu.config().height);
     for (draw, buffer) in frame.iter().zip(&frame_buffers) {
         if let Some((buffer, count)) = buffer.as_ref() {
             batch.draw_chrome(&mut pass, draw.texture, buffer, *count, false);
@@ -664,8 +664,8 @@ fn encode_over_battlefield(
     let batch = &renderer.batch_renderer;
     batch.update_camera(
         gpu,
-        gpu.config.width as f32,
-        gpu.config.height as f32,
+        gpu.config().width as f32,
+        gpu.config().height as f32,
         0.0,
         0.0,
         1.0,
@@ -722,7 +722,7 @@ fn encode_over_battlefield(
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &renderer.depth_view,
+                    view: &renderer.depth_target.view(),
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -807,7 +807,7 @@ fn encode_over_battlefield(
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &renderer.depth_view,
+                view: &renderer.depth_target.view(),
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
@@ -827,7 +827,7 @@ fn encode_over_battlefield(
             let Some((buffer, count)) = buffer.as_ref() else {
                 continue;
             };
-            let Some(scissor) = draw.scissor.within(gpu.config.width, gpu.config.height) else {
+            let Some(scissor) = draw.scissor.within(gpu.config().width, gpu.config().height) else {
                 continue;
             };
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);
@@ -854,7 +854,7 @@ fn encode_over_battlefield(
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &renderer.depth_view,
+                view: &renderer.depth_target.view(),
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -904,7 +904,7 @@ fn encode_over_battlefield(
             let Some((buffer, count)) = buffer.as_ref() else {
                 continue;
             };
-            let Some(scissor) = draw.scissor.within(gpu.config.width, gpu.config.height) else {
+            let Some(scissor) = draw.scissor.within(gpu.config().width, gpu.config().height) else {
                 continue;
             };
             pass.set_scissor_rect(scissor.x, scissor.y, scissor.w, scissor.h);

@@ -9,12 +9,20 @@ use crate::sim::capture_manager::clear_permanent_control_and_ring;
 use crate::sim::combat::damage::DamageState;
 use crate::sim::combat::{EntityDamageEvent, RAD_NO_ATTACKER};
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::{ground_pose, locomotor::MovementLayer};
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::passenger::remove_cargo_passenger;
 use crate::sim::passenger::{DepartureRoute, depart_cargo_head};
+use crate::sim::rng::SimRng;
+use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::team_script_vm::leave_team;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::WorldMap;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::house_kind;
 use crate::sim::world::{FrameEffects, UninitContext};
@@ -22,248 +30,354 @@ use crate::util::native_x87::{
     MaskedX87Chop53 as X, MaskedX87Ordering as Ordering, NativeF32Bits, NativeF64Bits,
 };
 
-impl Simulation {
-    /// TechnoClass_Update1004B65D..1004B6A6 keeps a driverless hull harmless
-    /// on every AI visit. Foot+6AD is the locomotor swap, not ordinary motion.
-    pub(crate) fn update_ares_driver_killed_mission(
-        &mut self,
-        target: u64,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        use crate::sim::mission::{MissionId, MissionType};
-        let Some(actor) = self.substrate.entities.get(target) else {
-            return;
-        };
-        if !actor.driver_killed()
-            || actor.mission.current().known() == Some(MissionType::Harmless)
-            || (actor.category().is_foot() && actor.lift.swap_active())
-        {
-            return;
-        }
-        let _ = self.assign_target_represented(target, None, rules, effects);
-        let _ = self.assign_destination_represented(target, None, rules, effects);
-        let _ = self.mission_queue_exact(
-            target,
-            MissionId::from_known(MissionType::Harmless),
-            1,
-            self.session.binary_frame(),
-            &crate::sim::mission::authority::LiveReadyInputProvider { rules },
-        );
+/// TechnoClass_Update1004B65D..1004B6A6 keeps a driverless hull harmless
+/// on every AI visit. Foot+6AD is the locomotor swap, not ordinary motion.
+/// Assign_Target(NULL), Assign_Destination(NULL) and
+/// Queue_Mission(Harmless, 1) are left as notes, in that order.
+pub(crate) fn update_ares_driver_killed_mission(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    map: &WorldMap,
+    target: u64,
+    rules: &RuleSet,
+) {
+    use crate::sim::mission::MissionType;
+    let Some(actor) = entities.get(target) else {
+        return;
+    };
+    if !actor.driver_killed()
+        || actor.mission.current().known() == Some(MissionType::Harmless)
+        || (actor.category().is_foot() && actor.lift.swap_active())
+    {
+        return;
     }
+    let _ = crate::sim::mission::authority::leave_target_represented(
+        entities,
+        &mut *call_follow_ups,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        map.resolved_terrain.as_ref(),
+        map.overlay_grid.as_ref(),
+        target,
+        None,
+        rules,
+        false,
+    );
+    let _ = crate::sim::mission::authority::leave_destination_represented(
+        entities,
+        &mut *call_follow_ups,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        map.resolved_terrain.as_ref(),
+        map.overlay_grid.as_ref(),
+        target,
+        None,
+        rules,
+        false,
+    );
+    call_follow_ups.push(crate::sim::world::CallFollowUp::QueueMission {
+        id: target,
+        mission: MissionType::Harmless,
+        commence: true,
+    });
+}
 
-    /// ReceiveDamage_Aftermath1004AB50, after protected-Techno responses and
-    /// before the native Uncloak70281D. Unlike EMP this is not a Bullet AoE.
-    /// A damaging hit first restarts the victim's self-heal combat timer with
-    /// its type's `SelfHealing.CombatDelay`. Behind the EffectsRequireDamage/
-    /// EffectsRequireVerses gates it applies KillDriver (10052B40), then
-    /// `Sonar.Duration`, `DisableWeapons.Duration` and `Flash.Duration`.
-    pub(crate) fn ares_driver_kill_aftermath(
-        &mut self,
-        event: &EntityDamageEvent,
-        state: DamageState,
-        initially_positive: bool,
-        current_damage: i32,
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        //1004AB9C..1004ABC4: a nonzero result of an initially positive hit
-        // starts SelfHealingCombatTimer (TechnoExt+5C) for a positive delay,
-        // before the warhead is read.
-        if state != DamageState::Unaffected && initially_positive {
-            let frame = self.session.binary_frame() as i32;
-            let delay = self
-                .substrate
-                .entities
-                .get(event.target_id)
-                .and_then(|target| entity_object_type(&self.interner, target, rules))
-                .map_or(0, |kind| kind.techno_combat().self_healing().combat_delay());
-            if delay > 0
-                && let Some(target) = self.substrate.entities.get_mut(event.target_id)
-            {
-                target.seldom.ares.ares_self_heal_combat.start(frame, delay);
-            }
-        }
-        let Some(warhead) = self.interner.warhead_type(event.warhead_ref, rules) else {
-            return;
-        };
-        let Some(settings) = warhead.ares_rules() else {
-            return;
-        };
-        let flash = settings.combat().flash_duration();
-        let disable_weapons = settings.combat().disable_weapons_duration();
-        let sonar = settings.combat().sonar_duration();
-        if !settings.kill_driver().enabled() && flash <= 0 && disable_weapons <= 0 && sonar <= 0 {
-            return;
-        }
-        if state == DamageState::Unaffected
-            && !event.receiver_flags.ignore_defenses
-            && initially_positive
-            && current_damage == 0
-            && settings.effects_require_damage()
+/// ReceiveDamage_Aftermath1004AB50, after protected-Techno responses and
+/// before the native Uncloak70281D. Unlike EMP this is not a Bullet AoE.
+/// A damaging hit first restarts the victim's self-heal combat timer with
+/// its type's `SelfHealing.CombatDelay`. Behind the EffectsRequireDamage/
+/// EffectsRequireVerses gates it applies KillDriver (10052B40), then
+/// `Sonar.Duration`, `DisableWeapons.Duration` and `Flash.Duration`
+/// ([`AftermathTail`]): a driver replacement KillDriver makes is left for
+/// the world caller with that tail behind it
+/// ([`crate::sim::world::CallFollowUp::KillDriver`]). `registry`: whether
+/// the caller read the overlay types.
+pub(crate) fn ares_driver_kill_aftermath(
+    substrate: &mut crate::sim::world::ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    fog: &crate::sim::vision::FogState,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    map: &WorldMap,
+    event: &EntityDamageEvent,
+    state: DamageState,
+    initially_positive: bool,
+    current_damage: i32,
+    rules: &RuleSet,
+    registry: bool,
+) {
+    //1004AB9C..1004ABC4: a nonzero result of an initially positive hit
+    // starts SelfHealingCombatTimer (TechnoExt+5C) for a positive delay,
+    // before the warhead is read.
+    if state != DamageState::Unaffected && initially_positive {
+        let frame = session.binary_frame() as i32;
+        let delay = substrate
+            .entities
+            .get(event.target_id)
+            .and_then(|target| entity_object_type(interner, target, rules))
+            .map_or(0, |kind| kind.techno_combat().self_healing().combat_delay());
+        if delay > 0
+            && let Some(target) = substrate.entities.get_mut(event.target_id)
         {
-            return;
-        }
-        let Some(target) = self.substrate.entities.get(event.target_id) else {
-            return;
-        };
-        let Some(kind) = entity_object_type(&self.interner, target, rules) else {
-            return;
-        };
-        //1004AC25: positive Verses cutoff, not an absolute-value test.
-        if settings.effects_require_verses()
-            && X::compare(
-                X::load_f64(NativeF64Bits::from_bits(0x3f1a_36e2_eb1c_432d)),
-                X::load_f64(warhead.interaction(kind.armor_id()).multiplier()),
-            ) == Ordering::Greater
-        {
-            return;
-        }
-        if settings.kill_driver().enabled() {
-            self.ares_apply_kill_driver(event, warhead, settings, rules, registry, effects);
-        }
-        // Sonar.Duration (WarheadExt+F8) and then DisableWeapons.Duration
-        // (+FC) restart SonarTimer (TechnoExt+44) and DisableWeaponTimer
-        // (+50) when longer than the timer's GetTimeLeft.
-        let frame = self.session.binary_frame() as i32;
-        if sonar > 0
-            && let Some(target) = self.substrate.entities.get_mut(event.target_id)
-            && target.seldom.ares.sonar_timer.remaining(frame) < sonar
-        {
-            target.seldom.ares.sonar_timer.start(frame, sonar);
-        }
-        if disable_weapons > 0
-            && let Some(target) = self.substrate.entities.get_mut(event.target_id)
-            && target.seldom.ares.ares_disable_weapons.remaining(frame) < disable_weapons
-        {
-            target
-                .seldom
-                .ares
-                .ares_disable_weapons
-                .start(frame, disable_weapons);
-        }
-        // 1004AB50 last: a Flash.Duration above Flashing (+0xF0) calls vt+0x148.
-        if flash > 0
-            && self
-                .substrate
-                .entities
-                .get(event.target_id)
-                .is_some_and(|target| flash > target.flashing.frames())
-        {
-            Simulation::flash_object(
-                &self.interner,
-                &self.session,
-                &self.fog,
-                &self.house_alliances,
-                &mut self.substrate,
-                event.target_id,
-                flash,
-            );
+            target.seldom.ares.ares_self_heal_combat.start(frame, delay);
         }
     }
-
-    /// WarheadTypeExt::applyKillDriver 10052B40 for an aftermath that passed
-    /// its gates.
-    fn ares_apply_kill_driver(
-        &mut self,
-        event: &EntityDamageEvent,
-        warhead: &crate::rules::warhead_type::WarheadType,
-        settings: &crate::rules::ares_warhead::AresWarheadRules,
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let Some(target) = self.substrate.entities.get(event.target_id) else {
-            return;
-        };
-        //10052B4D/5F: no invoker or non-Foot target never attempts the draw.
-        let Some(invoker) = (event.attacker_id != RAD_NO_ATTACKER)
-            .then(|| self.substrate.entities.get(event.attacker_id))
-            .flatten()
-        else {
-            return;
-        };
-        if !matches!(
-            target.category(),
-            EntityCategory::Unit | EntityCategory::Aircraft | EntityCategory::Infantry
-        ) {
-            return;
-        }
-        let source_owner = self.houses.get(&invoker.owner()).map(|house| house.name());
-        let target_owner = self.houses.get(&target.owner()).map(|house| house.name());
-        let same_owner = source_owner.is_some() && source_owner == target_owner;
-        let allied = same_owner
-            || source_owner
-                .zip(target_owner)
-                .is_some_and(|(source, target)| {
-                    crate::sim::combat::combat_weapon::is_ally_by_object(
-                        Some(&self.house_alliances),
-                        &self.interner,
-                        source,
-                        target,
-                    )
-                });
-        if !settings.can_affect_house(
-            source_owner.is_some(),
-            same_owner,
-            allied,
-            warhead.affects_allies,
-        ) || !ares_can_kill_driver(
-            &self.substrate.occupancy,
-            &self.substrate.entities,
-            &self.interner,
-            self.resolved_terrain.as_ref(),
-            self.session.binary_frame(),
-            event.target_id,
-            settings.kill_driver().kill_below_percent(),
+    let Some(warhead) = interner.warhead_type(event.warhead_ref, rules) else {
+        return;
+    };
+    let Some(settings) = warhead.ares_rules() else {
+        return;
+    };
+    let flash = settings.combat().flash_duration();
+    let disable_weapons = settings.combat().disable_weapons_duration();
+    let sonar = settings.combat().sonar_duration();
+    if !settings.kill_driver().enabled() && flash <= 0 && disable_weapons <= 0 && sonar <= 0 {
+        return;
+    }
+    if state == DamageState::Unaffected
+        && !event.receiver_flags.ignore_defenses
+        && initially_positive
+        && current_damage == 0
+        && settings.effects_require_damage()
+    {
+        return;
+    }
+    let Some(target) = substrate.entities.get(event.target_id) else {
+        return;
+    };
+    let Some(kind) = entity_object_type(interner, target, rules) else {
+        return;
+    };
+    //1004AC25: positive Verses cutoff, not an absolute-value test.
+    if settings.effects_require_verses()
+        && X::compare(
+            X::load_f64(NativeF64Bits::from_bits(0x3f1a_36e2_eb1c_432d)),
+            X::load_f64(warhead.interaction(kind.armor_id()).multiplier()),
+        ) == Ordering::Greater
+    {
+        return;
+    }
+    let tail = AftermathTail {
+        sonar,
+        disable_weapons,
+        flash,
+    };
+    if settings.kill_driver().enabled()
+        && ares_apply_kill_driver(
+            &substrate.occupancy,
+            &substrate.entities,
+            &mut substrate.call_follow_ups,
+            interner,
+            rng,
+            alliances,
+            houses,
+            map,
+            session.binary_frame(),
+            event,
+            warhead,
+            settings,
             rules,
-        ) {
-            return;
-        }
-        //10052BF8..10052C2F: exactly one Scenario draw even at chance0/1.
-        // The file-backed scale at100954C8 is binary64 2^-31.
-        let draw = self.scenario_rng.next_range_i32_inclusive(1, i32::MAX);
-        let scaled = X::mul(
-            X::load_i32(draw),
-            X::load_f64(NativeF64Bits::from_bits(0x3e00_0000_0000_0000)),
-        );
-        if X::compare(scaled, X::load_f64(settings.kill_driver().chance())) == Ordering::Greater {
-            return;
-        }
-        let owner = house_kind(
-            &self.interner,
-            &self.houses,
-            settings.kill_driver().owner(),
+            registry,
+            tail,
+        )
+    {
+        return;
+    }
+    tail.apply(
+        interner,
+        session,
+        fog,
+        alliances,
+        &mut *substrate,
+        event.target_id,
+    );
+}
+
+/// WarheadTypeExt::applyKillDriver 10052B40 for an aftermath that passed
+/// its gates. Its driver replacement (KillDriver 100456D0) is its last
+/// act, left for the world caller with the aftermath's `tail` behind it:
+/// true when it left them.
+fn ares_apply_kill_driver(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    rng: &mut SimRng,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    map: &WorldMap,
+    binary_frame: u32,
+    event: &EntityDamageEvent,
+    warhead: &crate::rules::warhead_type::WarheadType,
+    settings: &crate::rules::ares_warhead::AresWarheadRules,
+    rules: &RuleSet,
+    registry: bool,
+    tail: AftermathTail,
+) -> bool {
+    let Some(target) = entities.get(event.target_id) else {
+        return false;
+    };
+    //10052B4D/5F: no invoker or non-Foot target never attempts the draw.
+    let Some(invoker) = (event.attacker_id != RAD_NO_ATTACKER)
+        .then(|| entities.get(event.attacker_id))
+        .flatten()
+    else {
+        return false;
+    };
+    if !matches!(
+        target.category(),
+        EntityCategory::Unit | EntityCategory::Aircraft | EntityCategory::Infantry
+    ) {
+        return false;
+    }
+    let source_owner = houses.get(&invoker.owner()).map(|house| house.name());
+    let target_owner = houses.get(&target.owner()).map(|house| house.name());
+    let same_owner = source_owner.is_some() && source_owner == target_owner;
+    let allied = same_owner
+        || source_owner
+            .zip(target_owner)
+            .is_some_and(|(source, target)| {
+                crate::sim::combat::combat_weapon::is_ally_by_object(
+                    Some(alliances),
+                    interner,
+                    source,
+                    target,
+                )
+            });
+    if !settings.can_affect_house(
+        source_owner.is_some(),
+        same_owner,
+        allied,
+        warhead.affects_allies,
+    ) || !ares_can_kill_driver(
+        occupancy,
+        entities,
+        interner,
+        map.resolved_terrain.as_ref(),
+        binary_frame,
+        event.target_id,
+        settings.kill_driver().kill_below_percent(),
+        rules,
+    ) {
+        return false;
+    }
+    //10052BF8..10052C2F: exactly one Scenario draw even at chance0/1.
+    // The file-backed scale at100954C8 is binary64 2^-31.
+    let draw = rng.next_range_i32_inclusive(1, i32::MAX);
+    let scaled = X::mul(
+        X::load_i32(draw),
+        X::load_f64(NativeF64Bits::from_bits(0x3e00_0000_0000_0000)),
+    );
+    if X::compare(scaled, X::load_f64(settings.kill_driver().chance())) == Ordering::Greater {
+        return false;
+    }
+    let owner = house_kind(
+        interner,
+        houses,
+        settings.kill_driver().owner(),
+        None,
+        source_owner,
+        source_owner,
+        target_owner,
+        rules,
+        None,
+    )
+    .or_else(|| {
+        house_kind(
+            interner,
+            houses,
+            HouseSelector::Special,
             None,
-            source_owner,
-            source_owner,
-            target_owner,
+            None,
+            None,
+            None,
             rules,
             None,
         )
-        .or_else(|| {
-            house_kind(
-                &self.interner,
-                &self.houses,
-                HouseSelector::Special,
-                None,
-                None,
-                None,
-                None,
-                rules,
-                None,
-            )
-        });
-        if let Some(owner) = owner {
-            self.ares_replace_driver(
-                event.target_id,
-                Some(event.attacker_id),
-                owner,
-                settings.kill_driver().remove_veterancy(),
-                rules,
-                registry,
-                effects,
+    });
+    let Some(owner) = owner else {
+        return false;
+    };
+    call_follow_ups.push(crate::sim::world::CallFollowUp::KillDriver {
+        target: event.target_id,
+        invoker: event.attacker_id,
+        owner,
+        remove_veterancy: settings.kill_driver().remove_veterancy(),
+        registry,
+        tail,
+    });
+    true
+}
+
+/// The rest of the warhead aftermath (`1004AB50`) after applyKillDriver:
+/// `Sonar.Duration` (WarheadExt+F8) and then `DisableWeapons.Duration`
+/// (+FC) restart SonarTimer (TechnoExt+44) and DisableWeaponTimer (+50)
+/// when longer than the timer's GetTimeLeft; last, a `Flash.Duration` above
+/// Flashing (+0xF0) calls vt+0x148.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AftermathTail {
+    sonar: i32,
+    disable_weapons: i32,
+    flash: i32,
+}
+
+impl AftermathTail {
+    pub(crate) fn apply(
+        self,
+        interner: &StringInterner,
+        session: &ScenarioSession,
+        fog: &crate::sim::vision::FogState,
+        house_alliances: &HouseAlliances,
+        substrate: &mut crate::sim::world::ObjectSubstrate,
+        target: u64,
+    ) {
+        let frame = session.binary_frame() as i32;
+        if self.sonar > 0
+            && let Some(entity) = substrate.entities.get_mut(target)
+            && entity.seldom.ares.sonar_timer.remaining(frame) < self.sonar
+        {
+            entity.seldom.ares.sonar_timer.start(frame, self.sonar);
+        }
+        if self.disable_weapons > 0
+            && let Some(entity) = substrate.entities.get_mut(target)
+            && entity.seldom.ares.ares_disable_weapons.remaining(frame) < self.disable_weapons
+        {
+            entity
+                .seldom
+                .ares
+                .ares_disable_weapons
+                .start(frame, self.disable_weapons);
+        }
+        if self.flash > 0
+            && substrate
+                .entities
+                .get(target)
+                .is_some_and(|entity| self.flash > entity.flashing.frames())
+        {
+            Simulation::flash_object(
+                interner,
+                session,
+                fog,
+                house_alliances,
+                substrate,
+                target,
+                self.flash,
             );
         }
     }
@@ -447,7 +561,7 @@ impl Simulation {
                         &self.house_alliances,
                         &mut self.sound_events,
                         &mut self.houses,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         &mut self.power_states,
                         &self.super_weapons,
                         target,
@@ -527,10 +641,10 @@ impl Simulation {
             &mut self.projectiles,
             &mut self.waves,
             &mut self.expiry_listeners,
-            &mut self.resolved_terrain,
-            &self.shared_cell_dummy,
-            &mut self.overlay_grid,
-            &mut self.smudge_grid,
+            &mut self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            &mut self.map.overlay_grid,
+            &mut self.map.smudge_grid,
             &mut self.dirty_cells,
             &self.power_states,
             &mut self.alpha_shapes,
@@ -594,341 +708,7 @@ impl Simulation {
 #[cfg(all(test, tests_sim_t_z))]
 mod tests {
     use super::*;
-    use crate::sim::combat::ReceiverCallFlags;
     use crate::sim::house_state::HouseState;
-    use crate::sim::passenger::{BoardingArm, board_passenger};
-
-    #[test]
-    fn driver_hit_kills_one_operator_ejects_rider_and_allows_a_new_driver() {
-        let _ares = crate::rules::ares_switch::read_ares_way(true);
-        for operator_rule in ["_ANY_", "OP"] {
-            exercise_driver_handoff(operator_rule);
-        }
-    }
-
-    fn exercise_driver_handoff(operator_rule: &str) {
-        let (mut sim, rules, overlays) = crate::sim::world::entry_test_fixture::fixture_with_rules(
-            &"[Countries]\n0=Americans\n1=Russians\n2=Special\n3=French\n\
-             [Special]\nMultiplayPassive=yes\n\
-             [InfantryTypes]\n2=OP\n3=DRIVER\n4=CONTROLLER\n[VehicleTypes]\n0=HOST\n\
-             [CONTROLLER]\nStrength=100\nPrimary=ControlGun\nSpeedType=Foot\n\
-             Locomotor={4A582744-9839-11d1-B709-00A024DDAFD1}\n\
-             [ControlGun]\nDamage=1\nRange=6\nProjectile=Invisible\nWarhead=CONTROL_WH\n\
-             [OP]\nStrength=100\nSpeedType=Foot\nLocomotor={4A582744-9839-11d1-B709-00A024DDAFD1}\n\
-             [DRIVER]\nStrength=100\nCanDrive=yes\nSpeedType=Foot\nLocomotor={4A582744-9839-11d1-B709-00A024DDAFD1}\n\
-             [HOST]\nStrength=300\nPassengers=3\nOperator=_ANY_\nSpeed=5\nPrimary=HostGun\n\
-             CrateGoodie=yes\nDock=CABHUT\n\
-             Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
-             [HostGun]\nDamage=1\nRange=6\nROF=20\nProjectile=Invisible\nWarhead=DRIVER_WH\n\
-             [Warheads]\n0=DRIVER_WH\n1=ZERO_CHANCE\n2=CONTROL_WH\n\
-             [CONTROL_WH]\nMindControl=yes\n\
-             [DRIVER_WH]\nKillDriver=yes\nKillDriver.RemoveVeterancy=yes\n\
-             [ZERO_CHANCE]\nKillDriver=yes\nKillDriver.Chance=0\nAffectsOwner=yes\n"
-                .replace("Operator=_ANY_", &format!("Operator={operator_rule}")),
-        );
-        for (name, side) in [
-            ("Americans", 0),
-            ("Russians", 1),
-            ("Special", 0),
-            ("French", 0),
-        ] {
-            let owner = sim.interner.intern(name);
-            sim.houses
-                .register(HouseState::new(owner, side, Some(owner), false, 0, 10));
-        }
-        let host = sim
-            .spawn_object_at_height("HOST", "Russians", 16, 15, 0, 0, &rules)
-            .unwrap();
-        let rider = sim
-            .spawn_object_at_height("OP", "Russians", 17, 15, 0, 0, &rules)
-            .unwrap();
-        let operator = sim
-            .spawn_object_at_height("OP", "Russians", 17, 16, 0, 0, &rules)
-            .unwrap();
-        for passenger in [rider, operator] {
-            assert!(board_passenger(
-                &mut sim,
-                &rules,
-                passenger,
-                host,
-                BoardingArm::InfantryTransport,
-                Some(&overlays),
-                &mut Default::default()
-            ));
-        }
-        let invoker = sim
-            .spawn_object_at_height("OP", "Americans", 15, 15, 0, 0, &rules)
-            .unwrap();
-        let driver = sim
-            .spawn_object_at_height("DRIVER", "Americans", 15, 16, 0, 0, &rules)
-            .unwrap();
-        let controller = sim
-            .spawn_object_at_height("CONTROLLER", "French", 14, 16, 0, 0, &rules)
-            .unwrap();
-        assert!(crate::sim::capture_manager::can_capture(
-            &sim.substrate.entities,
-            &sim.interner,
-            sim.session.binary_frame(),
-            controller,
-            host,
-            &rules
-        ));
-        assert!(crate::sim::capture_manager::can_be_perma_mind_controlled(
-            &sim.substrate.entities,
-            &sim.interner,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
-            host,
-            &rules
-        ));
-        sim.assign_target_represented(
-            host,
-            Some(crate::sim::combat::TargetKind::Entity(invoker)),
-            &rules,
-            &mut Default::default(),
-        )
-        .unwrap();
-        sim.assign_destination_represented(
-            host,
-            Some(crate::sim::components::NavTargetRef::cell(18, 15)),
-            &rules,
-            &mut Default::default(),
-        )
-        .unwrap();
-        assert!(
-            sim.entities()
-                .get(host)
-                .unwrap()
-                .attack_target
-                .target()
-                .is_some()
-        );
-        assert!(
-            sim.entities()
-                .get(host)
-                .unwrap()
-                .navigation
-                .nav_com()
-                .is_some()
-        );
-        sim.substrate
-            .entities
-            .get_mut(host)
-            .unwrap()
-            .veterancy
-            .set_raw_for_test(NativeF32Bits::from_bits(1.5f32.to_bits()));
-        let warhead_ref = sim.interner.intern("DRIVER_WH");
-        let hit = EntityDamageEvent::direct_receiver(
-            host,
-            1,
-            0,
-            invoker,
-            None,
-            warhead_ref,
-            ReceiverCallFlags {
-                ignore_defenses: false,
-                arg6: false,
-            },
-        );
-        sim.commit_noncombat_aoe_hits(&rules, Some(&overlays), &[hit], &mut Default::default());
-        let vehicle = sim.entities().get(host).unwrap();
-        assert_eq!(sim.interner.resolve(vehicle.owner()), "Special");
-        assert!(vehicle.driver_killed());
-        assert!(vehicle.attack_target.target().is_none());
-        assert!(vehicle.navigation.nav_com().is_none());
-        assert_eq!(vehicle.passenger_role().passenger_count(), 0);
-        assert_eq!(vehicle.veterancy.raw(), NativeF32Bits::from_bits(0));
-        assert!(
-            sim.entities()
-                .get(operator)
-                .is_none_or(|actor| !actor.lifecycle.object_alive()),
-            "{operator_rule} kills only the first matching operator"
-        );
-        let passenger = sim.entities().get(rider).unwrap();
-        assert!(
-            !passenger.lifecycle.in_limbo() && !passenger.passenger_role().is_inside_transport(),
-            "{operator_rule} ejects the other matching passenger alive"
-        );
-        assert!(!crate::sim::capture_manager::can_capture(
-            &sim.substrate.entities,
-            &sim.interner,
-            sim.session.binary_frame(),
-            controller,
-            host,
-            &rules
-        ));
-        assert!(!crate::sim::capture_manager::can_be_perma_mind_controlled(
-            &sim.substrate.entities,
-            &sim.interner,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
-            host,
-            &rules
-        ));
-        crate::sim::powered_unit::update_ares_operator_operability(
-            &sim.substrate.occupancy,
-            &sim.substrate.entities,
-            &mut sim.substrate.call_follow_ups,
-            &sim.interner,
-            sim.resolved_terrain.as_ref(),
-            host,
-            &rules,
-        );
-        sim.apply_call_follow_ups(&rules, &mut Default::default());
-        assert!(sim.entities().get(host).unwrap().deactivated.is_offline());
-        // A subsequent order cannot reactivate a driverless hull.
-        let frame = sim.session.binary_frame();
-        let actor = sim.substrate.entities.get_mut(host).unwrap();
-        actor.mission = crate::sim::mission::MissionCom::at_frame(frame);
-        actor.mission.set_current_for_test(
-            crate::sim::mission::MissionId::from_known(crate::sim::mission::MissionType::Move),
-            0,
-        );
-        assert_eq!(actor.mission.queued(), crate::sim::mission::MissionId::NONE);
-        sim.update_ares_driver_killed_mission(host, &rules, &mut Default::default());
-        assert_eq!(
-            sim.entities().get(host).unwrap().mission.current().known(),
-            Some(crate::sim::mission::MissionType::Harmless)
-        );
-        assert_eq!(
-            sim.entities().get(host).unwrap().mission.queued(),
-            crate::sim::mission::MissionId::NONE
-        );
-        assert_eq!(
-            crate::sim::radio::receive::unit_can_enter_radio(
-                &sim.substrate.occupancy,
-                &sim.substrate.entities,
-                &sim.interner,
-                &sim.house_alliances,
-                host,
-                Some(driver),
-                &rules
-            ),
-            crate::sim::radio::RadioResponse::None
-        );
-        let captured = sim
-            .ares_capture_vehicle(
-                driver,
-                host,
-                &rules,
-                Some(&overlays),
-                &mut Default::default(),
-            )
-            .unwrap();
-        assert!(!captured.consumed);
-        let vehicle = sim.entities().get(host).unwrap();
-        assert_eq!(sim.interner.resolve(vehicle.owner()), "Americans");
-        assert!(!vehicle.driver_killed());
-        assert_eq!(vehicle.passenger_role().passenger_count(), 1);
-        assert!(sim.entities().get(driver).unwrap().lifecycle.in_limbo());
-        assert!(crate::sim::capture_manager::can_capture(
-            &sim.substrate.entities,
-            &sim.interner,
-            sim.session.binary_frame(),
-            controller,
-            host,
-            &rules
-        ));
-        assert!(crate::sim::capture_manager::can_be_perma_mind_controlled(
-            &sim.substrate.entities,
-            &sim.interner,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
-            host,
-            &rules
-        ));
-
-        // A generic driver satisfies _ANY_; a named operator requirement
-        // still needs its matching passenger before either recovery caller
-        // may power the hull back on.
-        sim.techno_reactivate(host, &rules, &mut Default::default());
-        assert_eq!(
-            sim.entities().get(host).unwrap().deactivated.is_offline(),
-            operator_rule == "OP"
-        );
-        if operator_rule == "OP" {
-            let replacement = sim
-                .spawn_object_at_height("OP", "Americans", 17, 14, 0, 0, &rules)
-                .unwrap();
-            assert!(board_passenger(
-                &mut sim,
-                &rules,
-                replacement,
-                host,
-                BoardingArm::InfantryTransport,
-                Some(&overlays),
-                &mut Default::default(),
-            ));
-        }
-        crate::sim::powered_unit::update_ares_operator_operability(
-            &sim.substrate.occupancy,
-            &sim.substrate.entities,
-            &mut sim.substrate.call_follow_ups,
-            &sim.interner,
-            sim.resolved_terrain.as_ref(),
-            host,
-            &rules,
-        );
-        sim.apply_call_follow_ups(&rules, &mut Default::default());
-        assert!(!sim.entities().get(host).unwrap().deactivated.is_offline());
-
-        // Chance zero still spends the native single draw after all gates.
-        // Calling the production aftermath isolates it from unrelated damage
-        // feedback and scatter draws, which the full receiver above exercised.
-        let mut expected = sim.scenario_rng.clone();
-        expected.next_range_i32_inclusive(1, i32::MAX);
-        let zero = EntityDamageEvent {
-            warhead_ref: sim.interner.intern("ZERO_CHANCE"),
-            ..hit
-        };
-        sim.ares_driver_kill_aftermath(
-            &zero,
-            DamageState::Damaged,
-            true,
-            1,
-            &rules,
-            Some(&overlays),
-            &mut Default::default(),
-        );
-        assert_eq!(sim.scenario_rng.logical_state(), expected.logical_state());
-        assert!(!sim.entities().get(host).unwrap().driver_killed());
-    }
-
-    #[test]
-    fn driver_eligibility_applies_aircraft_airport_and_dock_limits() {
-        let _ares = crate::rules::ares_switch::read_ares_way(true);
-        for (airport_bound, dock, expected) in [
-            ("yes", "", false),
-            ("no", "CABHUT", false),
-            ("no", "", true),
-        ] {
-            let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture_with_rules(
-                &format!(
-                    "[Countries]\n0=Americans\n[HORNET]\nAirportBound={airport_bound}\nDock={dock}\n"
-                ),
-            );
-            let owner = sim.interner.intern("Americans");
-            sim.houses
-                .register(HouseState::new(owner, 0, Some(owner), false, 0, 10));
-            let plane = sim
-                .spawn_object_at_height("HORNET", "Americans", 20, 15, 0, 0, &rules)
-                .unwrap();
-            assert_eq!(
-                ares_can_kill_driver(
-                    &sim.substrate.occupancy,
-                    &sim.substrate.entities,
-                    &sim.interner,
-                    sim.resolved_terrain.as_ref(),
-                    sim.session.binary_frame(),
-                    plane,
-                    NativeF64Bits::ONE,
-                    &rules
-                ),
-                expected,
-                "AirportBound={airport_bound}, Dock={dock}"
-            );
-        }
-    }
 
     /// Ares GetFlags (table `0x1004F704`) makes driver killed 67/68 and
     /// vehicle taken 69/70 attached-object events; HasOccurred

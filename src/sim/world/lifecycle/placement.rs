@@ -42,6 +42,7 @@ use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
 use crate::sim::world::StructureNavigationCells;
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::discovery::discover_by_player;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::lifecycle::reveal::trace_lifecycle_for_test;
 use crate::sim::world::sim_navigation_rebuild::publish_recalculated_cells;
@@ -140,7 +141,7 @@ impl Simulation {
     /// Mark(PUT) through the object's vt+0x124: `FootClass::Mark`
     /// ([`crate::sim::movement::foot_mark::foot_mark_put`]) for Infantry, Unit and Aircraft, the
     /// building transaction below for a Structure, whose CellPUT discovers it
-    /// for the player at once ([`Self::discover_by_player`]).
+    /// for the player at once ([`super::discovery::discover_by_player`]).
     pub(crate) fn mark_entity_put(
         &mut self,
         stable_id: u64,
@@ -159,11 +160,11 @@ impl Simulation {
                 &self.fog,
                 &mut self.lifecycle_test_events,
                 &mut self.houses,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                &mut self.overlay_grid,
+                &mut self.map.zone_grid,
+                &mut self.map.path_grid,
+                &self.map.structure_navigation_cells,
+                &mut self.map.resolved_terrain,
+                &mut self.map.overlay_grid,
                 &mut self.power_states,
                 &self.trigger_runtime,
                 stable_id,
@@ -173,7 +174,7 @@ impl Simulation {
         }
         let Some(put) = begin_building_put(
             &mut self.substrate.entities,
-            context.terrain().or(self.resolved_terrain.as_ref()),
+            context.terrain().or(self.map.resolved_terrain.as_ref()),
             stable_id,
         ) else {
             return false;
@@ -183,7 +184,23 @@ impl Simulation {
                 self.substrate
                     .occupancy
                     .add(rx, ry, stable_id, layer, None, put.insertion);
-                self.discover_by_player(stable_id, Some((rx, ry)), context.reborrow());
+                discover_by_player(
+                    &mut self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.interner,
+                    &self.session,
+                    &self.object_placement_scope,
+                    &self.fog,
+                    &mut self.houses,
+                    &self.map,
+                    &mut self.power_states,
+                    &self.trigger_runtime,
+                    stable_id,
+                    Some((rx, ry)),
+                    context.reborrow(),
+                );
+                // CellPUT's discovery, before the next cell's link.
+                self.apply_call_follow_ups(context.rules(), context.effects());
             }
         }
         self.finish_building_put(stable_id, put, context)
@@ -207,13 +224,13 @@ impl Simulation {
             &self.building_upgrade_art_names,
             &self.session,
             &mut self.lifecycle_test_events,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.structure_navigation_cells,
-            self.resolved_terrain.as_ref(),
-            self.bridge_state.as_ref(),
-            self.overlay_grid.as_ref(),
-            &mut self.smudge_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &mut self.map.structure_navigation_cells,
+            self.map.resolved_terrain.as_ref(),
+            self.map.bridge_state.as_ref(),
+            self.map.overlay_grid.as_ref(),
+            &mut self.map.smudge_grid,
             &mut self.dirty_cells,
             stable_id,
             put,
@@ -229,8 +246,8 @@ impl Simulation {
 /// production caller lifts or drops a building, and a building already
 /// on the map is known to the player its cells showed it to. A body of
 /// its own rather than a mode of [`Self::mark_entity_put`]: a mode would
-/// put [`Self::discover_by_player`], which reaches the re-entrant core,
-/// back in reach of every height write.
+/// put [`super::discovery::discover_by_player`], which reaches the
+/// re-entrant core, back in reach of every height write.
 pub(crate) fn mark_entity_put_leaving_discovery(
     playfield_bounds: Option<PlayfieldBounds>,
     object_placement_scope_depth: u32,
@@ -827,12 +844,12 @@ impl Simulation {
             &self.interner,
             &self.session,
             &mut self.lifecycle_test_events,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            self.bridge_state.as_ref(),
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &mut self.map.structure_navigation_cells,
+            &mut self.map.resolved_terrain,
+            self.map.bridge_state.as_ref(),
+            &mut self.map.overlay_grid,
             stable_id,
             context,
         )
@@ -969,11 +986,11 @@ impl Simulation {
             &self.fog,
             &mut self.lifecycle_test_events,
             &mut self.houses,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &self.map.structure_navigation_cells,
+            &mut self.map.resolved_terrain,
+            &mut self.map.overlay_grid,
             &mut self.power_states,
             &self.trigger_runtime,
             stable_id,
@@ -1163,12 +1180,12 @@ impl Simulation {
             &self.interner,
             &self.session,
             &mut self.lifecycle_test_events,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            self.bridge_state.as_ref(),
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &mut self.map.structure_navigation_cells,
+            &mut self.map.resolved_terrain,
+            self.map.bridge_state.as_ref(),
+            &mut self.map.overlay_grid,
             stable_id,
             UninitContext::default(),
         );

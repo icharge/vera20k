@@ -819,6 +819,10 @@ pub struct SpriteAtlas {
     /// pages of SHP frames ([`Self::bind_hd_art`]); `Some(None)` once a look
     /// found no pack. Their pages are among `pages`.
     hd: Option<Option<crate::render::hd_art::ShpHd>>,
+    /// VERA-only, experimental: HD art's pictures of voxel units
+    /// ([`Self::bind_hd_voxels`]); `Some(None)` once a look found none in
+    /// the pack. Their HD pages are among `pages`.
+    hd_voxels: Option<Option<crate::render::hd_voxel::HdVoxels>>,
     /// VERA-only, experimental: where each picture frame the pages hold is,
     /// shared by every key drawn from it; None for one that draws nothing or
     /// found no page. A refresh draws only frames missing here.
@@ -911,6 +915,7 @@ impl SpriteAtlas {
                 crate::render::picture_atlas::BROWSER_PAGE_SIDE,
             ),
             hd: None,
+            hd_voxels: None,
             picture_frames: HashMap::new(),
             picture_stream: Default::default(),
             model_page: None,
@@ -1202,6 +1207,47 @@ impl SpriteAtlas {
                 Some((entry, indices))
             },
         );
+    }
+
+    /// VERA-only, experimental (docs/hd-art.md "Voxel pictures"): the
+    /// frame's hook for HD art's pictures of voxel units, `on` as
+    /// [`Self::bind_hd_art`]'s. `vxl` gives a VXL image's file and `ramps`
+    /// the house ramps the pictures read (`picture_atlas::ramp_strip`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bind_hd_voxels(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        batch: &BatchRenderer,
+        camera_zoom: f32,
+        on: bool,
+        vxl: impl Fn(&str) -> Option<SharedBytes>,
+        ramps: impl FnOnce() -> Option<Vec<u8>>,
+    ) {
+        if on && self.hd_voxels.is_none() {
+            self.hd_voxels = Some(crate::render::hd_voxel::HdVoxels::open());
+        }
+        let Some(Some(voxels)) = &mut self.hd_voxels else {
+            return;
+        };
+        let added = voxels.frame(
+            device,
+            queue,
+            batch,
+            &mut self.pages,
+            &mut self.picture_pages,
+            camera_zoom,
+            on,
+            vxl,
+        );
+        if added && let Some(ramps) = ramps() {
+            batch.write_picture_ramps(queue, &ramps);
+        }
+    }
+
+    /// HD art's pictures of voxel units, when the pack has any.
+    pub(crate) fn hd_voxels(&self) -> Option<&crate::render::hd_voxel::HdVoxels> {
+        self.hd_voxels.as_ref()?.as_ref()
     }
 
     /// VERA-only, experimental (`docs/zoom-one-pass.md`, "picture
@@ -2685,6 +2731,28 @@ fn insert_new_object_keys(
                         body_keys.push(key);
                     }
                 }
+                // Ares BuildingClass_GetStaticImageFrame (100149E0, hook
+                // 0x43EFB3): a Firestorm.Wall body draws its connection frame
+                // (UpdateFirewall 10013280), not frame 0/1. Past the SHP,
+                // nothing draws.
+                if let Some((rules, object)) = rules
+                    .filter(|_| category == EntityCategory::Structure)
+                    .and_then(|rules| Some((rules, rules.object(type_str)?)))
+                {
+                    for frame in crate::sim::building_art::firestorm_body_frames(object, rules)
+                        .filter(|&frame| frame < raw_count)
+                    {
+                        let key = ShpSpriteKey {
+                            palette_context: ShpPaletteContext::Legacy,
+                            type_id: type_str.as_str().into(),
+                            facing: 0,
+                            frame,
+                            house_color: *color_idx,
+                        };
+                        needed.insert(key.clone());
+                        body_keys.push(key);
+                    }
+                }
                 let shadow_start = raw_count / 2;
                 // An Ares water image is drawn with its owner's facing count
                 // and turret block (`UnitClass_DrawSHP_ChangeType1`,
@@ -3702,34 +3770,6 @@ fn art_draw_offsets(art: Option<&ArtRegistry>, type_id: &str, kind: ShpImageKind
     } else {
         art.map(|a| a.draw_offsets(type_id)).unwrap_or((0, 0))
     }
-}
-
-/// Load and render a single SHP sprite, with the RGBA its indices resolve to.
-#[cfg(test)]
-fn render_shp_sprite(
-    asset_manager: &AssetManager,
-    palette: &Palette,
-    house_remap: bool,
-    key: &ShpSpriteKey,
-    theater_ext: &str,
-    theater_name: &str,
-    rules: Option<&RuleSet>,
-    art: Option<&ArtRegistry>,
-) -> Option<(RenderedShpSprite, Vec<u8>)> {
-    let source = load_shp_source(
-        asset_manager,
-        &key.type_id,
-        None,
-        theater_ext,
-        theater_name,
-        rules,
-        art,
-        key.palette_context.image_kind(),
-    )?;
-    let mut palettes = ShpPalettes::default();
-    let sprite = render_shp_key(&source, palette, house_remap, key, rules, &mut palettes)?;
-    let rgba = palettes.rgba(&sprite);
-    Some((sprite, rgba))
 }
 
 /// [`render_shp_frame`] through the palette and Infantry choices key

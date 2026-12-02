@@ -21,6 +21,7 @@ pub(crate) mod buddies;
 pub(crate) mod buddy;
 pub(crate) mod leaf;
 mod live_service;
+use crate::app::ui_sound::{UiSounds, play_ui_sounds};
 pub(crate) use live_service::{gallery_categories_get, lobby_get};
 pub(crate) mod lobby;
 mod lobby_phrases;
@@ -50,6 +51,8 @@ pub(crate) use live_service::{
     local_choices_agreed, online_cleanup_pending, online_match_id, relay_pass_lapsed,
 };
 pub(crate) use login::{account_form_layout, login_layout, status_key as login_status_key};
+/// Android: BACK on the lobby's Create Game or password box.
+pub(crate) use lobby::cancel_popup;
 pub(crate) use service::{
     NET_STATUS_LOST, SERVER_STATUS_READY, WolApiStatus, WolHighScoreRecord, WolLadderRecord,
     WolLoginAccepted, WolMatch, WolProvider, WolServer, WolServerList, WolServiceEvent,
@@ -76,7 +79,7 @@ pub(crate) fn poll(state: &mut AppState) -> Option<crate::util::time::Instant> {
         buddy::poll(
             &mut state.frontend,
             &state.platform.window,
-            &state.process_assets,
+            &state.strings,
             &state.renderer,
         ),
         page::poll_scroll_repeat(&mut state.frontend, &state.platform.window),
@@ -86,6 +89,7 @@ pub(crate) fn poll(state: &mut AppState) -> Option<crate::util::time::Instant> {
                 &state.platform.window,
                 &mut state.match_state,
                 &state.process_assets,
+                &state.strings,
                 &state.renderer,
                 &state.persistence.options_profile,
             );
@@ -171,6 +175,7 @@ use crate::app::renderer_state::RendererState;
 use crate::app::shell_main_menu::ClientStep;
 use crate::app::shell_network_setup::NetworkSetupProtocol;
 use crate::app::shell_route::ShellRoute;
+use crate::app::strings::Strings;
 use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::descriptor::DialogResourceId;
 use crate::ui::shell::page::PageEvent;
@@ -511,11 +516,8 @@ pub(crate) fn lobby_visits(wol: Option<&WolVisit>) -> bool {
 }
 
 /// A WOL box (`0x005E2CD0` style 0) with a CSF body.
-pub(crate) fn message_box(
-    process_assets: &ProcessAssets,
-    key: &str,
-) -> crate::ui::shell::modal::ShellBox {
-    service::message_box(process_assets, process_assets.csf_text(key), false)
+pub(crate) fn message_box(strings: &Strings, key: &str) -> crate::ui::shell::modal::ShellBox {
+    service::message_box(strings, strings.text(key), false)
 }
 
 /// Start Game Now's abort (`0x00794D13..0x00794E64`): `0x130` closes,
@@ -596,6 +598,7 @@ pub(crate) fn open_lobby(state: &mut AppState, postmatch: bool) {
                 &mut state.frontend,
                 &mut state.match_state.session,
                 &state.process_assets,
+                &state.strings,
                 &state.renderer,
                 &state.persistence.options_profile,
             );
@@ -612,6 +615,7 @@ pub(crate) fn open_lobby(state: &mut AppState, postmatch: bool) {
             &state.platform.window,
             &mut state.match_state,
             &state.process_assets,
+            &state.strings,
             &state.renderer,
             &state.persistence.options_profile,
         ),
@@ -619,6 +623,7 @@ pub(crate) fn open_lobby(state: &mut AppState, postmatch: bool) {
             &mut state.frontend,
             &mut state.match_state.session,
             &state.process_assets,
+            &state.strings,
             &state.renderer,
             &state.persistence.options_profile,
             lobby::Runner::Buddy,
@@ -663,7 +668,7 @@ pub(crate) fn reenter_after_match(state: &mut AppState) {
     ) {
         return;
     }
-    persona::enter_wol_main(&mut state.frontend, state.platform.game_config.as_ref());
+    persona::enter_wol_main(&mut state.frontend, state.platform.game_config());
     read_wol_settings(&mut state.frontend, &state.persistence.options_profile);
     let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
     let lobby_music = state.frontend.wol_preferences.lobby_music != 0;
@@ -736,8 +741,8 @@ impl App {
         state.frontend.shell_controller.reset_to(WOL_WELCOME_DIALOG);
         let filled = persona::welcome_texts(
             &state.frontend,
-            state.platform.game_config.as_ref(),
-            &state.process_assets,
+            state.platform.game_config(),
+            &state.strings,
         );
         Self::wol_welcome_sync(
             &mut state.frontend.shell_controller,
@@ -808,17 +813,23 @@ impl App {
                     leaf::Pointer::Down => Some(true),
                     leaf::Pointer::Up => Some(false),
                 };
-                if let Some(answer) = Self::shell_box_pointer(
+                let mut sounds = UiSounds::default();
+                let pressed = Self::shell_box_pointer(
                     &mut state.frontend,
                     &state.match_state,
-                    &state.process_assets,
-                    &mut state.audio.sfx_player,
+                    &mut sounds,
                     &shell_box,
                     &parts,
                     down,
-                )
-                .and_then(|id| shell_box.answer(id))
-                {
+                );
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    sounds,
+                );
+                if let Some(answer) = pressed.and_then(|id| shell_box.answer(id)) {
                     service::box_command(state, answer);
                 }
             }
@@ -841,22 +852,42 @@ impl App {
                 state.frontend.shell_status_line.repaint();
                 Vec::new()
             }
-            leaf::Pointer::Move => leaf::pointer(
-                &mut state.frontend,
-                &state.platform.window,
-                &state.match_state,
-                &state.process_assets,
-                &mut state.audio.sfx_player,
-                at,
-            ),
-            _ => leaf::pointer_quiet(
-                &mut state.frontend,
-                &state.platform.window,
-                &state.match_state,
-                &state.process_assets,
-                &mut state.audio.sfx_player,
-                at,
-            ),
+            leaf::Pointer::Move => {
+                let mut sounds = UiSounds::default();
+                let events = leaf::pointer(
+                    &mut state.frontend,
+                    &state.platform.window,
+                    &state.match_state,
+                    &mut sounds,
+                    at,
+                );
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    sounds,
+                );
+                events
+            }
+            _ => {
+                let mut sounds = UiSounds::default();
+                let result = leaf::pointer_quiet(
+                    &mut state.frontend,
+                    &state.platform.window,
+                    &state.match_state,
+                    &mut sounds,
+                    at,
+                );
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    sounds,
+                );
+                result
+            }
         };
         for event in events {
             let PageEvent::Activated(id) = event else {
@@ -922,91 +953,143 @@ impl App {
         let handlers: Option<Handlers> = match shown {
             _ if page::open(state.frontend.wol.as_ref()) => Some((
                 |state| {
+                    let mut sounds = UiSounds::default();
                     page::cursor_moved(
                         &mut state.frontend,
                         &state.platform.window,
                         &state.match_state,
-                        &state.process_assets,
                         &state.renderer,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
                         &mut state.audio.sfx_player,
-                    )
+                        sounds,
+                    );
                 },
                 |state, pressed| {
+                    let mut sounds = UiSounds::default();
                     page::mouse(
                         &mut state.frontend,
                         &mut state.platform,
                         &mut state.match_state,
-                        &state.process_assets,
+                        &state.strings,
                         &state.renderer,
-                        &mut state.audio,
+                        &mut sounds,
                         pressed,
-                    )
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
+                        &mut state.audio.sfx_player,
+                        sounds,
+                    );
                 },
             )),
             Some(WolPage::Options(_)) => Some((options::cursor_moved, options::mouse)),
             Some(WolPage::AutoLoginQuery | WolPage::Locale(_) | WolPage::AddBuddyQuery(_)) => {
                 Some((
                     |state| {
+                        let mut sounds = UiSounds::default();
                         persona::cursor_moved(
                             &mut state.frontend,
                             &state.platform.window,
                             &state.match_state,
-                            &state.process_assets,
                             &state.renderer,
+                            &mut sounds,
+                        );
+                        play_ui_sounds(
+                            &state.frontend,
+                            &state.match_state,
+                            &state.process_assets,
                             &mut state.audio.sfx_player,
-                        )
+                            sounds,
+                        );
                     },
                     persona::mouse,
                 ))
             }
             Some(WolPage::MyInformation(_)) => Some((
                 |state| {
+                    let mut sounds = UiSounds::default();
                     my_info::cursor_moved(
                         &mut state.frontend,
                         &state.platform.window,
                         &state.match_state,
-                        &state.process_assets,
                         &state.renderer,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
                         &mut state.audio.sfx_player,
-                    )
+                        sounds,
+                    );
                 },
                 my_info::mouse,
             )),
             Some(WolPage::Buddy(_)) => Some((
                 |state| {
+                    let mut sounds = UiSounds::default();
                     buddy::cursor_moved(
                         &mut state.frontend,
                         &state.platform.window,
                         &state.match_state,
-                        &state.process_assets,
                         &state.renderer,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
                         &mut state.audio.sfx_player,
-                    )
+                        sounds,
+                    );
                 },
                 buddy::mouse,
             )),
             Some(WolPage::QuickMatch(_)) if !boxed => Some((
                 |state| {
+                    let mut sounds = UiSounds::default();
                     quick_match::cursor_moved(
                         &mut state.frontend,
                         &state.platform.window,
                         &state.match_state,
-                        &state.process_assets,
                         &state.renderer,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
                         &mut state.audio.sfx_player,
-                    )
+                        sounds,
+                    );
                 },
                 |state, pressed| {
+                    let mut sounds = UiSounds::default();
                     let step = quick_match::mouse(
                         &mut state.frontend,
                         &state.platform.window,
-                        state.platform.game_config.as_ref(),
+                        state.platform.game_config(),
                         &state.match_state,
                         &state.process_assets,
+                        &state.strings,
                         &state.renderer,
                         &state.persistence.options_profile,
-                        &mut state.audio.sfx_player,
+                        &mut sounds,
                         pressed,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
+                        &mut state.audio.sfx_player,
+                        sounds,
                     );
                     if let Some(step) = step {
                         Self::apply_step(state, step);
@@ -1016,25 +1099,39 @@ impl App {
             Some(WolPage::Lobby) if !boxed => Some((lobby::cursor_moved, lobby::mouse)),
             Some(WolPage::Login(_)) => Some((
                 |state| {
+                    let mut sounds = UiSounds::default();
                     login::cursor_moved(
                         &mut state.frontend,
                         &state.platform.window,
                         &state.match_state,
-                        &state.process_assets,
                         &state.renderer,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
+                        &state.match_state,
+                        &state.process_assets,
                         &mut state.audio.sfx_player,
-                    )
+                        sounds,
+                    );
                 },
                 |state, pressed| {
+                    let mut sounds = UiSounds::default();
                     let step = login::mouse(
                         &mut state.frontend,
                         &state.platform.window,
-                        state.platform.game_config.as_ref(),
+                        state.platform.game_config(),
+                        &state.match_state,
+                        &state.renderer,
+                        &mut sounds,
+                        pressed,
+                    );
+                    play_ui_sounds(
+                        &state.frontend,
                         &state.match_state,
                         &state.process_assets,
-                        &state.renderer,
                         &mut state.audio.sfx_player,
-                        pressed,
+                        sounds,
                     );
                     if let Some(step) = step {
                         Self::apply_step(state, step);
@@ -1063,13 +1160,105 @@ impl App {
         };
         !visit.waiting()
             && match &visit.page {
-                WolPage::Login(login) => !login.choosing_entry() && login.account.is_none(),
+                WolPage::Login(login) => {
+                    login.policy == crate::ui::wol_login::LoginPolicy::Legacy
+                        && login.account.is_none()
+                }
                 WolPage::Lobby => visit.lobby().is_some_and(|lobby| {
                     lobby.interactive() && lobby.ui.popup.is_none() && lobby.ui.card.is_none()
                 }),
                 WolPage::Buddy(dialog) => dialog.ui.add.is_none(),
                 _ => true,
             }
+    }
+
+    /// Android: BACK on the WOL lobby and its pages, which is the page's own
+    /// Back: a popup cancels first, the Options and Quick Match pages close as
+    /// their backs do, the chat view returns to the games, and the games leave
+    /// to the welcome page.
+    pub(crate) fn back_pressed(state: &mut AppState) -> bool {
+        if cancel_popup(state) {
+            Self::clear_back_help(state);
+            return true;
+        }
+        let page = match state.frontend.wol.as_ref().map(|visit| &visit.page) {
+            Some(WolPage::Options(_)) => 1,
+            Some(WolPage::QuickMatch(_)) => 2,
+            Some(WolPage::Message { .. }) => 4,
+            Some(WolPage::Lobby) => 3,
+            _ => return false,
+        };
+        match page {
+            // The Options page's Cancel: it slides out and the lobby comes back.
+            1 => {
+                use crate::app::frontend::shell_transition::ShellSlideKind;
+                let step = crate::app::shell_main_menu::ClientStep::Leave(
+                    ShellSlideKind::WolOptions,
+                    Box::new(|state: &mut AppState| {
+                        options::commit_close(
+                            &mut state.frontend,
+                            state.platform.game_config(),
+                            &mut state.persistence.options_profile,
+                            &mut state.audio,
+                            None,
+                        )
+                    }),
+                );
+                App::apply_step(state, step);
+            }
+            // Quick Match's Cancel: its runner leaves the search.
+            2 => {
+                let step = quick_match::cancel(
+                    &mut state.frontend,
+                    state.platform.game_config(),
+                    &state.match_state,
+                    &state.process_assets,
+                    &state.strings,
+                    &state.renderer,
+                    &state.persistence.options_profile,
+                );
+                if let Some(step) = step {
+                    App::apply_step(state, step);
+                }
+            }
+            // A message box (a failed connect, a lost connection) answers its
+            // OK: its `then` decides where the flow lands.
+            4 => {
+                service::box_command(state, 0);
+            }
+            // The lobby's Back button: the chat view returns to the games, and
+            // the games leave to the welcome page.
+            _ => {
+                let Some(action) = state
+                    .frontend
+                    .wol
+                    .as_mut()
+                    .and_then(|visit| visit.lobby_mut())
+                    .and_then(|lobby| lobby.ui.activate(crate::ui::wol_lobby::BACK))
+                else {
+                    return false;
+                };
+                let step = lobby::dispatch(state, action);
+                if let Some(step) = step {
+                    App::apply_step(state, step);
+                }
+            }
+        }
+        // BACK is not a hover: the opener's help must not stay on the status line.
+        Self::clear_back_help(state);
+        true
+    }
+
+    /// The pointer still reads as over the control BACK came from; move it off
+    /// so the status line's next paint is empty.
+    fn clear_back_help(state: &mut AppState) {
+        if let Some(visit) = state.frontend.wol.as_mut()
+            && let Some(lobby) = visit.lobby_mut()
+        {
+            let _ = lobby.ui.pointer(-1, -1, None);
+        }
+        state.frontend.shell_status_line.reset();
+        state.platform.window.request_redraw();
     }
 
     /// Keys while a WOL page shows. `0x10E` ignores IDOK/IDCANCEL
@@ -1094,7 +1283,7 @@ impl App {
                     &mut state.frontend,
                     &mut state.platform,
                     &mut state.match_state,
-                    &state.process_assets,
+                    &state.strings,
                     &state.renderer,
                     code,
                     text,
@@ -1104,8 +1293,8 @@ impl App {
                 let step = login::key_press(
                     &mut state.frontend,
                     &state.renderer,
-                    state.platform.game_config.as_ref(),
-                    state.platform.live_modifiers,
+                    state.platform.game_config(),
+                    state.platform.modifiers.live(),
                     code,
                     text,
                 );

@@ -14,7 +14,7 @@ use vera20k_gui::{Gui, NodeId, Prop, Value};
 use crate::app::frontend::menu_page_render::FamilyFrame;
 use crate::app::frontend::shell_pass::TexturedDraw;
 use crate::app::frontend::state::FrontendState;
-use crate::app::process_assets::ProcessAssets;
+use crate::app::strings::Strings;
 use crate::render::batch::{BatchTexture, SpriteInstance};
 use crate::render::chrome_atlas::ChromeAtlasEntry;
 use crate::render::modern_menu::{self, ButtonLook, ModernMenuArt};
@@ -223,8 +223,8 @@ pub(crate) fn ensure_art(
                         let texture = renderer
                             .batch_renderer
                             .create_updatable_texture(
-                                &renderer.gpu.device,
-                                &renderer.gpu.queue,
+                                renderer.gpu.device(),
+                                renderer.gpu.queue(),
                                 picture.as_raw(),
                                 picture.width(),
                                 picture.height(),
@@ -401,7 +401,7 @@ pub(crate) struct ModernButton {
 /// The buttons `ids` of the page rooted at `root` in `gui`, in order: their
 /// captions (upper case, as the panel shows them) and how each looks now.
 pub(crate) fn page_buttons(
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     gui: &Gui,
     root: NodeId,
     ids: &[u16],
@@ -412,7 +412,7 @@ pub(crate) fn page_buttons(
         .filter_map(|&id| gui.find_id(root, i32::from(id)))
         .map(|node| {
             let caption = match gui.get(node, Prop::Label).ok().flatten() {
-                Some(Value::Text(key)) => process_assets.csf_label(key, key),
+                Some(Value::Text(key)) => strings.label(key, key),
                 _ => match gui.get(node, Prop::Text).ok().flatten() {
                     Some(Value::Text(text)) => text.clone(),
                     _ => String::new(),
@@ -870,7 +870,7 @@ pub(crate) fn modern_paint<'a>(
 pub(crate) fn modern_frame<'a>(
     frame: &mut FamilyFrame<'a>,
     frontend: &'a FrontendState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     dialog: DialogResourceId,
     title_key: &str,
     version: String,
@@ -894,7 +894,7 @@ pub(crate) fn modern_frame<'a>(
         .buttons
         .map(|(gui, root)| {
             page_buttons(
-                process_assets,
+                strings,
                 gui,
                 root,
                 &frame.ids,
@@ -904,7 +904,7 @@ pub(crate) fn modern_frame<'a>(
         })
         .unwrap_or_default();
     let text = ModernText {
-        heading: process_assets.csf_text(title_key),
+        heading: strings.text(title_key),
         status,
         version,
     };

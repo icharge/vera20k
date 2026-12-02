@@ -10,8 +10,8 @@
 //! caps at that scale and stretch only edges and middles, whose art does not
 //! change along the stretch.
 
+use image::RgbaImage;
 use image::imageops::FilterType;
-use image::{ImageFormat, RgbaImage};
 
 use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
 use crate::render::chrome_atlas::{ChromeAtlasEntry, ChromePiece, pack_chrome_atlas};

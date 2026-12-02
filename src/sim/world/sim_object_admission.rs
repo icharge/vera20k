@@ -8,6 +8,7 @@ use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::projectile::ProjectileStore;
 
+use super::FrameEffects;
 use super::LifecycleOutput;
 #[cfg(any(test, feature = "test-support"))]
 use super::LifecycleTestEvent;
@@ -18,6 +19,7 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 #[cfg(any(debug_assertions, test))]
 use crate::sim::anim_class::AnimStore;
+use crate::sim::ares_firestorm::ares_inviso_firestorm;
 use crate::sim::combat::ares_inviso_obstacle;
 use crate::sim::combat::ares_shrapnel_flak_placement;
 #[cfg(any(debug_assertions, test))]
@@ -163,9 +165,9 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
-            self.smudge_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
+            self.map.smudge_grid.as_ref(),
             self.session.binary_frame(),
             stable_id,
             spawn,
@@ -300,9 +302,9 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
-                self.smudge_grid.as_ref(),
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
+                self.map.smudge_grid.as_ref(),
                 self.session.binary_frame(),
                 stable_id,
                 projectile,
@@ -315,7 +317,7 @@ impl Simulation {
                 &self.interner,
                 &self.terrain_objects,
                 &self.projectiles,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 &mut self.alpha_shapes,
                 stable_id,
                 ObjectKind::Projectile,
@@ -347,7 +349,29 @@ impl Simulation {
                     );
                     // Ares 1001A940 (hook 0x4688BD): a firestorm wall on the
                     // way burns the child before the obstacle walk.
-                    if self.ares_inviso_firestorm(stable_id, placement, rules) {
+                    if ares_inviso_firestorm(
+                        &mut self.substrate,
+                        &mut self.interner,
+                        &mut self.terrain_objects,
+                        &self.ore_growth_config,
+                        &mut self.ore_growth_state,
+                        &self.session,
+                        &self.object_placement_scope,
+                        &mut self.scenario_rng,
+                        &mut self.native_unique_ids,
+                        &mut self.lifecycle_test_events,
+                        &mut self.sound_events,
+                        &mut self.projectiles,
+                        &mut self.waves,
+                        &mut self.map,
+                        &mut self.dirty_cells,
+                        &self.ares_firestorm,
+                        &mut self.alpha_shapes,
+                        stable_id,
+                        placement,
+                        rules,
+                    ) {
+                        self.apply_call_follow_ups(rules, &mut FrameEffects::default());
                         continue;
                     }
                     let placement = ares_inviso_obstacle(
@@ -356,8 +380,8 @@ impl Simulation {
                         &self.interner,
                         &self.house_alliances,
                         &self.projectiles,
-                        self.resolved_terrain.as_ref(),
-                        self.overlay_grid.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
                         stable_id,
                         placement,
                         rules,
@@ -378,7 +402,7 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
             stable_id,
             wave,
         )
@@ -759,7 +783,7 @@ impl Simulation {
             &mut self.terrain_objects,
             &mut self.projectiles,
             &mut self.waves,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
             order,
         )
     }
@@ -811,8 +835,8 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            &self.resolved_terrain,
-            self.smudge_grid.as_ref(),
+            &self.map.resolved_terrain,
+            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             type_id,
             voxel_type,

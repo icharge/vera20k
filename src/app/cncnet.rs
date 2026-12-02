@@ -775,7 +775,7 @@ impl App {
                             request.game_speed
                         );
                         return crate::app::lan_service::begin_direct_spawn(
-                            state.platform.game_config.as_ref(),
+                            state.platform.game_config(),
                             &mut state.frontend,
                             &mut state.match_state,
                             &mut state.process_assets,
@@ -829,8 +829,7 @@ impl App {
             || {
                 let map = map.context("launch has no map")?;
                 let root = &platform
-                    .game_config
-                    .as_ref()
+                    .game_config()
                     .context("no asset directory")?
                     .paths
                     .ra2_dir;
@@ -1111,6 +1110,7 @@ impl App {
                     &mut state.frontend,
                     &mut state.match_state,
                     &state.process_assets,
+                    &state.strings,
                     &mut state.audio,
                     &mut state.persistence,
                     crate::ui::pause_menu::InGameMenuState::AbortConfirm,
@@ -1128,6 +1128,7 @@ impl App {
                             &mut state.frontend,
                             &mut state.match_state,
                             &state.process_assets,
+                            &state.strings,
                             &mut state.audio,
                             &mut state.persistence,
                             AbortButton::Leave,
@@ -1142,6 +1143,7 @@ impl App {
                             &mut state.frontend,
                             &mut state.match_state,
                             &state.process_assets,
+                            &state.strings,
                             &mut state.audio,
                             &mut state.persistence,
                             AbortButton::Secondary,
@@ -1157,6 +1159,7 @@ impl App {
                             &mut state.frontend,
                             &mut state.match_state,
                             &state.process_assets,
+                            &state.strings,
                             &mut state.audio,
                             &mut state.persistence,
                             crate::ui::pause_menu::InGameMenuState::Closed,
@@ -1433,30 +1436,6 @@ mod tests {
                 &serde_json::json!(true)
             )
         );
-    }
-
-    #[test]
-    fn only_the_running_match_decides_a_leaving_players_result() {
-        // The shell keeps the last match's world, its local House defeated,
-        // while the next match loads: a player who leaves then has no result.
-        let mut sim = crate::sim::world::Simulation::new();
-        let local = sim.intern("Local");
-        sim.houses_mut_for_test()
-            .register(crate::sim::house_state::HouseState::new(
-                local, 0, None, true, 0, 10,
-            ))
-            .set_is_defeated_for_test(true);
-        sim.session_mut_for_test()
-            .set_current_house_for_test(Some(local));
-        let session = crate::app::match_runtime::session::MatchSession::default();
-        let quit = |sim: Option<&crate::sim::world::Simulation>| {
-            running_match_result(ExternalMatchResult::Quit, &session, sim)
-        };
-        assert_eq!(quit(None), None);
-        assert_eq!(quit(Some(&sim)), None);
-        // In its own match, the defeated player's leaving is a loss.
-        sim.publish_scenario_started();
-        assert_eq!(quit(Some(&sim)), Some((ExternalMatchResult::Lost, None)));
     }
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

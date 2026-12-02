@@ -2113,7 +2113,7 @@ fn drain_money(
         }
         return false;
     }
-    money::settle(houses, owner, amount);
+    crate::sim::credit_income::transact_money(houses, owner, amount);
     true
 }
 
@@ -2141,7 +2141,8 @@ pub(super) fn deactivate_ares_handler(
             battery::deactivate(&mut sim.power_states, rules, owner, sw);
         }
         crate::rules::superweapon_type::SuperWeaponKind::Firestorm => {
-            firewall::deactivate(sim, rules, owner, is_player, effects);
+            firewall::deactivate(&mut sim.substrate.call_follow_ups, owner, is_player);
+            sim.apply_call_follow_ups(rules, effects);
         }
         _ => {}
     }

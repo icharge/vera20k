@@ -25,6 +25,7 @@ use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::app::state::PlatformState;
+use crate::app::strings::Strings;
 use crate::assets::asset_manager::AssetManager;
 use crate::assets::bink_file::BinkHeader;
 use crate::render::batch::SpriteInstance;
@@ -287,8 +288,8 @@ impl MainMenuSlide {
     }
 }
 
-pub(crate) fn main_menu_title_text(process_assets: &ProcessAssets) -> std::borrow::Cow<'_, str> {
-    process_assets.csf_text(MAIN_MENU_PAGE.title_key).into()
+pub(crate) fn main_menu_title_text(strings: &Strings) -> std::borrow::Cow<'_, str> {
+    strings.text(MAIN_MENU_PAGE.title_key).into()
 }
 
 /// What 0xE2 shows in place of its live controls.
@@ -994,7 +995,7 @@ pub(crate) fn ensure_movie_for_current_layout(
             wgpu::FilterMode::Nearest,
         )
     };
-    let max_dimension = renderer.gpu.device.limits().max_texture_dimension_2d;
+    let max_dimension = renderer.gpu.device().limits().max_texture_dimension_2d;
     let mod_movie = mod_menu_movie_candidates(assets, layout.movie_base, max_dimension).find_map(
         |(asset_name, bytes, source)| match load_movie(bytes, source) {
             Ok(movie) => Some((asset_name, movie)),
@@ -1074,7 +1075,7 @@ pub(super) fn step_ra2ts_movie(
     frontend: &mut FrontendState,
     shown: bool,
 ) -> bool {
-    let playing = shown && platform.movie_activity(None).runs();
+    let playing = shown && platform.focus.movie_activity(None).runs();
     let elapsed = frontend
         .main_menu_movie_clock
         .elapsed(Instant::now(), playing);
@@ -1132,6 +1133,7 @@ pub(crate) fn render_main_menu_shell(
     frontend: &mut FrontendState,
     match_state: &mut MatchState,
     process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -1159,6 +1161,7 @@ pub(crate) fn render_main_menu_shell(
             frontend,
             match_state,
             process_assets,
+            strings,
             persistence,
             encoder,
             destination,
@@ -1180,6 +1183,7 @@ fn render_main_menu(
     frontend: &mut FrontendState,
     match_state: &mut MatchState,
     process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -1270,7 +1274,7 @@ fn render_main_menu(
             MainMenuCover::Joining => Some("GUI:ConnectingToPlayers".to_owned()),
             _ => FamilyPage::MainMenu.status_key(&frontend.shell_controller),
         };
-        let text = help_text(process_assets, key.as_deref());
+        let text = help_text(strings, key.as_deref());
         paint_shell_status_line(&mut frontend.shell_status_line, text, page.status_help)
     };
     let panel = PanelState {
@@ -1308,7 +1312,7 @@ fn render_main_menu(
         super::modern_menu_render::modern_frame(
             &mut frame,
             frontend,
-            process_assets,
+            strings,
             MAIN_MENU_PAGE.dialog,
             MAIN_MENU_PAGE.title_key,
             version,
@@ -1359,7 +1363,7 @@ fn render_main_menu(
         renderer,
         frontend,
         match_state,
-        process_assets,
+        strings,
         persistence,
         encoder,
         destination,
@@ -1371,7 +1375,7 @@ fn render_main_menu(
             renderer,
             frontend,
             match_state,
-            process_assets,
+            strings,
             persistence,
             encoder,
             destination,
@@ -1397,7 +1401,7 @@ pub(crate) fn render_shell_message_box_over_page(
     renderer: &RendererState,
     frontend: &mut FrontendState,
     match_state: &mut MatchState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -1421,7 +1425,7 @@ pub(crate) fn render_shell_message_box_over_page(
                 renderer,
                 frontend,
                 match_state,
-                process_assets,
+                strings,
                 &parts,
             )
         }),
@@ -1525,7 +1529,7 @@ fn build_shell_message_box_overlay(
     renderer: &RendererState,
     frontend: &FrontendState,
     match_state: &MatchState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     parts: &crate::ui::shell::modal::BoxParts,
 ) -> Option<shell_paint::ModalDraw> {
     use crate::app::frontend::state::ShellMessageBoxPurpose;
@@ -1617,7 +1621,7 @@ fn build_shell_message_box_overlay(
         &renderer.bit_font,
         frontend,
         match_state,
-        process_assets,
+        strings,
         Some(atlas),
         tree,
         shell_box,
@@ -1651,7 +1655,7 @@ fn build_shell_message_box_overlay(
             &renderer.bit_font,
             frontend,
             match_state,
-            process_assets,
+            strings,
             gui,
             node,
             parts.scale,
@@ -1672,7 +1676,7 @@ fn build_shell_message_box_overlay(
             &renderer.bit_font,
             frontend,
             match_state,
-            process_assets,
+            strings,
             &controls,
             settings,
         );
@@ -1697,7 +1701,7 @@ fn build_shell_message_box_overlay(
             &renderer.bit_font,
             frontend,
             match_state,
-            process_assets,
+            strings,
             gui,
             node,
             parts.scale,

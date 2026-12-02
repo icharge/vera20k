@@ -101,6 +101,7 @@ use vera20k_wasm_ext::Status;
 use vera20k_wasm_ext::decide::{EVENT_MOVE_FRAME, MoveStep};
 
 use super::ModuleEvent;
+use super::decide::DecideAsk;
 use super::projectiles::MAX_STEP;
 use crate::map::entities::EntityCategory;
 use crate::rules::locomotor_type::LocomotorKind;
@@ -278,8 +279,8 @@ impl Simulation {
             &self.session,
             &self.house_alliances,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             id,
             rules,
         );
@@ -301,14 +302,12 @@ impl Simulation {
             at_subject: true,
             ..ModuleEvent::new(EVENT_MOVE_FRAME, id)
         };
-        let mut area = MoveStep::default().to_bytes().to_vec();
-        if self
-            .decide_module_area(rules, &event, 0, &mut area)
-            .is_none()
-        {
+        let ask = DecideAsk::new(event, 0, Some).with_area(MoveStep::default().to_bytes().to_vec());
+        let decided = self.decide(rules, ask);
+        if decided.answer.is_none() {
             return Ok(None);
         }
-        let Some(step) = MoveStep::from_bytes(&area) else {
+        let Some(step) = MoveStep::from_bytes(&decided.area) else {
             return Ok(None);
         };
         if step.flags & MoveStep::STOP != 0 {
@@ -328,11 +327,11 @@ impl Simulation {
                 &mut self.sound_events,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
-                &self.path_grid,
-                &self.resolved_terrain,
-                &self.shared_cell_dummy,
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 &self.ares_tunnels,
                 &self.trigger_runtime,
@@ -430,8 +429,8 @@ impl Simulation {
                 &self.house_alliances,
                 &self.team_script_vm,
                 &self.houses,
-                self.resolved_terrain.as_ref(),
-                self.overlay_grid.as_ref(),
+                self.map.resolved_terrain.as_ref(),
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 id,
                 to_cell,
@@ -449,11 +448,11 @@ impl Simulation {
                 &mut self.substrate,
                 &self.interner,
                 &mut self.lifecycle_test_events,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                &mut self.overlay_grid,
+                &mut self.map.zone_grid,
+                &mut self.map.path_grid,
+                &self.map.structure_navigation_cells,
+                &mut self.map.resolved_terrain,
+                &mut self.map.overlay_grid,
                 id,
                 rules,
                 registry,
@@ -466,7 +465,12 @@ impl Simulation {
             rules,
             &self.interner,
         );
-        Self::set_object_height_unmarked(&mut self.substrate, &self.resolved_terrain, id, height);
+        Self::set_object_height_unmarked(
+            &mut self.substrate,
+            &self.map.resolved_terrain,
+            id,
+            height,
+        );
         if marked {
             foot_mark_put(
                 self.playfield_bounds(),
@@ -477,11 +481,11 @@ impl Simulation {
                 &self.fog,
                 &mut self.lifecycle_test_events,
                 &mut self.houses,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                &mut self.overlay_grid,
+                &mut self.map.zone_grid,
+                &mut self.map.path_grid,
+                &self.map.structure_navigation_cells,
+                &mut self.map.resolved_terrain,
+                &mut self.map.overlay_grid,
                 &mut self.power_states,
                 &self.trigger_runtime,
                 id,

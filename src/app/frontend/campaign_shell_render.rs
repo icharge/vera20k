@@ -19,6 +19,7 @@ use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::app::state::PlatformState;
+use crate::app::strings::Strings;
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::main_menu_shell_chrome::{CampaignShellArt, MainMenuShellChromeEntry};
@@ -182,6 +183,7 @@ fn campaign_sprites(
 fn campaign_labels<'a>(
     campaign: &'a Option<CampaignShellState>,
     process_assets: &'a ProcessAssets,
+    strings: &'a Strings,
     layout: &CampaignLayout,
     children: bool,
     ra2_mode: bool,
@@ -190,7 +192,7 @@ fn campaign_labels<'a>(
         return Vec::new();
     };
     let label = |key, rect, align| PaintLabel {
-        text: process_assets.csf_text(key).into(),
+        text: strings.text(key).into(),
         rect,
         align,
         rgb: SHELL_TEXT_RGB_ENABLED,
@@ -288,6 +290,7 @@ pub(crate) fn render_campaign_page(
     frontend: &mut FrontendState,
     match_state: &mut MatchState,
     process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -306,7 +309,7 @@ pub(crate) fn render_campaign_page(
             renderer,
             frontend,
             match_state,
-            process_assets,
+            strings,
             persistence,
             encoder,
             destination,
@@ -322,7 +325,7 @@ pub(crate) fn render_campaign_page(
     let tree = page.tree(&renderer.gpu, frontend, wide);
     let panel = page_panel_state(
         frontend,
-        process_assets,
+        strings,
         ShellSlideKind::Campaign,
         true,
         |frontend| page.status_key(&frontend.shell_controller),
@@ -371,6 +374,7 @@ pub(crate) fn render_campaign_page(
     frame.labels = campaign_labels(
         &frontend.campaign,
         process_assets,
+        strings,
         &layout,
         children,
         ra2_mode,
@@ -420,7 +424,7 @@ pub(crate) fn render_campaign_page(
                 rows.map(|(row, &index)| {
                     let description = (campaigns.and_then(|campaigns| campaigns.get(index)))
                         .filter(|_| shown.contains(&row))
-                        .map(|campaign| campaign.description(|key| process_assets.csf_text(key)));
+                        .map(|campaign| campaign.description(|key| strings.text(key)));
                     (description.unwrap_or_default(), u32::MAX)
                 })
                 .collect()
@@ -436,7 +440,7 @@ pub(crate) fn render_campaign_page(
             &renderer.bit_font,
             frontend,
             match_state,
-            process_assets,
+            strings,
             gui,
             root,
             [CAMPAIGN_LIST],
@@ -449,7 +453,7 @@ pub(crate) fn render_campaign_page(
         renderer,
         frontend,
         match_state,
-        process_assets,
+        strings,
         persistence,
         encoder,
         destination,
@@ -465,7 +469,7 @@ fn render_catalog(
     renderer: &RendererState,
     frontend: &mut FrontendState,
     match_state: &mut MatchState,
-    process_assets: &ProcessAssets,
+    strings: &Strings,
     persistence: &PersistenceState,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
@@ -483,7 +487,7 @@ fn render_catalog(
     catalog::sync(&mut frontend.shell_controller, &layout, rows, difficulty);
     let panel = page_panel_state(
         frontend,
-        process_assets,
+        strings,
         ShellSlideKind::Campaign,
         true,
         |front| FamilyPage::Campaign.status_key(&front.shell_controller),
@@ -528,7 +532,7 @@ fn render_catalog(
                             .join(" / ")
                     })
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| process_assets.csf_text("GUI:SelectMission"));
+                    .unwrap_or_else(|| strings.text("GUI:SelectMission"));
                 Some(
                     renderer
                         .bit_font
@@ -541,8 +545,8 @@ fn render_catalog(
             }
             id if id == i32::from(catalog::DIFFICULTY_LABEL) => Some(format!(
                 "{}  {}",
-                process_assets.csf_text("GUI:Difficulty"),
-                process_assets.csf_text(difficulty_key)
+                strings.text("GUI:Difficulty"),
+                strings.text(difficulty_key)
             )),
             _ => None,
         };
@@ -562,9 +566,8 @@ fn render_catalog(
                         } else {
                             &row.description
                         };
-                        let title = process_assets
-                            .csf
-                            .as_ref()
+                        let title = strings
+                            .table()
                             .and_then(|csf| csf.get(name))
                             .unwrap_or(name);
                         let color = if row.enabled { u32::MAX } else { 0x808080 };
@@ -590,7 +593,7 @@ fn render_catalog(
             &renderer.bit_font,
             frontend,
             match_state,
-            process_assets,
+            strings,
             gui,
             root,
             [
@@ -608,7 +611,7 @@ fn render_catalog(
         renderer,
         frontend,
         match_state,
-        process_assets,
+        strings,
         persistence,
         encoder,
         destination,
@@ -641,10 +644,11 @@ mod tests {
         let menu = crate::ui::campaign_shell::CampaignMenu::Stock;
         let campaign = Some(CampaignShellState::open(1, menu));
         let assets = ProcessAssets::new(MediaArchiveMode::STOCK_DIGITAL, false);
+        let strings = Strings::new(None);
 
         let layout = crate::ui::campaign_shell::compute_layout(800, 600);
-        let ra2_labels = campaign_labels(&campaign, &assets, &layout, true, true);
-        let yr_labels = campaign_labels(&campaign, &assets, &layout, true, false);
+        let ra2_labels = campaign_labels(&campaign, &assets, &strings, &layout, true, true);
+        let yr_labels = campaign_labels(&campaign, &assets, &strings, &layout, true, false);
 
         assert_eq!(
             ra2_labels

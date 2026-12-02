@@ -345,6 +345,7 @@ impl MenuDemo {
                 &state.renderer,
                 &mut state.frontend,
                 &state.process_assets,
+                &state.strings,
                 &state.persistence.options_profile,
                 failure_notice(&reason),
             );

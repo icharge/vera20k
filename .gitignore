@@ -57,6 +57,7 @@ Thumbs.db
 !/docs/scale-benchmark.md
 !/docs/ares.md
 !/docs/android.md
+!/docs/ai-mass-team-phase.md
 !/docs/ares-side-defaults.md
 !/docs/ares-country-presentation.md
 !/docs/ares-country-paradrop.md
@@ -228,3 +229,4 @@ tools/vendor-eval/
 /android/local.properties
 /android/**/build/
 /android/app/src/main/jniLibs/
+!/docs/lightning-storm-concurrency.md

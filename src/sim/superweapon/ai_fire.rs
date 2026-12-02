@@ -307,16 +307,23 @@ pub(crate) fn try_fire(
                 &sim.active_wave_links,
                 &sim.team_script_vm,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                sim.path_grid.as_deref(),
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                sim.map.path_grid.as_deref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 &sim.power_states,
                 rules,
                 owner,
                 registry,
             ),
-            AiFireArm::LightningStorm if !super::lightning_storm::raging(&sim.lightning_storm) => {
+            // `LightningStorm::IsActive @ 0x0053A100`: no storm rages (a
+            // countdown still picks a target, and ClickFire refuses the
+            // launch); under VERA's `LightningStormMaxConcurrent=`, fewer than
+            // that many.
+            AiFireArm::LightningStorm
+                if sim.lightning_storm.count_raging()
+                    < rules.general.lightning_storm_max_concurrent =>
+            {
                 rally_target(
                     sim.playfield_bounds(),
                     sim.playfield_size_height(),
@@ -333,10 +340,10 @@ pub(crate) fn try_fire(
                     &sim.active_wave_links,
                     &sim.team_script_vm,
                     &sim.houses,
-                    sim.zone_grid.as_ref(),
-                    sim.path_grid.as_deref(),
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.zone_grid.as_ref(),
+                    sim.map.path_grid.as_deref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     &sim.power_states,
                     rules,
                     owner,
@@ -358,10 +365,10 @@ pub(crate) fn try_fire(
                 &sim.active_wave_links,
                 &sim.team_script_vm,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                sim.path_grid.as_deref(),
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                sim.map.path_grid.as_deref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 &sim.power_states,
                 rules,
                 owner,
@@ -375,7 +382,7 @@ pub(crate) fn try_fire(
                 &sim.terrain_objects,
                 &sim.house_alliances,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.psychic_dominator,
                 sim.session.binary_frame(),
                 rules,
@@ -389,7 +396,7 @@ pub(crate) fn try_fire(
                 &sim.terrain_objects,
                 &sim.house_alliances,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 rules,
                 owner,
             ),
@@ -403,7 +410,7 @@ pub(crate) fn try_fire(
                 &sim.production,
                 &mut sim.scenario_rng,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 rules,
                 owner,
             ),
@@ -436,6 +443,7 @@ fn extension_constraints(
     owner: InternedId,
     policy: crate::rules::superweapon_targeting::AresSuperWeaponTargetingState,
     manual: bool,
+    lightning_capacity: i32,
 ) -> bool {
     let Some(house) = houses.get(&owner) else {
         return false;
@@ -449,7 +457,9 @@ fn extension_constraints(
     constraints.allows_automatic_fire(
         observations,
         crate::rules::superweapon_targeting::AutomaticConstraintObservations {
-            lightning_storm_active: super::lightning_storm::raging(lightning_storm),
+            // The native IsActive byte (`0x0053A100`); under VERA's
+            // `LightningStormMaxConcurrent=`, that many storms rage.
+            lightning_storm_active: lightning_storm.count_raging() >= lightning_capacity,
             dominator_active: super::psychic_dominator::active(psychic_dominator),
             last_building_attack_frame: house.strategy_emergency().last_building_attack_frame(),
             frame: binary_frame as i32,
@@ -531,6 +541,7 @@ pub(super) fn fire_extension_automatic(
         owner,
         policy,
         manual,
+        rules.general.lightning_storm_max_concurrent,
     ) {
         return false;
     }
@@ -550,10 +561,10 @@ pub(super) fn fire_extension_automatic(
         &sim.active_wave_links,
         &sim.team_script_vm,
         &sim.houses,
-        sim.zone_grid.as_ref(),
-        sim.path_grid.as_deref(),
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.path_grid.as_deref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &sim.power_states,
         &sim.super_weapons,
         rules,

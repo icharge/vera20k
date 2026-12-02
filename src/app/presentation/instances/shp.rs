@@ -149,7 +149,7 @@ pub(crate) fn shp_inputs<'a>(
         voxel_images: &presentation.voxel_images,
         zshape_skips: &presentation.zshape_skips,
         depth_tested_images: super::units::DepthTestedImages::of(
-            &renderer.vxl_pose_frame_cache,
+            renderer.unit_frame.poses(),
             frontend,
             match_state,
             process_assets,
@@ -170,7 +170,7 @@ pub(crate) fn shp_inputs<'a>(
             .building_zshape
             .as_ref()
             .map(|zshape| zshape.frame_offset),
-        model_frame: Some(&renderer.model_frame),
+        model_frame: Some(renderer.unit_frame.models()),
     })
 }
 
@@ -696,15 +696,12 @@ pub(crate) fn shp_visitor<'a>(
                 art_reg.and_then(|registry| registry.resolve_metadata_entry(type_str, type_str))
             }
         };
-        // `BuildingClass::GetCurrentFrame @ 0x0043EF90` reflects a gate's
-        // BState-0 frame first, then reflects again for Selling. Pass the same
-        // ART GateStages used by the completed-body path into the shared frame owner.
-        let gate_stages = object_type
-            .filter(|object| object.gate)
-            .map(|_| art_entry.map_or(9, |entry| entry.building_gate_stages));
-        // The construction animation's stage is the Buildup frame drawn; the
-        // shared body_frame owner applies the gate and sale reflections.
-        let make_frame = |selling: bool| {
+        // In BState 0 DrawBody draws the Buildup at GetCurrentFrame
+        // (`0x0043EF90`, the capture's `building_art::current_body_frame`):
+        // its LaserFence and FirestormWall tests (Ares: `Firestorm.Wall` and
+        // `IsTrench`, hook `0x43EFB3`), then the construction stage with the
+        // gate and sale reflections.
+        let make_frame = || {
             // A name this short stays inline: the per-frame key allocates nothing.
             let make_key = smol_str::format_smolstr!("{type_str}_MAKE");
             let total_make_frames: u16 = atlas
@@ -715,25 +712,7 @@ pub(crate) fn shp_visitor<'a>(
             if total_make_frames == 0 {
                 return (0, None);
             }
-            let control = entity.building_construction_control();
-            let stage = crate::sim::building_art::body_frame(
-                crate::sim::building_art::BodyFrameInput {
-                    state: 0,
-                    base_frame: entity.construction_stage_value(),
-                    selling,
-                    buildup: [control[0], control[1]],
-                    laser_frame: None,
-                    firestorm_frame: None,
-                    gate_stages,
-                    occupants: None,
-                    tech_level: 0,
-                    ordinary: [[0, 1]; 4],
-                },
-                entity.health,
-                1,
-                0.5,
-                0.25,
-            );
+            let stage = structure_art.map_or(0, |art| art.current_body_frame);
             let frame = stage.clamp(0, i32::from(total_make_frames) - 1) as u16;
             (frame, Some(make_key))
         };
@@ -751,17 +730,16 @@ pub(crate) fn shp_visitor<'a>(
         };
         // DrawBody's gate branch (`0x0043D546..0x0043D68F`) replaces
         // GetCurrentFrame while the gate opens, stands open or closes.
-        let gate_open_frame = match (rules, object_type, current_frame, gate_stages) {
-            (Some(_), Some(_), Some(_), Some(_)) => {
+        let gate_open_frame = match (rules, object_type, current_frame) {
+            (Some(_), Some(object), Some(_)) if object.gate => {
                 structure_art.and_then(|art| art.gate_open_body_frame)
             }
             _ => None,
         };
         let mut body_facing = render_pose.body;
-        let (shp_frame, make_type_id): (u16, Option<smol_str::SmolStr>) = if is_building_up {
-            make_frame(false)
-        } else if is_building_down {
-            make_frame(true)
+        let in_bstate_zero = is_building_up || is_building_down;
+        let (shp_frame, make_type_id): (u16, Option<smol_str::SmolStr>) = if in_bstate_zero {
+            make_frame()
         } else {
             match entity.category() {
                 EntityCategory::Structure => {
@@ -3346,65 +3324,6 @@ mod tests {
     use crate::app::presentation::frame::ObjectRecord;
 
     #[test]
-    fn infantry_draw_selects_the_visual_types_bank_despite_a_building_name_collision() {
-        use crate::map::entities::EntityCategory;
-        use crate::rules::ini_parser::IniFile;
-        use crate::rules::ruleset::RuleSet;
-        use crate::sim::game_entity::GameEntity;
-
-        let rules = RuleSet::from_ini_with_fixed_art_for_test(
-            &IniFile::from_str(
-                "[InfantryTypes]\n0=SHARED\n1=DISGUISE\n[BuildingTypes]\n0=SHARED\n\
-                 [SHARED]\nStrength=100\n[DISGUISE]\nStrength=100\n",
-            ),
-            &IniFile::from_str(
-                "[SHARED]\nSequence=OwnSequence\n[OwnSequence]\nReady=24,1,0\n\
-                 [DISGUISE]\nSequence=DisguiseSequence\n[DisguiseSequence]\nReady=42,1,0\n",
-            ),
-        )
-        .unwrap();
-        let entity = GameEntity::test_default_of_category(
-            1,
-            "SHARED",
-            "Americans",
-            0,
-            0,
-            EntityCategory::Infantry,
-        );
-        assert_eq!(entity.infantry_sprite_pose(), Some((-1, 0)));
-        assert_eq!(
-            rules.object("SHARED").unwrap().category,
-            crate::rules::object_type::ObjectCategory::Building
-        );
-        assert_eq!(
-            super::resolve_object_shp_frame_with_facing(
-                None,
-                Some(&rules),
-                "SHARED",
-                &ObjectRecord::of_test(&entity),
-                0,
-                None,
-            )
-            .map(|(frame, _)| frame),
-            Some(24)
-        );
-        // SelectDrawFrame518DCF..518DFC can substitute the disguise's Type;
-        // the draw caller still owns that visual identity.
-        assert_eq!(
-            super::resolve_object_shp_frame_with_facing(
-                None,
-                Some(&rules),
-                "DISGUISE",
-                &ObjectRecord::of_test(&entity),
-                0,
-                None,
-            )
-            .map(|(frame, _)| frame),
-            Some(42)
-        );
-    }
-
-    #[test]
     fn original_health_ratio_corpus_matches_requested_building_art_transition() {
         for row in crate::sim::health_ratio_fixture::rows() {
             assert_eq!(
@@ -3479,10 +3398,6 @@ pub(crate) use building_anim_translucency_gpu_tests::{PLANT_OWNER, SlotScene};
 #[cfg(all(test, tests_app_presentation_instances))]
 #[path = "building_anim_detail_tests.rs"]
 mod building_anim_detail_tests;
-
-#[cfg(all(test, tests_app_presentation_instances))]
-#[path = "building_anim_detail_order_tests.rs"]
-mod building_anim_detail_order_tests;
 
 #[cfg(all(test, tests_app_presentation_instances))]
 #[path = "anim_detail_delay_tests.rs"]

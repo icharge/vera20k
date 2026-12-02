@@ -32,18 +32,27 @@ use super::UninitContext;
 use super::damage_consequences;
 #[cfg(any(test, feature = "test-support"))]
 use super::techno_ai;
+use super::{CallFollowUp, Teardown};
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::sim::anim_class::spawn_anim_at_world;
 use crate::sim::ares_tiberium::overlay_chain_reacts;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::light_sources::publish_cell_lighting_levels;
+use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::native_identity::next_native_runtime_id;
 use crate::sim::particles::spawn::maintain_damage_smoke_after_receive;
+use crate::sim::power_system::PowerStates;
+use crate::sim::projectile::ProjectileStore;
 use crate::sim::superweapon::SuperWeapons;
 use crate::sim::vision::FogState;
+use crate::sim::wave::ActiveWaveLinks;
+use crate::sim::wave::WaveStore;
 use crate::sim::world::CallFollowUps;
+use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::WorldMap;
 use crate::sim::world::client_world;
 use crate::sim::world::damage_consequences::commit_work_pending;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::sim_house_ownership::owner_is_human;
 use crate::sim::world::sim_navigation_rebuild::rebuild_dynamic_navigation;
 use crate::sim::world::sim_object_admission::admit_wave;
@@ -56,7 +65,7 @@ impl Simulation {
     /// update it, so readers never see a load-time copy.
     #[cfg(test)]
     pub(crate) fn terrain_cell_level(&self, rx: u16, ry: u16) -> Option<u8> {
-        terrain_cell_level(self.resolved_terrain.as_ref(), rx, ry)
+        terrain_cell_level(self.map.resolved_terrain.as_ref(), rx, ry)
     }
 }
 
@@ -134,9 +143,9 @@ impl Simulation {
                     &mut self.projectiles,
                     &mut self.waves,
                     &self.effect_anims,
-                    &self.resolved_terrain,
-                    &self.shared_cell_dummy,
-                    self.smudge_grid.as_ref(),
+                    &self.map.resolved_terrain,
+                    &self.map.shared_cell_dummy,
+                    self.map.smudge_grid.as_ref(),
                     &mut self.alpha_shapes,
                     stable_id,
                     state,
@@ -299,7 +308,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.sound_events,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.super_weapons,
             &visit,
             rules,
@@ -352,7 +361,10 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
     ) -> damage_consequences::DamageCommitReceipt {
         // With neither pending, the commit writes nothing.
-        if !commit_work_pending(self.overlay_grid.as_ref(), self.smudge_grid.as_ref()) {
+        if !commit_work_pending(
+            self.map.overlay_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
+        ) {
             return damage_consequences::DamageCommitReceipt::default();
         }
         damage_consequences::DamageConsequences::live_fire(
@@ -405,35 +417,66 @@ impl Simulation {
         )
         .bridge_state_changed
     }
+}
 
-    /// `weapon_index` is FireAt's own argument; `overlay_registry` reaches
-    /// the constructor's immediate update.
-    pub(crate) fn commit_fired_wave(
-        &mut self,
-        rules: &RuleSet,
-        event: &SimFireEvent,
-        wave_type: u8,
-        weapon_index: i32,
+/// `weapon_index` is FireAt's own argument; `overlay_registry` reaches
+/// the constructor's immediate update.
+pub(crate) fn commit_fired_wave(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &mut crate::sim::terrain_object::TerrainObjectStore,
+    session: &ScenarioSession,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    active_wave_links: &mut ActiveWaveLinks,
+    houses: &Houses,
+    map: &WorldMap,
+    power_states: &PowerStates,
+    rules: &RuleSet,
+    event: &SimFireEvent,
+    wave_type: u8,
+    weapon_index: i32,
+) {
+    if let Some(wave) = prepare_fired_wave(
+        &substrate.entities,
+        interner,
+        &*terrain_objects,
+        map.resolved_terrain.as_ref(),
+        &map.shared_cell_dummy,
+        rules,
+        event,
+        wave_type,
     ) {
-        if let Some(wave) = prepare_fired_wave(
-            &self.substrate.entities,
-            &self.interner,
-            &self.terrain_objects,
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
-            rules,
-            event,
-            wave_type,
-        ) {
-            // Ares CreateWave (Ares.dll 10055160) stores the BYTE weapon index
-            // in the owner's TechnoExt before the constructor runs.
-            if rules.ares()
-                && let Some(owner) = self.substrate.entities.get_mut(event.attacker_id)
-            {
-                owner.record_ares_wave_weapon_slot(weapon_index as u8);
-            }
-            self.admit_fired_wave(event.attacker_id, wave, rules);
+        // Ares CreateWave (Ares.dll 10055160) stores the BYTE weapon index
+        // in the owner's TechnoExt before the constructor runs.
+        if rules.ares()
+            && let Some(owner) = substrate.entities.get_mut(event.attacker_id)
+        {
+            owner.record_ares_wave_weapon_slot(weapon_index as u8);
         }
+        admit_fired_wave(
+            substrate,
+            interner,
+            terrain_objects,
+            session,
+            native_unique_ids_slot,
+            fog,
+            alliances,
+            lifecycle_test_events,
+            projectiles,
+            waves,
+            active_wave_links,
+            houses,
+            map,
+            power_states,
+            event.attacker_id,
+            wave,
+            rules,
+        );
     }
 }
 
@@ -499,68 +542,146 @@ pub(super) fn prepare_fired_wave(
     Some(wave)
 }
 
+/// Commit identity, constructor cleanup and immediate Logic admission in their
+/// original order. The receiver keeps ownership of all combat/map state.
+pub(super) fn admit_fired_wave(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &mut crate::sim::terrain_object::TerrainObjectStore,
+    session: &ScenarioSession,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    active_wave_links: &mut ActiveWaveLinks,
+    houses: &Houses,
+    map: &WorldMap,
+    power_states: &PowerStates,
+    attacker_id: u64,
+    mut wave: crate::sim::wave::Wave,
+    rules: &RuleSet,
+) {
+    let stable_id = substrate.allocate_stable_id();
+    if !wave.constructor_distance_is_live(session.map_exceeds_original_size()) {
+        // Constructor UnInit precedes registration and unique identity,
+        // but FireAt stores the returned dead pointer. The stable id only
+        // represents that same-frame deferred cleanup window.
+        waves.spawn(stable_id, wave);
+        active_wave_links.link(attacker_id, stable_id);
+        substrate
+            .call_follow_ups
+            .push(CallFollowUp::Teardown(Teardown::Retire { id: stable_id }));
+        return;
+    }
+    // 75EAA4 calls Create_ID410230 only after the short-distance abort.
+    // The Scenario-owned cursor is separate from Rust's stable handle;
+    // this chain has no consumer of the Wave's numeric ID itself.
+    next_native_runtime_id(&mut *native_unique_ids_slot);
+    // Constructor75E950 runs an immediate Update_Wave762AF0, including
+    // current target+58 and GetFLH(0), before the first Logic AI visit.
+    let context = wave_update_context(
+        &substrate.occupancy,
+        &substrate.entities,
+        &substrate.voxel_anims,
+        interner,
+        &*terrain_objects,
+        session,
+        fog,
+        alliances,
+        &*active_wave_links,
+        houses,
+        map.resolved_terrain.as_ref(),
+        &map.shared_cell_dummy,
+        map.overlay_grid.as_ref(),
+        power_states,
+        &wave,
+        rules,
+    );
+    let terminal = wave.initialize(context, map.resolved_terrain.as_ref());
+    admit_wave(
+        &mut *substrate,
+        &mut *terrain_objects,
+        &mut *lifecycle_test_events,
+        &mut *projectiles,
+        &mut *waves,
+        map.smudge_grid.as_ref(),
+        stable_id,
+        wave,
+    );
+    active_wave_links.link(attacker_id, stable_id);
+    if terminal {
+        substrate
+            .call_follow_ups
+            .push(CallFollowUp::Teardown(Teardown::Retire { id: stable_id }));
+    }
+}
+
+/// [`commit_fired_wave`] and [`admit_fired_wave`] as their world caller
+/// makes them, with the retire they may leave applied right after.
+#[cfg(test)]
 impl Simulation {
-    /// Commit identity, constructor cleanup and immediate Logic admission in their
-    /// original order. The receiver keeps ownership of all combat/map state.
-    pub(super) fn admit_fired_wave(
+    pub(crate) fn commit_fired_wave(
         &mut self,
-        attacker_id: u64,
-        mut wave: crate::sim::wave::Wave,
         rules: &RuleSet,
+        event: &SimFireEvent,
+        wave_type: u8,
+        weapon_index: i32,
     ) {
-        let stable_id = self.substrate.allocate_stable_id();
-        if !wave.constructor_distance_is_live(self.session.map_exceeds_original_size()) {
-            // Constructor UnInit precedes registration and unique identity,
-            // but FireAt stores the returned dead pointer. The stable id only
-            // represents that same-frame deferred cleanup window.
-            self.waves.spawn(stable_id, wave);
-            self.active_wave_links.link(attacker_id, stable_id);
-            let retired = self.retire_non_entity_object(stable_id, UninitContext::new(rules));
-            debug_assert!(retired);
-            return;
-        }
-        // 75EAA4 calls Create_ID410230 only after the short-distance abort.
-        // The Scenario-owned cursor is separate from Rust's stable handle;
-        // this chain has no consumer of the Wave's numeric ID itself.
-        next_native_runtime_id(&mut self.native_unique_ids);
-        // Constructor75E950 runs an immediate Update_Wave762AF0, including
-        // current target+58 and GetFLH(0), before the first Logic AI visit.
-        let context = wave_update_context(
-            &self.substrate.occupancy,
-            &self.substrate.entities,
-            &self.substrate.voxel_anims,
+        commit_fired_wave(
+            &mut self.substrate,
             &self.interner,
-            &self.terrain_objects,
+            &mut self.terrain_objects,
             &self.session,
+            &mut self.native_unique_ids,
             &self.fog,
             &self.house_alliances,
-            &self.active_wave_links,
-            &self.houses,
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
-            self.overlay_grid.as_ref(),
-            &self.power_states,
-            &wave,
-            rules,
-        );
-        let terminal = wave.initialize(context, self.resolved_terrain.as_ref());
-        admit_wave(
-            &mut self.substrate,
-            &mut self.terrain_objects,
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            self.smudge_grid.as_ref(),
-            stable_id,
-            wave,
+            &mut self.active_wave_links,
+            &self.houses,
+            &self.map,
+            &self.power_states,
+            rules,
+            event,
+            wave_type,
+            weapon_index,
         );
-        self.active_wave_links.link(attacker_id, stable_id);
-        if terminal {
-            let retired = self.retire_non_entity_object(stable_id, UninitContext::new(rules));
-            debug_assert!(retired);
-        }
+        self.apply_call_follow_ups(rules, &mut FrameEffects::default());
     }
 
+    pub(super) fn admit_fired_wave(
+        &mut self,
+        attacker_id: u64,
+        wave: crate::sim::wave::Wave,
+        rules: &RuleSet,
+    ) {
+        admit_fired_wave(
+            &mut self.substrate,
+            &self.interner,
+            &mut self.terrain_objects,
+            &self.session,
+            &mut self.native_unique_ids,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.projectiles,
+            &mut self.waves,
+            &mut self.active_wave_links,
+            &self.houses,
+            &self.map,
+            &self.power_states,
+            attacker_id,
+            wave,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, &mut FrameEffects::default());
+    }
+}
+
+impl Simulation {
     /// Visit the non-Techno Logic objects from `first_tail_id` on, for
     /// fixtures that run without the live object pass (the receiver fixture's
     /// combat pass, a bullet's flight frames). FireAt appends each bullet,
@@ -654,7 +775,7 @@ impl Simulation {
 
         {
             for recorded in &request.recorded_cells {
-                let cell = recorded.current_cell(self.resolved_terrain.as_ref());
+                let cell = recorded.current_cell(self.map.resolved_terrain.as_ref());
                 // GetWeapon(0) is re-entered exactly once per cell, with the
                 // owner's current rank. A null owner aborts DamageArea before
                 // any receiver, wall, cliff, or RNG work.
@@ -813,11 +934,16 @@ impl Simulation {
                 // damage follows receivers and reloads raw AmbientDamage,
                 // ignoring the shared mutable occupant value.
                 if rules.ares()
-                    && overlay_chain_reacts(self.overlay_grid.as_ref(), (rx, ry), overlay_registry)
+                    && overlay_chain_reacts(
+                        self.map.overlay_grid.as_ref(),
+                        (rx, ry),
+                        overlay_registry,
+                    )
                 {
                     self.ares_cell_chain_react((rx, ry), rules, overlay_registry, run.effects());
                 }
-                if let (Some(grid), Some(registry)) = (self.overlay_grid.as_mut(), overlay_registry)
+                if let (Some(grid), Some(registry)) =
+                    (self.map.overlay_grid.as_mut(), overlay_registry)
                     && let Some(overlay_id) = grid.cell(rx, ry).overlay_id
                     && let Some(flags) = registry.flags(overlay_id)
                 {
@@ -834,15 +960,15 @@ impl Simulation {
                         let _wall = {
                             let mut host = SimulationWallRuntimeHost {
                                 dirty_cells: &mut self.dirty_cells,
-                                zone_grid: &mut self.zone_grid,
-                                path_grid: &mut self.path_grid,
-                                bridge_state: self.bridge_state.as_ref(),
+                                zone_grid: &mut self.map.zone_grid,
+                                path_grid: &mut self.map.path_grid,
+                                bridge_state: self.map.bridge_state.as_ref(),
                                 playfield_bounds: *self.playfield_bounds,
                             };
                             crate::sim::overlay_grid::damage_wall_overlay_with_runtime_host(
                                 grid,
                                 registry,
-                                self.resolved_terrain.as_mut(),
+                                self.map.resolved_terrain.as_mut(),
                                 crate::sim::overlay_grid::WallPointerTarget::Real(rx, ry),
                                 raw_ambient_damage,
                                 &mut self.scenario_rng,
@@ -868,8 +994,9 @@ impl Simulation {
         }
 
         let terrain_navigation_changed_cells = run.finish();
-        if let Some(terrain) = self.resolved_terrain.as_ref() {
-            *self.real_cell_bridge_flags_0x1180 = terrain.capture_real_cell_bridge_flags_0x1180();
+        if let Some(terrain) = self.map.resolved_terrain.as_ref() {
+            *self.map.real_cell_bridge_flags_0x1180 =
+                terrain.capture_real_cell_bridge_flags_0x1180();
         }
         self.absorb_noncombat_damage_effects(
             rules,
@@ -904,22 +1031,23 @@ impl Simulation {
         effects: &mut crate::sim::combat::DeathEffects,
     ) {
         let destroyable_cliff = self
+            .map
             .resolved_terrain
             .as_ref()
             .is_some_and(|terrain| terrain.is_destroyable_cliff(rx, ry));
         if destroyable_cliff {
             let chance_draw = self.scenario_rng.next_range_u32_inclusive(0, 99) as i32;
             if chance_draw < rules.combat_damage.collapse_chance
-                && let Some(mutation) = self.resolved_terrain.as_mut().and_then(|terrain| {
+                && let Some(mutation) = self.map.resolved_terrain.as_mut().and_then(|terrain| {
                     terrain.collapse_destroyable_cliff_terrain(
                         rx,
                         ry,
                         overlay_registry.and_then(|registry| registry.cliff_back_rock()),
                         |cell_x, cell_y| {
-                            if let Some(grid) = self.overlay_grid.as_mut() {
+                            if let Some(grid) = self.map.overlay_grid.as_mut() {
                                 let _ = grid.clear_overlay(cell_x, cell_y);
                             }
-                            if let Some(grid) = self.smudge_grid.as_mut() {
+                            if let Some(grid) = self.map.smudge_grid.as_mut() {
                                 let _ = grid.clear_cell_slot(cell_x, cell_y);
                             }
                         },
@@ -931,7 +1059,7 @@ impl Simulation {
                 // ordered source/owner callback samples these cells.
                 publish_cell_lighting_levels(
                     &mut self.lighting_sources,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     mutation
                         .original_footprint
                         .iter()
@@ -946,12 +1074,12 @@ impl Simulation {
                     self.playfield_bounds(),
                     &self.substrate.entities,
                     &self.interner,
-                    &mut self.zone_grid,
-                    &mut self.path_grid,
-                    &mut self.structure_navigation_cells,
-                    self.resolved_terrain.as_ref(),
-                    self.bridge_state.as_ref(),
-                    self.overlay_grid.as_ref(),
+                    &mut self.map.zone_grid,
+                    &mut self.map.path_grid,
+                    &mut self.map.structure_navigation_cells,
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.bridge_state.as_ref(),
+                    self.map.overlay_grid.as_ref(),
                     rules,
                 );
 
@@ -985,6 +1113,7 @@ impl Simulation {
                         let jitter_x =
                             self.scenario_rng.next_range_u32_inclusive(0, 24) as i32 - 12;
                         let level = self
+                            .map
                             .resolved_terrain
                             .as_ref()
                             .expect("collapse terrain retained")
@@ -1032,10 +1161,10 @@ impl Simulation {
                             &mut self.sound_events,
                             &mut self.projectiles,
                             &mut self.waves,
-                            &mut self.resolved_terrain,
-                            &self.shared_cell_dummy,
-                            &mut self.overlay_grid,
-                            &mut self.smudge_grid,
+                            &mut self.map.resolved_terrain,
+                            &self.map.shared_cell_dummy,
+                            &mut self.map.overlay_grid,
+                            &mut self.map.smudge_grid,
                             &mut self.dirty_cells,
                             &mut self.alpha_shapes,
                             rules,
@@ -1046,12 +1175,13 @@ impl Simulation {
                 }
 
                 let terrain = self
+                    .map
                     .resolved_terrain
                     .as_ref()
                     .expect("collapse terrain retained");
                 for &(cell_x, cell_y) in &mutation.changed_cells {
                     if let Some(cell) = terrain.cell(cell_x, cell_y) {
-                        self.dynamic_terrain_cells.record(cell);
+                        self.map.dynamic_terrain_cells.record(cell);
                     }
                 }
             }
