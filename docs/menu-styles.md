@@ -168,6 +168,7 @@ part of the rules a match compares.
 | --- | --- |
 | `Modern` | `frame.png`, `frame_grid.png` (the frame's grid lines, white on clear, which the scan lights show through), `panel.png`, `button_normal.png`, `button_hover.png`, `button_pressed.png`, `button_disabled.png` |
 | `Radar` | `map.png`, `grid.png`, `sweep.png`, `blip.png`, `pulse.png`, `panel.png` and the four `button_*.png` |
+| Both | `logo_yr.png`, and for RA2 mode `logo_ra2.png`: the game logo over that style's menu, at any size. Without one, the logo built into the game shows |
 
 The built-in pictures are in `src/render/modern_menu/` and `src/render/radar_menu/`;
 start from a copy of them.
@@ -184,8 +185,8 @@ start from a copy of them.
 * While the menu shows, the game looks at the folder again about once a second: a
   saved picture or `menu.ini` shows without a restart.
 
-These are the first steps of the menu style packs (`render::menu_pack`). Not yet: the
-logo, animations as keys, and styles of a mod's own name.
+These are the first steps of the menu style packs (`render::menu_pack`). Not yet:
+animations as keys, and styles of a mod's own name. Battle TV keeps the built-in logo.
 
 ### Where the layout comes from
 

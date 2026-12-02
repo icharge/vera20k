@@ -111,6 +111,11 @@ pub(crate) struct ModernMenuArt {
     /// frame is: the scan lights draw through it, so they light only the
     /// lines (`frontend::modern_menu_render`).
     pub(crate) frame_grid: Slice,
+    /// The style's own logo for the edition playing (`logo_yr.png`, or in
+    /// RA2 mode `logo_ra2.png`, in its `menus/<Style>/` folder), at its own
+    /// size. None without one: the logo built into the game shows
+    /// (`main_menu_shell_chrome`).
+    pub(crate) logo: Option<ChromeAtlasEntry>,
 }
 
 /// The digital bar's stripes lit, at frame scale `scale`: slanted bars as
@@ -216,6 +221,22 @@ impl ModernMenuArt {
             fs,
             "frame-grid",
         ));
+        // The pack's own logo, last, so the entries before it keep their
+        // places with or without one.
+        let logo_name = if crate::util::ra2_launch::enabled() {
+            "logo_ra2.png"
+        } else {
+            "logo_yr.png"
+        };
+        let logo_at = pack.own_picture(logo_name).map(|logo| {
+            pieces.push(ChromePiece {
+                label: "logo".to_owned(),
+                width: logo.width(),
+                height: logo.height(),
+                rgba: logo.into_raw(),
+            });
+            pieces.len() - 1
+        });
         let (texture, entries) = pack_chrome_atlas(gpu, batch, "Modern menu art", &pieces)?;
         let edges = |edges: [f32; 4], scale: f32| edges.map(|e| (e * scale).round().max(1.0));
         let button = |i: usize| {
@@ -242,6 +263,7 @@ impl ModernMenuArt {
                 entry: entries[7],
                 edges: edges(frame_art.edges, fs),
             },
+            logo: logo_at.and_then(|at| entries.get(at).copied()),
         })
     }
 }

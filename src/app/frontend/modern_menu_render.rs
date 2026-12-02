@@ -234,10 +234,17 @@ fn glide_logo(
     panel_page: bool,
 ) {
     use super::menu_page_render::FamilyPage;
+    // The style's own logo where its pack has one, else the built-in one.
     let native = frontend
-        .main_menu_shell_chrome
+        .modern_menu_art
         .as_ref()
-        .and_then(|chrome| chrome.menu_demo_logo)
+        .and_then(|art| art.logo)
+        .or_else(|| {
+            frontend
+                .main_menu_shell_chrome
+                .as_ref()
+                .and_then(|chrome| chrome.menu_demo_logo)
+        })
         .map(|logo| logo.native_size());
     let page = if super::modern_intro::active(frontend) {
         Some(FamilyPage::MainMenu)
@@ -820,10 +827,15 @@ pub(crate) fn modern_frame<'a>(
     let Some(art) = frontend.modern_menu_art.as_ref() else {
         return;
     };
-    let logo = frontend
-        .main_menu_shell_chrome
-        .as_ref()
-        .and_then(|chrome| Some((&chrome.texture, chrome.menu_demo_logo?)))
+    let logo = art
+        .logo
+        .map(|own| (&art.texture, own))
+        .or_else(|| {
+            frontend
+                .main_menu_shell_chrome
+                .as_ref()
+                .and_then(|chrome| Some((&chrome.texture, chrome.menu_demo_logo?)))
+        })
         .zip(frontend.modern_logo)
         .map(|((texture, entry), glide)| (texture, entry, glide.rect()));
     let radar = frontend

@@ -30,7 +30,7 @@ const MAX_LAYOUT_BYTES: u64 = 64 * 1024;
 /// How often the folders are looked at again, in milliseconds.
 const RECHECK_MS: u64 = 1000;
 /// Every file a style's folder may hold, for [`MenuPack::stamp`].
-const FILES: [&str; 13] = [
+const FILES: [&str; 15] = [
     LAYOUT_FILE,
     "frame.png",
     "frame_grid.png",
@@ -44,6 +44,8 @@ const FILES: [&str; 13] = [
     "sweep.png",
     "blip.png",
     "pulse.png",
+    "logo_yr.png",
+    "logo_ra2.png",
 ];
 
 /// The size a replacement picture must have.
@@ -131,6 +133,19 @@ impl MenuPack {
             *current = Some(found);
         }
         changed
+    }
+
+    /// The style's own picture `name` where a folder has one that decodes;
+    /// nothing built in stands behind it. For a picture that is fitted to
+    /// its place at any size, and that the game shows another way without
+    /// one (the logo).
+    pub(crate) fn own_picture(&self, name: &str) -> Option<RgbaImage> {
+        self.folders.iter().find_map(|folder| {
+            let path = folder.join(name);
+            crate::util::file_system::is_file(&path)
+                .then(|| crate::render::shell_ui_style_assets::read_client_png(&path))
+                .flatten()
+        })
     }
 
     /// The style's own `menu.ini`: the first folder's that has one of a
@@ -376,6 +391,18 @@ Width=420
 Width=420
 "[..]
             )
+        );
+        // A picture with nothing built in behind it: the folder's or none.
+        assert!(after.own_picture("logo_yr.png").is_none());
+        put(
+            settings.path(),
+            "Modern",
+            "logo_yr.png",
+            &png(6, 3, [7, 7, 7, 255]),
+        );
+        assert_eq!(
+            find().own_picture("logo_yr.png").unwrap().dimensions(),
+            (6, 3)
         );
         // A file far too large for a layout is skipped for the next one.
         put(
