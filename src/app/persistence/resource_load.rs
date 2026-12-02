@@ -122,23 +122,15 @@ impl PreparedSavedGame {
                 .take_radar_events()
                 .ok_or(crate::render::radar::SavedRadarEventsError::Missing)?,
         )?;
-        if saved.fixed_art_hash() != view.rules_owner.fixed_art().content_hash() {
-            // YURINET: a server mod's art merged into the game's
-            // (`AssetManager::apply_server_mods`) changes with the server
-            // mods, which the player does not choose: a save made before an
-            // update, or before the server mods, still loads (Charge,
-            // 2026-12-02). Anything else that changed the art keeps the save
-            // out, as before.
-            let art = assets.ini_roots().art().to_owned();
-            if assets.server_mod_file(&art) {
-                log::warn!(
-                    "Load: the saved game's {art} differs from the game's with the server mods; loading it anyway"
-                );
-            } else {
-                return Err(PreparedLoadError::Resources(
-                    "fixed ARTMD differs from the saved game".into(),
-                ));
-            }
+        // YURINET: saves keep and compare the art without the server mods
+        // (`util::server_mods::save_art_hash`), which are laid on top for
+        // playing and are no part of a save (Charge, 2026-12-02).
+        let art_hash =
+            crate::util::server_mods::save_art_hash(view.rules_owner.fixed_art().content_hash());
+        if saved.fixed_art_hash() != art_hash {
+            return Err(PreparedLoadError::Resources(
+                "fixed ARTMD differs from the saved game".into(),
+            ));
         }
         saved.terrain().validate()?;
         if saved.terrain().dimensions()

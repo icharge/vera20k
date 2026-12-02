@@ -145,3 +145,22 @@ pub fn asked() -> Vec<PathBuf> {
     dirs
 }
 
+/// The art fingerprint saves keep and compare when the server mods changed
+/// the game's art: the art without them (Charge, 2026-12-02: the server mods
+/// are laid on top for playing, they are not part of a save). None when the
+/// server mods left the art alone.
+static SAVE_ART_HASH: Mutex<Option<u64>> = Mutex::new(None);
+
+/// Records the art fingerprint without the server mods, or none.
+pub fn set_save_art_hash(hash: Option<u64>) {
+    *SAVE_ART_HASH.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = hash;
+}
+
+/// The art fingerprint a save keeps and compares: the one without the
+/// server mods when they changed the art, else `fixed_art_hash`, the game's.
+pub fn save_art_hash(fixed_art_hash: u64) -> u64 {
+    SAVE_ART_HASH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or(fixed_art_hash)
+}

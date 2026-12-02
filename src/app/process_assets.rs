@@ -554,6 +554,18 @@ impl ProcessAssets {
             .with_personal_rules(self.personal_rules.clone())
             .into_startup(sounds, eva)?;
         let (rules, projection, owner) = startup.into_parts();
+        // YURINET: saves keep the art fingerprint without the server mods.
+        let art = assets.ini_roots().art().to_owned();
+        crate::util::server_mods::set_save_art_hash(if assets.server_mod_file(&art) {
+            assets.without_server_mods(|assets| {
+                crate::rules::retail_sources::select_game_ini(assets, &art, assets.ships_ares())
+                    .map(|selected| selected.ini.content_hash())
+                    .map_err(|error| log::warn!("Art without the server mods: {error}"))
+                    .ok()
+            })
+        } else {
+            None
+        });
         self.native_rules = Some(owner);
         self.auto_mounts_ares = assets.auto_mounts_ares();
         self.startup_kratos = rules.as_ref().is_some_and(|rules| rules.kratos());
