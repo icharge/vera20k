@@ -681,6 +681,12 @@ pub struct AnimTypeRuntimeConfig {
     /// counts. The doc previously said 41, which no scan of the retail file
     /// reproduces.)
     pub alt_palette: bool,
+    /// YuriNET: art.ini `YuriNET.HouseRemap=`, an opt-in no retail file sets.
+    /// A building's `DestroyAnim=` that sets it is drawn in the dying
+    /// building's house colours, as Ares draws every one; without it (and
+    /// without Ares) the original game gives it no house scheme, so its remap
+    /// pixels keep the palette's first scheme. Visual only.
+    pub yurinet_house_remap: bool,
     /// art.ini `UseNormalLight=`. The retail art.ini documents this as "does this
     /// anim always draw at 100% brightness? (def=no)", and gamemd's animation draw
     /// matches: it initialises the shape's brightness argument to full
@@ -796,6 +802,7 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
             translucency_detail_level,
             translucent,
             alt_palette,
+            yurinet_house_remap,
             use_normal_light,
             shadow,
             ping_pong,
@@ -885,6 +892,10 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
         if bounce_sound.is_some() || expire_sound.is_some() {
             bounce_sound.hash(state);
             expire_sound.hash(state);
+        }
+        // YuriNET: only a file that sets it (no retail one does) folds it in.
+        if *yurinet_house_remap {
+            yurinet_house_remap.hash(state);
         }
         if *ares_make_infantry_owner != crate::rules::ares_warhead::HouseSelector::Invoker
             || ares_custom_palette.is_some()
@@ -1260,6 +1271,7 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
         translucency_detail_level: section.read_int("TranslucencyDetailLevel", 0),
         translucent: section.read_bool("Translucent", false),
         alt_palette: section.read_bool("AltPalette", false),
+        yurinet_house_remap: section.read_bool("YuriNET.HouseRemap", false),
         // AnimTypeClass's constructor zeroes this field before the INI read and
         // the read passes the current field back as its own default, so an
         // omitted key leaves it false.
