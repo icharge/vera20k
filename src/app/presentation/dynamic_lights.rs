@@ -53,13 +53,55 @@ pub(crate) struct DynamicLights {
 
 impl Default for DynamicLights {
     fn default() -> Self {
-        Self {
+        env_lab().1.unwrap_or(Self {
             shader: LabShader::Classic,
             headlights: 18,
             glow: 100,
             strength: 2,
-        }
+        })
     }
+}
+
+/// `VERA20K_LIGHTING_LAB=<ambient>,<red>,<green>,<blue>[;enhanced,<headlights>,<glow>,<strength>]`
+/// starts every match with those lab values (percent; the map keeps its own
+/// Ground and Level) and dynamic lights, for captures, which have no debug
+/// dashboard. Unset or unparsable leaves the lab off.
+pub(crate) fn env_lab() -> (Option<[i32; 4]>, Option<DynamicLights>) {
+    static ENV: std::sync::OnceLock<(Option<[i32; 4]>, Option<DynamicLights>)> =
+        std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        std::env::var("VERA20K_LIGHTING_LAB")
+            .ok()
+            .map_or((None, None), |value| parse_env_lab(&value))
+    })
+}
+
+fn parse_env_lab(value: &str) -> (Option<[i32; 4]>, Option<DynamicLights>) {
+    let numbers = |part: &str| -> Option<Vec<i32>> {
+        part.split(',').map(|n| n.trim().parse().ok()).collect()
+    };
+    let mut parts = value.split(';');
+    let lab = parts
+        .next()
+        .and_then(numbers)
+        .and_then(|n| <[i32; 4]>::try_from(n).ok());
+    let lights = parts.next().and_then(|part| {
+        let (shader, rest) = part.split_once(',')?;
+        let [headlights, glow, strength] = <[i32; 3]>::try_from(numbers(rest)?).ok()?;
+        Some(
+            DynamicLights {
+                shader: match shader.trim() {
+                    "enhanced" => LabShader::Enhanced,
+                    _ => LabShader::Classic,
+                },
+                headlights,
+                glow,
+                strength,
+            }
+            .clamped(),
+        )
+    });
+    (lab, lights)
 }
 
 impl DynamicLights {

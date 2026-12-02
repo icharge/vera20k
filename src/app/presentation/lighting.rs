@@ -913,6 +913,8 @@ pub(crate) struct MatchLighting {
     lab: Option<LightingProfileUnits>,
     /// The lab values the cells were last relit with.
     applied_lab: Option<LightingProfileUnits>,
+    /// Whether this match has taken `VERA20K_LIGHTING_LAB`'s values.
+    env_lab_read: bool,
     /// The ColorScheme normal RGB before the lab retinted it, restored when
     /// the lab lets go.
     lab_saved_rgb: Option<lighting::LightRgbKey>,
@@ -947,6 +949,7 @@ impl Default for MatchLighting {
             base_profile: lighting::normal_profile_units(&LightingConfig::default()).into(),
             lab: None,
             applied_lab: None,
+            env_lab_read: false,
             lab_saved_rgb: None,
             scenario: None,
             detail_level: 2,
@@ -1200,6 +1203,18 @@ impl MatchLighting {
     ) {
         self.retire_disposed_anims(sim);
         self.set_detail_level(terrain, sim, detail_level);
+        if !self.env_lab_read {
+            self.env_lab_read = true;
+            if let Some([ambient, red, green, blue]) = super::dynamic_lights::env_lab().0 {
+                self.lab = Some(LightingProfileUnits {
+                    ambient_percent: ambient.clamp(0, 200),
+                    red_percent: red.clamp(0, 200),
+                    green_percent: green.clamp(0, 200),
+                    blue_percent: blue.clamp(0, 200),
+                    ..self.base_profile.units
+                });
+            }
+        }
         self.follow_lab();
     }
 
