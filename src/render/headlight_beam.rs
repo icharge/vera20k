@@ -19,10 +19,10 @@ const HEIGHT: usize = 128;
 /// down the screen still fits in the mask's 64 lower rows.
 const LENGTH: f64 = 88.0;
 /// Peak mask value; the additive shader adds `mask * colour / 128`.
-const PEAK: f64 = 110.0;
+const PEAK: f64 = 100.0;
 /// Inner and outer half-angles of the cone, in degrees.
-const INNER: f64 = 16.0;
-const OUTER: f64 = 30.0;
+const INNER: f64 = 18.0;
+const OUTER: f64 = 44.0;
 
 /// The mask layer of the beam nearest `dir`, a 16-bit DirStruct (0 north,
 /// a quarter turn east).
@@ -50,8 +50,8 @@ pub(crate) fn build_masks() -> Vec<u8> {
             }
             let along = (ground[0] * dir[0] + ground[1] * dir[1]) / distance;
             let edge = smoothstep(cos_outer, cos_inner, along);
-            let reach = 1.0 - distance / LENGTH;
-            let start = smoothstep(0.0, 10.0, distance);
+            let reach = smoothstep(LENGTH, LENGTH * 0.35, distance);
+            let start = smoothstep(0.0, 14.0, distance);
             *value = (PEAK * edge * reach * start).round().clamp(0.0, 255.0) as u8;
         }
     }

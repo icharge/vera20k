@@ -21,8 +21,10 @@ use crate::sim::projectile::ProjectileCoord;
 const MAX_MASK: i32 = 63;
 /// `combat_light.wgsl`'s additive light flag; the colour rides in bits 8..31.
 const ADDITIVE: u32 = 16;
+/// The warm light round lit buildings, 0..=255 a channel.
+const BUILDING_COLOUR: [i32; 3] = [255, 170, 90];
 /// A headlight's warm white, 0..=255 a channel.
-const HEADLIGHT_COLOUR: [i32; 3] = [255, 220, 150];
+const HEADLIGHT_COLOUR: [i32; 3] = [255, 214, 96];
 /// How far ahead of a vehicle's centre its headlights sit, in leptons: about
 /// a vehicle's front.
 const HEADLIGHT_REACH: f64 = 100.0;
@@ -130,6 +132,10 @@ pub(crate) fn records(
     frame: &PresentationFrame,
     binary_frame: u32,
     point_lights: impl Iterator<Item = (PointLight, i32)>,
+    types: Option<(
+        &crate::sim::intern::StringInterner,
+        &crate::rules::ruleset::RuleSet,
+    )>,
 ) -> Vec<CombatLightDrawRecord> {
     let mut records = Vec::new();
     let dark = darkness(lit);
@@ -155,6 +161,36 @@ pub(crate) fn records(
             flags: additive(light_colour(light.tint), 0.55 * dark),
         };
         records.extend(std::iter::repeat_n(record, repeat));
+    }
+    // Warm light spilling round lit buildings, as wide as their foundation.
+    // VERA's look, not a gamemd light: every structure bigger than a wall.
+    let spill = f64::from(settings.glow) / 100.0 * dark;
+    if let Some((interner, rules)) = types.filter(|_| spill >= 0.05) {
+        for (object, _) in crate::app::presentation::instances::drawn_display_entities(frame) {
+            if object.category() != EntityCategory::Structure {
+                continue;
+            }
+            let Some((width, height)) = interner
+                .object_type(object.type_ref(), rules)
+                .map(|kind| kind.foundation.dimensions())
+            else {
+                continue;
+            };
+            if u32::from(width) * u32::from(height) <= 1 {
+                continue;
+            }
+            let coord = crate::sim::movement::ground_pose::position_world_coord(&object.position);
+            let record = CombatLightDrawRecord {
+                coord: ProjectileCoord::new(
+                    coord.x + (i32::from(width) - 1) * 128,
+                    coord.y + (i32::from(height) - 1) * 128,
+                    coord.z,
+                ),
+                surface_index: (i32::from(width.max(height)) * 11).min(MAX_MASK),
+                flags: additive(BUILDING_COLOUR, 0.38 * spill.min(1.5)),
+            };
+            records.extend(std::iter::repeat_n(record, repeat));
+        }
     }
     // The beam's brightness: the slider's 18 is full colour on a dark map.
     let beam = f64::from(settings.headlights) / 18.0 * dark;

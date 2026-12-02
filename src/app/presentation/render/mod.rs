@@ -753,6 +753,10 @@ pub(crate) fn render_game(
                 frame,
                 runtime.simulation.session().binary_frame(),
                 presentation.lighting.point_lights(),
+                Some((
+                    runtime.simulation.interner(),
+                    &runtime.resources.rules,
+                )),
             ));
         }
     }
