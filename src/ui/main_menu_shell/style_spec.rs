@@ -70,8 +70,50 @@ pub(crate) enum LogoHold {
     Centre,
 }
 
-/// One menu style's layout. Lengths are design pixels unless a field says
-/// they are a picture's.
+/// How the panel comes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelEnter {
+    /// It slides in from past the window's edge.
+    Slide,
+    /// It opens downwards where it stands, its buttons fading in as the
+    /// opening reaches them.
+    Unfold,
+}
+
+/// The lights that run round the frame's grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScanLights {
+    /// How many, evenly apart round the frame; none at 0.
+    pub(crate) count: u32,
+    /// One round, in milliseconds.
+    pub(crate) period_ms: f32,
+    /// A light's length as a share of the window's side, 0..=1.
+    pub(crate) length: f32,
+    pub(crate) color: [f32; 3],
+}
+
+/// The chase along the frame's digital bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BarChase {
+    /// One run, in milliseconds.
+    pub(crate) period_ms: f32,
+    pub(crate) segments: u32,
+    /// How many segments stay lit behind the head.
+    pub(crate) trail: f32,
+}
+
+/// The colours of the style's text, each 0..=1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextColors {
+    pub(crate) caption: [f32; 3],
+    pub(crate) disabled: [f32; 3],
+    pub(crate) status: [f32; 3],
+    /// The heading and the version.
+    pub(crate) heading: [f32; 3],
+}
+
+/// One menu style's layout and motion. Lengths are design pixels unless a
+/// field says they are a picture's; times are milliseconds.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StyleSpec {
     /// The window size the design lengths are written for.
@@ -99,6 +141,23 @@ pub(crate) struct StyleSpec {
     pub(crate) logo_max_width: f32,
     /// The status help's and the version's line.
     pub(crate) line_height: f32,
+    /// The logo and the panel between rest and the menu.
+    pub(crate) reveal_ms: f32,
+    /// Whether the window frame, its scan lights and its bar are drawn.
+    pub(crate) frame_shown: bool,
+    /// The frame fading out over a page in its own layout, and back in.
+    pub(crate) frame_fade_ms: f32,
+    pub(crate) panel_enter: PanelEnter,
+    /// A newly opened page's panel coming in.
+    pub(crate) page_ms: f32,
+    pub(crate) scan_lights: ScanLights,
+    pub(crate) bar_chase: BarChase,
+    /// Where the logo's middle rests while the menu is hidden, down the
+    /// window, 0..=1.
+    pub(crate) logo_rest: f32,
+    /// The logo settling on a new place (the time constant of its approach).
+    pub(crate) logo_glide_ms: f32,
+    pub(crate) text: TextColors,
 }
 
 static MODERN_INI: LazyLock<IniFile> = LazyLock::new(|| parse(include_bytes!("menu_modern.ini")));
@@ -180,6 +239,30 @@ impl StyleSpec {
         logo_gap: 26.0,
         logo_max_width: 0.5,
         line_height: 20.0,
+        reveal_ms: 650.0,
+        frame_shown: true,
+        frame_fade_ms: 400.0,
+        panel_enter: PanelEnter::Slide,
+        page_ms: 450.0,
+        scan_lights: ScanLights {
+            count: 0,
+            period_ms: 7000.0,
+            length: 0.16,
+            color: [1.0; 3],
+        },
+        bar_chase: BarChase {
+            period_ms: 1800.0,
+            segments: 1,
+            trail: 1.0,
+        },
+        logo_rest: 0.47,
+        logo_glide_ms: 90.0,
+        text: TextColors {
+            caption: [1.0; 3],
+            disabled: [0.6; 3],
+            status: [1.0; 3],
+            heading: [1.0; 3],
+        },
     };
 
     /// The layout of a style with VERA's panel (`MenuStyle::modern_panel`):
@@ -307,6 +390,40 @@ impl StyleSpec {
         r.set(&mut spec.line_height, |r| {
             r.length("Text", "LineHeight", 1.0)
         });
+
+        // Motion. A time is at least a millisecond, so nothing divides by
+        // zero; a file wanting no motion writes 1.
+        r.set(&mut spec.reveal_ms, |r| r.length("Style", "Reveal", 1.0));
+        r.set(&mut spec.frame_shown, |r| r.yes_no("Frame", "Show"));
+        r.set(&mut spec.frame_fade_ms, |r| r.length("Frame", "Fade", 1.0));
+        r.set(&mut spec.panel_enter, |r| {
+            r.word(
+                "Panel",
+                "Enter",
+                &[("Slide", PanelEnter::Slide), ("Unfold", PanelEnter::Unfold)],
+            )
+        });
+        r.set(&mut spec.page_ms, |r| r.length("Panel", "PageTime", 1.0));
+        let scan = &mut spec.scan_lights;
+        r.set(&mut scan.count, |r| r.count("ScanLights", "Count", 0, 16));
+        r.set(&mut scan.period_ms, |r| {
+            r.length("ScanLights", "Period", 1.0)
+        });
+        r.set(&mut scan.length, |r| r.share("ScanLights", "Length", 1.0));
+        r.set(&mut scan.color, |r| r.color("ScanLights", "Color"));
+        let bar = &mut spec.bar_chase;
+        r.set(&mut bar.period_ms, |r| r.length("BarChase", "Period", 1.0));
+        r.set(&mut bar.segments, |r| {
+            r.count("BarChase", "Segments", 1, 64)
+        });
+        r.set(&mut bar.trail, |r| r.length("BarChase", "Trail", 0.5));
+        r.set(&mut spec.logo_rest, |r| r.share("Logo", "Rest", 1.0));
+        r.set(&mut spec.logo_glide_ms, |r| r.length("Logo", "Glide", 1.0));
+        let text = &mut spec.text;
+        r.set(&mut text.caption, |r| r.color("Text", "Caption"));
+        r.set(&mut text.disabled, |r| r.color("Text", "Disabled"));
+        r.set(&mut text.status, |r| r.color("Text", "Status"));
+        r.set(&mut text.heading, |r| r.color("Text", "Heading"));
         (spec, reader.problems)
     }
 }
@@ -390,6 +507,52 @@ impl Reader<'_> {
         })
     }
 
+    /// A whole number in `min..=max`.
+    fn count(
+        &mut self,
+        section: &'static str,
+        key: &'static str,
+        min: u32,
+        max: u32,
+    ) -> Option<u32> {
+        self.pick(section, key, |text| {
+            let digits = text.len() <= 3 && text.bytes().all(|byte| byte.is_ascii_digit());
+            let value = text.parse::<u32>().ok().filter(|_| digits)?;
+            (min..=max).contains(&value).then_some(value)
+        })
+    }
+
+    /// A colour: red, green and blue, each a whole number up to 255.
+    fn color(&mut self, section: &'static str, key: &'static str) -> Option<[f32; 3]> {
+        self.pick(section, key, |text| {
+            let mut out = [0.0; 3];
+            let mut parts = text.split(',');
+            for slot in &mut out {
+                let part = parts.next()?.trim();
+                let digits = part.len() <= 3 && part.bytes().all(|byte| byte.is_ascii_digit());
+                let value = part.parse::<u32>().ok().filter(|v| digits && *v <= 255)?;
+                *slot = value as f32 / 255.0;
+            }
+            parts.next().is_none().then_some(out)
+        })
+    }
+
+    /// Yes or no, as the game's INI files write them.
+    fn yes_no(&mut self, section: &'static str, key: &'static str) -> Option<bool> {
+        self.word(
+            section,
+            key,
+            &[
+                ("yes", true),
+                ("true", true),
+                ("1", true),
+                ("no", false),
+                ("false", false),
+                ("0", false),
+            ],
+        )
+    }
+
     /// One of `words`, whatever its capitals.
     fn word<T: Copy>(
         &mut self,
@@ -458,13 +621,28 @@ mod tests {
         );
         assert_eq!(radar.frame, modern.frame);
         assert_eq!(radar.panel_art, modern.panel_art);
+        // Motion: Modern's frame shows and its panel slides; Radar has no
+        // frame and its panel unfolds.
+        assert_eq!(
+            (modern.frame_shown, modern.panel_enter),
+            (true, PanelEnter::Slide)
+        );
+        assert_eq!(
+            (radar.frame_shown, radar.panel_enter),
+            (false, PanelEnter::Unfold)
+        );
+        assert_eq!((modern.logo_rest, radar.logo_rest), (0.47, 0.5));
+        assert_eq!(modern.scan_lights.count, 2);
+        assert_eq!(modern.text.heading, [1.0, 214.0 / 255.0, 64.0 / 255.0]);
+        assert_eq!(radar.scan_lights, modern.scan_lights);
     }
 
     #[test]
     fn a_value_a_key_does_not_take_keeps_the_one_under_it_and_is_reported() {
         let own = IniFile::from_str(
             "[panel]\nwidth=420\nHold=Sideways\nMaxWidth=460\n[Buttons]\nRowHeight=-4\nGap=1e3\n\
-             [Frame]\nSlice=1,2,3\n",
+             [Frame]\nSlice=1,2,3\nShow=maybe\n[ScanLights]\nCount=99\nColor=300,0,0\n\
+             [Style]\nReveal=0\n",
         );
         let (spec, problems) = StyleSpec::read(&[&MODERN_INI, &own]);
         let modern = StyleSpec::of(crate::ui::main_menu_shell::MenuStyle::Modern);
@@ -475,6 +653,9 @@ mod tests {
         assert_eq!(spec.button_height, modern.button_height);
         assert_eq!(spec.button_gap, modern.button_gap);
         assert_eq!(spec.frame.edges, modern.frame.edges);
+        assert_eq!(spec.frame_shown, modern.frame_shown);
+        assert_eq!(spec.scan_lights, modern.scan_lights);
+        assert_eq!(spec.reveal_ms, modern.reveal_ms);
         let keys: Vec<_> = problems.iter().map(|p| (p.section, p.key)).collect();
         assert_eq!(
             keys,
@@ -484,6 +665,10 @@ mod tests {
                 ("Panel", "MaxWidth"),
                 ("Buttons", "RowHeight"),
                 ("Buttons", "Gap"),
+                ("Style", "Reveal"),
+                ("Frame", "Show"),
+                ("ScanLights", "Count"),
+                ("ScanLights", "Color"),
             ]
         );
     }

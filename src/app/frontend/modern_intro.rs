@@ -23,6 +23,9 @@ pub(crate) const REVEAL: Duration = Duration::from_millis(650);
 /// Whether the menu shows over the battle, and since when.
 #[derive(Debug, Default)]
 pub(crate) struct ModernIntro {
+    /// The style's own reveal time (`[Style] Reveal=`), set each frame;
+    /// [`REVEAL`] until then.
+    reveal: Option<Duration>,
     shown: bool,
     /// When `shown` last changed, for the reveal's motion.
     changed: Option<Instant>,
@@ -44,7 +47,7 @@ impl ModernIntro {
             // starts from where it is.
             let at = self.linear(now);
             self.shown = shown;
-            let elapsed = REVEAL.mul_f32(if shown { at } else { 1.0 - at });
+            let elapsed = self.reveal().mul_f32(if shown { at } else { 1.0 - at });
             self.changed = Some(now.checked_sub(elapsed).unwrap_or(now));
         }
         if shown {
@@ -52,10 +55,14 @@ impl ModernIntro {
         }
     }
 
+    fn reveal(&self) -> Duration {
+        self.reveal.unwrap_or(REVEAL).max(Duration::from_millis(1))
+    }
+
     /// From 0 (the logo alone) to 1 (the menu), at an even pace.
     fn linear(&self, now: Instant) -> f32 {
         let t = self.changed.map_or(1.0, |at| {
-            (now.saturating_duration_since(at).as_secs_f32() / REVEAL.as_secs_f32()).min(1.0)
+            (now.saturating_duration_since(at).as_secs_f32() / self.reveal().as_secs_f32()).min(1.0)
         });
         if self.shown { t } else { 1.0 - t }
     }
@@ -142,7 +149,9 @@ pub(crate) fn takes_event(frontend: &mut FrontendState, event: &WindowEvent, now
 /// progress for this frame.
 pub(crate) fn frame(frontend: &mut FrontendState, hide_after: MenuHideAfter, now: Instant) -> f32 {
     let away = !active(frontend);
+    let reveal_ms = crate::ui::main_menu_shell::StyleSpec::of(frontend.menu_style).reveal_ms;
     let intro = &mut frontend.modern_intro;
+    intro.reveal = Some(Duration::from_millis(reveal_ms.max(1.0) as u64));
     if away {
         // A page, box or match is in front: back at the main menu, the menu
         // shows. Before the main menu's first showing, the logo waits.

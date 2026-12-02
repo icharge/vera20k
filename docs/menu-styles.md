@@ -186,7 +186,8 @@ start from a copy of them.
   saved picture or `menu.ini` shows without a restart.
 
 These are the first steps of the menu style packs (`render::menu_pack`). Not yet:
-animations as keys, and styles of a mod's own name. Battle TV keeps the built-in logo.
+styles of a mod's own name, and Radar's scene (its sweep, blips and map placement) as
+keys. Battle TV keeps the built-in logo.
 
 ### Where the layout comes from
 
@@ -199,12 +200,17 @@ centred logo.
 
 | Section | Keys |
 | --- | --- |
-| `[Style]` | `Design` (the window size the lengths are written for) |
-| `[Frame]` | `Size`, `Slice` (left, top, right, bottom), `Band`, `Plate`, `Grid`, `Bar`, `Stripes` |
-| `[Panel]` | `Hold` (`Right` or `Middle`), `Width`, `MaxWidth` (a share of the window, `46%`), `Margin`, `Pad`, `ArtWidth`, `Slice`, `Heading`, `Column` |
+| `[Style]` | `Design` (the window size the lengths are written for), `Reveal` (the logo and panel between rest and the menu) |
+| `[Frame]` | `Size`, `Slice` (left, top, right, bottom), `Band`, `Plate`, `Grid`, `Bar`, `Stripes`, `Show` (`yes` or `no`), `Fade` (out over a page in its own layout, and back in) |
+| `[ScanLights]` | `Count` (0 for none), `Period` (one round), `Length` (a share of the window's side), `Color` |
+| `[BarChase]` | `Period` (one run), `Segments`, `Trail` |
+| `[Panel]` | `Hold` (`Right` or `Middle`), `Enter` (`Slide` or `Unfold`), `PageTime` (a newly opened page's panel coming in), `Width`, `MaxWidth` (a share of the window, `46%`), `Margin`, `Pad`, `ArtWidth`, `Slice`, `Heading`, `Column` |
 | `[Buttons]` | `RowHeight`, `Gap`, `ArtHeight` |
-| `[Logo]` | `Hold` (`OverPanel` or `Centre`), `Room`, `Gap`, `Widen`, `MaxWidth` |
-| `[Text]` | `LineHeight` |
+| `[Logo]` | `Hold` (`OverPanel` or `Centre`), `Room`, `Gap`, `Widen`, `MaxWidth`, `Rest` (how far down the window it rests while the menu is hidden), `Glide` (settling on a new place) |
+| `[Text]` | `LineHeight`, and the colours `Caption`, `Disabled`, `Status`, `Heading` |
+
+Times are milliseconds, at least 1. A colour is red, green and blue, each 0 to 255:
+`Heading=255,214,64`.
 
 Lengths under `[Panel]`, `[Buttons]`, `[Logo]` and `[Text]` are pixels of the design
 window and scale with the player's window; the rest are pixels of the picture they

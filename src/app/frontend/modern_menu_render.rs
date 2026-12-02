@@ -24,16 +24,6 @@ use crate::ui::main_menu_shell::{MenuStyle, ModernPanelLayout, modern_panel_layo
 use crate::ui::shell::descriptor::DialogResourceId;
 use crate::ui::shell::geom::{RectPx, ShellAlign};
 
-/// Captions and the heading: warm white on the red art.
-const CAPTION_RGB: [f32; 3] = [1.0, 0.95, 0.9];
-const DISABLED_RGB: [f32; 3] = [0.62, 0.55, 0.55];
-const STATUS_RGB: [f32; 3] = [1.0, 0.78, 0.72];
-/// The heading and the version: the mockup's warm yellow.
-const HEADING_RGB: [f32; 3] = [1.0, 0.84, 0.25];
-
-/// How long the frame takes to fade fully out or in.
-const FRAME_FADE_MS: f32 = 400.0;
-
 /// How much of the Modern frame shows, 0 to 1, and when that was set.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FrameFade {
@@ -43,11 +33,12 @@ pub(crate) struct FrameFade {
 
 impl FrameFade {
     /// The level a frame later, moving towards shown (`shown`) or hidden at
-    /// an even pace; a first look starts where it is wanted.
-    fn step(last: Option<Self>, shown: bool, now_ms: u64) -> Self {
+    /// an even pace, `fade_ms` from one to the other (`[Frame] Fade=`); a
+    /// first look starts where it is wanted.
+    fn step(last: Option<Self>, shown: bool, now_ms: u64, fade_ms: f32) -> Self {
         let target = if shown { 1.0 } else { 0.0 };
         let level = last.map_or(target, |last| {
-            let step = now_ms.saturating_sub(last.at_ms) as f32 / FRAME_FADE_MS;
+            let step = now_ms.saturating_sub(last.at_ms) as f32 / fade_ms.max(1.0);
             if last.level < target {
                 (last.level + step).min(target)
             } else {
@@ -123,7 +114,12 @@ pub(crate) fn ensure_art(
     // fills the window itself.
     let panel_page = panel_page(frontend);
     let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
-    frontend.modern_frame = Some(FrameFade::step(frontend.modern_frame, panel_page, now_ms));
+    frontend.modern_frame = Some(FrameFade::step(
+        frontend.modern_frame,
+        panel_page,
+        now_ms,
+        layout.spec.frame_fade_ms,
+    ));
     if let Some(pack) = frontend
         .menu_pack
         .as_ref()
@@ -160,9 +156,6 @@ pub(crate) fn ensure_art(
     );
 }
 
-/// How long a page's panel takes to slide in when the page opens.
-const PAGE_ENTRY: f32 = 0.45;
-
 /// The Modern page on screen and since when: a newly opened page's panel
 /// slides in from the right, so moving between pages is a transition
 /// rather than a cut.
@@ -178,8 +171,11 @@ pub(crate) fn entry_progress(
     frontend: &crate::app::frontend::state::FrontendState,
     now: std::time::Instant,
 ) -> f32 {
+    // How long a page's panel takes to come in (`[Panel] PageTime=`).
+    let page_s = crate::ui::main_menu_shell::StyleSpec::of(frontend.menu_style).page_ms / 1000.0;
     frontend.modern_page.map_or(1.0, |entry| {
-        let t = (now.saturating_duration_since(entry.since).as_secs_f32() / PAGE_ENTRY).min(1.0);
+        let t =
+            (now.saturating_duration_since(entry.since).as_secs_f32() / page_s.max(0.001)).min(1.0);
         1.0 - (1.0 - t).powi(3)
     })
 }
@@ -205,10 +201,6 @@ fn track_page(
         None => frontend.modern_page = None,
     }
 }
-
-/// How long the logo takes to settle on a new place (the time constant of
-/// its approach).
-const LOGO_SETTLE: f32 = 0.09;
 
 /// Where the logo shows this frame, and when it was last moved there.
 #[derive(Debug, Clone, Copy)]
@@ -269,8 +261,7 @@ fn glide_logo(
         frontend.menu_style,
     );
     let reveal = renderer.modern_reveal.unwrap_or(1.0);
-    let radar = frontend.menu_style == MenuStyle::Radar;
-    let Some(target) = logo_rect(&layout, native, reveal, radar) else {
+    let Some(target) = logo_rect(&layout, native, reveal) else {
         frontend.modern_logo = None;
         return;
     };
@@ -278,7 +269,7 @@ fn glide_logo(
     let as_f32 = |r: RectPx| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
     let goal = as_f32(target);
     let from = frontend.modern_logo.map_or_else(
-        || logo_rect(&layout, native, 0.0, radar).map_or(goal, as_f32),
+        || logo_rect(&layout, native, 0.0).map_or(goal, as_f32),
         |glide| glide.rect,
     );
     let dt = frontend
@@ -287,7 +278,9 @@ fn glide_logo(
             now.saturating_duration_since(glide.at).as_secs_f32()
         })
         .min(0.25);
-    let k = 1.0 - (-dt / LOGO_SETTLE).exp();
+    // The time constant of its approach (`[Logo] Glide=`).
+    let settle = (layout.spec.logo_glide_ms / 1000.0).max(0.001);
+    let k = 1.0 - (-dt / settle).exp();
     let mut rect = [0.0; 4];
     for i in 0..4 {
         let step = from[i] + (goal[i] - from[i]) * k;
@@ -376,14 +369,14 @@ pub(crate) fn radar_centre(layout: &ModernPanelLayout) -> [f32; 2] {
 }
 
 /// The game logo where `reveal` has it: in the middle of the window at rest
-/// (0), in the panel's logo slot with the menu in (1), gliding between. In
-/// the Radar style (`radar`) it rests at the radar's middle and rises into
-/// its slot over the centred panel.
+/// (0), in the panel's logo slot with the menu in (1), gliding between. How
+/// far down the window it rests is the style's (`[Logo] Rest=`): Radar's
+/// rests on the radar's middle and rises into its slot over the centred
+/// panel.
 pub(crate) fn logo_rect(
     layout: &ModernPanelLayout,
     native: (i32, i32),
     reveal: f32,
-    radar: bool,
 ) -> Option<RectPx> {
     if native.0 <= 0 || native.1 <= 0 || layout.screen.w <= 0 || layout.screen.h <= 0 {
         return None;
@@ -391,7 +384,7 @@ pub(crate) fn logo_rect(
     let aspect = native.1 as f32 / native.0 as f32;
     let (w, h) = (layout.screen.w as f32, layout.screen.h as f32);
     let rest_w = (w * 0.48).min(h * 0.34 / aspect);
-    let rest_y = if radar { 0.5 } else { 0.47 };
+    let rest_y = layout.spec.logo_rest;
     let rest = (
         (w - rest_w) / 2.0,
         h * rest_y - rest_w * aspect / 2.0,
@@ -427,17 +420,12 @@ pub(crate) fn logo_rect(
     (rect.w > 0 && rect.h > 0).then_some(rect)
 }
 
-/// How long a scan light takes to run once round the frame.
-const SCAN_PERIOD_S: f64 = 7.0;
-/// The scan lights' share of an edge's length.
-const SCAN_LENGTH: f32 = 0.16;
-/// The strips a scan light's fall-off is drawn in, and its colour on the
-/// white grid mask: a hot orange red.
+/// The strips a scan light's fall-off is drawn in.
 const SCAN_STRIPS: usize = 10;
-const SCAN_TINT: [f32; 3] = [1.0, 0.86, 0.74];
 
 /// The frame's red grid comes alive: two lights run round it, lighting only
-/// its lines (the grid mask, `ModernMenuArt::frame_grid`), opposite
+/// its lines (the grid mask, `ModernMenuArt::frame_grid`), evenly apart, as
+/// many as the style says (`[ScanLights]`; Modern's two run opposite
 /// each other, along the straight runs of the grid between its corners
 /// (clockwise: the top left to right, the right side down, the bottom right
 /// to left, the left side up), each fading in and out at the corners.
@@ -470,9 +458,11 @@ fn scan_lights(
         return Vec::new();
     }
     // Only the phase matters, so the wall clock serves.
-    let phase = ((now_ms as f64 / 1000.0) / SCAN_PERIOD_S).fract() as f32;
+    let lights = layout.spec.scan_lights;
+    let phase = (now_ms as f64 / f64::from(lights.period_ms.max(1.0))).fract() as f32;
     let mut out = Vec::new();
-    for offset in [0.0, 0.5] {
+    for light in 0..lights.count {
+        let offset = light as f32 / lights.count as f32;
         let mut at = ((phase + offset) % 1.0) * total;
         for (run, length) in runs.iter().zip(&lengths) {
             if at > *length {
@@ -482,7 +472,7 @@ fn scan_lights(
             let (from, to, fixed, horizontal) = *run;
             let dir = if to >= from { 1.0 } else { -1.0 };
             let along = from + dir * at;
-            let size = (if horizontal { w } else { h }) * SCAN_LENGTH;
+            let size = (if horizontal { w } else { h }) * lights.length;
             // Fade in and out over the run's ends.
             let edge = (at.min(length - at) / size.max(1.0)).clamp(0.0, 1.0);
             // The light: the grid lines under it lit, brightest at its
@@ -505,7 +495,7 @@ fn scan_lights(
                     art.frame_grid,
                     s,
                     clip,
-                    SCAN_TINT,
+                    lights.color,
                     glow,
                     &mut out,
                 );
@@ -515,12 +505,6 @@ fn scan_lights(
     }
     out
 }
-
-/// How long the digital bar's chase takes to run once along it.
-const BAR_PERIOD_S: f64 = 1.8;
-/// The bar's segments, and how many light up behind the chase's head.
-const BAR_SEGMENTS: usize = 14;
-const BAR_TRAIL: f32 = 5.0;
 
 /// The digital bar by the frame's psi plate comes alive: a lit head runs
 /// along its stripes, left to right, with a fading trail, like an activity
@@ -534,20 +518,21 @@ fn bar_chase(art: &ModernMenuArt, layout: &ModernPanelLayout, now_ms: u64) -> Ve
     if w < 2.0 || h < 1.0 {
         return Vec::new();
     }
-    let phase = ((now_ms as f64 / 1000.0) / BAR_PERIOD_S).fract() as f32;
-    let head = phase * (BAR_SEGMENTS as f32 + BAR_TRAIL);
+    // One run's time, the bar's segments and how many stay lit behind the
+    // head (`[BarChase]`).
+    let chase = layout.spec.bar_chase;
+    let (segments, trail) = (chase.segments.max(1) as usize, chase.trail.max(0.5));
+    let phase = (now_ms as f64 / f64::from(chase.period_ms.max(1.0))).fract() as f32;
+    let head = phase * (segments as f32 + trail);
     let entry = art.bar_lit;
-    (0..BAR_SEGMENTS)
+    (0..segments)
         .filter_map(|i| {
             let behind = head - i as f32;
-            if !(0.0..BAR_TRAIL).contains(&behind) {
+            if !(0.0..trail).contains(&behind) {
                 return None;
             }
-            let glow = 1.0 - behind / BAR_TRAIL;
-            let (t0, t1) = (
-                i as f32 / BAR_SEGMENTS as f32,
-                (i + 1) as f32 / BAR_SEGMENTS as f32,
-            );
+            let glow = 1.0 - behind / trail;
+            let (t0, t1) = (i as f32 / segments as f32, (i + 1) as f32 / segments as f32);
             Some(crate::render::shell_paint::quad(
                 [x + t0 * w, y],
                 [(t1 - t0) * w, h],
@@ -650,10 +635,11 @@ pub(crate) fn modern_paint<'a>(
 ) -> ModernPaint<'a> {
     // The panel follows the reveal and the page's own entry.
     let reveal = reveal.clamp(0.0, 1.0).min(panel_in.clamp(0.0, 1.0));
-    let framed = radar.is_none();
-    // The panel slides in from past the window's right edge. Radar's
-    // centred panel unfolds where it stands instead (`RadarUnfold`).
-    let (dx, unfold) = if framed {
+    let spec = layout.spec;
+    let (framed, colors) = (spec.frame_shown, spec.text);
+    // The panel slides in from past the window's right edge, or unfolds
+    // where it stands (`RadarUnfold`), as the style says (`[Panel] Enter=`).
+    let (dx, unfold) = if spec.panel_enter == crate::ui::main_menu_shell::PanelEnter::Slide {
         let slide = (1.0 - reveal) * (layout.screen.w - layout.panel.x).max(0) as f32;
         (slide.round() as i32, RadarUnfold::open(layout))
     } else {
@@ -740,16 +726,16 @@ pub(crate) fn modern_paint<'a>(
             text.heading.to_uppercase().into(),
             shifted(layout.heading, dx),
             centred,
-            HEADING_RGB,
+            colors.heading,
         ));
         for (rect, button) in layout.buttons.iter().zip(buttons) {
             if unfold.button_alpha(*rect) < 0.6 {
                 continue;
             }
             let rgb = if button.look == ButtonLook::Disabled {
-                DISABLED_RGB
+                colors.disabled
             } else {
-                CAPTION_RGB
+                colors.caption
             };
             // Pressed, the caption sinks a pixel with the face.
             let sink = i32::from(button.look == ButtonLook::Pressed) * (rect.h / 24).max(1);
@@ -761,7 +747,7 @@ pub(crate) fn modern_paint<'a>(
                 text.version.into(),
                 shifted(layout.version, dx),
                 ShellAlign::H_RIGHT | ShellAlign::V_CENTER,
-                HEADING_RGB,
+                colors.heading,
             )
         }));
     }
@@ -770,7 +756,7 @@ pub(crate) fn modern_paint<'a>(
             text.status.into(),
             layout.status,
             ShellAlign::V_CENTER,
-            STATUS_RGB,
+            colors.status,
         ));
     }
     ModernPaint { draws, labels }
@@ -894,14 +880,14 @@ mod tests {
     #[test]
     fn the_logo_glides_from_the_middle_to_its_slot_over_the_panel() {
         let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Modern);
-        let rest = logo_rect(&layout, (400, 160), 0.0, false).unwrap();
-        let shown = logo_rect(&layout, (400, 160), 1.0, false).unwrap();
+        let rest = logo_rect(&layout, (400, 160), 0.0).unwrap();
+        let shown = logo_rect(&layout, (400, 160), 1.0).unwrap();
         assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
         let slot = layout.logo.unwrap();
         assert!(shown.x >= slot.x && shown.x + shown.w <= slot.x + slot.w);
         assert!(shown.y >= slot.y && shown.y + shown.h <= slot.y + slot.h + 1);
         // The quick reveal's first frames move the logo only a little.
-        let early = logo_rect(&layout, (400, 160), 0.3, false).unwrap();
+        let early = logo_rect(&layout, (400, 160), 0.3).unwrap();
         assert!((early.x - rest.x).abs() < (shown.x - rest.x).abs() / 3);
     }
 
@@ -926,11 +912,11 @@ mod tests {
     fn the_radar_menu_stands_in_the_middle_under_the_logo() {
         let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Radar);
         assert!((layout.panel.x + layout.panel.w / 2 - 640).abs() <= 1);
-        let rest = logo_rect(&layout, (400, 160), 0.0, true).unwrap();
+        let rest = logo_rect(&layout, (400, 160), 0.0).unwrap();
         assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
         assert!((rest.y + rest.h / 2 - 360).abs() <= 1);
         // With the menu in, the logo stands centred above the panel.
-        let shown = logo_rect(&layout, (400, 160), 1.0, true).unwrap();
+        let shown = logo_rect(&layout, (400, 160), 1.0).unwrap();
         assert!((shown.x + shown.w / 2 - 640).abs() <= 1);
         assert!(shown.y + shown.h <= layout.panel.y);
     }
