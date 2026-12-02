@@ -281,6 +281,7 @@ fn present(
                     view.resolved_terrain(),
                     None,
                     0,
+                    false,
                 ))
             },
         )
