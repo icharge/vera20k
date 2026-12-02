@@ -284,6 +284,33 @@ impl StyleSpec {
         }
     }
 
+    /// What a pack's `menu.ini` (`file`, its bytes) says of itself: the
+    /// built-in style it starts from (`[Style] Base=Modern` or `Radar`;
+    /// Modern without one) and its name for Options (`[Style] Name=`).
+    pub(crate) fn pack_heading(file: &[u8]) -> (super::MenuStyle, Option<String>) {
+        let own = parse(file);
+        let mut reader = Reader {
+            files: &[&own],
+            problems: Vec::new(),
+        };
+        let base = reader
+            .word(
+                "Style",
+                "Base",
+                &[
+                    ("Modern", super::MenuStyle::Modern),
+                    ("Radar", super::MenuStyle::Radar),
+                ],
+            )
+            .unwrap_or(super::MenuStyle::Modern);
+        let name = reader
+            .texts("Style", "Name")
+            .into_iter()
+            .map(|name| name.trim().to_owned())
+            .find(|name| !name.is_empty() && name.chars().count() <= 48);
+        (base, name)
+    }
+
     /// Write `style`'s pack's own `menu.ini` (`file`, its bytes) over the
     /// built-in layout, or go back to the built-in one with None. Returns
     /// what in the file could not be used; the rest of it holds.
@@ -635,6 +662,24 @@ mod tests {
         assert_eq!(modern.scan_lights.count, 2);
         assert_eq!(modern.text.heading, [1.0, 214.0 / 255.0, 64.0 / 255.0]);
         assert_eq!(radar.scan_lights, modern.scan_lights);
+    }
+
+    #[test]
+    fn a_pack_names_its_base_style_and_its_row_in_options() {
+        use crate::ui::main_menu_shell::MenuStyle;
+        assert_eq!(
+            StyleSpec::pack_heading(b"[style]\nbase=radar\nName=Blue steel\n"),
+            (MenuStyle::Radar, Some("Blue steel".to_owned()))
+        );
+        // Without a base, or with one that is no style with a panel: Modern.
+        assert_eq!(
+            StyleSpec::pack_heading(b"[Panel]\nWidth=300\n"),
+            (MenuStyle::Modern, None)
+        );
+        assert_eq!(
+            StyleSpec::pack_heading(b"[Style]\nBase=Classic\n").0,
+            MenuStyle::Modern
+        );
     }
 
     #[test]

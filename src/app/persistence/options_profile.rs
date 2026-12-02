@@ -374,6 +374,11 @@ pub(crate) struct RetailOptionsProfile {
     /// `[VERA] MenuStyle=`: how the front end's menus look
     /// (docs/menu-styles.md). Classic, the default, is the retail shell.
     pub(crate) menu_style: crate::ui::main_menu_shell::MenuStyle,
+    /// `[VERA] MenuStylePack=`: the folder of a style of a mod's or the
+    /// player's own under `menus/`, which starts from `menu_style`; empty
+    /// for a built-in style. A game that does not know the key shows
+    /// `menu_style` alone.
+    pub(crate) menu_style_pack: String,
     /// `[VERA] BattleTvPicture=`: what lies over the battle in it.
     pub(crate) modern_tv_picture: crate::ui::main_menu_shell::TvPicture,
     /// `[VERA] ModernHideMenu=`: when the Modern main menu hides again.
@@ -541,6 +546,7 @@ impl Default for RetailOptionsProfile {
             language: None,
             menu_demo_map: String::new(),
             menu_style: crate::ui::main_menu_shell::MenuStyle::Classic,
+            menu_style_pack: String::new(),
             modern_tv_picture: Default::default(),
             modern_hide_menu: Default::default(),
             skipped_update: String::new(),
@@ -570,7 +576,7 @@ pub(crate) struct FormattedProfileSections {
     pub(crate) audio: [(&'static str, String); 7],
     pub(crate) network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
-    pub(crate) vera: [(&'static str, String); 61],
+    pub(crate) vera: [(&'static str, String); 62],
 }
 
 impl RetailOptionsLoad {
@@ -925,6 +931,14 @@ impl RetailOptionsProfile {
             if let Some(value) = vera.read_name("MenuStyle", 16) {
                 self.menu_style = crate::ui::main_menu_shell::MenuStyle::from_ini_value(value);
             }
+            // A name that could be anything but a folder under `menus/`
+            // reads as no pack.
+            if let Some(value) = vera.read_name("MenuStylePack", 48) {
+                self.menu_style_pack = Some(value.trim())
+                    .filter(|name| crate::ui::main_menu_shell::pack_name_ok(name))
+                    .unwrap_or_default()
+                    .to_owned();
+            }
             if let Some(value) = vera.read_name("ModernHideMenu", 16) {
                 self.modern_hide_menu =
                     crate::ui::main_menu_shell::MenuHideAfter::from_ini_value(value);
@@ -1125,6 +1139,7 @@ impl RetailOptionsProfile {
                 ("Language", self.language.clone().unwrap_or_default()),
                 ("MenuDemoMap", self.menu_demo_map.clone()),
                 ("MenuStyle", self.menu_style.ini_value().to_owned()),
+                ("MenuStylePack", self.menu_style_pack.clone()),
                 (
                     "BattleTvPicture",
                     self.modern_tv_picture.ini_value().to_owned(),
@@ -2566,6 +2581,24 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         let written = profile.transform_settings(input);
         let text = String::from_utf8_lossy(&written).into_owned();
         assert!(text.contains("MenuStyle=BattleTv"), "{text}");
+    }
+
+    /// `MenuStylePack=` names a folder under `menus/` and nothing else: a
+    /// value that could be a path reads as no pack.
+    #[test]
+    fn menu_style_pack_round_trips_and_a_path_reads_as_none() {
+        let startup = RetailStartupOptions::default();
+        let input = b"[VERA]\nMenuStyle=Modern\nMenuStylePack=Blue steel\n";
+        let profile = load_snapshot(&startup, input).retained_profile;
+        assert_eq!(profile.menu_style_pack, "Blue steel");
+        let written = profile.transform_settings(input);
+        let text = String::from_utf8_lossy(&written).into_owned();
+        assert!(text.contains("MenuStylePack=Blue steel"), "{text}");
+        for bad in ["..\\..\\Windows", "../x", "Modern", "C:x"] {
+            let input = format!("[VERA]\nMenuStylePack={bad}\n");
+            let profile = load_snapshot(&startup, input.as_bytes()).retained_profile;
+            assert_eq!(profile.menu_style_pack, "", "{bad}");
+        }
     }
 
     /// `MenuDemoMap=` starts empty (retail menu) and survives the profile

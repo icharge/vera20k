@@ -100,6 +100,82 @@ impl MenuStyle {
     }
 }
 
+/// A menu style of a mod's or the player's own: a folder under `menus/`
+/// with a `menu.ini` (`render::menu_pack::named_styles`,
+/// docs/menu-styles.md "A style of your own").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MenuStylePack {
+    /// The folder's name, which `[VERA] MenuStylePack=` holds.
+    pub(crate) name: String,
+    /// The built-in style it starts from (`[Style] Base=`).
+    pub(crate) base: MenuStyle,
+    /// Its row in Options (`[Style] Name=`, or the folder's name).
+    pub(crate) label: String,
+}
+
+/// The longest name a style's folder may have.
+pub(crate) const MAX_PACK_NAME: usize = 32;
+
+/// Whether `name` may be a style's folder: letters, digits, spaces, `-` and
+/// `_`, so that a name read from a settings file can never leave `menus/`,
+/// and not one of the built-in styles' own names.
+pub(crate) fn pack_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_PACK_NAME
+        && name == name.trim()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-' | b'_'))
+        && !MenuStyle::ALL
+            .iter()
+            .any(|style| style.ini_value().eq_ignore_ascii_case(name))
+        && !name.eq_ignore_ascii_case("Widescreen")
+}
+
+/// A row of the Menu Style list: a built-in style, or with `pack` a style
+/// of a mod's or the player's own that starts from `style`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct MenuStyleChoice {
+    pub(crate) style: MenuStyle,
+    /// The pack's folder name (`[VERA] MenuStylePack=`); empty for a
+    /// built-in style.
+    pub(crate) pack: String,
+}
+
+impl MenuStyleChoice {
+    /// The list's rows: the built-in styles, then `packs`. A saved pack the
+    /// list lacks (its mod is not selected now) keeps a row of its own, so
+    /// opening Options never changes the setting.
+    pub(crate) fn choices(packs: &[MenuStylePack], saved: &Self) -> Vec<Self> {
+        let mut rows: Vec<Self> = MenuStyle::ALL
+            .into_iter()
+            .map(|style| Self {
+                style,
+                pack: String::new(),
+            })
+            .collect();
+        rows.extend(packs.iter().map(|pack| Self {
+            style: pack.base,
+            pack: pack.name.clone(),
+        }));
+        if !rows.contains(saved) {
+            rows.push(saved.clone());
+        }
+        rows
+    }
+
+    /// The row's words: the built-in style's, or the pack's own.
+    pub(crate) fn label(&self, packs: &[MenuStylePack]) -> String {
+        if self.pack.is_empty() {
+            return self.style.label();
+        }
+        packs
+            .iter()
+            .find(|pack| pack.name == self.pack)
+            .map_or_else(|| self.pack.clone(), |pack| pack.label.clone())
+    }
+}
+
 /// When the Modern main menu hides again and the logo comes back
 /// (`[VERA] ModernHideMenu=`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -288,7 +364,53 @@ fn mission_label(id: &str) -> String {
 
 #[cfg(all(test, tests_ui))]
 mod tests {
-    use super::{MenuBackground, MenuStyle};
+    use super::{MenuBackground, MenuStyle, MenuStyleChoice, MenuStylePack, pack_name_ok};
+
+    #[test]
+    fn a_packs_name_can_never_leave_the_menus_folder_or_shadow_a_built_in_style() {
+        for name in ["Steel", "My Style-2", "blue_hud"] {
+            assert!(pack_name_ok(name), "{name}");
+        }
+        for name in [
+            "",
+            "..",
+            "a/b",
+            "a\\b",
+            "C:x",
+            " Steel",
+            "modern",
+            "RADAR",
+            "Widescreen",
+            "a-name-that-is-far-too-long-for-a-folder",
+        ] {
+            assert!(!pack_name_ok(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_pack_the_list_lacks_keeps_its_row_under_its_own_name() {
+        let packs = [MenuStylePack {
+            name: "Steel".to_owned(),
+            base: MenuStyle::Radar,
+            label: "Blue steel".to_owned(),
+        }];
+        let built_in = MenuStyleChoice::default();
+        let rows = MenuStyleChoice::choices(&packs, &built_in);
+        assert_eq!(rows.len(), MenuStyle::ALL.len() + 1);
+        let steel = rows.last().unwrap();
+        assert_eq!(
+            (steel.style, steel.pack.as_str()),
+            (MenuStyle::Radar, "Steel")
+        );
+        assert_eq!(steel.label(&packs), "Blue steel");
+        let gone = MenuStyleChoice {
+            style: MenuStyle::Modern,
+            pack: "Gone".to_owned(),
+        };
+        let rows = MenuStyleChoice::choices(&packs, &gone);
+        assert_eq!(rows.last(), Some(&gone));
+        assert_eq!(gone.label(&packs), "Gone");
+    }
 
     #[test]
     fn an_unknown_style_reads_as_the_retail_menu() {

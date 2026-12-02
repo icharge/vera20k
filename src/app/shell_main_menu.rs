@@ -1010,6 +1010,17 @@ impl App {
             missions,
             crate::app::persistence::options::launcher::shown_background(options_profile),
         );
+        // The Menu Style list offers the styles of the selected mod's and
+        // the player's own (`menus/<Name>/menu.ini`) under the built-in ones.
+        dialog.set_menu_styles(
+            crate::render::menu_pack::MenuPack::named_styles(
+                platform
+                    .game_config
+                    .as_ref()
+                    .map(|config| config.paths.settings_dir()),
+            ),
+            crate::app::persistence::options::launcher::saved_menu_style(options_profile),
+        );
         // VERA's Output Device list reads the devices plugged in now.
         #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
         read_audio_outputs(&mut dialog, options_profile.audio_output.clone());

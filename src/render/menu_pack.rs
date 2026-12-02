@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 
+use crate::ui::main_menu_shell::{MenuStyle, MenuStylePack, StyleSpec, pack_name_ok};
+
 /// The folder of menu styles in a mod's folder and in the settings folder.
 const FOLDER: &str = "menus";
 
@@ -27,6 +29,8 @@ const FOLDER: &str = "menus";
 const LAYOUT_FILE: &str = "menu.ini";
 /// The largest `menu.ini` read; a larger one is skipped.
 const MAX_LAYOUT_BYTES: u64 = 64 * 1024;
+/// The most styles of a mod's or the player's own that Options lists.
+const MAX_NAMED_STYLES: usize = 32;
 /// How often the folders are looked at again, in milliseconds.
 const RECHECK_MS: u64 = 1000;
 /// Every file a style's folder may hold, for [`MenuPack::stamp`].
@@ -86,7 +90,9 @@ impl PictureSize {
 /// Where one style's pictures come from, in the order they are asked.
 #[derive(Debug, Clone)]
 pub(crate) struct MenuPack {
-    style: &'static str,
+    /// The folder under `menus/`: a built-in style's name, or a style of
+    /// a mod's or the player's own (`MenuStylePack::name`).
+    style: String,
     mod_dir: Option<PathBuf>,
     settings: Option<PathBuf>,
     /// The `menus/<style>` folders that exist: the mod's, then the
@@ -99,7 +105,52 @@ pub(crate) struct MenuPack {
 }
 
 impl MenuPack {
-    /// `current` for `style` (`MenuStyle::ini_value`) with the selected mod
+    /// The styles of the selected mod's and the player's own
+    /// (`settings`, VERA.INI's folder): each folder under `menus/` whose
+    /// name may be a style's (`pack_name_ok`) and that holds a `menu.ini`,
+    /// the mod's before the player's of the same name, in name order. At
+    /// most [`MAX_NAMED_STYLES`]; the rest are left out.
+    pub(crate) fn named_styles(settings: Option<&Path>) -> Vec<MenuStylePack> {
+        Self::named_styles_in(crate::map::source::mod_dir(), settings)
+    }
+
+    fn named_styles_in(mod_dir: Option<&Path>, settings: Option<&Path>) -> Vec<MenuStylePack> {
+        let mut found: Vec<MenuStylePack> = Vec::new();
+        for root in [mod_dir, settings].into_iter().flatten() {
+            let Ok(entries) = crate::util::file_system::read_dir(root.join(FOLDER)) else {
+                continue;
+            };
+            let mut names: Vec<String> = entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter(|name| pack_name_ok(name))
+                .collect();
+            names.sort_by_key(|name| name.to_ascii_lowercase());
+            for name in names {
+                if found
+                    .iter()
+                    .any(|pack| pack.name.eq_ignore_ascii_case(&name))
+                {
+                    continue;
+                }
+                let pack = Self::find(&name, Some(root), None);
+                let Some(file) = pack.layout_file() else {
+                    continue;
+                };
+                let (base, label) = StyleSpec::pack_heading(&file);
+                found.push(MenuStylePack {
+                    label: label.unwrap_or_else(|| name.clone()),
+                    name,
+                    base,
+                });
+            }
+        }
+        found.sort_by_key(|pack| pack.name.to_ascii_lowercase());
+        found.truncate(MAX_NAMED_STYLES);
+        found
+    }
+
+    /// `current` for `style` (`MenuStyle::ini_value`, or a named style's
+    /// folder) with the selected mod
     /// and `settings`, VERA.INI's folder, at `now_ms` on any millisecond
     /// clock. Looks the folders up again when one of the three changed and
     /// about once a second besides, and says whether what they hold is
@@ -107,7 +158,7 @@ impl MenuPack {
     /// made again.
     pub(crate) fn ensure(
         current: &mut Option<Self>,
-        style: &'static str,
+        style: &str,
         settings: Option<&Path>,
         now_ms: u64,
     ) -> bool {
@@ -186,16 +237,23 @@ impl MenuPack {
         hasher.finish()
     }
 
-    fn find(style: &'static str, mod_dir: Option<&Path>, settings: Option<&Path>) -> Self {
+    fn find(style: &str, mod_dir: Option<&Path>, settings: Option<&Path>) -> Self {
+        // A name from a settings file is used only if it can be nothing
+        // but a folder under `menus/`.
+        let named = pack_name_ok(style)
+            || MenuStyle::choices()
+                .iter()
+                .any(|built_in| built_in.ini_value() == style);
         let folders = [mod_dir, settings]
             .into_iter()
             .flatten()
+            .filter(|_| named)
             .map(|root| root.join(FOLDER).join(style))
             // The browser's files are the page's own: ask the host access.
             .filter(|folder| crate::util::file_system::is_dir(folder))
             .collect::<Vec<_>>();
         Self {
-            style,
+            style: style.to_owned(),
             mod_dir: mod_dir.map(Path::to_path_buf),
             settings: settings.map(Path::to_path_buf),
             stamp: Self::stamp(&folders),
@@ -418,6 +476,66 @@ Width=420
 Width=300
 "[..]
             )
+        );
+    }
+
+    #[test]
+    fn a_folder_with_a_menu_ini_is_a_style_of_its_own_and_the_mods_comes_first() {
+        let (mod_dir, settings) = (TempFolder::new("named-mod"), TempFolder::new("named-own"));
+        put(
+            mod_dir.path(),
+            "Steel",
+            LAYOUT_FILE,
+            b"[Style]\nBase=Radar\nName=Blue steel\n",
+        );
+        put(
+            settings.path(),
+            "Steel",
+            LAYOUT_FILE,
+            b"[Style]\nName=The player's\n",
+        );
+        put(
+            settings.path(),
+            "Amber",
+            LAYOUT_FILE,
+            b"[Panel]\nWidth=300\n",
+        );
+        // Not styles: a built-in style's own folder, and one with no file.
+        put(
+            settings.path(),
+            "Modern",
+            LAYOUT_FILE,
+            b"[Panel]\nWidth=300\n",
+        );
+        put(
+            settings.path(),
+            "Empty",
+            "panel.png",
+            &png(4, 2, [1, 1, 1, 255]),
+        );
+        let found = MenuPack::named_styles_in(Some(mod_dir.path()), Some(settings.path()));
+        let rows: Vec<_> = found
+            .iter()
+            .map(|pack| (pack.name.as_str(), pack.base, pack.label.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Amber", MenuStyle::Modern, "Amber"),
+                ("Steel", MenuStyle::Radar, "Blue steel"),
+            ]
+        );
+        // A name that could leave the folder finds nothing to read.
+        assert!(
+            MenuPack::find("..", Some(mod_dir.path()), None)
+                .folders
+                .is_empty()
+        );
+        assert_eq!(
+            MenuPack::find("Steel", Some(mod_dir.path()), None)
+                .folders
+                .len(),
+            1
         );
     }
 }

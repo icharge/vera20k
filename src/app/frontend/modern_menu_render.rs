@@ -71,16 +71,24 @@ pub(crate) fn ensure_art(
     frontend: &mut crate::app::frontend::state::FrontendState,
     renderer: &crate::app::renderer_state::RendererState,
     settings_dir: Option<&std::path::Path>,
+    named_pack: &str,
 ) {
     if !frontend.menu_style.modern_panel() {
         return;
     }
+    // The style's folder under `menus/`: its own name, or the style of a
+    // mod's or the player's own that starts from it (`MenuStylePack=`).
+    let folder = if named_pack.is_empty() {
+        frontend.menu_style.ini_value()
+    } else {
+        named_pack
+    };
     // The style's own pictures (`render::menu_pack`): another style, mod or
     // settings folder builds the art again from its pictures.
     // A saved picture or `menu.ini` does the same about a second later.
     if crate::render::menu_pack::MenuPack::ensure(
         &mut frontend.menu_pack,
-        frontend.menu_style.ini_value(),
+        folder,
         settings_dir,
         crate::app::match_runtime::frame_pacer::wall_clock_ms(),
     ) {
@@ -96,10 +104,7 @@ pub(crate) fn ensure_art(
         for problem in
             crate::ui::main_menu_shell::StyleSpec::set_own(frontend.menu_style, own.as_deref())
         {
-            log::warn!(
-                "{} menu's menu.ini: {problem}",
-                frontend.menu_style.ini_value()
-            );
+            log::warn!("{folder} menu's menu.ini: {problem}");
         }
     }
     let (w, h) = crate::app::frontend::shell_layout::shell_screen_size(&renderer.gpu);

@@ -1726,6 +1726,7 @@ impl App {
                 .game_config
                 .as_ref()
                 .map(|config| config.paths.settings_dir()),
+            &state.persistence.options_profile.menu_style_pack,
         );
         if demo_screen {
             let saved_screen = std::mem::replace(&mut state.frontend.screen, GameScreen::InGame);

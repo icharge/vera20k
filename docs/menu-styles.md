@@ -186,8 +186,8 @@ start from a copy of them.
   saved picture or `menu.ini` shows without a restart.
 
 These are the first steps of the menu style packs (`render::menu_pack`). Not yet:
-styles of a mod's own name, and Radar's scene (its sweep, blips and map placement) as
-keys. Battle TV keeps the built-in logo.
+Radar's scene (its sweep, blips and map placement) as keys. Battle TV keeps the
+built-in logo.
 
 ### Where the layout comes from
 
@@ -239,6 +239,43 @@ MaxWidth=60%
 A picture of another size goes with its numbers: a 2000x1100 `frame.png` needs
 `[Frame] Size=2000,1100` and its own `Slice=`, `Band=`, `Plate=`, `Grid=` and `Bar=`.
 A file over 64 KB is skipped.
+
+### A style of your own
+
+A folder under `menus/` with a name of your own and a `menu.ini` is a new style. It
+shows in Options, Experimental, **Menu Style**, under the built-in styles.
+
+```ini
+; menus/Steel/menu.ini
+[Style]
+Base=Modern
+Name=Blue steel
+```
+
+| Key in `[Style]` | Meaning | Left out |
+| --- | --- | --- |
+| `Base` | The built-in style it starts from: `Modern` or `Radar` | `Modern` |
+| `Name` | Its row in Options, up to 48 characters | The folder's name |
+
+Every other key and every picture works as in the sections above: the file is read over
+the base style's built-in layout, and a picture the folder lacks is the base style's.
+[`docs/examples/menus/Steel`](examples/menus/Steel/menu.ini) is a sample to copy.
+
+* The folder's name is letters, digits, spaces, `-` and `_`, up to 32 characters, and
+  not a built-in style's name. Other folders are not listed.
+* The game lists the selected mod's styles and those in the settings folder; of two
+  with one name, the mod's is used. At most 32 are listed.
+* The pick is saved as two keys, so that a game without the style still shows its
+  base:
+
+  ```ini
+  [VERA]
+  MenuStyle=Modern
+  MenuStylePack=Steel
+  ```
+
+  A pack whose folder is gone (its mod is not selected) draws as its base style and
+  keeps its row in the list under its folder's name.
 
 ## The battle behind the menu
 

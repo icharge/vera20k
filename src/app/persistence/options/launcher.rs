@@ -64,6 +64,17 @@ fn stored_box(profile: &mut RetailOptionsProfile, id: C) -> Option<&mut bool> {
     })
 }
 
+/// The Menu Style list's pick as the profile saves it: its style, with the
+/// pack of a mod's or the player's own where it names one.
+pub(crate) fn saved_menu_style(
+    profile: &RetailOptionsProfile,
+) -> crate::ui::main_menu_shell::MenuStyleChoice {
+    crate::ui::main_menu_shell::MenuStyleChoice {
+        style: profile.menu_style,
+        pack: profile.menu_style_pack.clone(),
+    }
+}
+
 /// The battle the Battle Behind Menus list shows: the setting's, or the
 /// mission the menus play when it names none.
 pub(crate) fn shown_background(
@@ -153,6 +164,9 @@ pub(crate) fn launcher_dialog_from_profile(
     );
     // The main menu's opener lists the campaign's missions as well.
     dialog.set_menu_backgrounds(Vec::new(), shown_background(profile));
+    // The main menu's opener lists the styles of a mod's or the player's
+    // own as well.
+    dialog.set_menu_styles(Vec::new(), saved_menu_style(profile));
     dialog
 }
 
@@ -204,8 +218,10 @@ pub(crate) fn dispatch_launcher_preview_event(
         E::ModernHideMenuSelected(hide) => profile.modern_hide_menu = hide,
         // Classic stops the battle; the other styles start it at the main
         // menu's next rest.
-        E::MenuStyleSelected(style) => {
+        E::MenuStyleSelected(choice) => {
+            let style = choice.style;
             profile.menu_style = style;
+            profile.menu_style_pack = choice.pack;
             if style.plays_battle() {
                 frontend.menu_demo.reconfigure();
             } else {

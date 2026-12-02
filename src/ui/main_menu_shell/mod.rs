@@ -29,5 +29,7 @@ pub use state::{
     MAIN_MENU_DIALOG, MainMenuControlId, MainMenuShellAction, MainMenuShellState,
     action_for_control, hovered_control, pressed_control, return_code_for_action,
 };
-pub(crate) use style::{MenuBackground, MenuHideAfter, MenuStyle};
+pub(crate) use style::{
+    MenuBackground, MenuHideAfter, MenuStyle, MenuStyleChoice, MenuStylePack, pack_name_ok,
+};
 pub use typed_codes::{MainMenuTypedCode, MainMenuTypedCodes, VideoCodeFlags};

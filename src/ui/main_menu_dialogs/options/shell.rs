@@ -1076,12 +1076,10 @@ impl OptionsDialogState {
                 |s| super::npatch_label(*s),
                 E::NpatchSelected,
             ),
-            LauncherComboId::MenuStyle => LauncherList::new(
-                crate::ui::main_menu_shell::MenuStyle::choices(),
-                &v.menu_style,
-                |style| style.label(),
-                E::MenuStyleSelected,
-            ),
+            LauncherComboId::MenuStyle => {
+                let (rows, shown, packs) = self.menu_style_choices();
+                LauncherList::new(rows, shown, |row| row.label(packs), E::MenuStyleSelected)
+            }
             LauncherComboId::ModernHideMenu => LauncherList::new(
                 crate::ui::main_menu_shell::MenuHideAfter::choices(),
                 &v.modern_hide_menu,

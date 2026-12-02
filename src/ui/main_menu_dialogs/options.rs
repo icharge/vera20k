@@ -1417,8 +1417,9 @@ pub(crate) enum LauncherOptionsEvent {
     ColorVisionModeSelected(ColorVisionMode),
     /// The HD art list's pick, applied to the next frame.
     HdLookSelected(HdLook),
-    /// The Menu Style list's pick, applied to the next frame.
-    MenuStyleSelected(crate::ui::main_menu_shell::MenuStyle),
+    /// The Menu Style list's pick, applied to the next frame: a built-in
+    /// style, or a style of a mod's or the player's own.
+    MenuStyleSelected(crate::ui::main_menu_shell::MenuStyleChoice),
     /// The Menu Background list's pick.
     MenuBackgroundSelected(crate::ui::main_menu_shell::MenuBackground),
     /// The Modern television's shape and picture, applied to the next frame.
@@ -1615,6 +1616,12 @@ pub(crate) struct OptionsDialogState {
     /// Set by [`Self::set_menu_backgrounds`]; empty and Off until then.
     menu_missions: Vec<String>,
     menu_background: crate::ui::main_menu_shell::MenuBackground,
+    /// The styles of a mod's or the player's own the Menu Style list offers
+    /// under the built-in ones, and its pick. Set by
+    /// [`Self::set_menu_styles`]; no packs and the profile's built-in style
+    /// until then.
+    menu_style_packs: Vec<crate::ui::main_menu_shell::MenuStylePack>,
+    menu_style_pick: crate::ui::main_menu_shell::MenuStyleChoice,
     /// The playback devices the Output Device list offers, the system
     /// default's name, and the saved pick (empty: the default). Set by
     /// [`Self::set_audio_outputs`]; empty until then.
@@ -1699,6 +1706,8 @@ impl OptionsDialogState {
             language: String::new(),
             menu_missions: Vec::new(),
             menu_background: Default::default(),
+            menu_style_packs: Vec::new(),
+            menu_style_pick: Default::default(),
             audio_outputs: Vec::new(),
             audio_output_default: None,
             audio_output: String::new(),
@@ -1737,6 +1746,32 @@ impl OptionsDialogState {
     ) {
         self.menu_missions = missions;
         self.menu_background = saved;
+    }
+
+    /// The styles of a mod's or the player's own that the Menu Style list
+    /// offers, and the style the profile names.
+    pub(crate) fn set_menu_styles(
+        &mut self,
+        packs: Vec<crate::ui::main_menu_shell::MenuStylePack>,
+        saved: crate::ui::main_menu_shell::MenuStyleChoice,
+    ) {
+        self.menu_style_packs = packs;
+        self.menu_style_pick = saved;
+    }
+
+    /// The Menu Style list's rows, its pick, and the packs that name them.
+    pub(crate) fn menu_style_choices(
+        &self,
+    ) -> (
+        Vec<crate::ui::main_menu_shell::MenuStyleChoice>,
+        &crate::ui::main_menu_shell::MenuStyleChoice,
+        &[crate::ui::main_menu_shell::MenuStylePack],
+    ) {
+        let rows = crate::ui::main_menu_shell::MenuStyleChoice::choices(
+            &self.menu_style_packs,
+            &self.menu_style_pick,
+        );
+        (rows, &self.menu_style_pick, &self.menu_style_packs)
     }
 
     /// The Menu Background list's rows and its pick.
@@ -2006,7 +2041,10 @@ impl OptionsDialogState {
             E::GraphicsApiSelected(api) => v.graphics_api = *api,
             E::ColorVisionModeSelected(mode) => v.color_vision = *mode,
             E::HdLookSelected(look) => v.hd_look = *look,
-            E::MenuStyleSelected(style) => v.menu_style = *style,
+            E::MenuStyleSelected(choice) => {
+                v.menu_style = choice.style;
+                self.menu_style_pick = choice.clone();
+            }
             E::ModernTvPictureSelected(picture) => v.modern_tv_picture = *picture,
             E::ModernHideMenuSelected(hide) => v.modern_hide_menu = *hide,
             E::MenuBackgroundSelected(background) if *background == self.menu_background => {
