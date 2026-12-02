@@ -292,7 +292,7 @@ impl App {
         // VERA's main-menu demo (`frontend::menu_demo`) starts once the real
         // menu is up. Taking the state out keeps the whole app available to
         // the load it starts.
-        state.frontend.menu_style = state.persistence.options_profile.menu_style;
+        state.frontend.menu_style = state.persistence.options_profile.shown_menu_style().style;
         if state.frontend.menu_demo.wants_start() {
             let mut demo = std::mem::take(&mut state.frontend.menu_demo);
             demo.maybe_start(state);
@@ -1321,7 +1321,7 @@ impl App {
             && state.frontend.startup_splash.is_some()
             && state.frontend.menu_demo.wants_start()
         {
-            state.frontend.menu_style = state.persistence.options_profile.menu_style;
+            state.frontend.menu_style = state.persistence.options_profile.shown_menu_style().style;
             let mut demo = std::mem::take(&mut state.frontend.menu_demo);
             demo.maybe_start(state);
             state.frontend.menu_demo = demo;
@@ -1718,6 +1718,7 @@ impl App {
         );
         state.renderer.modern_reveal =
             crate::app::frontend::modern_intro::active(&state.frontend).then_some(reveal);
+        let shown_style = state.persistence.options_profile.shown_menu_style();
         crate::app::frontend::modern_menu_render::ensure_art(
             &mut state.frontend,
             &state.renderer,
@@ -1726,7 +1727,7 @@ impl App {
                 .game_config
                 .as_ref()
                 .map(|config| config.paths.settings_dir()),
-            &state.persistence.options_profile.menu_style_pack,
+            &shown_style.pack,
             state
                 .platform
                 .game_config

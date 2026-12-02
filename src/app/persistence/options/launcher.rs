@@ -69,10 +69,8 @@ fn stored_box(profile: &mut RetailOptionsProfile, id: C) -> Option<&mut bool> {
 pub(crate) fn saved_menu_style(
     profile: &RetailOptionsProfile,
 ) -> crate::ui::main_menu_shell::MenuStyleChoice {
-    crate::ui::main_menu_shell::MenuStyleChoice {
-        style: profile.menu_style,
-        pack: profile.menu_style_pack.clone(),
-    }
+    // YURINET: while the server mod names a style, the list shows it.
+    profile.shown_menu_style()
 }
 
 /// The battle the Battle Behind Menus list shows: the setting's, or the
@@ -111,7 +109,7 @@ pub(crate) fn launcher_values_from_profile(
             profile.hd_art_on && crate::render::hd_art::pack_available(),
         ),
         hd_look_available: crate::render::hd_art::pack_available(),
-        menu_style: profile.menu_style,
+        menu_style: profile.shown_menu_style().style,
         modern_tv_picture: profile.modern_tv_picture,
         modern_hide_menu: profile.modern_hide_menu,
         ..Default::default()
@@ -219,9 +217,10 @@ pub(crate) fn dispatch_launcher_preview_event(
         // Classic stops the battle; the other styles start it at the main
         // menu's next rest.
         E::MenuStyleSelected(choice) => {
-            let style = choice.style;
-            profile.menu_style = style;
+            profile.menu_style = choice.style;
             profile.menu_style_pack = choice.pack;
+            // YURINET: the pick is saved, but the server mod's style shows.
+            let style = profile.shown_menu_style().style;
             if style.plays_battle() {
                 frontend.menu_demo.reconfigure();
             } else {

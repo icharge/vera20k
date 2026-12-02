@@ -124,6 +124,7 @@ pub(crate) mod renderer_state;
 pub(crate) mod restart;
 pub(crate) mod rules_parts;
 pub(crate) mod scenario_catalog;
+pub(crate) mod server_mod;
 mod shell_campaign;
 pub(crate) mod shell_lan;
 mod shell_load_saved_game;

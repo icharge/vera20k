@@ -380,13 +380,14 @@ pub(crate) fn failure_notice(reason: &str) -> String {
 pub(crate) fn configured_background(
     profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
 ) -> MenuBackground {
-    if !profile.menu_style.plays_battle() {
+    let shown_style = profile.shown_menu_style().style;
+    if !shown_style.plays_battle() {
         return MenuBackground::Off;
     }
     match MenuBackground::from_ini_value(&profile.menu_demo_map) {
         // The player picked none: the style's own (`[Style] Battle=`), or
         // else Frontline.
-        MenuBackground::Off => crate::ui::main_menu_shell::StyleSpec::of(profile.menu_style)
+        MenuBackground::Off => crate::ui::main_menu_shell::StyleSpec::of(shown_style)
             .battle
             .clone()
             .unwrap_or(DEFAULT_BACKGROUND),

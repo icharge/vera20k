@@ -1,9 +1,10 @@
 //! VERA: a menu style's own pictures (`[VERA] MenuStyle=`,
 //! docs/menu-styles.md "Your own pictures"). A mod, or the player without
 //! one, replaces any picture of the Modern or Radar style by putting a PNG
-//! of the same name in `menus/<Style>/`: the selected mod's folder is asked
-//! first, then the settings folder beside `VERA.INI`, and the picture built
-//! into the game stands where neither has one.
+//! of the same name in `menus/<Style>/`: the YuriNET server mod's folder
+//! (`app::server_mod`, which wins over the player's mod) is asked first, then
+//! the selected mod's, then the settings folder beside `VERA.INI`, and the
+//! picture built into the game stands where none has one.
 //!
 //! The folder may also hold a `menu.ini`, the style's layout written over the
 //! built-in one (`ui::main_menu_shell::style_spec`): the mod's, or else the
@@ -115,10 +116,12 @@ pub(crate) struct MenuPack {
     /// The folder under `menus/`: a built-in style's name, or a style of
     /// a mod's or the player's own (`MenuStylePack::name`).
     style: String,
+    /// YURINET: the server mod's folder (`app::server_mod::dir`).
+    server: Option<PathBuf>,
     mod_dir: Option<PathBuf>,
     settings: Option<PathBuf>,
-    /// The `menus/<style>` folders that exist: the mod's, then the
-    /// settings folder's.
+    /// The `menus/<style>` folders that exist: the server mod's, the mod's,
+    /// then the settings folder's.
     folders: Vec<PathBuf>,
     /// What the folders held when they were last looked at ([`Self::stamp`]).
     stamp: u64,
@@ -127,18 +130,26 @@ pub(crate) struct MenuPack {
 }
 
 impl MenuPack {
-    /// The styles of the selected mod's and the player's own
+    /// The styles of the YuriNET server mod's, the selected mod's and the player's own
     /// (`settings`, VERA.INI's folder): each folder under `menus/` whose
     /// name may be a style's (`pack_name_ok`) and that holds a `menu.ini`,
     /// the mod's before the player's of the same name, in name order. At
     /// most [`MAX_NAMED_STYLES`]; the rest are left out.
     pub(crate) fn named_styles(settings: Option<&Path>) -> Vec<MenuStylePack> {
-        Self::named_styles_in(crate::map::source::mod_dir(), settings)
+        Self::named_styles_in(
+            crate::app::server_mod::dir(),
+            crate::map::source::mod_dir(),
+            settings,
+        )
     }
 
-    fn named_styles_in(mod_dir: Option<&Path>, settings: Option<&Path>) -> Vec<MenuStylePack> {
+    fn named_styles_in(
+        server: Option<&Path>,
+        mod_dir: Option<&Path>,
+        settings: Option<&Path>,
+    ) -> Vec<MenuStylePack> {
         let mut found: Vec<MenuStylePack> = Vec::new();
-        for root in [mod_dir, settings].into_iter().flatten() {
+        for root in [server, mod_dir, settings].into_iter().flatten() {
             let Ok(entries) = crate::util::file_system::read_dir(root.join(FOLDER)) else {
                 continue;
             };
@@ -154,7 +165,7 @@ impl MenuPack {
                 {
                     continue;
                 }
-                let pack = Self::find(&name, Some(root), None);
+                let pack = Self::find_in(&name, None, Some(root), None);
                 let Some(file) = pack.layout_file() else {
                     continue;
                 };
@@ -185,8 +196,10 @@ impl MenuPack {
         now_ms: u64,
     ) -> bool {
         let mod_dir = crate::map::source::mod_dir();
+        let server = crate::app::server_mod::dir();
         let same = current.as_ref().is_some_and(|pack| {
             pack.style == style
+                && pack.server.as_deref() == server
                 && pack.mod_dir.as_deref() == mod_dir
                 && pack.settings.as_deref() == settings
         });
@@ -196,7 +209,7 @@ impl MenuPack {
             }
             pack.checked_ms = now_ms;
         }
-        let mut found = Self::find(style, mod_dir, settings);
+        let mut found = Self::find_in(style, server, mod_dir, settings);
         found.checked_ms = now_ms;
         let changed = !same
             || current
@@ -275,6 +288,13 @@ impl MenuPack {
             .iter()
             .map(|folder| folder.join(LAYOUT_FILE))
             .find(|path| crate::util::file_system::is_file(path));
+        // YURINET: the server mod's copy belongs to the launcher, which
+        // replaces it with the server's: there is nowhere to save over it.
+        if let (Some(path), Some(server)) = (&in_use, &self.server)
+            && path.starts_with(server)
+        {
+            return None;
+        }
         let named = pack_name_ok(&self.style)
             || MenuStyle::choices()
                 .iter()
@@ -305,14 +325,24 @@ impl MenuPack {
         hasher.finish()
     }
 
+    #[cfg(test)]
     fn find(style: &str, mod_dir: Option<&Path>, settings: Option<&Path>) -> Self {
+        Self::find_in(style, None, mod_dir, settings)
+    }
+
+    fn find_in(
+        style: &str,
+        server: Option<&Path>,
+        mod_dir: Option<&Path>,
+        settings: Option<&Path>,
+    ) -> Self {
         // A name from a settings file is used only if it can be nothing
         // but a folder under `menus/`.
         let named = pack_name_ok(style)
             || MenuStyle::choices()
                 .iter()
                 .any(|built_in| built_in.ini_value() == style);
-        let folders = [mod_dir, settings]
+        let folders = [server, mod_dir, settings]
             .into_iter()
             .flatten()
             .filter(|_| named)
@@ -322,6 +352,7 @@ impl MenuPack {
             .collect::<Vec<_>>();
         Self {
             style: style.to_owned(),
+            server: server.map(Path::to_path_buf),
             mod_dir: mod_dir.map(Path::to_path_buf),
             settings: settings.map(Path::to_path_buf),
             stamp: Self::stamp(&folders),
@@ -464,6 +495,91 @@ mod tests {
         // Another style's folder is not this one's.
         let radar = MenuPack::find("Radar", Some(mod_dir.path()), Some(settings.path()));
         assert!(radar.folders.is_empty());
+    }
+
+    #[test]
+    fn the_server_mods_picture_and_layout_win_over_the_players_mod() {
+        let (server, mod_dir, settings) = (
+            TempFolder::new("server"),
+            TempFolder::new("server-mod-player"),
+            TempFolder::new("server-settings"),
+        );
+        let built_in = png(4, 2, [1, 1, 1, 255]);
+        put(
+            server.path(),
+            "Modern",
+            "frame.png",
+            &png(4, 2, [7, 0, 0, 255]),
+        );
+        put(
+            server.path(),
+            "Modern",
+            LAYOUT_FILE,
+            b"[Panel]
+Width=300
+",
+        );
+        put(
+            mod_dir.path(),
+            "Modern",
+            "frame.png",
+            &png(4, 2, [9, 0, 0, 255]),
+        );
+        put(
+            mod_dir.path(),
+            "Modern",
+            "panel.png",
+            &png(4, 2, [0, 9, 0, 255]),
+        );
+        put(
+            mod_dir.path(),
+            "Modern",
+            LAYOUT_FILE,
+            b"[Panel]
+Width=200
+",
+        );
+        let pack = MenuPack::find_in(
+            "Modern",
+            Some(server.path()),
+            Some(mod_dir.path()),
+            Some(settings.path()),
+        );
+        let mut notes = Vec::new();
+        let mut first = |name: &str| {
+            pack.picture(name, &built_in, PictureSize::Exactly(4, 2), &mut notes)
+                .unwrap()
+                .get_pixel(0, 0)
+                .0
+        };
+        assert_eq!(first("frame.png"), [7, 0, 0, 255]);
+        // File by file: the server mod has no panel, so the player's mod's stands.
+        assert_eq!(first("panel.png"), [0, 9, 0, 255]);
+        assert_eq!(
+            pack.layout_file().as_deref(),
+            Some(
+                &b"[Panel]
+Width=300
+"[..]
+            )
+        );
+        // Edit Style never saves over the launcher's copy of the server mod.
+        assert_eq!(pack.layout_target(Some(settings.path())), None);
+        // The server mod's own styles are listed with the others.
+        put(
+            server.path(),
+            "YuriNET",
+            LAYOUT_FILE,
+            b"[Style]
+Base=Radar
+",
+        );
+        let names: Vec<_> =
+            MenuPack::named_styles_in(Some(server.path()), Some(mod_dir.path()), None)
+                .into_iter()
+                .map(|pack| (pack.name, pack.base))
+                .collect();
+        assert_eq!(names, [("YuriNET".to_owned(), MenuStyle::Radar)]);
     }
 
     #[test]
@@ -631,7 +747,7 @@ Width=300
             "panel.png",
             &png(4, 2, [1, 1, 1, 255]),
         );
-        let found = MenuPack::named_styles_in(Some(mod_dir.path()), Some(settings.path()));
+        let found = MenuPack::named_styles_in(None, Some(mod_dir.path()), Some(settings.path()));
         let rows: Vec<_> = found
             .iter()
             .map(|pack| (pack.name.as_str(), pack.base, pack.label.as_str()))

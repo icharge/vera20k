@@ -679,7 +679,9 @@ impl RetailOptionsProfile {
     /// width: `wide_main_menu`, or always in a menu style that plays a
     /// battle (`MenuStyle::wide_menus`).
     pub(crate) fn wide_menus(&self) -> bool {
-        self.menu_style.wide_menus(self.wide_main_menu)
+        self.shown_menu_style()
+            .style
+            .wide_menus(self.wide_main_menu)
     }
 
     pub(crate) fn unlocked_movies(&self, catalog: MovieCatalog) -> Vec<MovieEntry> {
@@ -712,6 +714,18 @@ impl RetailOptionsProfile {
     ///
     /// A later INI read uses these values as its per-key defaults, so a present
     /// profile key overrides the switch while a missing key leaves it intact.
+    /// YURINET: the menu style that shows: the YuriNET server mod's when it
+    /// names one (`app::server_mod`, docs/server-mod.md), else the player's
+    /// own pick, which stays saved either way.
+    pub(crate) fn shown_menu_style(&self) -> crate::ui::main_menu_shell::MenuStyleChoice {
+        crate::app::server_mod::menu_style().unwrap_or_else(|| {
+            crate::ui::main_menu_shell::MenuStyleChoice {
+                style: self.menu_style,
+                pack: self.menu_style_pack.clone(),
+            }
+        })
+    }
+
     pub(crate) fn from_startup(startup: &RetailStartupOptions) -> Self {
         Self {
             screen_width: startup.screen_width,
