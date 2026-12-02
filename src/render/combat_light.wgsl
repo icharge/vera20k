@@ -89,7 +89,20 @@ fn transform_channel(value: u32, mask: u32, flags: u32, disable_bit: u32) -> u32
     return min((value * (256u + mask)) >> 8u, 255u);
 }
 
+// VERA's dynamic lights (`app::presentation::dynamic_lights`, flag 16):
+// add the light's colour (flag bits 8..31, one byte a channel) scaled by the
+// mask, so a light shows on dark ground in its own colour. Native records
+// never set flag 16.
+fn added(destination: vec4u, mask: u32, flags: u32) -> vec4u {
+    let colour = vec3u((flags >> 8u) & 0xffu, (flags >> 16u) & 0xffu, (flags >> 24u) & 0xffu);
+    let add = (colour * mask) >> vec3u(7u);
+    return quantize_565(vec4u(min(destination.rgb + add, vec3u(255u)), destination.a));
+}
+
 fn lit(destination: vec4u, mask: u32, flags: u32) -> vec4u {
+    if ((flags & 16u) != 0u) {
+        return added(destination, mask, flags);
+    }
     return quantize_565(vec4u(
         transform_channel(destination.r, mask, flags, 2u),
         transform_channel(destination.g, mask, flags, 4u),

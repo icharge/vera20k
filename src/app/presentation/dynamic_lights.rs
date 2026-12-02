@@ -19,11 +19,10 @@ use crate::sim::projectile::ProjectileCoord;
 
 /// The highest normal light mask (`combat_light`'s 64 round masks).
 const MAX_MASK: i32 = 63;
-/// The record flags that keep a channel from brightening
-/// (`combat_light.wgsl`): red, green and blue.
-const NO_RED: u32 = 2;
-const NO_GREEN: u32 = 4;
-const NO_BLUE: u32 = 8;
+/// `combat_light.wgsl`'s additive light flag; the colour rides in bits 8..31.
+const ADDITIVE: u32 = 16;
+/// A headlight's warm white, 0..=255 a channel.
+const HEADLIGHT_COLOUR: [i32; 3] = [255, 220, 150];
 /// How far ahead of a vehicle its headlight pool sits, in leptons.
 const HEADLIGHT_REACH: f64 = 230.0;
 
@@ -57,7 +56,7 @@ impl Default for DynamicLights {
             shader: LabShader::Classic,
             headlights: 18,
             glow: 100,
-            strength: 2,
+            strength: 1,
         })
     }
 }
@@ -152,7 +151,7 @@ pub(crate) fn records(
         let record = CombatLightDrawRecord {
             coord: ProjectileCoord::new(light.center_x, light.center_y, z),
             surface_index: layer.min(MAX_MASK),
-            flags: colour_flags(light.tint),
+            flags: additive(light_colour(light.tint), 0.55 * dark),
         };
         records.extend(std::iter::repeat_n(record, repeat));
     }
@@ -171,8 +170,7 @@ pub(crate) fn records(
                     coord.z,
                 ),
                 surface_index: size.min(MAX_MASK),
-                // Warm white: blue stays as it is.
-                flags: NO_BLUE,
+                flags: additive(HEADLIGHT_COLOUR, dark),
             };
             records.extend(std::iter::repeat_n(record, repeat));
         }
@@ -187,15 +185,17 @@ fn ahead(dir: u16) -> [f64; 2] {
     [radians.sin(), -radians.cos()]
 }
 
-/// The channels a light of `tint` (1000 a full channel) leaves alone: those
-/// well under its strongest.
-fn colour_flags(tint: [i32; 3]) -> u32 {
+/// A light's `tint` (1000 a full channel) as a colour whose strongest
+/// channel is 255.
+fn light_colour(tint: [i32; 3]) -> [i32; 3] {
     let top = tint.iter().copied().max().unwrap_or(0).max(1);
-    [NO_RED, NO_GREEN, NO_BLUE]
-        .into_iter()
-        .zip(tint)
-        .filter(|(_, channel)| channel * 10 < top * 6)
-        .fold(0, |flags, (flag, _)| flags | flag)
+    tint.map(|channel| channel.max(0) * 255 / top)
+}
+
+/// The additive record flags for `colour` at `scale` (0.0..=1.0).
+fn additive(colour: [i32; 3], scale: f64) -> u32 {
+    let [r, g, b] = colour.map(|channel| (f64::from(channel) * scale).clamp(0.0, 255.0) as u32);
+    ADDITIVE | r << 8 | g << 16 | b << 24
 }
 
 #[cfg(all(test, tests_app_presentation))]
@@ -225,8 +225,11 @@ mod tests {
     }
 
     #[test]
-    fn a_coloured_lamp_keeps_its_weak_channels() {
-        assert_eq!(colour_flags([1000, 1000, 1000]), 0);
-        assert_eq!(colour_flags([1000, 300, 200]), NO_GREEN | NO_BLUE);
+    fn a_lamp_adds_its_own_colour() {
+        assert_eq!(light_colour([1000, 500, 0]), [255, 127, 0]);
+        assert_eq!(
+            additive([255, 127, 0], 1.0),
+            ADDITIVE | 255 << 8 | 127 << 16
+        );
     }
 }
