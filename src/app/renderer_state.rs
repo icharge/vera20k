@@ -20,6 +20,8 @@ pub(crate) struct RendererState {
     /// new or growing, for a player's log of a GPU that cannot keep up.
     pub(crate) pass_log: crate::app::presentation::render::FramePassLog,
     pub(crate) combat_light_renderer: crate::render::combat_light::CombatLightRenderer,
+    /// VERA's sun shadow layer (debug lighting lab, Enhanced shader).
+    pub(crate) shadow_layer: crate::render::shadow_layer::ShadowLayer,
     /// Process GPU resources for the native final client-pixel shake copy.
     pub(crate) screen_presentation: crate::render::screen_presentation::ScreenPresentationPass,
     /// Reusable GPU instance buffers — avoids per-frame GPU buffer allocation.

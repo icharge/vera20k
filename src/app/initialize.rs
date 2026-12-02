@@ -824,6 +824,11 @@ impl App {
             );
         }
         let combat_light_renderer = crate::render::combat_light::CombatLightRenderer::new(&gpu);
+        let shadow_layer = crate::render::shadow_layer::ShadowLayer::new(
+            &gpu.device,
+            &batch_renderer,
+            gpu.surface_format,
+        );
         let performance_overlay =
             crate::app::diagnostics::performance_overlay::PerformanceOverlay::new(
                 &gpu,
@@ -1558,6 +1563,7 @@ impl App {
                 batch_renderer,
                 performance_overlay,
                 combat_light_renderer,
+                shadow_layer,
                 screen_presentation:
                     crate::render::screen_presentation::ScreenPresentationPass::new(),
                 terrain_draw_renderer,

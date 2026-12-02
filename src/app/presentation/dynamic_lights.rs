@@ -21,8 +21,6 @@ use crate::sim::projectile::ProjectileCoord;
 const MAX_MASK: i32 = 63;
 /// `combat_light.wgsl`'s additive light flag; the colour rides in bits 8..31.
 const ADDITIVE: u32 = 16;
-/// `combat_light.wgsl`'s shadow flag; the strength rides in bits 8..15.
-const SHADE: u32 = 32;
 /// The warm light round lit buildings, 0..=255 a channel.
 const BUILDING_COLOUR: [i32; 3] = [255, 170, 90];
 /// A headlight's warm white, 0..=255 a channel.
@@ -139,6 +137,75 @@ impl DynamicLights {
     }
 }
 
+/// A voxel unit's shadow stencil the sun shadow layer draws instead
+/// ([`crate::render::shadow_layer`]): its Display layer, atlas and instance.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DivertedShadow {
+    pub layer: usize,
+    pub target: crate::app::presentation::render::draw_plan_lowering::ObjectTexture,
+    pub instance: u32,
+}
+
+/// The sun shadow layer's darkness (0..1) and blur, in screen pixels.
+pub(crate) fn shadow_darkness(settings: DynamicLights, lit: LightingProfileUnits) -> f32 {
+    (f64::from(settings.shadows) / 100.0 * (1.0 - 0.6 * darkness(lit)) * 0.85) as f32
+}
+
+/// Under the Enhanced shader, take every voxel unit's own shadow stencil out
+/// of the battlefield draw (it draws clear) and hand it to the sun shadow
+/// layer, leaned away from the lab's sun: the instance's `fx_params.xy`
+/// carry the screen direction the shadow falls, scaled by its stretch
+/// (`shadow_layer.wgsl`). The Classic shader, or no shadow, diverts nothing.
+pub(crate) fn divert_shadows(
+    settings: DynamicLights,
+    layers: &mut [crate::app::presentation::render::draw_plan_lowering::ObjectLayerPass],
+) -> Vec<DivertedShadow> {
+    use crate::app::presentation::render::draw_plan_lowering::ObjectTexture;
+    use crate::render::draw_state::FX_SHADOW;
+    let mut diverted = Vec::new();
+    if settings.shader != LabShader::Enhanced || settings.shadows <= 0 {
+        return diverted;
+    }
+    // Away from the sun, on screen: a ground step (x, y) draws at screen
+    // (x - y, (x + y) / 2).
+    let away = f64::from((settings.sun + 180).rem_euclid(360)).to_radians();
+    let ground = [away.sin(), -away.cos()];
+    let screen = [ground[0] - ground[1], (ground[0] + ground[1]) / 2.0];
+    let length = screen[0].hypot(screen[1]).max(1e-6);
+    let stretch = 0.35 * f64::from(settings.shadow_length);
+    let fall = [
+        (screen[0] / length * stretch) as f32,
+        (screen[1] / length * stretch) as f32,
+    ];
+    for (layer, pass) in layers.iter_mut().enumerate() {
+        for run in &pass.runs {
+            if !matches!(
+                run.target,
+                ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_)
+            ) {
+                continue;
+            }
+            for index in run.start..run.start + run.count {
+                let Some(instance) = pass.instances.get_mut(index as usize) else {
+                    continue;
+                };
+                if instance.draw_state.fx_flags & FX_SHADOW == 0 {
+                    continue;
+                }
+                instance.alpha = 0.0;
+                instance.draw_state.fx_params[0] = fall[0];
+                instance.draw_state.fx_params[1] = fall[1];
+                diverted.push(DivertedShadow {
+                    layer,
+                    target: run.target,
+                    instance: index,
+                });
+            }
+        }
+    }
+    diverted
+}
+
 /// How dark the lit profile makes the map, 0.0 (day) ..= 1.0 (night): full at
 /// an ambient of 0.40 and below, none from 0.85 up.
 pub(crate) fn darkness(lit: LightingProfileUnits) -> f64 {
@@ -182,62 +249,6 @@ pub(crate) fn records(
             flags: additive(light_colour(light.tint), 0.55 * dark),
         };
         records.extend(std::iter::repeat_n(record, repeat));
-    }
-    // Soft sun shadows, under everything the lights add: strongest by day,
-    // a faint moon shadow at night.
-    let shade = f64::from(settings.shadows) / 100.0 * (1.0 - 0.6 * dark);
-    if shade >= 0.02 {
-        // The sun's direction as a DirStruct; shadows fall the other way.
-        let away = ((settings.sun + 180).rem_euclid(360) as u32 * 65536 / 360) as u16;
-        let [dx, dy] = ahead(away);
-        let step = crate::render::sun_shadow::STEP_LEPTONS;
-        let layer = crate::render::sun_shadow::layer_for(away);
-        let mut cast = |x: i32, y: i32, z: i32, strength: f64| {
-            for step_index in 0..settings.shadow_length {
-                let reach = f64::from(step * step_index);
-                records.push(CombatLightDrawRecord {
-                    coord: ProjectileCoord::new(
-                        x + (dx * reach) as i32,
-                        y + (dy * reach) as i32,
-                        z,
-                    ),
-                    surface_index: layer,
-                    flags: SHADE | (((strength * 255.0).clamp(0.0, 255.0) as u32) << 8),
-                });
-            }
-        };
-        for (object, _) in crate::app::presentation::instances::drawn_display_entities(frame) {
-            if object.in_tube || object.on_carryall {
-                continue;
-            }
-            let coord = crate::sim::movement::ground_pose::position_world_coord(&object.position);
-            match object.category() {
-                EntityCategory::Unit => cast(coord.x, coord.y, coord.z, shade),
-                EntityCategory::Infantry => cast(coord.x, coord.y, coord.z, shade * 0.5),
-                EntityCategory::Structure => {
-                    let Some((width, height)) = types.and_then(|(interner, rules)| {
-                        interner
-                            .object_type(object.type_ref(), rules)
-                            .map(|kind| kind.foundation.dimensions())
-                    }) else {
-                        continue;
-                    };
-                    // Each foundation cell casts; their overlap darkens the
-                    // middle, so a building's shadow keeps its shape.
-                    for cell_x in 0..i32::from(width) {
-                        for cell_y in 0..i32::from(height) {
-                            cast(
-                                coord.x + cell_x * 256,
-                                coord.y + cell_y * 256,
-                                coord.z,
-                                shade * 0.55,
-                            );
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
     }
     // Warm light spilling round lit buildings, as wide as their foundation.
     // VERA's look, not a gamemd light: every structure bigger than a wall.

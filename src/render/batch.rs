@@ -126,7 +126,7 @@ pub(crate) const SPRITE_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; INSTANCE_AT
 ];
 
 /// Size of one SpriteInstance in bytes.
-const INSTANCE_STRIDE: u64 = std::mem::size_of::<SpriteInstance>() as u64;
+pub(crate) const INSTANCE_STRIDE: u64 = std::mem::size_of::<SpriteInstance>() as u64;
 
 /// WGSL of the stroke draw ([`BatchRenderer::draw_surface_strokes`]).
 pub(crate) const SURFACE_STROKE_SHADER: &str = include_str!("surface_strokes.wgsl");

@@ -74,6 +74,9 @@ pub(super) struct DrawPassData<'a> {
     /// VERA's dynamic lights and soft shadows (`dynamic_lights`), drawn on
     /// the ground before the object layers.
     pub ground_lights: std::ops::Range<usize>,
+    /// Voxel units' shadows for the sun shadow layer, and how dark it is.
+    pub shadow_marks: &'a [crate::app::presentation::dynamic_lights::DivertedShadow],
+    pub shadow_darkness: f32,
     pub sidebar_unavailable: &'a [SpriteInstance],
     pub sidebar_flash: &'a [SpriteInstance],
     pub sidebar_gclock: &'a [SpriteInstance],
@@ -766,6 +769,48 @@ pub(super) fn dispatch_draw_passes(
     renderer
         .terrain_draw_renderer
         .note_external_passes(encoder, 1);
+    // VERA's sun shadow layer (debug lighting lab): the diverted voxel unit
+    // shadows, leaned and blurred, darken the ground before the bodies.
+    if !data.shadow_marks.is_empty() {
+        use super::draw_plan_lowering::ObjectTexture;
+        let marks: Vec<_> = data
+            .shadow_marks
+            .iter()
+            .filter_map(|mark| {
+                let (buffer, _) = pool.get_page("object_layer", mark.layer)?;
+                let atlas = match mark.target {
+                    ObjectTexture::UnitAtlasPage(page) => match_state
+                        .match_presentation
+                        .unit_atlas
+                        .as_ref()?
+                        .page_texture(page)?,
+                    ObjectTexture::UnitPosePage(page) => pose_cache.page_texture(page)?,
+                    _ => return None,
+                };
+                Some(crate::render::shadow_layer::ShadowMark {
+                    atlas,
+                    buffer,
+                    instance: mark.instance,
+                })
+            })
+            .collect();
+        let camera = renderer.batch_renderer.camera_uniform();
+        renderer.shadow_layer.draw(
+            &renderer.gpu.device,
+            &renderer.gpu.queue,
+            encoder,
+            &renderer.batch_renderer,
+            view,
+            [camera.screen_size[0] as u32, camera.screen_size[1] as u32],
+            [tac_x, tac_y, tac_w, tac_h],
+            &marks,
+            data.shadow_darkness,
+            2.0 * camera.zoom,
+        );
+        renderer
+            .terrain_draw_renderer
+            .note_external_passes(encoder, 2);
+    }
     // VERA's dynamic lights and soft shadows (debug lighting lab) edit the
     // ground and building bases before any body draws over them. Empty, as
     // with the Classic shader, it draws nothing.
