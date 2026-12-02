@@ -62,6 +62,45 @@ pub(crate) fn modern_panel_layout(
     layout_of(StyleSpec::of(style), screen_w, screen_h, buttons)
 }
 
+/// Whether `spec` leaves every button of a page in the window, inside the
+/// panel and clear of the next, at the window sizes players use: None when
+/// it does, else the first window and button count where it does not. A
+/// layout that fails this can leave a player without a button to press.
+pub(crate) fn buttons_fit(spec: &'static StyleSpec) -> Option<String> {
+    let inside = |outer: RectPx, inner: RectPx| {
+        inner.x >= outer.x
+            && inner.y >= outer.y
+            && inner.x + inner.w <= outer.x + outer.w
+            && inner.y + inner.h <= outer.y + outer.h
+    };
+    for (w, h) in [
+        (800, 600),
+        (1024, 768),
+        (1280, 720),
+        (1920, 1080),
+        (2560, 1080),
+    ] {
+        for count in [1, 3, MAIN_MENU_BUTTONS] {
+            let layout = layout_of(spec, w, h, count);
+            let fits = inside(layout.screen, layout.panel)
+                && layout
+                    .buttons
+                    .iter()
+                    .all(|b| b.w > 0 && b.h > 0 && inside(layout.panel, *b))
+                && layout
+                    .buttons
+                    .windows(2)
+                    .all(|pair| pair[0].y + pair[0].h <= pair[1].y);
+            if !fits {
+                return Some(format!(
+                    "in a {w}x{h} window a page of {count} buttons does not fit its panel"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// [`modern_panel_layout`] from a style's layout `spec`.
 fn layout_of(
     spec: &'static StyleSpec,

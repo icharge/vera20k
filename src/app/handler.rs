@@ -2008,7 +2008,7 @@ impl ApplicationHandler for App {
             && crate::app::frontend::modern_intro::takes_event(
                 &mut state.frontend,
                 &event,
-                std::time::Instant::now(),
+                crate::util::time::Instant::now(),
             )
         {
             return;

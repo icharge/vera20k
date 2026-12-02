@@ -137,7 +137,7 @@ pub(crate) fn ensure_art(
             &renderer.gpu,
             &renderer.batch_renderer,
             pack,
-            &layout.spec.radar,
+            layout.spec,
             &mut frontend.menu_pack_notes,
         );
         if let Some(radar) = frontend.radar_menu_art.as_mut() {
@@ -172,14 +172,14 @@ pub(crate) fn ensure_art(
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PageEntry {
     page: super::menu_page_render::FamilyPage,
-    since: std::time::Instant,
+    since: crate::util::time::Instant,
 }
 
 /// How far the current page's panel has come in: 0 as it opens, 1 in place,
 /// eased to settle gently.
 pub(crate) fn entry_progress(
     frontend: &crate::app::frontend::state::FrontendState,
-    now: std::time::Instant,
+    now: crate::util::time::Instant,
 ) -> f32 {
     // How long a page's panel takes to come in (`[Panel] PageTime=`).
     let page_s = crate::ui::main_menu_shell::StyleSpec::of(frontend.menu_style).page_ms / 1000.0;
@@ -192,7 +192,7 @@ pub(crate) fn entry_progress(
 
 /// How far the panel is in: in as the page opens, out again over the
 /// page's teardown slide when one of its buttons leaves it.
-fn panel_in(frontend: &crate::app::frontend::state::FrontendState, now: std::time::Instant) -> f32 {
+fn panel_in(frontend: &crate::app::frontend::state::FrontendState, now: crate::util::time::Instant) -> f32 {
     let leaving =
         super::shell_transition::shell_exit_progress(&frontend.shell_exit).map_or(0.0, |t| t * t);
     entry_progress(frontend, now).min(1.0 - leaving)
@@ -203,7 +203,7 @@ fn panel_in(frontend: &crate::app::frontend::state::FrontendState, now: std::tim
 fn track_page(
     frontend: &mut crate::app::frontend::state::FrontendState,
     page: Option<super::menu_page_render::FamilyPage>,
-    now: std::time::Instant,
+    now: crate::util::time::Instant,
 ) {
     match page {
         Some(page) if frontend.modern_page.is_some_and(|entry| entry.page == page) => {}
@@ -216,7 +216,7 @@ fn track_page(
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LogoGlide {
     rect: [f32; 4],
-    at: std::time::Instant,
+    at: crate::util::time::Instant,
 }
 
 impl LogoGlide {
@@ -256,7 +256,7 @@ fn glide_logo(
     track_page(
         frontend,
         page.filter(|_| panel_page),
-        std::time::Instant::now(),
+        crate::util::time::Instant::now(),
     );
     let (Some(native), Some(page), true) = (native, page, panel_page) else {
         frontend.modern_logo = None;
@@ -275,7 +275,7 @@ fn glide_logo(
         frontend.modern_logo = None;
         return;
     };
-    let now = std::time::Instant::now();
+    let now = crate::util::time::Instant::now();
     let as_f32 = |r: RectPx| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
     let goal = as_f32(target);
     let from = frontend.modern_logo.map_or_else(
@@ -855,7 +855,7 @@ pub(crate) fn modern_frame<'a>(
         &buttons,
         text,
         reveal,
-        panel_in(frontend, std::time::Instant::now()),
+        panel_in(frontend, crate::util::time::Instant::now()),
         frontend.modern_frame.map_or(1.0, FrameFade::alpha),
     );
     frame.labels = paint.labels;

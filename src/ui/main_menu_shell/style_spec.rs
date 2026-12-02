@@ -361,11 +361,7 @@ impl StyleSpec {
     pub(crate) fn set_own(style: super::MenuStyle, file: Option<&[u8]>) -> Vec<SpecProblem> {
         let (own, problems) = match file {
             Some(bytes) => {
-                let own = parse(bytes);
-                let (spec, problems) = match style {
-                    super::MenuStyle::Radar => Self::read(&[&MODERN_INI, &RADAR_INI, &own]),
-                    _ => Self::read(&[&MODERN_INI, &own]),
-                };
+                let (spec, problems) = Self::read_own(style, bytes);
                 let spec: &'static Self = Box::leak(Box::new(spec));
                 (Some((style, spec)), problems)
             }
@@ -373,6 +369,17 @@ impl StyleSpec {
         };
         *OWN.write().unwrap_or_else(PoisonError::into_inner) = own;
         problems
+    }
+
+    /// The layout a pack's own `menu.ini` (`file`, its bytes) gives when
+    /// written over `style`'s built-in one, with what in it could not be
+    /// used.
+    pub(crate) fn read_own(style: super::MenuStyle, file: &[u8]) -> (Self, Vec<SpecProblem>) {
+        let own = parse(file);
+        match style {
+            super::MenuStyle::Radar => Self::read(&[&MODERN_INI, &RADAR_INI, &own]),
+            _ => Self::read(&[&MODERN_INI, &own]),
+        }
     }
 
     /// The layout `files` write, each over the one before it, with what

@@ -55,10 +55,9 @@ const FILES: [&str; 15] = [
 /// The size a replacement picture must have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PictureSize {
-    /// The built-in picture's, where the code places it by that size.
-    AsBuiltIn,
     /// This width and height: the size the style's layout says its slice
-    /// lines are measured on (`[Frame] Size=`).
+    /// lines are measured on (`[Frame] Size=`), or the size the radar's
+    /// code places a layer by.
     Exactly(u32, u32),
     /// This width at any height (`[Panel] ArtWidth=`).
     Width(u32),
@@ -69,15 +68,10 @@ pub(crate) enum PictureSize {
 }
 
 impl PictureSize {
-    /// Whether a `width` x `height` picture may stand for one whose
-    /// built-in picture is `built_in`; with the size it must have, as the
-    /// log words it.
-    fn takes(self, (width, height): (u32, u32), built_in: (u32, u32)) -> Result<(), String> {
+    /// Whether a `width` x `height` picture has this size; without it, the
+    /// size it must have, as the log words it.
+    pub(crate) fn takes(self, (width, height): (u32, u32)) -> Result<(), String> {
         let (ok, wanted) = match self {
-            Self::AsBuiltIn => (
-                (width, height) == built_in,
-                format!("{}x{}", built_in.0, built_in.1),
-            ),
             Self::Exactly(w, h) => ((width, height) == (w, h), format!("{w}x{h}")),
             Self::Width(w) => (width == w, format!("{w} wide")),
             Self::Height(h) => (height == h, format!("{h} high")),
@@ -85,6 +79,29 @@ impl PictureSize {
         };
         if ok { Ok(()) } else { Err(wanted) }
     }
+}
+
+/// The size a style's own picture `name` must have under its layout `spec`:
+/// the frame's and its grid's the `[Frame] Size=`, the panel's the `[Panel]
+/// ArtWidth=`, a button's the `[Buttons] ArtHeight=`; the radar's layers the
+/// size its code places them by; the map and the logos any. None for a name
+/// no style reads. The art builders and `asset menu-check` both ask here.
+pub(crate) fn picture_size(name: &str, spec: &StyleSpec) -> Option<PictureSize> {
+    let px = |v: f32| v.round().clamp(1.0, 8192.0) as u32;
+    Some(match name {
+        "frame.png" | "frame_grid.png" => {
+            PictureSize::Exactly(px(spec.frame.size.0), px(spec.frame.size.1))
+        }
+        "panel.png" => PictureSize::Width(px(spec.panel_art.width)),
+        "button_normal.png" | "button_hover.png" | "button_pressed.png" | "button_disabled.png" => {
+            PictureSize::Height(px(spec.button_art_height))
+        }
+        "grid.png" => PictureSize::Exactly(1920, 1080),
+        "sweep.png" => PictureSize::Exactly(960, 540),
+        "blip.png" | "pulse.png" => PictureSize::Exactly(128, 128),
+        "map.png" | "logo_yr.png" | "logo_ra2.png" => PictureSize::Any,
+        _ => return None,
+    })
 }
 
 /// Where one style's pictures come from, in the order they are asked.
@@ -296,7 +313,7 @@ impl MenuPack {
                 note(format!("{name} could not be read"));
                 return None;
             };
-            if let Err(wanted) = size.takes(picture.dimensions(), built_in.dimensions()) {
+            if let Err(wanted) = size.takes(picture.dimensions()) {
                 note(format!(
                     "{name} is {}x{}, must be {wanted}",
                     picture.width(),
@@ -384,7 +401,7 @@ mod tests {
         let pack = MenuPack::find("Modern", Some(mod_dir.path()), Some(settings.path()));
         let mut notes = Vec::new();
         let mut first = |name: &str| {
-            pack.picture(name, &built_in, PictureSize::AsBuiltIn, &mut notes)
+            pack.picture(name, &built_in, PictureSize::Exactly(4, 2), &mut notes)
                 .unwrap()
                 .get_pixel(0, 0)
                 .0
@@ -413,7 +430,7 @@ mod tests {
         let mut notes = Vec::new();
         for name in ["frame.png", "panel.png", "frame.png"] {
             let picture = pack
-                .picture(name, &built_in, PictureSize::AsBuiltIn, &mut notes)
+                .picture(name, &built_in, PictureSize::Exactly(4, 2), &mut notes)
                 .unwrap();
             assert_eq!(picture.get_pixel(0, 0).0, [1, 1, 1, 255], "{name}");
         }
@@ -440,6 +457,22 @@ mod tests {
             .picture("frame.png", &built_in, PictureSize::Any, &mut notes)
             .unwrap();
         assert_eq!(notes.len(), 3, "{notes:?}");
+        // The size each name must have comes from the style's layout.
+        let modern = StyleSpec::of(MenuStyle::Modern);
+        assert_eq!(
+            picture_size("frame.png", modern),
+            Some(PictureSize::Exactly(1672, 941))
+        );
+        assert_eq!(
+            picture_size("panel.png", modern),
+            Some(PictureSize::Width(842))
+        );
+        assert_eq!(
+            picture_size("button_hover.png", modern),
+            Some(PictureSize::Height(160))
+        );
+        assert_eq!(picture_size("map.png", modern), Some(PictureSize::Any));
+        assert_eq!(picture_size("notes.txt", modern), None);
         assert_eq!(any.dimensions(), (8, 2));
     }
 

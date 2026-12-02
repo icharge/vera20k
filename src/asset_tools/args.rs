@@ -100,6 +100,7 @@ USAGE
   asset wasm-check <module.wasm|map>          Wasm module load checks (no retail needed)
   asset wasm-embed <map> <rules.wasm> <out>   embed rules.wasm in a copy of the map
   asset wasm-extract <map> <out.wasm>         write a map's embedded rules.wasm
+  asset menu-check <menus/Style folder>       check a menu style's files (no retail needed)
 
 VERBS
   ini-get <SECTION> <KEY>  Inspect exact authored values and a production INI accessor.

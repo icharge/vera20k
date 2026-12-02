@@ -278,6 +278,21 @@ the base style's built-in layout, and a picture the folder lacks is the base sty
   A pack whose folder is gone (its mod is not selected) draws as its base style and
   keeps its row in the list under its folder's name.
 
+### Check a style without starting the game
+
+`asset menu-check <folder>` reads a style's folder the way the game does and prints what
+is wrong with it: a key of `menu.ini` that takes no such value, a picture of the wrong
+size or one that is no PNG, a file no style reads, a folder name the game would not
+list, and a layout whose buttons do not fit their panel. It needs no game files.
+
+```sh
+asset menu-check "Mods/My Mod/menus/Steel"
+```
+
+It prints one JSON object. `ok` is `true` when the folder is sound and `problems` lists
+what is not; the tool exits with an error code when there are any, so a mod's build
+script can stop on it.
+
 ## The battle behind the menu
 
 `[VERA] MenuDemoMap=` picks what plays behind the menus (docs/menu-demo.md). Options

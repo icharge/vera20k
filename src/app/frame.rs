@@ -1714,7 +1714,7 @@ impl App {
         let reveal = crate::app::frontend::modern_intro::frame(
             &mut state.frontend,
             state.persistence.options_profile.modern_hide_menu,
-            std::time::Instant::now(),
+            crate::util::time::Instant::now(),
         );
         state.renderer.modern_reveal =
             crate::app::frontend::modern_intro::active(&state.frontend).then_some(reveal);

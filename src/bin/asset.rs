@@ -34,13 +34,21 @@ fn main() {
     // Logs go to stderr; stdout is reserved for the JSON payload.
     let _ = vera20k::util::logging::init_stderr_logger("warn");
 
-    // Wasm module verbs take their own arguments and need no retail install.
+    // Wasm module verbs and the menu style check take their own arguments
+    // and need no retail install.
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if let Some((verb, rest)) = argv.split_first()
         && let Some(result) = vera20k::asset_tools::verb_wasm::run(verb, rest)
+            .or_else(|| vera20k::asset_tools::verb_menu::run(verb, rest))
     {
         match result {
-            Ok(report) => println!("{report}"),
+            Ok(report) => {
+                println!("{report}");
+                // A check that found mistakes says so in its report.
+                if report.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                    std::process::exit(EXIT_FAILED);
+                }
+            }
             Err(error) => {
                 print_error(&error, Some("run `asset --help` for the verb list"));
                 std::process::exit(EXIT_FAILED);

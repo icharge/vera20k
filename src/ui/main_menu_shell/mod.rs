@@ -20,7 +20,7 @@ pub(crate) use modern::{
     tv_x, tv_y,
 };
 pub(crate) use modern_panel::{
-    MAIN_MENU_BUTTONS, ModernPanelLayout, compute_modern_main_menu_layout,
+    MAIN_MENU_BUTTONS, ModernPanelLayout, buttons_fit, compute_modern_main_menu_layout,
     compute_modern_page_layout, modern_panel_layout,
 };
 pub(crate) use state::HAS_EDITION_SWITCH;

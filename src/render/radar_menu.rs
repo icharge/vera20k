@@ -19,9 +19,9 @@ use image::{ImageFormat, RgbaImage};
 
 use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
 use crate::render::gpu::GpuContext;
-use crate::render::menu_pack::{MenuPack, PictureSize};
+use crate::render::menu_pack::{MenuPack, picture_size};
 use crate::render::shell_paint;
-use crate::ui::main_menu_shell::RadarSpec;
+use crate::ui::main_menu_shell::{RadarSpec, StyleSpec};
 use crate::ui::shell::geom::RectPx;
 
 const MAP_PNG: &[u8] = include_bytes!("radar_menu/map.png");
@@ -179,11 +179,11 @@ impl RadarMenuArt {
         gpu: &GpuContext,
         batch: &BatchRenderer,
         pack: &MenuPack,
-        radar: &RadarSpec,
+        spec: &StyleSpec,
         notes: &mut Vec<String>,
     ) {
         if current.is_none() {
-            *current = Self::build(gpu, batch, pack, radar, notes);
+            *current = Self::build(gpu, batch, pack, spec, notes);
         }
     }
 
@@ -191,13 +191,13 @@ impl RadarMenuArt {
         gpu: &GpuContext,
         batch: &BatchRenderer,
         pack: &MenuPack,
-        radar: &RadarSpec,
+        spec: &StyleSpec,
         notes: &mut Vec<String>,
     ) -> Option<Self> {
-        let map = pack.picture("map.png", MAP_PNG, PictureSize::Any, notes)?;
         let mut decode = |name: &str, built_in: &[u8]| {
-            pack.picture(name, built_in, PictureSize::AsBuiltIn, notes)
+            pack.picture(name, built_in, picture_size(name, spec)?, notes)
         };
+        let map = decode("map.png", MAP_PNG)?;
         let grid = decode("grid.png", GRID_PNG)?;
         let sweep = decode("sweep.png", SWEEP_PNG)?;
         let (blip, pulse) = (
@@ -240,7 +240,7 @@ impl RadarMenuArt {
             sprites: texture(&sprites),
             sweep_texture,
             sweep: sweep_batch,
-            polar: polar_form(&sweep, radar.peak_deg),
+            polar: polar_form(&sweep, spec.radar.peak_deg),
             cells: sweep_cells(),
             pixels,
             drawn_at: None,

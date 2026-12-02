@@ -10,7 +10,7 @@
 //! Presentation only: the menu, its buttons and every page they open are the
 //! retail main menu's.
 
-use std::time::{Duration, Instant};
+use crate::util::time::{Duration, Instant};
 
 use winit::event::{ElementState, WindowEvent};
 
