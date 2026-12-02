@@ -248,6 +248,10 @@ pub(crate) enum MenuBackground {
     Random,
     /// A campaign record of `[Battles]` (`ALL1`, `SOV5`, `TUT1`), by its id.
     Mission(String),
+    /// A map file of a mod's or the player's own (`Map:mybattle.map`),
+    /// found as the game finds any map: in the selected mod's folder or the
+    /// player's Maps folder. It plays as VERA's own battles do.
+    Map(String),
     /// Several of the above, played in turn (`Frontline,Invasion,ALL5`):
     /// each time the battle on screen starts over, the next takes its place.
     List(Vec<MenuBackground>),
@@ -266,6 +270,7 @@ impl MenuBackground {
             Self::Invasion => "Invasion".to_owned(),
             Self::Random => "Random".to_owned(),
             Self::Mission(id) => id.clone(),
+            Self::Map(file) => format!("Map:{file}"),
             Self::List(items) => items
                 .iter()
                 .map(Self::ini_value)
@@ -298,6 +303,27 @@ impl MenuBackground {
 
     fn single(value: &str) -> Self {
         let value = value.trim();
+        // `Map:` and a file's name, which may be nothing but a name: no
+        // folder in it, and a map's ending.
+        if let Some(file) = value
+            .get(..4)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("map:"))
+            .map(|_| value[4..].trim())
+        {
+            let lower = file.to_ascii_lowercase();
+            let named = !file.is_empty()
+                && file.len() <= 64
+                && !file.starts_with('.')
+                && !file.contains(['/', '\\', ':'])
+                && [".map", ".mpr", ".yrm"]
+                    .iter()
+                    .any(|end| lower.ends_with(end));
+            return if named {
+                Self::Map(file.to_owned())
+            } else {
+                Self::Off
+            };
+        }
         match value.to_ascii_lowercase().as_str() {
             "" | "off" | "no" | "0" | "none" => Self::Off,
             "frontline" => Self::Frontline,
@@ -334,6 +360,7 @@ impl MenuBackground {
             Self::Invasion => crate::i18n::tr("VERA:MenuBackgroundInvasion"),
             Self::Random => crate::i18n::tr("VERA:MenuBackgroundRandom"),
             Self::Mission(id) => mission_label(id),
+            Self::Map(file) => file.clone(),
             Self::List(items) => items
                 .iter()
                 .map(Self::label)
@@ -459,6 +486,17 @@ mod tests {
             MenuBackground::from_ini_value("Invasion,off"),
             MenuBackground::Invasion
         );
+        // A map of a mod's or the player's own, by its file's name alone.
+        let map = MenuBackground::from_ini_value("map: MyBattle.map ");
+        assert_eq!(map, MenuBackground::Map("MyBattle.map".to_owned()));
+        assert_eq!(map.ini_value(), "Map:MyBattle.map");
+        for bad in ["Map:", "Map:../x.map", "Map:a\\b.map", "Map:notes.txt"] {
+            assert_eq!(
+                MenuBackground::from_ini_value(bad),
+                MenuBackground::Off,
+                "{bad}"
+            );
+        }
         for off in ["", "  ", "Off", "no"] {
             assert_eq!(MenuBackground::from_ini_value(off), MenuBackground::Off);
         }

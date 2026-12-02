@@ -103,11 +103,19 @@ pub(crate) fn ensure_art(
             .menu_pack
             .as_ref()
             .and_then(crate::render::menu_pack::MenuPack::layout_file);
+        let battle_before = crate::ui::main_menu_shell::StyleSpec::of(frontend.menu_style)
+            .battle
+            .clone();
         for problem in
             crate::ui::main_menu_shell::StyleSpec::set_own(frontend.menu_style, own.as_deref())
         {
             log::warn!("{folder} menu's menu.ini: {problem}");
             frontend.menu_pack_notes.push(format!("menu.ini {problem}"));
+        }
+        // A style that now asks for another battle gets it the next time
+        // the main menu is at rest.
+        if crate::ui::main_menu_shell::StyleSpec::of(frontend.menu_style).battle != battle_before {
+            frontend.menu_demo.reconfigure();
         }
         // The style's own module (`frontend::menu_module`) goes with the
         // files it was loaded from, and what it moved with it.

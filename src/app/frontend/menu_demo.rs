@@ -327,6 +327,7 @@ impl MenuDemo {
                 )),
             ),
             MenuBackground::Mission(id) => begin_mission(state, id, None),
+            MenuBackground::Map(file) => begin_mission(state, DEFAULT_MISSION, Some(file)),
             MenuBackground::Random => begin_random_battle(state),
             // `next_in_turn` takes an entry out of any list with one.
             MenuBackground::List(_) => Err("The battle list names no battle".to_owned()),
@@ -383,7 +384,12 @@ pub(crate) fn configured_background(
         return MenuBackground::Off;
     }
     match MenuBackground::from_ini_value(&profile.menu_demo_map) {
-        MenuBackground::Off => DEFAULT_BACKGROUND,
+        // The player picked none: the style's own (`[Style] Battle=`), or
+        // else Frontline.
+        MenuBackground::Off => crate::ui::main_menu_shell::StyleSpec::of(profile.menu_style)
+            .battle
+            .clone()
+            .unwrap_or(DEFAULT_BACKGROUND),
         background => background,
     }
 }

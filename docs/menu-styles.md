@@ -198,7 +198,7 @@ centred logo.
 
 | Section | Keys |
 | --- | --- |
-| `[Style]` | `Design` (the window size the lengths are written for), `Reveal` (the logo and panel between rest and the menu) |
+| `[Style]` | `Design` (the window size the lengths are written for), `Reveal` (the logo and panel between rest and the menu), `Battle` (the battle behind the style's menus; see [A style's own battle](#a-styles-own-battle)) |
 | `[Frame]` | `Size`, `Slice` (left, top, right, bottom), `Band`, `Plate`, `Grid`, `Bar`, `Stripes`, `Show` (`yes` or `no`), `Fade` (out over a page in its own layout, and back in) |
 | `[ScanLights]` | `Count` (0 for none), `Period` (one round), `Length` (a share of the window's side), `Color` |
 | `[BarChase]` | `Period` (one run), `Segments`, `Trail` |
@@ -297,6 +297,32 @@ Enter writes `[Panel] Hold=`, `X=`, `Y=` and `[Logo] X=`, `Y=` into the style's
 else one in the settings folder beside `VERA.INI`, which it makes if there is none.
 The menu shows where it saved. Other numbers (sizes, slice lines, times, colours) are
 not dragged: write them in the file, which the game reloads as you save it.
+
+### A style's own battle
+
+A style can say which battle plays behind its menus:
+
+```ini
+[Style]
+Battle=Invasion
+```
+
+`Battle=` takes what `[VERA] MenuDemoMap=` takes: `Frontline`, `Invasion`, `Random`, a
+campaign mission such as `ALL5`, or several with commas between them, played in turn.
+It also takes a map of your own, written `Map:` and the file's name:
+
+```ini
+[Style]
+Battle=Map:steel-battle.map
+```
+
+The game finds that file as it finds any map: in the selected mod's folder or in the
+player's Maps folder, not in the style's folder. It plays the way Frontline does, under
+no campaign. The name may not hold a folder, and it ends in `.map`, `.mpr` or `.yrm`.
+
+The player's own pick under **Battle Behind Menus** wins. The style's battle plays when
+they picked none, and Frontline when neither names one. Radar draws no battle, so the
+key does nothing in a style that starts from it.
 
 ### A module for your style
 

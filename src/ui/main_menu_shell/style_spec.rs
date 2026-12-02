@@ -160,6 +160,9 @@ pub(crate) struct RadarSpec {
 pub(crate) struct StyleSpec {
     /// The window size the design lengths are written for.
     pub(crate) design: (f32, f32),
+    /// The battle the style asks for behind its menus (`[Style] Battle=`,
+    /// as `[VERA] MenuDemoMap=` writes one); the player's own pick wins.
+    pub(crate) battle: Option<super::MenuBackground>,
     pub(crate) frame: FrameArt,
     pub(crate) panel_art: PanelArt,
     pub(crate) panel_hold: PanelHold,
@@ -264,6 +267,7 @@ impl StyleSpec {
     /// all. The built-in files write every key over it.
     const FLOOR: Self = Self {
         design: (1280.0, 720.0),
+        battle: None,
         frame: FrameArt {
             size: (1280.0, 720.0),
             edges: [0.0; 4],
@@ -441,6 +445,13 @@ impl StyleSpec {
         let r = &mut reader;
         if let Some([w, h]) = r.lengths("Style", "Design", 1.0) {
             spec.design = (w, h);
+        }
+
+        if let Some(battle) = r.pick("Style", "Battle", |text| {
+            Some(super::MenuBackground::from_ini_value(text))
+                .filter(|battle| *battle != super::MenuBackground::Off)
+        }) {
+            spec.battle = Some(battle);
         }
 
         let frame = &mut spec.frame;
@@ -842,6 +853,14 @@ mod tests {
             StyleSpec::pack_heading(b"[Style]\nBase=Classic\n").0,
             MenuStyle::Modern
         );
+        // A style may name the battle behind its menus, a map of its own too.
+        let own = IniFile::from_str("[Style]\nBattle=Invasion,Map:steel.map\n");
+        let battle = StyleSpec::read(&[&MODERN_INI, &own]).0.battle;
+        assert_eq!(
+            battle.map(|battle| battle.ini_value()).as_deref(),
+            Some("Invasion,Map:steel.map")
+        );
+        assert_eq!(StyleSpec::built_in(MenuStyle::Modern).battle, None);
     }
 
     #[test]
