@@ -21,6 +21,7 @@ use crate::render::batch::{BatchRenderer, BatchTexture, SpriteInstance};
 use crate::render::gpu::GpuContext;
 use crate::render::menu_pack::{MenuPack, PictureSize};
 use crate::render::shell_paint;
+use crate::ui::main_menu_shell::RadarSpec;
 use crate::ui::shell::geom::RectPx;
 
 const MAP_PNG: &[u8] = include_bytes!("radar_menu/map.png");
@@ -44,44 +45,9 @@ const SWEEP_STEP: f32 = CANVAS.0 / SWEEP_W as f32;
 const ANGLES: usize = 1024;
 const RADII: usize = 280;
 
-/// One turn of the sweep, clockwise.
-const TURN_S: f64 = 4.5;
-/// The compass bearing (degrees, 0 up, clockwise) of the sweep's leading
-/// edge at rest: its sharp side, where the alpha rises steeply. The art
-/// fades towards higher bearings from its sharp side, so the game reads it
-/// mirrored about its brightest bearing (`polar_form`): the sharp side
-/// then leads a clockwise turn and the fade trails it.
-const LEADING_EDGE_DEG: f64 = 242.0;
-
-/// The blips, in canvas pixels: the four the art places (`09_radar_blips`)
-/// and more over the map, clear of the logo in the middle.
-const BLIPS: [(f32, f32); 10] = [
-    (709.0, 840.0),
-    (864.0, 912.0),
-    (752.0, 952.0),
-    (557.0, 1030.0),
-    (1250.0, 250.0),
-    (1560.0, 600.0),
-    (330.0, 520.0),
-    (1300.0, 880.0),
-    (560.0, 200.0),
-    (1700.0, 300.0),
-];
-/// A blip's dot across, and the pulse ring's widest, in canvas pixels; the
-/// art's dot fills 86 of its 128 pixels, its ring 122.
-const BLIP_DOT: f32 = 20.0;
+/// A blip's dot fills 86 of its art's 128 pixels, its pulse ring 122.
 const BLIP_ART_FILL: f32 = 86.0 / 128.0;
 const PULSE_ART_FILL: f32 = 122.0 / 128.0;
-const PULSE_WIDEST: f32 = 120.0;
-/// How long a blip stays lit after the sweep passes, and how long its
-/// pulse runs.
-const BLIP_FADE_S: f32 = 1.6;
-const PULSE_S: f32 = 1.4;
-/// What a blip keeps between passes.
-const BLIP_REST: f32 = 0.12;
-
-/// The map's tint: a touch darker than its art, so the menu reads over it.
-const MAP_TINT: [f32; 3] = [0.85; 3];
 
 pub(crate) struct RadarMenuArt {
     map: BatchTexture,
@@ -110,7 +76,6 @@ fn bearing(dx: f32, dy: f32) -> f32 {
 /// Where the sweep's art is brightest, as a compass bearing in degrees,
 /// and the canvas radius its angular profile is read at: near enough the
 /// pivot that every bearing of the wedge and its tail lies inside the art.
-const SWEEP_PEAK_DEG: f32 = 232.0;
 const PROFILE_RADIUS: f32 = 300.0;
 
 /// The sweep art's alpha in polar form: row `a` is bearing `a / ANGLES`,
@@ -119,7 +84,7 @@ const PROFILE_RADIUS: f32 = 300.0;
 /// profiles: across bearings at `PROFILE_RADIUS`, and outwards along its
 /// brightest bearing, held where that ray leaves the art. Their product is
 /// the sweep at every bearing and radius, with no cut edges when turned.
-fn polar_form(sweep: &RgbaImage) -> Vec<u8> {
+fn polar_form(sweep: &RgbaImage, peak_deg: f32) -> Vec<u8> {
     let (w, h) = (sweep.width() as i32, sweep.height() as i32);
     // The art's alpha at bearing `turn` (radians) and canvas radius
     // `radius`; `None` outside the art. The art is one channel (grey).
@@ -131,7 +96,7 @@ fn polar_form(sweep: &RgbaImage) -> Vec<u8> {
         ((0..w).contains(&x) && (0..h).contains(&y))
             .then(|| f32::from(sweep.get_pixel(x as u32, y as u32).0[0]))
     };
-    let peak = SWEEP_PEAK_DEG.to_radians();
+    let peak = peak_deg.to_radians();
     let mirrored = |turn: f32| 2.0 * peak - turn;
     let reference = sample(peak, PROFILE_RADIUS).unwrap_or(0.0).max(1.0);
     let mut held = 0.0;
@@ -169,19 +134,21 @@ fn sweep_cells() -> Vec<(u16, u16)> {
     cells
 }
 
-/// The sweep's turn at `now_ms`, as a share of a turn clockwise.
-fn sweep_turn(now_ms: u64) -> f64 {
-    ((now_ms as f64 / 1000.0) / TURN_S).fract()
+/// The sweep's turn at `now_ms`, as a share of a turn clockwise, at
+/// `turn_ms` a turn.
+fn sweep_turn(now_ms: u64, turn_ms: f32) -> f64 {
+    (now_ms as f64 / f64::from(turn_ms.max(1.0))).fract()
 }
 
 /// How long ago, in seconds, the sweep's leading edge last passed the
 /// bearing `at` (a share of a turn) at `now_ms`.
-fn since_swept(at: f32, now_ms: u64) -> f32 {
-    let edge = (LEADING_EDGE_DEG / 360.0 + sweep_turn(now_ms)).rem_euclid(1.0);
+fn since_swept(at: f32, now_ms: u64, radar: &RadarSpec) -> f32 {
+    let rest = f64::from(radar.edge_deg) / 360.0;
+    let edge = (rest + sweep_turn(now_ms, radar.turn_ms)).rem_euclid(1.0);
     // The edge moves to higher bearings: it is past `at` by how far above
     // `at` it now is.
     let behind = (edge - f64::from(at)).rem_euclid(1.0);
-    (behind * TURN_S) as f32
+    (behind * f64::from(radar.turn_ms) / 1000.0) as f32
 }
 
 /// The map's part that covers `window` at its own shape, cut evenly on the
@@ -212,16 +179,25 @@ impl RadarMenuArt {
         gpu: &GpuContext,
         batch: &BatchRenderer,
         pack: &MenuPack,
+        radar: &RadarSpec,
+        notes: &mut Vec<String>,
     ) {
         if current.is_none() {
-            *current = Self::build(gpu, batch, pack);
+            *current = Self::build(gpu, batch, pack, radar, notes);
         }
     }
 
-    fn build(gpu: &GpuContext, batch: &BatchRenderer, pack: &MenuPack) -> Option<Self> {
-        let decode =
-            |name: &str, built_in: &[u8]| pack.picture(name, built_in, PictureSize::AsBuiltIn);
-        let map = pack.picture("map.png", MAP_PNG, PictureSize::Any)?;
+    fn build(
+        gpu: &GpuContext,
+        batch: &BatchRenderer,
+        pack: &MenuPack,
+        radar: &RadarSpec,
+        notes: &mut Vec<String>,
+    ) -> Option<Self> {
+        let map = pack.picture("map.png", MAP_PNG, PictureSize::Any, notes)?;
+        let mut decode = |name: &str, built_in: &[u8]| {
+            pack.picture(name, built_in, PictureSize::AsBuiltIn, notes)
+        };
         let grid = decode("grid.png", GRID_PNG)?;
         let sweep = decode("sweep.png", SWEEP_PNG)?;
         let (blip, pulse) = (
@@ -264,7 +240,7 @@ impl RadarMenuArt {
             sprites: texture(&sprites),
             sweep_texture,
             sweep: sweep_batch,
-            polar: polar_form(&sweep),
+            polar: polar_form(&sweep, radar.peak_deg),
             cells: sweep_cells(),
             pixels,
             drawn_at: None,
@@ -273,9 +249,9 @@ impl RadarMenuArt {
 
     /// Turn the sweep picture to `now_ms`: redrawn only when it has turned
     /// a step since.
-    pub(crate) fn turn(&mut self, gpu: &GpuContext, now_ms: u64) {
-        let step = ((sweep_turn(now_ms) * ANGLES as f64).round() as i64).rem_euclid(ANGLES as i64)
-            as usize;
+    pub(crate) fn turn(&mut self, gpu: &GpuContext, now_ms: u64, radar: &RadarSpec) {
+        let turned = sweep_turn(now_ms, radar.turn_ms);
+        let step = ((turned * ANGLES as f64).round() as i64).rem_euclid(ANGLES as i64) as usize;
         if self.drawn_at == Some(step) {
             return;
         }
@@ -310,7 +286,13 @@ impl RadarMenuArt {
     /// The radar over `window` with its pivot at `pivot` (screen pixels), at
     /// `now_ms`. The map covers the window; the radar keeps the canvas's
     /// shape at the scale that covers the window.
-    pub(crate) fn scene(&self, window: RectPx, pivot: [f32; 2], now_ms: u64) -> RadarScene<'_> {
+    pub(crate) fn scene(
+        &self,
+        window: RectPx,
+        pivot: [f32; 2],
+        now_ms: u64,
+        radar: &RadarSpec,
+    ) -> RadarScene<'_> {
         let depth = shell_paint::MOVIE_DEPTH;
         let full = ([0.0, 0.0], [1.0, 1.0]);
         let at = [window.x as f32, window.y as f32];
@@ -319,7 +301,7 @@ impl RadarMenuArt {
             at,
             size,
             cover_uv(self.map_size, window),
-            MAP_TINT,
+            [radar.map; 3],
             1.0,
             depth,
         );
@@ -327,13 +309,17 @@ impl RadarMenuArt {
         let canvas_at = [pivot[0] - PIVOT.0 * s, pivot[1] - PIVOT.1 * s];
         let canvas = |x: f32, y: f32| [canvas_at[0] + x * s, canvas_at[1] + y * s];
         let canvas_size = [CANVAS.0 * s, CANVAS.1 * s];
-        let grid = shell_paint::quad(canvas_at, canvas_size, full, [1.0; 3], 0.9, depth);
-        let sweep = shell_paint::quad(canvas_at, canvas_size, full, [1.0; 3], 0.85, depth);
+        let grid = shell_paint::quad(canvas_at, canvas_size, full, [1.0; 3], radar.grid, depth);
+        let sweep = shell_paint::quad(canvas_at, canvas_size, full, [1.0; 3], radar.sweep, depth);
         let blip_uv = ([0.0, 0.0], [0.5, 1.0]);
         let pulse_uv = ([0.5, 0.0], [0.5, 1.0]);
-        let mut sprites = Vec::with_capacity(BLIPS.len() * 2);
-        for &(x, y) in &BLIPS {
-            let age = since_swept(bearing(x - PIVOT.0, y - PIVOT.1), now_ms);
+        let (pulse_s, fade_s) = (
+            (radar.pulse_ms / 1000.0).max(0.001),
+            (radar.blip_fade_ms / 1000.0).max(0.001),
+        );
+        let mut sprites = Vec::with_capacity(radar.blips.len() * 2);
+        for &(x, y) in &radar.blips {
+            let age = since_swept(bearing(x - PIVOT.0, y - PIVOT.1), now_ms, radar);
             let centre = canvas(x, y);
             let square = |across: f32| {
                 let side = across * s;
@@ -342,15 +328,15 @@ impl RadarMenuArt {
                     [side, side],
                 )
             };
-            if age < PULSE_S {
-                let t = age / PULSE_S;
-                let ring = BLIP_DOT + (PULSE_WIDEST - BLIP_DOT) * t;
+            if age < pulse_s {
+                let t = age / pulse_s;
+                let ring = radar.blip_size + (radar.pulse_size - radar.blip_size) * t;
                 let (p, side) = square(ring / PULSE_ART_FILL);
                 let fade = (1.0 - t) * (1.0 - t);
                 sprites.push(shell_paint::quad(p, side, pulse_uv, [1.0; 3], fade, depth));
             }
-            let lit = BLIP_REST + (1.0 - BLIP_REST) * (-age / BLIP_FADE_S * 3.0).exp();
-            let (p, side) = square(BLIP_DOT / BLIP_ART_FILL);
+            let lit = radar.blip_rest + (1.0 - radar.blip_rest) * (-age / fade_s * 3.0).exp();
+            let (p, side) = square(radar.blip_size / BLIP_ART_FILL);
             sprites.push(shell_paint::quad(p, side, blip_uv, [1.0; 3], lit, depth));
         }
         RadarScene {
@@ -373,12 +359,17 @@ mod tests {
         // At time 0 the edge is on its rest bearing; a blip there was just
         // swept, one a little behind it (below: the sweep turns clockwise)
         // a moment ago, one a little ahead not for almost a whole turn.
-        let edge = (LEADING_EDGE_DEG / 360.0) as f32;
-        assert!(since_swept(edge, 0) < 0.01);
-        assert!(since_swept(edge - 0.01, 0) < 0.1);
-        assert!(since_swept(edge + 0.01, 0) > TURN_S as f32 * 0.9);
+        let radar = &crate::ui::main_menu_shell::StyleSpec::of(
+            crate::ui::main_menu_shell::MenuStyle::Radar,
+        )
+        .radar;
+        let turn_s = radar.turn_ms / 1000.0;
+        let edge = radar.edge_deg / 360.0;
+        assert!(since_swept(edge, 0, radar) < 0.01);
+        assert!(since_swept(edge - 0.01, 0, radar) < 0.1);
+        assert!(since_swept(edge + 0.01, 0, radar) > turn_s * 0.9);
         // A quarter turn on, the edge has moved a quarter clockwise.
-        let quarter = (TURN_S * 250.0) as u64;
-        assert!(since_swept(edge + 0.25, quarter) < 0.01);
+        let quarter = (radar.turn_ms / 4.0) as u64;
+        assert!(since_swept(edge + 0.25, quarter, radar) < 0.01);
     }
 }

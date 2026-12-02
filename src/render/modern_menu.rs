@@ -167,10 +167,11 @@ impl ModernMenuArt {
         scale: ArtScale,
         pack: &MenuPack,
         spec: &StyleSpec,
+        notes: &mut Vec<String>,
     ) {
         if current.as_ref().is_none_or(|art| art.key != scale.key()) {
             // A failure keeps the old art rather than none.
-            if let Some(art) = Self::build(gpu, batch, scale, pack, spec) {
+            if let Some(art) = Self::build(gpu, batch, scale, pack, spec, notes) {
                 *current = Some(art);
             }
         }
@@ -182,6 +183,7 @@ impl ModernMenuArt {
         scale: ArtScale,
         pack: &MenuPack,
         spec: &StyleSpec,
+        notes: &mut Vec<String>,
     ) -> Option<Self> {
         let (frame_art, panel_art) = (&spec.frame, &spec.panel_art);
         // Each picture at the size the style's layout measures it at.
@@ -198,12 +200,12 @@ impl ModernMenuArt {
         };
         let mut pieces = vec![
             resampled(
-                &pack.picture("frame.png", FRAME_PNG, frame_size)?,
+                &pack.picture("frame.png", FRAME_PNG, frame_size, notes)?,
                 fs,
                 "frame",
             ),
             resampled(
-                &pack.picture("panel.png", panel_png, panel_size)?,
+                &pack.picture("panel.png", panel_png, panel_size, notes)?,
                 ps,
                 "panel",
             ),
@@ -211,13 +213,13 @@ impl ModernMenuArt {
         ];
         for (name, png) in BUTTON_NAMES.into_iter().zip(button_pngs) {
             pieces.push(resampled(
-                &pack.picture(name, png, button_size)?,
+                &pack.picture(name, png, button_size, notes)?,
                 bs,
                 "button",
             ));
         }
         pieces.push(resampled(
-            &pack.picture("frame_grid.png", FRAME_GRID_PNG, frame_size)?,
+            &pack.picture("frame_grid.png", FRAME_GRID_PNG, frame_size, notes)?,
             fs,
             "frame-grid",
         ));

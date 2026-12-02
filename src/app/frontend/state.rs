@@ -81,6 +81,10 @@ pub(crate) struct FrontendState {
     /// mod's or the player's `menus/<Style>/` folder over the built-in art
     /// (`render::menu_pack`).
     pub(crate) menu_pack: Option<crate::render::menu_pack::MenuPack>,
+    /// What in that folder could not be used (a key of its `menu.ini`, a
+    /// picture of the wrong size), for the menu to show its maker; empty
+    /// when all of it holds. Made again whenever the folder changes.
+    pub(crate) menu_pack_notes: Vec<String>,
     /// VERA's Modern menu art at the scale the window last asked for
     /// (`render::modern_menu`); built on the first Modern page.
     pub(crate) modern_menu_art: Option<crate::render::modern_menu::ModernMenuArt>,

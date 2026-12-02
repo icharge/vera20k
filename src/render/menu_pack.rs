@@ -263,13 +263,15 @@ impl MenuPack {
     }
 
     /// The style's picture `name`: the first folder's that can be used, or
-    /// else `built_in`, the PNG compiled into the game. `name` is one of the
+    /// else `built_in`, the PNG compiled into the game. A folder's picture
+    /// that cannot be used is logged and named in `notes`. `name` is one of the
     /// style's own file names, never a path from outside.
     pub(crate) fn picture(
         &self,
         name: &str,
         built_in: &[u8],
         size: PictureSize,
+        notes: &mut Vec<String>,
     ) -> Option<RgbaImage> {
         let built_in = image::load_from_memory_with_format(built_in, image::ImageFormat::Png)
             .map_err(|error| {
@@ -277,13 +279,29 @@ impl MenuPack {
             })
             .ok()?
             .into_rgba8();
+        // What the folder's own picture could not be used for, in a few
+        // words for the menu to show (`notes`), once each.
+        let mut note = |text: String| {
+            if !notes.contains(&text) {
+                notes.push(text);
+            }
+        };
         let own = self.folders.iter().find_map(|folder| {
             let path = folder.join(name);
             if !crate::util::file_system::is_file(&path) {
                 return None;
             }
-            let picture = crate::render::shell_ui_style_assets::read_client_png(&path)?;
+            let Some(picture) = crate::render::shell_ui_style_assets::read_client_png(&path)
+            else {
+                note(format!("{name} could not be read"));
+                return None;
+            };
             if let Err(wanted) = size.takes(picture.dimensions(), built_in.dimensions()) {
+                note(format!(
+                    "{name} is {}x{}, must be {wanted}",
+                    picture.width(),
+                    picture.height()
+                ));
                 log::warn!(
                     "{} is {}x{}; the {} menu's {name} must be {wanted}, so the built-in one is used",
                     path.display(),
@@ -364,8 +382,9 @@ mod tests {
             &png(4, 2, [0, 0, 9, 255]),
         );
         let pack = MenuPack::find("Modern", Some(mod_dir.path()), Some(settings.path()));
-        let first = |name: &str| {
-            pack.picture(name, &built_in, PictureSize::AsBuiltIn)
+        let mut notes = Vec::new();
+        let mut first = |name: &str| {
+            pack.picture(name, &built_in, PictureSize::AsBuiltIn, &mut notes)
                 .unwrap()
                 .get_pixel(0, 0)
                 .0
@@ -391,21 +410,36 @@ mod tests {
         );
         put(settings.path(), "Modern", "panel.png", b"not a picture");
         let pack = MenuPack::find("Modern", None, Some(settings.path()));
-        for name in ["frame.png", "panel.png"] {
+        let mut notes = Vec::new();
+        for name in ["frame.png", "panel.png", "frame.png"] {
             let picture = pack
-                .picture(name, &built_in, PictureSize::AsBuiltIn)
+                .picture(name, &built_in, PictureSize::AsBuiltIn, &mut notes)
                 .unwrap();
             assert_eq!(picture.get_pixel(0, 0).0, [1, 1, 1, 255], "{name}");
         }
+        // Each refusal is named for the menu to show, once.
+        assert_eq!(
+            notes,
+            [
+                "frame.png is 8x2, must be 4x2",
+                "panel.png could not be read"
+            ]
+        );
         // A size the style's layout names is the one that counts.
-        let named = pack.picture("frame.png", &built_in, PictureSize::Exactly(8, 2));
+        let named = pack.picture(
+            "frame.png",
+            &built_in,
+            PictureSize::Exactly(8, 2),
+            &mut notes,
+        );
         assert_eq!(named.unwrap().dimensions(), (8, 2));
-        let high = pack.picture("frame.png", &built_in, PictureSize::Height(3));
+        let high = pack.picture("frame.png", &built_in, PictureSize::Height(3), &mut notes);
         assert_eq!(high.unwrap().dimensions(), (4, 2));
         // Where the picture is fitted to its place, any size is taken.
         let any = pack
-            .picture("frame.png", &built_in, PictureSize::Any)
+            .picture("frame.png", &built_in, PictureSize::Any, &mut notes)
             .unwrap();
+        assert_eq!(notes.len(), 3, "{notes:?}");
         assert_eq!(any.dimensions(), (8, 2));
     }
 

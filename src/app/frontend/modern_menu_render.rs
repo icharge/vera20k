@@ -94,6 +94,7 @@ pub(crate) fn ensure_art(
     ) {
         frontend.modern_menu_art = None;
         frontend.radar_menu_art = None;
+        frontend.menu_pack_notes.clear();
         // The pack's own layout over the built-in one, or the built-in one
         // again where it has none. What it could not use is logged; the rest
         // of the file holds.
@@ -105,6 +106,7 @@ pub(crate) fn ensure_art(
             crate::ui::main_menu_shell::StyleSpec::set_own(frontend.menu_style, own.as_deref())
         {
             log::warn!("{folder} menu's menu.ini: {problem}");
+            frontend.menu_pack_notes.push(format!("menu.ini {problem}"));
         }
     }
     let (w, h) = crate::app::frontend::shell_layout::shell_screen_size(&renderer.gpu);
@@ -135,9 +137,11 @@ pub(crate) fn ensure_art(
             &renderer.gpu,
             &renderer.batch_renderer,
             pack,
+            &layout.spec.radar,
+            &mut frontend.menu_pack_notes,
         );
         if let Some(radar) = frontend.radar_menu_art.as_mut() {
-            radar.turn(&renderer.gpu, now_ms);
+            radar.turn(&renderer.gpu, now_ms, &layout.spec.radar);
         }
     }
     let frame = layout.frame_scale;
@@ -158,6 +162,7 @@ pub(crate) fn ensure_art(
         },
         pack,
         layout.spec,
+        &mut frontend.menu_pack_notes,
     );
 }
 
@@ -839,6 +844,7 @@ pub(crate) fn modern_frame<'a>(
                 layout.screen,
                 pivot,
                 crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+                &layout.spec.radar,
             )
         });
     let paint = modern_paint(
@@ -853,6 +859,9 @@ pub(crate) fn modern_frame<'a>(
         frontend.modern_frame.map_or(1.0, FrameFade::alpha),
     );
     frame.labels = paint.labels;
+    frame
+        .labels
+        .extend(pack_note_label(&layout, &frontend.menu_pack_notes));
     if reveal < 0.05 {
         frame.labels.push(hint_label(&layout));
     }
@@ -862,6 +871,32 @@ pub(crate) fn modern_frame<'a>(
     } else {
         frame.under = paint.draws;
     }
+}
+
+/// What the style's own folder got wrong, for its maker: the first mistake,
+/// with how many more the log holds, in a line at the top left inside the
+/// frame. None when all of it holds, which is every player's game.
+fn pack_note_label(layout: &ModernPanelLayout, notes: &[String]) -> Option<PaintLabel<'static>> {
+    let first = notes.first()?;
+    let more = notes.len() - 1;
+    let text = if more == 0 {
+        crate::i18n::tr_fill("VERA:MenuPackProblem", &[("problem", first)])
+    } else {
+        crate::i18n::tr_fill(
+            "VERA:MenuPackProblems",
+            &[("problem", first), ("count", &more)],
+        )
+    };
+    let line = layout.status.h.max(1);
+    let inset = layout.status.x;
+    let top = (layout.spec.frame.band * layout.frame_scale).round() as i32 + line / 2;
+    Some(PaintLabel {
+        text: text.into(),
+        rect: RectPx::new(inset, top, (layout.screen.w - 2 * inset).max(0), line),
+        align: ShellAlign::V_CENTER,
+        rgb: SHELL_TEXT_RGB_ENABLED,
+        path_a_reveal: None,
+    })
 }
 
 /// The hint under the logo while the menu is hidden, in the shell's yellow.

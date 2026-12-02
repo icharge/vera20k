@@ -185,9 +185,7 @@ start from a copy of them.
 * While the menu shows, the game looks at the folder again about once a second: a
   saved picture or `menu.ini` shows without a restart.
 
-These are the first steps of the menu style packs (`render::menu_pack`). Not yet:
-Radar's scene (its sweep, blips and map placement) as keys. Battle TV keeps the
-built-in logo.
+Battle TV keeps the built-in logo, and Classic is never restyled.
 
 ### Where the layout comes from
 
@@ -208,6 +206,7 @@ centred logo.
 | `[Buttons]` | `RowHeight`, `Gap`, `ArtHeight` |
 | `[Logo]` | `Hold` (`OverPanel` or `Centre`), `Room`, `Gap`, `Widen`, `MaxWidth`, `Rest` (how far down the window it rests while the menu is hidden), `Glide` (settling on a new place) |
 | `[Text]` | `LineHeight`, and the colours `Caption`, `Disabled`, `Status`, `Heading` |
+| `[Radar]` | For a style that starts from Radar. `Turn` (one turn of the sweep), `Blips` (each `x,y` on the radar's 1920x1080 canvas, spaces between them, 32 at most), `BlipSize`, `PulseSize`, `BlipFade`, `Pulse`, `BlipRest`, how bright the `Map`, the `Grid` and the `Sweep` are drawn (`85%`), and for a `sweep.png` of your own the bearings `Edge` and `Peak` (degrees, 0 up, clockwise) of its sharp side and its brightest ray |
 
 Times are milliseconds, at least 1. A colour is red, green and blue, each 0 to 255:
 `Heading=255,214,64`.
@@ -216,7 +215,9 @@ Lengths under `[Panel]`, `[Buttons]`, `[Logo]` and `[Text]` are pixels of the de
 window and scale with the player's window; the rest are pixels of the picture they
 describe. Capitals don't count in sections and keys. A value a key does not take (a
 word for a number, a negative length, a share over 100%) keeps the value under it and
-is reported in the game log; a mistake never stops the menu.
+is reported; a mistake never stops the menu. The menu shows the first mistake in a
+line at its top left, a wrong picture size too, and the game log has them all. Fix the
+file and save it: the line goes when nothing is wrong.
 
 ### Your own layout
 

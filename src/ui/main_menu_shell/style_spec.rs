@@ -17,7 +17,9 @@ use std::sync::{LazyLock, PoisonError, RwLock};
 use crate::rules::ini_parser::{IniFile, IniSection};
 
 /// ReadString capacity of one value.
-const VALUE_CAPACITY: usize = 0x80;
+const VALUE_CAPACITY: usize = 0x200;
+/// The most blips a radar holds; the rest of a longer list are left out.
+const MAX_BLIPS: usize = 32;
 /// The largest length a file may write, in design or picture pixels.
 const FAR: f32 = 8192.0;
 
@@ -112,6 +114,32 @@ pub(crate) struct TextColors {
     pub(crate) heading: [f32; 3],
 }
 
+/// The Radar style's scene (`render::radar_menu`): the sweep, the blips and
+/// how bright each layer is. Points and sizes are pixels of the radar's
+/// 1920x1080 canvas.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RadarSpec {
+    /// One turn of the sweep, clockwise.
+    pub(crate) turn_ms: f32,
+    /// The compass bearing (degrees, 0 up, clockwise) of the sweep art's
+    /// sharp, leading side at rest, and of its brightest ray.
+    pub(crate) edge_deg: f32,
+    pub(crate) peak_deg: f32,
+    pub(crate) blips: Vec<(f32, f32)>,
+    /// A blip's dot across, and its pulse ring's widest.
+    pub(crate) blip_size: f32,
+    pub(crate) pulse_size: f32,
+    /// How long a blip stays lit after the sweep passes, and its pulse runs.
+    pub(crate) blip_fade_ms: f32,
+    pub(crate) pulse_ms: f32,
+    /// What a blip keeps between passes, 0..=1.
+    pub(crate) blip_rest: f32,
+    /// How bright the map, the grid and the sweep are drawn, 0..=1.
+    pub(crate) map: f32,
+    pub(crate) grid: f32,
+    pub(crate) sweep: f32,
+}
+
 /// One menu style's layout and motion. Lengths are design pixels unless a
 /// field says they are a picture's; times are milliseconds.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +186,8 @@ pub(crate) struct StyleSpec {
     /// The logo settling on a new place (the time constant of its approach).
     pub(crate) logo_glide_ms: f32,
     pub(crate) text: TextColors,
+    /// The radar scene, drawn by the styles that start from Radar.
+    pub(crate) radar: RadarSpec,
 }
 
 static MODERN_INI: LazyLock<IniFile> = LazyLock::new(|| parse(include_bytes!("menu_modern.ini")));
@@ -262,6 +292,20 @@ impl StyleSpec {
             disabled: [0.6; 3],
             status: [1.0; 3],
             heading: [1.0; 3],
+        },
+        radar: RadarSpec {
+            turn_ms: 4500.0,
+            edge_deg: 242.0,
+            peak_deg: 232.0,
+            blips: Vec::new(),
+            blip_size: 20.0,
+            pulse_size: 120.0,
+            blip_fade_ms: 1600.0,
+            pulse_ms: 1400.0,
+            blip_rest: 0.12,
+            map: 0.85,
+            grid: 0.9,
+            sweep: 0.85,
         },
     };
 
@@ -451,6 +495,24 @@ impl StyleSpec {
         r.set(&mut text.disabled, |r| r.color("Text", "Disabled"));
         r.set(&mut text.status, |r| r.color("Text", "Status"));
         r.set(&mut text.heading, |r| r.color("Text", "Heading"));
+
+        let radar = &mut spec.radar;
+        r.set(&mut radar.turn_ms, |r| r.length("Radar", "Turn", 1.0));
+        r.set(&mut radar.edge_deg, |r| r.degrees("Radar", "Edge"));
+        r.set(&mut radar.peak_deg, |r| r.degrees("Radar", "Peak"));
+        r.set(&mut radar.blips, |r| r.points("Radar", "Blips"));
+        r.set(&mut radar.blip_size, |r| r.length("Radar", "BlipSize", 1.0));
+        r.set(&mut radar.pulse_size, |r| {
+            r.length("Radar", "PulseSize", 1.0)
+        });
+        r.set(&mut radar.blip_fade_ms, |r| {
+            r.length("Radar", "BlipFade", 1.0)
+        });
+        r.set(&mut radar.pulse_ms, |r| r.length("Radar", "Pulse", 1.0));
+        r.set(&mut radar.blip_rest, |r| r.share("Radar", "BlipRest", 1.0));
+        r.set(&mut radar.map, |r| r.share("Radar", "Map", 1.0));
+        r.set(&mut radar.grid, |r| r.share("Radar", "Grid", 1.0));
+        r.set(&mut radar.sweep, |r| r.share("Radar", "Sweep", 1.0));
         (spec, reader.problems)
     }
 }
@@ -531,6 +593,27 @@ impl Reader<'_> {
         self.pick(section, key, |text| {
             let share = number(text.strip_suffix('%')?.trim_end())? / 100.0;
             (share > 0.0 && share <= max).then_some(share)
+        })
+    }
+
+    /// A compass bearing in degrees, under 360.
+    fn degrees(&mut self, section: &'static str, key: &'static str) -> Option<f32> {
+        self.pick(section, key, |text| number(text).filter(|v| *v < 360.0))
+    }
+
+    /// Points, each `x,y`, with spaces between them: at least one, and the
+    /// first [`MAX_BLIPS`] of a longer list.
+    fn points(&mut self, section: &'static str, key: &'static str) -> Option<Vec<(f32, f32)>> {
+        self.pick(section, key, |text| {
+            let points: Option<Vec<(f32, f32)>> = text
+                .split_ascii_whitespace()
+                .take(MAX_BLIPS)
+                .map(|point| {
+                    let (x, y) = point.split_once(',')?;
+                    Some((number(x)?, number(y)?))
+                })
+                .collect();
+            points.filter(|points| !points.is_empty())
         })
     }
 
@@ -662,6 +745,11 @@ mod tests {
         assert_eq!(modern.scan_lights.count, 2);
         assert_eq!(modern.text.heading, [1.0, 214.0 / 255.0, 64.0 / 255.0]);
         assert_eq!(radar.scan_lights, modern.scan_lights);
+        // Radar's scene: its ten blips and its turn.
+        assert_eq!(radar.radar.blips.len(), 10);
+        assert_eq!(radar.radar.blips[0], (709.0, 840.0));
+        assert_eq!((radar.radar.turn_ms, radar.radar.edge_deg), (4500.0, 242.0));
+        assert_eq!((radar.radar.blip_rest, radar.radar.map), (0.12, 0.85));
     }
 
     #[test]
@@ -687,7 +775,7 @@ mod tests {
         let own = IniFile::from_str(
             "[panel]\nwidth=420\nHold=Sideways\nMaxWidth=460\n[Buttons]\nRowHeight=-4\nGap=1e3\n\
              [Frame]\nSlice=1,2,3\nShow=maybe\n[ScanLights]\nCount=99\nColor=300,0,0\n\
-             [Style]\nReveal=0\n",
+             [Style]\nReveal=0\n[Radar]\nBlips=10,20 x,5\nEdge=400\n",
         );
         let (spec, problems) = StyleSpec::read(&[&MODERN_INI, &own]);
         let modern = StyleSpec::of(crate::ui::main_menu_shell::MenuStyle::Modern);
@@ -714,6 +802,8 @@ mod tests {
                 ("Frame", "Show"),
                 ("ScanLights", "Count"),
                 ("ScanLights", "Color"),
+                ("Radar", "Edge"),
+                ("Radar", "Blips"),
             ]
         );
     }
