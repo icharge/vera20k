@@ -377,6 +377,14 @@ cp target/wasm32-unknown-unknown/release/menu_swap.wasm "<a style's folder>/menu
 * While Edit Style is on, what the module does to the panel and the logo waits.
 * A `menu.wasm` over 8 MB is skipped.
 
+### In the browser
+
+The browser game reads styles only from the mod it plays: put the folder at
+`menus/<Style>/` inside the mod's files (`import_mod_file(mod, "menus/Steel/menu.ini",
+bytes)` and so on, then `set_mod(mod)` before Start). The style then appears under
+Options with its name, and its pictures, layout and `menu.wasm` work as on the
+desktop.
+
 ### Check a style without starting the game
 
 `asset menu-check <folder>` reads a style's folder the way the game does and prints what
