@@ -15,7 +15,7 @@ VERA20K_SERVER_MOD=C:\Users\<you>\AppData\Roaming\<launcher>\server-mod\versions
 ```
 
 A game started any other way, or a variable that names no folder by a full path, plays without
-the server mod. The browser build never has one. The launcher's side is in the YuriNET repository
+the server mod. The launcher's side is in the YuriNET repository
 (`docs/server-mod.md` there).
 
 ## What it carries
@@ -56,3 +56,17 @@ the settings folder, then the game. Its named styles are listed in Options with 
 with the server's own: on such a style there is nowhere to save.
 
 Charge decided on 2026-12-02 that the server's menu wins over the player mod's "for now".
+
+## In the browser
+
+The YuriNET web launcher opens the browser game with `?server-mod=<the YuriNET server>`
+(https, or http on this computer's loopback). Before Start, the page (`tools/wasm/host.js`)
+fetches the manifest, checks it as the desktop launcher does, checks every file's SHA-256,
+keeps the files and the last good manifest in Cache Storage (`yurinet-server-mod`) for when
+the server cannot be reached, imports them as the mod folder `YuriNET Server` and names it
+with `set_server_mod`. The game then reads it as the desktop game reads its server mod. The
+web build plays no other mod (Charge, 2026-12-02). The server answers only its own allowed
+origins, so the page must be served from one of them.
+
+Checked on 2026-12-02 in Chrome (COOP/COEP page, local server): the style showed, and again
+from the cached copy with the server stopped.

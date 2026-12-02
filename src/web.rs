@@ -375,6 +375,22 @@ pub fn set_mod(folder: Option<String>) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// YURINET: the mod folder, imported with `import_mod_file`, that is the
+/// YuriNET server mod (docs/server-mod.md), or none. Its menu style shows
+/// over the player's pick, as the desktop launcher's server mod does. Set it
+/// before Start; the page fetches and checks the files itself.
+#[wasm_bindgen]
+pub fn set_server_mod(folder: Option<String>) -> Result<(), JsValue> {
+    if let Some(folder) = &folder {
+        mod_folder(folder)?;
+    }
+    idle("Choose the server mod")?;
+    crate::app::server_mod::set_web_dir(folder.map(|folder| {
+        std::path::PathBuf::from(format!("{}/{folder}", crate::util::config::WEB_MODS_DIR))
+    }));
+    Ok(())
+}
+
 /// A file being imported in parts: its place and its bytes so far.
 struct PendingImport {
     path: String,

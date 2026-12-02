@@ -137,7 +137,7 @@ impl MenuPack {
     /// most [`MAX_NAMED_STYLES`]; the rest are left out.
     pub(crate) fn named_styles(settings: Option<&Path>) -> Vec<MenuStylePack> {
         Self::named_styles_in(
-            crate::app::server_mod::dir(),
+            crate::app::server_mod::dir().as_deref(),
             crate::map::source::mod_dir(),
             settings,
         )
@@ -197,6 +197,7 @@ impl MenuPack {
     ) -> bool {
         let mod_dir = crate::map::source::mod_dir();
         let server = crate::app::server_mod::dir();
+        let server = server.as_deref();
         let same = current.as_ref().is_some_and(|pack| {
             pack.style == style
                 && pack.server.as_deref() == server

@@ -1,7 +1,9 @@
 //! YURINET: the YuriNET server mod (docs/server-mod.md), the layer over the
 //! original game and under the player's own mod. The YuriNET launcher keeps
 //! a copy of it up to date from the YuriNET server and hands the game its
-//! folder in `VERA20K_SERVER_MOD` when it starts the game.
+//! folder in `VERA20K_SERVER_MOD` when it starts the game. In the browser the
+//! game page fetches and checks it itself (tools/wasm/host.js), imports it as
+//! a mod folder and names that folder with `set_server_mod` (web.rs).
 //!
 //! For now the server mod carries menu styles: its `menus/<Style>/` folders
 //! are asked before the selected mod's and the player's own
@@ -19,7 +21,7 @@
 //! simulation or the rules digest.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::ui::main_menu_shell::{MenuStyle, MenuStyleChoice, StyleSpec, pack_name_ok};
 
@@ -30,15 +32,27 @@ const MOD_INI: &str = "mod.ini";
 /// The largest `mod.ini` read; a larger one is skipped.
 const MAX_MOD_INI_BYTES: u64 = 64 * 1024;
 
-/// The server mod's folder: `VERA20K_SERVER_MOD` when it names an existing
-/// folder by a full path, read once. None in the browser, where the game is
-/// never started by the launcher.
-pub(crate) fn dir() -> Option<&'static Path> {
+/// The browser build's server mod: a folder its page imported under the Mods
+/// folder and named with `set_server_mod` (web.rs) before the game started.
+static WEB_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The browser page names the imported folder that is the server mod, or none.
+pub(crate) fn set_web_dir(folder: Option<PathBuf>) {
+    *WEB_DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = folder;
+}
+
+/// The server mod's folder: on the desktop `VERA20K_SERVER_MOD` when it names
+/// an existing folder by a full path, read once; in the browser the folder its
+/// page named (`set_web_dir`).
+pub(crate) fn dir() -> Option<PathBuf> {
+    if cfg!(target_arch = "wasm32") {
+        return WEB_DIR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+    }
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
-        if cfg!(target_arch = "wasm32") {
-            return None;
-        }
         let value = std::env::var_os(ENV)?;
         let folder = PathBuf::from(value);
         if folder.is_absolute() && folder.is_dir() {
@@ -52,14 +66,22 @@ pub(crate) fn dir() -> Option<&'static Path> {
             None
         }
     })
-    .as_deref()
+    .clone()
 }
 
 /// The menu style the server mod names, which shows over the player's pick.
-/// Read once: the launcher changes the server mod only before it starts the game.
+/// Read once for each folder: the launcher changes the server mod only before
+/// it starts the game.
 pub(crate) fn menu_style() -> Option<MenuStyleChoice> {
-    static STYLE: OnceLock<Option<MenuStyleChoice>> = OnceLock::new();
-    STYLE.get_or_init(|| menu_style_in(dir()?)).clone()
+    static STYLE: Mutex<Option<(PathBuf, Option<MenuStyleChoice>)>> = Mutex::new(None);
+    let folder = dir()?;
+    let mut cached = STYLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, style)) = cached.as_ref().filter(|(read, _)| *read == folder) {
+        return style.clone();
+    }
+    let style = menu_style_in(&folder);
+    *cached = Some((folder, style.clone()));
+    style
 }
 
 /// The style `[Menu] Style=` in `folder`'s `mod.ini` names: a built-in
