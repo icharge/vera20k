@@ -65,7 +65,7 @@ fn vs_mark(@builtin(vertex_index) idx: u32, instance: Instance) -> MarkOutput {
 
 // The screen direction the game's painted shadows fall (right, a little
 // up): `vs_painted` turns a painted shadow frame from it to the lab's.
-const NATIVE_FALL: vec2f = vec2f(0.944, -0.33);
+const NATIVE_FALL: vec2f = vec2f(0.974, -0.227);
 
 // A painted shadow frame (the game's own shadow art) turned round its left
 // middle, roughly where it meets its object, from the game's direction to

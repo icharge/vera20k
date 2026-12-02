@@ -67,7 +67,7 @@ impl Default for DynamicLights {
             headlights: 18,
             glow: 100,
             strength: 1,
-            shadows: 80,
+            shadows: 100,
             sun: 200,
             shadow_length: 2,
         })
@@ -102,7 +102,7 @@ fn parse_env_lab(value: &str) -> (Option<[i32; 4]>, Option<DynamicLights>) {
         let values = numbers(rest)?;
         let [headlights, glow, strength] = <[i32; 3]>::try_from(values.get(..3)?).ok()?;
         let [shadows, sun, shadow_length] =
-            <[i32; 3]>::try_from(values.get(3..6).unwrap_or(&[80, 200, 2])).ok()?;
+            <[i32; 3]>::try_from(values.get(3..6).unwrap_or(&[100, 200, 2])).ok()?;
         Some(
             DynamicLights {
                 shader: match shader.trim() {
