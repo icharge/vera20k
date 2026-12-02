@@ -23,8 +23,9 @@ const MAX_MASK: i32 = 63;
 const ADDITIVE: u32 = 16;
 /// A headlight's warm white, 0..=255 a channel.
 const HEADLIGHT_COLOUR: [i32; 3] = [255, 220, 150];
-/// How far ahead of a vehicle its headlight pool sits, in leptons.
-const HEADLIGHT_REACH: f64 = 230.0;
+/// How far ahead of a vehicle's centre its headlights sit, in leptons: about
+/// a vehicle's front.
+const HEADLIGHT_REACH: f64 = 100.0;
 
 /// The lab's choice of picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -42,7 +43,7 @@ pub(crate) enum LabShader {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DynamicLights {
     pub shader: LabShader,
-    /// Headlight pool size, 0..=63 (a light mask); 0 is none.
+    /// Headlight brightness, 0..=63; 18 is full colour on a dark map.
     pub headlights: i32,
     /// Lamp glow size, percent of the light's own radius, 0..=200.
     pub glow: i32,
@@ -155,22 +156,24 @@ pub(crate) fn records(
         };
         records.extend(std::iter::repeat_n(record, repeat));
     }
-    let size = (f64::from(settings.headlights) * dark).round() as i32;
-    if size >= 3 {
+    // The beam's brightness: the slider's 18 is full colour on a dark map.
+    let beam = f64::from(settings.headlights) / 18.0 * dark;
+    if beam >= 0.1 {
         for (object, _) in crate::app::presentation::instances::drawn_display_entities(frame) {
             if object.category() != EntityCategory::Unit || object.in_tube || object.on_carryall {
                 continue;
             }
             let coord = crate::sim::movement::ground_pose::position_world_coord(&object.position);
-            let [dx, dy] = ahead(object.body_facing.current(binary_frame));
+            let facing = object.body_facing.current(binary_frame);
+            let [dx, dy] = ahead(facing);
             let record = CombatLightDrawRecord {
                 coord: ProjectileCoord::new(
                     coord.x + (dx * HEADLIGHT_REACH) as i32,
                     coord.y + (dy * HEADLIGHT_REACH) as i32,
                     coord.z,
                 ),
-                surface_index: size.min(MAX_MASK),
-                flags: additive(HEADLIGHT_COLOUR, dark),
+                surface_index: crate::render::headlight_beam::layer_for(facing),
+                flags: additive(HEADLIGHT_COLOUR, beam.min(1.5)),
             };
             records.extend(std::iter::repeat_n(record, repeat));
         }
