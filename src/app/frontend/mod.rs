@@ -11,6 +11,7 @@ pub mod launch;
 pub(crate) mod load_saved_game_render;
 pub(crate) mod main_menu_shell_render;
 pub(crate) mod menu_demo;
+pub(crate) mod menu_edit;
 pub(crate) mod modern_intro;
 pub(crate) mod modern_menu_render;
 pub(crate) mod menu_page_render;

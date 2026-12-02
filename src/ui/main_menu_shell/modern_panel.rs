@@ -141,11 +141,24 @@ fn layout_of(
     let panel_scale = panel_w / art_w;
     let panel_h = u(column_h(buttons as f32));
     let version_h = u(spec.line_height);
-    let panel_x = match spec.panel_hold {
+    // Where the hold puts the panel, then its offset from there (its own
+    // keys, or Edit Style's while the player drags), kept in the window.
+    let place = spec.placement();
+    let moved = |offset: (f32, f32)| offset.0 != 0.0 || offset.1 != 0.0;
+    let panel_x = match place.panel_hold {
+        PanelHold::Left => margin,
         PanelHold::Middle => (w - panel_w) / 2.0,
         PanelHold::Right => w - margin - panel_w,
     };
     let panel_y = (h - margin - version_h - panel_h).max(margin);
+    let (panel_x, panel_y) = if moved(place.panel_offset) {
+        (
+            (panel_x + u(place.panel_offset.0)).clamp(0.0, (w - panel_w).max(0.0)),
+            (panel_y + u(place.panel_offset.1)).clamp(0.0, (h - panel_h - version_h).max(0.0)),
+        )
+    } else {
+        (panel_x, panel_y)
+    };
     let panel = RectPx::new(px(panel_x), px(panel_y), px(panel_w), px(panel_h));
     let (hx0, hy0, hx1, hy1) = panel_art.heading;
     let heading = RectPx::new(
@@ -189,6 +202,14 @@ fn layout_of(
             let logo_w = (panel_w * widen).min(w * spec.logo_max_width).max(panel_w);
             (logo_w, panel_x + panel_w - logo_w)
         }
+    };
+    let (logo_x, logo_top) = if moved(place.logo_offset) {
+        (
+            (logo_x + u(place.logo_offset.0)).clamp(-logo_w / 2.0, w - logo_w / 2.0),
+            (logo_top + u(place.logo_offset.1)).clamp(0.0, (h - logo_h.max(0.0)).max(0.0)),
+        )
+    } else {
+        (logo_x, logo_top)
     };
     let logo =
         (logo_h >= u(30.0)).then(|| RectPx::new(px(logo_x), px(logo_top), px(logo_w), px(logo_h)));

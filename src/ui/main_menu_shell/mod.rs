@@ -24,7 +24,7 @@ pub(crate) use modern_panel::{
     compute_modern_page_layout, modern_panel_layout,
 };
 pub(crate) use state::HAS_EDITION_SWITCH;
-pub(crate) use style_spec::{FrameArt, PanelEnter, RadarSpec, StyleSpec};
+pub(crate) use style_spec::{FrameArt, PanelEnter, PanelHold, Placement, RadarSpec, StyleSpec};
 pub use state::{
     MAIN_MENU_DIALOG, MainMenuControlId, MainMenuShellAction, MainMenuShellState,
     action_for_control, hovered_control, pressed_control, return_code_for_action,

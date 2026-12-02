@@ -56,10 +56,24 @@ pub(crate) struct PanelArt {
 /// Where the panel stands in the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelHold {
+    /// Against the window's left edge, inside the frame.
+    Left,
     /// Against the window's right edge, inside the frame.
     Right,
     /// In the window's middle.
     Middle,
+}
+
+/// Where the panel and the logo are put: what Edit Style
+/// (`app::frontend::menu_edit`) moves and saves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placement {
+    pub(crate) panel_hold: PanelHold,
+    /// How far the panel stands from where its hold puts it, right and
+    /// down, in design pixels.
+    pub(crate) panel_offset: (f32, f32),
+    /// How far the logo stands from its place, the same way.
+    pub(crate) logo_offset: (f32, f32),
 }
 
 /// Where the logo stands once the menu is in.
@@ -149,6 +163,10 @@ pub(crate) struct StyleSpec {
     pub(crate) frame: FrameArt,
     pub(crate) panel_art: PanelArt,
     pub(crate) panel_hold: PanelHold,
+    /// The panel's and the logo's offsets from where their holds put them
+    /// (`[Panel] X=`, `Y=`, `[Logo] X=`, `Y=`), right and down.
+    pub(crate) panel_offset: (f32, f32),
+    pub(crate) logo_offset: (f32, f32),
     pub(crate) panel_width: f32,
     /// The most of the window's width the panel takes, 0..=1.
     pub(crate) panel_max_width: f32,
@@ -202,6 +220,12 @@ static RADAR: LazyLock<StyleSpec> = LazyLock::new(|| built_in(&[&MODERN_INI, &RA
 /// changes. Each replacement is leaked so that a layout can hold it
 /// (`ModernPanelLayout::spec`); that is one small struct per saved file.
 static OWN: RwLock<Option<(super::MenuStyle, &'static StyleSpec)>> = RwLock::new(None);
+
+/// The placement being tried in Edit Style, in place of the selected
+/// style's own, while the player drags: plain numbers, replaced whole by
+/// `app::frontend::menu_edit` (its only writer) and cleared when the edit
+/// ends. None outside an edit, which is every player's game.
+static EDIT: RwLock<Option<Placement>> = RwLock::new(None);
 
 /// `LoadFromStraw` drops a last line that has no line break.
 fn parse(bytes: &[u8]) -> IniFile {
@@ -257,6 +281,8 @@ impl StyleSpec {
             column: (0.0, 380.0),
         },
         panel_hold: PanelHold::Right,
+        panel_offset: (0.0, 0.0),
+        logo_offset: (0.0, 0.0),
         panel_width: 380.0,
         panel_max_width: 0.46,
         margin: 14.0,
@@ -320,8 +346,30 @@ impl StyleSpec {
         }
     }
 
+    /// Where this layout puts the panel and the logo: Edit Style's while
+    /// an edit is under way ([`Self::set_edit`]), else its own.
+    pub(crate) fn placement(&self) -> Placement {
+        let edit = *EDIT.read().unwrap_or_else(PoisonError::into_inner);
+        edit.unwrap_or_else(|| self.own_placement())
+    }
+
+    /// Where this layout's own keys put the panel and the logo.
+    pub(crate) fn own_placement(&self) -> Placement {
+        Placement {
+            panel_hold: self.panel_hold,
+            panel_offset: self.panel_offset,
+            logo_offset: self.logo_offset,
+        }
+    }
+
+    /// Try `placement` in place of the selected style's own (Edit Style),
+    /// or with None go back to the style's.
+    pub(crate) fn set_edit(placement: Option<Placement>) {
+        *EDIT.write().unwrap_or_else(PoisonError::into_inner) = placement;
+    }
+
     /// `style`'s layout from the files built into the game.
-    fn built_in(style: super::MenuStyle) -> &'static Self {
+    pub(crate) fn built_in(style: super::MenuStyle) -> &'static Self {
         match style {
             super::MenuStyle::Radar => &RADAR,
             _ => &MODERN,
@@ -425,9 +473,17 @@ impl StyleSpec {
             r.word(
                 "Panel",
                 "Hold",
-                &[("Right", PanelHold::Right), ("Middle", PanelHold::Middle)],
+                &[
+                    ("Left", PanelHold::Left),
+                    ("Right", PanelHold::Right),
+                    ("Middle", PanelHold::Middle),
+                ],
             )
         });
+        r.set(&mut spec.panel_offset.0, |r| r.offset("Panel", "X"));
+        r.set(&mut spec.panel_offset.1, |r| r.offset("Panel", "Y"));
+        r.set(&mut spec.logo_offset.0, |r| r.offset("Logo", "X"));
+        r.set(&mut spec.logo_offset.1, |r| r.offset("Logo", "Y"));
         r.set(&mut spec.panel_width, |r| r.length("Panel", "Width", 1.0));
         r.set(&mut spec.panel_max_width, |r| {
             r.share("Panel", "MaxWidth", 1.0)
@@ -603,6 +659,14 @@ impl Reader<'_> {
         })
     }
 
+    /// An offset: a length, with a minus sign before it for left or up.
+    fn offset(&mut self, section: &'static str, key: &'static str) -> Option<f32> {
+        self.pick(section, key, |text| match text.strip_prefix('-') {
+            Some(rest) => number(rest).map(|value| -value),
+            None => number(text),
+        })
+    }
+
     /// A compass bearing in degrees, under 360.
     fn degrees(&mut self, section: &'static str, key: &'static str) -> Option<f32> {
         self.pick(section, key, |text| number(text).filter(|v| *v < 360.0))
@@ -710,6 +774,9 @@ fn number(text: &str) -> Option<f32> {
 mod tests {
     use super::*;
 
+    /// A pack that moves its panel and writes one offset that is no number.
+    const MOVED: &str = "[Panel]\nHold=left\nX=-120\nY=40.5\n[Logo]\nX=-\n";
+
     #[test]
     fn the_built_in_files_read_without_a_problem_and_radar_writes_over_modern() {
         for files in [&[&*MODERN_INI][..], &[&*MODERN_INI, &*RADAR_INI][..]] {
@@ -789,6 +856,14 @@ mod tests {
         // Capitals don't count, and a good value is taken.
         assert_eq!(spec.panel_width, 420.0);
         assert_eq!(spec.panel_hold, modern.panel_hold);
+        // An offset may be to the left or up; a bare sign is no number.
+        let moved = IniFile::from_str(MOVED);
+        let (placed, refused) = StyleSpec::read(&[&MODERN_INI, &moved]);
+        assert_eq!(
+            (placed.panel_hold, placed.panel_offset, placed.logo_offset),
+            (PanelHold::Left, (-120.0, 40.5), (0.0, 0.0))
+        );
+        assert_eq!(refused.len(), 1);
         assert_eq!(spec.panel_max_width, modern.panel_max_width);
         assert_eq!(spec.button_height, modern.button_height);
         assert_eq!(spec.button_gap, modern.button_gap);

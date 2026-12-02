@@ -202,9 +202,9 @@ centred logo.
 | `[Frame]` | `Size`, `Slice` (left, top, right, bottom), `Band`, `Plate`, `Grid`, `Bar`, `Stripes`, `Show` (`yes` or `no`), `Fade` (out over a page in its own layout, and back in) |
 | `[ScanLights]` | `Count` (0 for none), `Period` (one round), `Length` (a share of the window's side), `Color` |
 | `[BarChase]` | `Period` (one run), `Segments`, `Trail` |
-| `[Panel]` | `Hold` (`Right` or `Middle`), `Enter` (`Slide` or `Unfold`), `PageTime` (a newly opened page's panel coming in), `Width`, `MaxWidth` (a share of the window, `46%`), `Margin`, `Pad`, `ArtWidth`, `Slice`, `Heading`, `Column` |
+| `[Panel]` | `Hold` (`Left`, `Middle` or `Right`), `X` and `Y` (how far it stands from where its hold puts it, right and down; a minus sign for left or up), `Enter` (`Slide` or `Unfold`), `PageTime` (a newly opened page's panel coming in), `Width`, `MaxWidth` (a share of the window, `46%`), `Margin`, `Pad`, `ArtWidth`, `Slice`, `Heading`, `Column` |
 | `[Buttons]` | `RowHeight`, `Gap`, `ArtHeight` |
-| `[Logo]` | `Hold` (`OverPanel` or `Centre`), `Room`, `Gap`, `Widen`, `MaxWidth`, `Rest` (how far down the window it rests while the menu is hidden), `Glide` (settling on a new place) |
+| `[Logo]` | `Hold` (`OverPanel` or `Centre`), `X` and `Y` (an offset, as the panel's), `Room`, `Gap`, `Widen`, `MaxWidth`, `Rest` (how far down the window it rests while the menu is hidden), `Glide` (settling on a new place) |
 | `[Text]` | `LineHeight`, and the colours `Caption`, `Disabled`, `Status`, `Heading` |
 | `[Radar]` | For a style that starts from Radar. `Turn` (one turn of the sweep), `Blips` (each `x,y` on the radar's 1920x1080 canvas, spaces between them, 32 at most), `BlipSize`, `PulseSize`, `BlipFade`, `Pulse`, `BlipRest`, how bright the `Map`, the `Grid` and the `Sweep` are drawn (`85%`), and for a `sweep.png` of your own the bearings `Edge` and `Peak` (degrees, 0 up, clockwise) of its sharp side and its brightest ray |
 
@@ -277,6 +277,26 @@ the base style's built-in layout, and a picture the folder lacks is the base sty
 
   A pack whose folder is gone (its mod is not selected) draws as its base style and
   keeps its row in the list under its folder's name.
+
+### Edit a style in the game
+
+On the Modern or Radar main menu, with the menu showing, press **F2**. A line at the
+top left says the edit is on.
+
+1. Drag the menu panel or the logo with the left mouse button. It follows the cursor.
+   When you let the panel go it holds to the third of the window you left it in (left,
+   middle or right), so it keeps its place in a window of another size.
+2. Press **Enter** to save. **R** puts both back where the built-in style has them, and
+   **Esc**, or F2 again, ends without saving.
+
+While the edit is on, the mouse only moves parts and the menu's buttons take no input.
+
+Enter writes `[Panel] Hold=`, `X=`, `Y=` and `[Logo] X=`, `Y=` into the style's
+`menu.ini` and leaves every other line of the file as it was. It writes to the
+`menu.ini` the game is using for the style: a mod's own if the selected mod has one,
+else one in the settings folder beside `VERA.INI`, which it makes if there is none.
+The menu shows where it saved. Other numbers (sizes, slice lines, times, colours) are
+not dragged: write them in the file, which the game reloads as you save it.
 
 ### Check a style without starting the game
 

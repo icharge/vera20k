@@ -85,6 +85,12 @@ pub(crate) struct FrontendState {
     /// picture of the wrong size), for the menu to show its maker; empty
     /// when all of it holds. Made again whenever the folder changes.
     pub(crate) menu_pack_notes: Vec<String>,
+    /// Edit Style under way on the Modern or Radar main menu
+    /// (`frontend::menu_edit`): the placement as dragged so far.
+    pub(crate) menu_edit: Option<super::menu_edit::MenuEdit>,
+    /// Where the last edit was saved, or that it could not be, and until
+    /// when (wall-clock milliseconds) the menu shows that line.
+    pub(crate) menu_edit_note: Option<(String, u64)>,
     /// VERA's Modern menu art at the scale the window last asked for
     /// (`render::modern_menu`); built on the first Modern page.
     pub(crate) modern_menu_art: Option<crate::render::modern_menu::ModernMenuArt>,

@@ -235,6 +235,27 @@ impl MenuPack {
         })
     }
 
+    /// Where Edit Style saves this style's layout: the `menu.ini` in use
+    /// (the first folder's that has one), or else a new one in the
+    /// player's own folder under `settings`. None when there is nowhere to
+    /// write: no settings folder, or a name that is no folder's.
+    pub(crate) fn layout_target(&self, settings: Option<&Path>) -> Option<PathBuf> {
+        let in_use = self
+            .folders
+            .iter()
+            .map(|folder| folder.join(LAYOUT_FILE))
+            .find(|path| crate::util::file_system::is_file(path));
+        let named = pack_name_ok(&self.style)
+            || MenuStyle::choices()
+                .iter()
+                .any(|built_in| built_in.ini_value() == self.style);
+        in_use.or_else(|| {
+            settings
+                .filter(|_| named)
+                .map(|root| root.join(FOLDER).join(&self.style).join(LAYOUT_FILE))
+        })
+    }
+
     /// What `folders` hold now: each known file's length and time of
     /// writing, hashed. Equal stamps mean nothing a style reads changed.
     fn stamp(folders: &[PathBuf]) -> u64 {

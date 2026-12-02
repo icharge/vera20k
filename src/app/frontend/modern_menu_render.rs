@@ -192,7 +192,10 @@ pub(crate) fn entry_progress(
 
 /// How far the panel is in: in as the page opens, out again over the
 /// page's teardown slide when one of its buttons leaves it.
-fn panel_in(frontend: &crate::app::frontend::state::FrontendState, now: crate::util::time::Instant) -> f32 {
+fn panel_in(
+    frontend: &crate::app::frontend::state::FrontendState,
+    now: crate::util::time::Instant,
+) -> f32 {
     let leaving =
         super::shell_transition::shell_exit_progress(&frontend.shell_exit).map_or(0.0, |t| t * t);
     entry_progress(frontend, now).min(1.0 - leaving)
@@ -862,6 +865,24 @@ pub(crate) fn modern_frame<'a>(
     frame
         .labels
         .extend(pack_note_label(&layout, &frontend.menu_pack_notes));
+    let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+    if let Some(text) = super::menu_edit::line(frontend, now_ms) {
+        // Under the folder's mistakes, where there are any.
+        let line = layout.status.h.max(1);
+        let top = (layout.spec.frame.band * layout.frame_scale).round() as i32 + line * 2;
+        frame.labels.push(PaintLabel {
+            text: text.into(),
+            rect: RectPx::new(
+                layout.status.x,
+                top,
+                (layout.screen.w - 2 * layout.status.x).max(0),
+                line,
+            ),
+            align: ShellAlign::V_CENTER,
+            rgb: SHELL_TEXT_RGB_ENABLED,
+            path_a_reveal: None,
+        });
+    }
     if reveal < 0.05 {
         frame.labels.push(hint_label(&layout));
     }

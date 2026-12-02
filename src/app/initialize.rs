@@ -1504,6 +1504,8 @@ impl App {
                 modern_intro: Default::default(),
                 menu_pack: None,
                 menu_pack_notes: Vec::new(),
+                menu_edit: None,
+                menu_edit_note: None,
                 modern_menu_art: None,
                 radar_menu_art: None,
                 modern_logo: None,

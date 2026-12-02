@@ -2001,6 +2001,24 @@ impl ApplicationHandler for App {
             &state.frontend.screen,
             &mut state.match_state.input,
         );
+        // VERA's Edit Style on the Modern or Radar main menu: F2 starts it,
+        // and while it runs the mouse and keys move the menu's parts.
+        if !shell_capture_active
+            && !hidden_run_active
+            && crate::app::frontend::menu_edit::takes_event(
+                &mut state.frontend,
+                crate::app::frontend::shell_layout::shell_screen_size(&state.renderer.gpu),
+                state
+                    .platform
+                    .game_config
+                    .as_ref()
+                    .map(|config| config.paths.settings_dir()),
+                &event,
+                crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+            )
+        {
+            return;
+        }
         // VERA's Modern main menu: the input that reveals the menu is spent
         // on revealing it.
         if !shell_capture_active
