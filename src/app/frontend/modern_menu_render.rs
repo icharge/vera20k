@@ -578,10 +578,11 @@ impl RadarUnfold {
         }
     }
 
-    /// A button's opacity: in as the opening passes its foot.
+    /// A button's opacity: fading in as the opening passes it, whole once
+    /// the opening reaches its foot.
     fn button_alpha(&self, rect: RectPx) -> f32 {
         let h = rect.h.max(1) as f32;
-        ((self.reached - rect.y as f32) / h - 0.5).clamp(0.0, 1.0) * self.alpha
+        ((self.reached - rect.y as f32) / h).clamp(0.0, 1.0) * self.alpha
     }
 }
 
