@@ -80,6 +80,9 @@ pub(crate) struct FrontendState {
     /// VERA's Modern menu art at the scale the window last asked for
     /// (`render::modern_menu`); built on the first Modern page.
     pub(crate) modern_menu_art: Option<crate::render::modern_menu::ModernMenuArt>,
+    /// VERA's Radar menu art (`render::radar_menu`); built on the first
+    /// Radar page.
+    pub(crate) radar_menu_art: Option<crate::render::radar_menu::RadarMenuArt>,
     /// Where the Modern logo has glided to (`modern_menu_render::LogoGlide`).
     pub(crate) modern_logo: Option<super::modern_menu_render::LogoGlide>,
     /// The Modern page on screen and when it opened

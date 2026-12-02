@@ -18,8 +18,9 @@ use crate::app::process_assets::ProcessAssets;
 use crate::render::batch::{BatchTexture, SpriteInstance};
 use crate::render::chrome_atlas::ChromeAtlasEntry;
 use crate::render::modern_menu::{self, ButtonLook, ModernMenuArt};
+use crate::render::radar_menu::{RadarMenuArt, RadarScene};
 use crate::render::shell_paint::{PaintLabel, SHELL_TEXT_RGB_ENABLED};
-use crate::ui::main_menu_shell::{ModernPanelLayout, modern_panel_layout};
+use crate::ui::main_menu_shell::{MenuStyle, ModernPanelLayout, PANEL_ART, modern_panel_layout};
 use crate::ui::shell::descriptor::DialogResourceId;
 use crate::ui::shell::geom::{RectPx, ShellAlign};
 
@@ -79,7 +80,7 @@ pub(crate) fn ensure_art(
     frontend: &mut crate::app::frontend::state::FrontendState,
     renderer: &crate::app::renderer_state::RendererState,
 ) {
-    if frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::Modern {
+    if !frontend.menu_style.modern_panel() {
         return;
     }
     let (w, h) = crate::app::frontend::shell_layout::shell_screen_size(&renderer.gpu);
@@ -87,6 +88,7 @@ pub(crate) fn ensure_art(
         w as i32,
         h as i32,
         crate::ui::main_menu_shell::MAIN_MENU_BUTTONS,
+        frontend.menu_style,
     );
     // The frame shows on the pages with the Modern panel and fades out over
     // a page in the traditional layout (Skirmish, Options, online), which
@@ -94,6 +96,16 @@ pub(crate) fn ensure_art(
     let panel_page = panel_page(frontend);
     let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
     frontend.modern_frame = Some(FrameFade::step(frontend.modern_frame, panel_page, now_ms));
+    if frontend.menu_style == MenuStyle::Radar && panel_page {
+        RadarMenuArt::ensure(
+            &mut frontend.radar_menu_art,
+            &renderer.gpu,
+            &renderer.batch_renderer,
+        );
+        if let Some(radar) = frontend.radar_menu_art.as_mut() {
+            radar.turn(&renderer.gpu, now_ms);
+        }
+    }
     let frame = layout.frame_scale;
     glide_logo(frontend, renderer, panel_page);
     ModernMenuArt::ensure(
@@ -105,6 +117,7 @@ pub(crate) fn ensure_art(
             panel: layout.panel_scale,
             button: layout.button_scale,
             radar: 1.0,
+            see_through: frontend.menu_style == MenuStyle::Radar,
         },
     );
 }
@@ -208,9 +221,11 @@ fn glide_logo(
         page_layout.screen.w,
         page_layout.screen.h,
         page_layout.buttons.len(),
+        frontend.menu_style,
     );
     let reveal = renderer.modern_reveal.unwrap_or(1.0);
-    let Some(target) = logo_rect(&layout, native, reveal) else {
+    let radar = frontend.menu_style == MenuStyle::Radar;
+    let Some(target) = logo_rect(&layout, native, reveal, radar) else {
         frontend.modern_logo = None;
         return;
     };
@@ -218,7 +233,7 @@ fn glide_logo(
     let as_f32 = |r: RectPx| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
     let goal = as_f32(target);
     let from = frontend.modern_logo.map_or_else(
-        || logo_rect(&layout, native, 0.0).map_or(goal, as_f32),
+        || logo_rect(&layout, native, 0.0, radar).map_or(goal, as_f32),
         |glide| glide.rect,
     );
     let dt = frontend
@@ -301,12 +316,29 @@ pub(crate) struct ModernPaint<'a> {
     pub(crate) labels: Vec<PaintLabel<'static>>,
 }
 
+/// The reveal's pace for what glides with it (the logo, the radar): the
+/// reveal is eased to come in quickly (`ModernIntro::progress`); this goes
+/// back to an even pace and eases at both ends.
+fn glide(reveal: f32) -> f32 {
+    let even = 1.0 - (1.0 - reveal.clamp(0.0, 1.0)).cbrt();
+    even * even * (3.0 - 2.0 * even)
+}
+
+/// Where the Radar style's radar has its middle: the window's, under the
+/// menu, which stands in the middle in that style.
+pub(crate) fn radar_centre(layout: &ModernPanelLayout) -> [f32; 2] {
+    [layout.screen.w as f32 / 2.0, layout.screen.h as f32 / 2.0]
+}
+
 /// The game logo where `reveal` has it: in the middle of the window at rest
-/// (0), in the panel's logo slot with the menu in (1), gliding between.
+/// (0), in the panel's logo slot with the menu in (1), gliding between. In
+/// the Radar style (`radar`) it rests at the radar's middle and rises into
+/// its slot over the centred panel.
 pub(crate) fn logo_rect(
     layout: &ModernPanelLayout,
     native: (i32, i32),
     reveal: f32,
+    radar: bool,
 ) -> Option<RectPx> {
     if native.0 <= 0 || native.1 <= 0 || layout.screen.w <= 0 || layout.screen.h <= 0 {
         return None;
@@ -314,7 +346,12 @@ pub(crate) fn logo_rect(
     let aspect = native.1 as f32 / native.0 as f32;
     let (w, h) = (layout.screen.w as f32, layout.screen.h as f32);
     let rest_w = (w * 0.48).min(h * 0.34 / aspect);
-    let rest = ((w - rest_w) / 2.0, h * 0.47 - rest_w * aspect / 2.0, rest_w);
+    let rest_y = if radar { 0.5 } else { 0.47 };
+    let rest = (
+        (w - rest_w) / 2.0,
+        h * rest_y - rest_w * aspect / 2.0,
+        rest_w,
+    );
     // In the slot: as wide as fits, centred over it, its top at the slot's
     // top (just under the frame). With no slot it shrinks away into the
     // panel's top.
@@ -333,10 +370,7 @@ pub(crate) fn logo_rect(
             0.0,
         ),
     };
-    // The reveal is eased to come in quickly (`ModernIntro::progress`); the
-    // logo goes back to an even pace and eases at both ends, so it glides.
-    let even = 1.0 - (1.0 - reveal.clamp(0.0, 1.0)).cbrt();
-    let glide = even * even * (3.0 - 2.0 * even);
+    let glide = glide(reveal);
     let lerp = |a: f32, b: f32| a + (b - a) * glide;
     let width = lerp(rest.2, menu.2);
     let rect = RectPx::new(
@@ -492,13 +526,75 @@ fn shifted(rect: RectPx, dx: i32) -> RectPx {
     RectPx::new(rect.x + dx, rect.y, rect.w, rect.h)
 }
 
+/// How far Radar's panel has unfolded as it comes in: once the logo has
+/// risen most of the way, its head fades in, then it opens downwards from under its heading to its full height,
+/// each button fading in as the opening reaches it. Modern's panel is always
+/// open (`open`).
+struct RadarUnfold {
+    /// The panel at its current height.
+    panel: RectPx,
+    alpha: f32,
+    /// 0 closed (head and foot only) to 1 open.
+    open: f32,
+    /// Where the opening has reached, in screen rows.
+    reached: f32,
+}
+
+impl RadarUnfold {
+    fn open(layout: &ModernPanelLayout) -> Self {
+        Self {
+            panel: layout.panel,
+            alpha: 1.0,
+            open: 1.0,
+            reached: f32::MAX,
+        }
+    }
+
+    fn at(layout: &ModernPanelLayout, reveal: f32) -> Self {
+        let ease = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        // At the logo's pace, so the panel comes in under the logo once it
+        // has risen out of the way.
+        let g = glide(reveal);
+        let alpha = ease((g - 0.45) * 4.0);
+        let open = ease((g - 0.55) / 0.45);
+        let scale = layout.panel_scale;
+        let (head, foot) = (PANEL_ART.top * scale, PANEL_ART.foot * scale);
+        let full = layout.panel.h as f32;
+        let height = (head + foot) + (full - head - foot).max(0.0) * open;
+        let panel = RectPx::new(
+            layout.panel.x,
+            layout.panel.y,
+            layout.panel.w,
+            height.round() as i32,
+        );
+        Self {
+            panel,
+            alpha,
+            open,
+            reached: layout.panel.y as f32 + height - foot,
+        }
+    }
+
+    /// A button's opacity: fading in as the opening passes it, whole once
+    /// the opening reaches its foot.
+    fn button_alpha(&self, rect: RectPx) -> f32 {
+        let h = rect.h.max(1) as f32;
+        ((self.reached - rect.y as f32) / h).clamp(0.0, 1.0) * self.alpha
+    }
+}
+
 /// The Modern page at `reveal` (0: the logo alone over the battle, 1: the
 /// menu in): the panel slides in from the right
 /// and the logo shows where it has glided to (`LogoGlide`). The window frame
-/// always shows.
+/// always shows. With the Radar style's `radar` scene, that fills the window
+/// behind it all instead, with neither frame nor corner radar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn modern_paint<'a>(
     art: &'a ModernMenuArt,
+    radar: Option<RadarScene<'a>>,
     logo: Option<(&'a BatchTexture, ChromeAtlasEntry, RectPx)>,
     layout: &ModernPanelLayout,
     buttons: &[ModernButton],
@@ -509,18 +605,33 @@ pub(crate) fn modern_paint<'a>(
 ) -> ModernPaint<'a> {
     // The panel follows the reveal and the page's own entry.
     let reveal = reveal.clamp(0.0, 1.0).min(panel_in.clamp(0.0, 1.0));
-    // The panel slides in from past the window's right edge.
-    let dx = ((1.0 - reveal) * (layout.screen.w - layout.panel.x).max(0) as f32).round() as i32;
+    let framed = radar.is_none();
+    // The panel slides in from past the window's right edge. Radar's
+    // centred panel unfolds where it stands instead (`RadarUnfold`).
+    let (dx, unfold) = if framed {
+        let slide = (1.0 - reveal) * (layout.screen.w - layout.panel.x).max(0) as f32;
+        (slide.round() as i32, RadarUnfold::open(layout))
+    } else {
+        (0, RadarUnfold::at(layout, reveal))
+    };
     let mut panel = Vec::new();
     if reveal > 0.0 {
-        modern_menu::column_slice(art.panel, shifted(layout.panel, dx), 1.0, &mut panel);
+        modern_menu::column_slice(
+            art.panel,
+            shifted(unfold.panel, dx),
+            unfold.alpha,
+            &mut panel,
+        );
         for (rect, button) in layout.buttons.iter().zip(buttons) {
             let slice = art.buttons[button.look as usize];
-            modern_menu::row_slice(slice, shifted(*rect, dx), 1.0, &mut panel);
+            let alpha = unfold.button_alpha(*rect);
+            modern_menu::row_slice(slice, shifted(*rect, dx), alpha, &mut panel);
         }
     }
     let mut frame = Vec::new();
-    modern_menu::nine_slice(art.frame, layout.screen, frame_alpha, true, &mut frame);
+    if framed {
+        modern_menu::nine_slice(art.frame, layout.screen, frame_alpha, true, &mut frame);
+    }
     frame.extend(
         bar_chase(
             art,
@@ -528,6 +639,7 @@ pub(crate) fn modern_paint<'a>(
             crate::app::match_runtime::frame_pacer::wall_clock_ms(),
         )
         .into_iter()
+        .filter(|_| framed)
         .map(|light| SpriteInstance {
             alpha: light.alpha * frame_alpha,
             ..light
@@ -540,16 +652,22 @@ pub(crate) fn modern_paint<'a>(
             crate::app::match_runtime::frame_pacer::wall_clock_ms(),
         )
         .into_iter()
+        .filter(|_| framed)
         .map(|light| SpriteInstance {
             alpha: light.alpha * frame_alpha,
             ..light
         }),
     );
 
-    let mut draws = vec![TexturedDraw {
+    let mut draws: Vec<TexturedDraw<'a>> = radar
+        .into_iter()
+        .flat_map(|scene| scene.layers)
+        .map(|(texture, instances)| TexturedDraw { texture, instances })
+        .collect();
+    draws.push(TexturedDraw {
         texture: &art.texture,
         instances: panel,
-    }];
+    });
     if let Some((texture, entry, rect)) = logo {
         draws.push(TexturedDraw {
             texture,
@@ -570,7 +688,9 @@ pub(crate) fn modern_paint<'a>(
         path_a_reveal: None,
     };
     let mut labels = Vec::new();
-    if reveal > 0.0 {
+    // Text has no fade: on a fading panel or button it shows once that is
+    // mostly in.
+    if reveal > 0.0 && unfold.alpha >= 0.6 {
         labels.push(label(
             text.heading.to_uppercase().into(),
             shifted(layout.heading, dx),
@@ -578,6 +698,9 @@ pub(crate) fn modern_paint<'a>(
             HEADING_RGB,
         ));
         for (rect, button) in layout.buttons.iter().zip(buttons) {
+            if unfold.button_alpha(*rect) < 0.6 {
+                continue;
+            }
             let rgb = if button.look == ButtonLook::Disabled {
                 DISABLED_RGB
             } else {
@@ -588,12 +711,14 @@ pub(crate) fn modern_paint<'a>(
             let at = RectPx::new(rect.x + dx, rect.y + sink, rect.w, rect.h);
             labels.push(label(button.caption.clone().into(), at, centred, rgb));
         }
-        labels.push(label(
-            text.version.into(),
-            shifted(layout.version, dx),
-            ShellAlign::H_RIGHT | ShellAlign::V_CENTER,
-            HEADING_RGB,
-        ));
+        labels.extend((unfold.open >= 1.0).then(|| {
+            label(
+                text.version.into(),
+                shifted(layout.version, dx),
+                ShellAlign::H_RIGHT | ShellAlign::V_CENTER,
+                HEADING_RGB,
+            )
+        }));
     }
     if reveal >= 1.0 && !text.status.is_empty() {
         labels.push(label(
@@ -624,7 +749,7 @@ pub(crate) fn modern_frame<'a>(
     demo: bool,
 ) {
     let screen = frame.layout.screen;
-    let layout = modern_panel_layout(screen.w, screen.h, frame.ids.len());
+    let layout = modern_panel_layout(screen.w, screen.h, frame.ids.len(), frontend.menu_style);
     frame.backdrop = false;
     frame.retail_panel = false;
     frame.panel.title = None;
@@ -663,8 +788,21 @@ pub(crate) fn modern_frame<'a>(
         .and_then(|chrome| Some((&chrome.texture, chrome.menu_demo_logo?)))
         .zip(frontend.modern_logo)
         .map(|((texture, entry), glide)| (texture, entry, glide.rect()));
+    let radar = frontend
+        .radar_menu_art
+        .as_ref()
+        .filter(|_| frontend.menu_style == MenuStyle::Radar)
+        .map(|radar| {
+            let pivot = radar_centre(&layout);
+            radar.scene(
+                layout.screen,
+                pivot,
+                crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+            )
+        });
     let paint = modern_paint(
         art,
+        radar,
         logo,
         &layout,
         &buttons,
@@ -705,15 +843,45 @@ mod tests {
 
     #[test]
     fn the_logo_glides_from_the_middle_to_its_slot_over_the_panel() {
-        let layout = modern_panel_layout(1280, 720, 7);
-        let rest = logo_rect(&layout, (400, 160), 0.0).unwrap();
-        let shown = logo_rect(&layout, (400, 160), 1.0).unwrap();
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Modern);
+        let rest = logo_rect(&layout, (400, 160), 0.0, false).unwrap();
+        let shown = logo_rect(&layout, (400, 160), 1.0, false).unwrap();
         assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
         let slot = layout.logo.unwrap();
         assert!(shown.x >= slot.x && shown.x + shown.w <= slot.x + slot.w);
         assert!(shown.y >= slot.y && shown.y + shown.h <= slot.y + slot.h + 1);
         // The quick reveal's first frames move the logo only a little.
-        let early = logo_rect(&layout, (400, 160), 0.3).unwrap();
+        let early = logo_rect(&layout, (400, 160), 0.3, false).unwrap();
         assert!((early.x - rest.x).abs() < (shown.x - rest.x).abs() / 3);
+    }
+
+    #[test]
+    fn the_radar_panel_unfolds_and_its_buttons_come_in_top_first() {
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Radar);
+        let shut = RadarUnfold::at(&layout, 0.0);
+        assert_eq!(shut.alpha, 0.0);
+        assert!(shut.panel.h < layout.panel.h / 2);
+        // Part way open, the top button is in before the bottom one.
+        let (first, last) = (layout.buttons[0], layout.buttons[6]);
+        assert!((1..1000).any(|i| {
+            let part = RadarUnfold::at(&layout, i as f32 / 1000.0);
+            part.button_alpha(first) > 0.9 && part.button_alpha(last) < 0.1
+        }));
+        let open = RadarUnfold::at(&layout, 1.0);
+        assert_eq!(open.panel, layout.panel);
+        assert_eq!(open.button_alpha(last), 1.0);
+    }
+
+    #[test]
+    fn the_radar_menu_stands_in_the_middle_under_the_logo() {
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Radar);
+        assert!((layout.panel.x + layout.panel.w / 2 - 640).abs() <= 1);
+        let rest = logo_rect(&layout, (400, 160), 0.0, true).unwrap();
+        assert!((rest.x + rest.w / 2 - 640).abs() <= 1);
+        assert!((rest.y + rest.h / 2 - 360).abs() <= 1);
+        // With the menu in, the logo stands centred above the panel.
+        let shown = logo_rect(&layout, (400, 160), 1.0, true).unwrap();
+        assert!((shown.x + shown.w / 2 - 640).abs() <= 1);
+        assert!(shown.y + shown.h <= layout.panel.y);
     }
 }

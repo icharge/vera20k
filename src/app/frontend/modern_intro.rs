@@ -1,6 +1,7 @@
-//! VERA's Modern main menu (`MenuStyle::Modern`, docs/menu-styles.md): it
-//! opens as C&C Generals does, the battle behind the menus filling the window
-//! with only the game logo in the middle. The first mouse move, click, wheel
+//! VERA's Modern main menu (`MenuStyle::Modern`, docs/menu-styles.md, and
+//! `MenuStyle::Radar`, which shares it): it opens as C&C Generals does, the
+//! battle behind the menus filling the window with only the game logo in the
+//! middle. The first mouse move, click, wheel
 //! or key reveals the retail main menu: the logo lifts to the top left, the
 //! right column slides in from the window's edge (its buttons with the retail
 //! slide-in), and a metal border and the lower strip frame the battle. Left
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use winit::event::{ElementState, WindowEvent};
 
 use crate::app::frontend::state::FrontendState;
-use crate::ui::main_menu_shell::{MenuHideAfter, MenuStyle};
+use crate::ui::main_menu_shell::MenuHideAfter;
 
 /// How long the logo and the column take to move between rest and the menu.
 pub(crate) const REVEAL: Duration = Duration::from_millis(650);
@@ -76,7 +77,7 @@ impl ModernIntro {
 /// Whether the Modern intro owns the main menu now: the style is Modern and
 /// the main menu itself shows, with no page, box or dialog over it.
 pub(crate) fn active(frontend: &FrontendState) -> bool {
-    frontend.menu_style == MenuStyle::Modern
+    frontend.menu_style.modern_panel()
         && frontend.screen == crate::ui::game_screen::GameScreen::MainMenu
         && frontend.shell_route == crate::app::shell_route::ShellRoute::MainMenu
         && frontend.shell_message_box.is_none()
@@ -115,7 +116,8 @@ pub(crate) fn takes_event(frontend: &mut FrontendState, event: &WindowEvent, now
             }
             false
         }
-        WindowEvent::MouseInput { state, .. } | WindowEvent::KeyboardInput {
+        WindowEvent::MouseInput { state, .. }
+        | WindowEvent::KeyboardInput {
             event: winit::event::KeyEvent { state, .. },
             ..
         } => {

@@ -174,7 +174,9 @@ pub(crate) fn main_menu_layout(
         fills_window(gpu) || !crate::ui::main_menu_shell::retail_column_fits(w as i32, h as i32);
     match style {
         MenuStyle::BattleTv => crate::ui::main_menu_shell::compute_modern_layout(w, h),
-        MenuStyle::Modern => crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h),
+        MenuStyle::Modern | MenuStyle::Radar => {
+            crate::ui::main_menu_shell::compute_modern_main_menu_layout(w, h, style)
+        }
         _ => match wide.then(|| compute_wide_layout(w, h)).flatten() {
             Some(layout) => layout,
             None => pick_at(fitted, (w, h), compute_layout),
@@ -219,8 +221,8 @@ pub(crate) fn movie_page_layout(
     wide: bool,
 ) -> MenuPageLayout {
     let (w, h) = shell_screen_size(gpu);
-    if style == MenuStyle::Modern {
-        crate::ui::main_menu_shell::compute_modern_page_layout(spec, w, h)
+    if style.modern_panel() {
+        crate::ui::main_menu_shell::compute_modern_page_layout(spec, w, h, style)
     } else if style.spreads() && fills_window(gpu) {
         menu_page::compute_widescreen_layout(spec, w, h)
     } else {

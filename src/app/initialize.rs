@@ -1503,6 +1503,7 @@ impl App {
                 menu_demo: Default::default(),
                 modern_intro: Default::default(),
                 modern_menu_art: None,
+                radar_menu_art: None,
                 modern_logo: None,
                 modern_page: None,
                 modern_frame: None,

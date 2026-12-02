@@ -29,6 +29,16 @@ const BUTTON_PNGS: [&[u8]; 4] = [
     include_bytes!("modern_menu/button_pressed.png"),
     include_bytes!("modern_menu/button_disabled.png"),
 ];
+/// The Radar style's own panel and buttons (`tools/radar_menu_art.py`):
+/// see-through, with thin red radar lines, cut to Modern's geometry so the
+/// same layout slices them.
+const RADAR_PANEL_PNG: &[u8] = include_bytes!("radar_menu/panel.png");
+const RADAR_BUTTON_PNGS: [&[u8]; 4] = [
+    include_bytes!("radar_menu/button_normal.png"),
+    include_bytes!("radar_menu/button_hover.png"),
+    include_bytes!("radar_menu/button_pressed.png"),
+    include_bytes!("radar_menu/button_disabled.png"),
+];
 
 /// A button's caps (its chamfered ends and their bevel) as a share of its
 /// height.
@@ -52,14 +62,22 @@ pub(crate) struct ArtScale {
     pub(crate) panel: f32,
     pub(crate) button: f32,
     pub(crate) radar: f32,
+    /// The Radar style's see-through panel and buttons in place of Modern's.
+    pub(crate) see_through: bool,
 }
 
 impl ArtScale {
     /// The scales rounded to a 128th, so a window being dragged rebuilds the
     /// atlas only when the art would change.
-    fn key(self) -> [u32; 4] {
+    fn key(self) -> [u32; 5] {
         let q = |v: f32| (v.clamp(0.02, 4.0) * 128.0).round() as u32;
-        [q(self.frame), q(self.panel), q(self.button), q(self.radar)]
+        [
+            q(self.frame),
+            q(self.panel),
+            q(self.button),
+            q(self.radar),
+            u32::from(self.see_through),
+        ]
     }
 }
 
@@ -72,7 +90,7 @@ pub(crate) struct Slice {
 }
 
 pub(crate) struct ModernMenuArt {
-    key: [u32; 4],
+    key: [u32; 5],
     pub(crate) texture: BatchTexture,
     pub(crate) frame: Slice,
     pub(crate) panel: Slice,
@@ -149,13 +167,18 @@ impl ModernMenuArt {
 
     fn build(gpu: &GpuContext, batch: &BatchRenderer, scale: ArtScale) -> Option<Self> {
         let key = scale.key();
-        let [fs, ps, bs, _] = key.map(|k| k as f32 / 128.0);
+        let [fs, ps, bs, _, _] = key.map(|k| k as f32 / 128.0);
+        let (panel_png, button_pngs) = if scale.see_through {
+            (RADAR_PANEL_PNG, RADAR_BUTTON_PNGS)
+        } else {
+            (PANEL_PNG, BUTTON_PNGS)
+        };
         let mut pieces = vec![
             resampled(&decode(FRAME_PNG)?, fs, "frame"),
-            resampled(&decode(PANEL_PNG)?, ps, "panel"),
+            resampled(&decode(panel_png)?, ps, "panel"),
             bar_stripes(fs),
         ];
-        for png in BUTTON_PNGS {
+        for png in button_pngs {
             pieces.push(resampled(&decode(png)?, bs, "button"));
         }
         pieces.push(resampled(&decode(FRAME_GRID_PNG)?, fs, "frame-grid"));

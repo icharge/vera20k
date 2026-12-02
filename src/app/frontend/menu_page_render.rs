@@ -584,7 +584,10 @@ pub(crate) fn render_menu_page(
     // Modern's television is the movie's frame: it keeps the movie.
     let static_logo = demo_uses_static_logo(page, renderer.menu_demo_active)
         && frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::BattleTv;
-    if !static_logo {
+    // Radar draws its own radar where the movie would be.
+    let plays_movie =
+        !static_logo && frontend.menu_style != crate::ui::main_menu_shell::MenuStyle::Radar;
+    if plays_movie {
         movie::ensure_movie_for_current_layout(
             renderer,
             frontend,
@@ -616,7 +619,7 @@ pub(crate) fn render_menu_page(
     )
     .is_some()
         || frontend.shell_first_paint_slide.is_some();
-    if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding && !static_logo) {
+    if !movie::step_ra2ts_movie(platform, &renderer.gpu, frontend, !sliding && plays_movie) {
         return Ok(MenuPageRenderResult::Fallback);
     }
     let wide_main_menu = persistence.options_profile.wide_menus();
@@ -642,7 +645,7 @@ pub(crate) fn render_menu_page(
     frame.backdrop = sliding || demo || spread;
     frame.wide = movie::wide_backdrop_draws(renderer, frontend, &layout, page.wide_page());
     let modern = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::BattleTv;
-    let modern_style = frontend.menu_style == crate::ui::main_menu_shell::MenuStyle::Modern;
+    let modern_style = frontend.menu_style.modern_panel();
     // Back from a match, the battle reloads once the main menu is at rest:
     // until then the styles that play one show no movie, as the main menu.
     let awaiting_battle =

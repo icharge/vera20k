@@ -22,10 +22,14 @@ pub(crate) enum MenuStyle {
     /// (`app::frontend::modern_intro`, `app::frontend::modern_menu_render`).
     /// Single Player and Movies & Credits show the same way.
     Modern,
+    /// Modern's menu panel and logo over VERA's animated radar instead of a
+    /// battle: a neon map, a turning sweep, blips and pulses, the logo at
+    /// the radar's middle (`render::radar_menu`).
+    Radar,
 }
 
 impl MenuStyle {
-    const ALL: [Self; 3] = [Self::Classic, Self::BattleTv, Self::Modern];
+    const ALL: [Self; 4] = [Self::Classic, Self::BattleTv, Self::Modern, Self::Radar];
 
     /// The Options list's rows, top to bottom; the first is the default.
     pub(crate) fn choices() -> Vec<Self> {
@@ -37,6 +41,7 @@ impl MenuStyle {
             Self::Classic => "VERA:MenuStyleClassic",
             Self::BattleTv => "VERA:MenuStyleBattleTv",
             Self::Modern => "VERA:MenuStyleModern",
+            Self::Radar => "VERA:MenuStyleRadar",
         })
     }
 
@@ -46,6 +51,7 @@ impl MenuStyle {
             Self::Classic => "Classic",
             Self::BattleTv => "BattleTv",
             Self::Modern => "Modern",
+            Self::Radar => "Radar",
         }
     }
 
@@ -66,10 +72,11 @@ impl MenuStyle {
 
     /// Whether the pages in the traditional layout (Skirmish, Options, the
     /// online pages, Campaign, the score pages) take a wide window's whole
-    /// width (upstream's Widescreen Menus): always in the styles that play
-    /// a battle, and in Classic when `[VERA] WideMainMenu=` asks.
+    /// width (upstream's Widescreen Menus): always in VERA's own styles
+    /// (Battle TV, Modern and Radar), and in Classic when
+    /// `[VERA] WideMainMenu=` asks.
     pub(crate) const fn wide_menus(self, wide_main_menu: bool) -> bool {
-        wide_main_menu || self.plays_battle()
+        wide_main_menu || !matches!(self, Self::Classic)
     }
 
     /// Whether the movie-frame pages (main menu, Single Player, Movies &
@@ -79,9 +86,17 @@ impl MenuStyle {
     }
 
     /// Whether the menus are drawn over a battle (`frontend::menu_demo`)
-    /// instead of the RA2TS movie. Classic is the retail menu.
+    /// instead of the RA2TS movie. Classic is the retail menu; Radar draws
+    /// its radar instead.
     pub(crate) const fn plays_battle(self) -> bool {
-        !matches!(self, Self::Classic)
+        !matches!(self, Self::Classic | Self::Radar)
+    }
+
+    /// Whether the main menu, Single Player and Movies & Credits put their
+    /// buttons on Modern's panel under the game logo, which the first input
+    /// brings in (`frontend::modern_intro`): Modern and Radar.
+    pub(crate) const fn modern_panel(self) -> bool {
+        matches!(self, Self::Modern | Self::Radar)
     }
 }
 
@@ -279,6 +294,7 @@ mod tests {
     fn an_unknown_style_reads_as_the_retail_menu() {
         assert_eq!(MenuStyle::from_ini_value("modern"), MenuStyle::Modern);
         assert_eq!(MenuStyle::from_ini_value("battletv"), MenuStyle::BattleTv);
+        assert_eq!(MenuStyle::from_ini_value("RADAR"), MenuStyle::Radar);
         // The removed Classic widescreen keeps its layout and battle.
         assert_eq!(
             MenuStyle::from_ini_value(" Widescreen "),
