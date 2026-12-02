@@ -100,6 +100,10 @@ pub fn capture_snapshot(
             .enabled
             .then_some(diag.debug_session_epoch)
             .filter(|epoch| *epoch != 0);
+        snapshot.debug_tools.lighting = snapshot
+            .debug_tools
+            .enabled
+            .then(|| crate::app::debug_tools::lighting_report(&match_state.match_presentation));
     }
     // House colours: the same `[Colors]` scheme map the renderer tints units
     // with, so the dashboard shows each player's real team colour instead of a

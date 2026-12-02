@@ -434,6 +434,41 @@
     </div>
     <p class="note" data-i18n="cheat.hint">开关状态是临时的，但使用后保存的游戏可能保留其效果。</p>
   </fieldset>
+  <fieldset id="lab-fields" class="debug-tools-fields" disabled>
+    <legend>Lighting lab</legend>
+    <p class="note">Changes only this screen's picture, live. A new match starts from the map again.</p>
+    <div class="cheat-grid">
+      <section class="cheat-card">
+        <h3>Map [Lighting]</h3>
+        <p class="cheat-note" id="lab-source"></p>
+        <div id="lab-sliders"></div>
+        <div class="cheat-presets" id="lab-presets"></div>
+      </section>
+      <section class="cheat-card">
+        <h3>Shader</h3>
+        <label class="cheat-row">
+          <span class="cheat-label">Renderer</span>
+          <select id="lab-shader">
+            <option value="classic">Classic</option>
+            <option value="enhanced">Enhanced (dynamic lights)</option>
+          </select>
+        </label>
+        <label class="cheat-row">
+          <span class="cheat-label">Headlights</span>
+          <input id="lab-headlights" type="range" min="0" max="63">
+        </label>
+        <label class="cheat-row">
+          <span class="cheat-label">Lamp glow</span>
+          <input id="lab-glow" type="range" min="0" max="200">
+        </label>
+        <label class="cheat-row">
+          <span class="cheat-label">Strength</span>
+          <input id="lab-strength" type="range" min="1" max="3">
+        </label>
+        <p class="cheat-note">Dynamic lights show on dark maps: lower Ambient to see them.</p>
+      </section>
+    </div>
+  </fieldset>
   <section class="debug-tools-events">
     <h3 data-i18n="sec.events">Event history</h3>
     <div id="debug-events"></div>

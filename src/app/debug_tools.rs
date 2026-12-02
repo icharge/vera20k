@@ -15,11 +15,86 @@ pub(crate) const MAX_REQUEST_BYTES: usize = 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DebugCommand {
-    Toggle { switch: DebugSwitch },
-    CycleSpeedType { forward: bool },
+    Toggle {
+        switch: DebugSwitch,
+    },
+    CycleSpeedType {
+        forward: bool,
+    },
     FrameStep {},
-    SetCheats { flags: CheatFlags },
-    CheatAction { action: TrainerAction },
+    SetCheats {
+        flags: CheatFlags,
+    },
+    CheatAction {
+        action: TrainerAction,
+    },
+    /// The lighting lab's map values; `None` returns to the map's own.
+    SetLighting {
+        lighting: Option<LabLighting>,
+    },
+    /// The lighting lab's shader and dynamic lights.
+    SetDynamicLights {
+        lights: crate::app::presentation::dynamic_lights::DynamicLights,
+    },
+}
+
+/// The lighting lab's `[Lighting]` values: ambient and the RGB channels in
+/// percent (100 is 1.0), Ground and Level in thousandths, as the map profile
+/// holds them. Presentation only ([`MatchLighting::set_lab`]).
+///
+/// [`MatchLighting::set_lab`]: crate::app::presentation::lighting::MatchLighting::set_lab
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LabLighting {
+    pub ambient: i32,
+    pub red: i32,
+    pub green: i32,
+    pub blue: i32,
+    pub ground: i32,
+    pub level: i32,
+}
+
+impl LabLighting {
+    fn units(self) -> crate::map::lighting::LightingProfileUnits {
+        crate::map::lighting::LightingProfileUnits {
+            ambient_percent: self.ambient.clamp(0, 200),
+            red_percent: self.red.clamp(0, 200),
+            green_percent: self.green.clamp(0, 200),
+            blue_percent: self.blue.clamp(0, 200),
+            ground_units: self.ground.clamp(-1000, 1000),
+            level_units: self.level.clamp(-500, 500),
+        }
+    }
+}
+
+fn profile_values(units: crate::map::lighting::LightingProfileUnits) -> [i32; 6] {
+    [
+        units.ambient_percent,
+        units.red_percent,
+        units.green_percent,
+        units.blue_percent,
+        units.ground_units,
+        units.level_units,
+    ]
+}
+
+/// The lighting lab's readback for the dashboard.
+pub(crate) fn lighting_report(
+    presentation: &crate::app::presentation::state::MatchPresentationState,
+) -> crate::sim::telemetry::LightingLabReport {
+    let lights = presentation.dynamic_lights;
+    crate::sim::telemetry::LightingLabReport {
+        map: profile_values(presentation.lighting.map_profile()),
+        lab: presentation.lighting.lab().map(profile_values),
+        shader: match lights.shader {
+            crate::app::presentation::dynamic_lights::LabShader::Classic => "classic",
+            crate::app::presentation::dynamic_lights::LabShader::Enhanced => "enhanced",
+        }
+        .to_owned(),
+        headlights: lights.headlights,
+        glow: lights.glow,
+        strength: lights.strength,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -242,6 +317,14 @@ fn apply(state: &mut crate::app::AppState, command: DebugCommand) {
         }
         DebugCommand::FrameStep {} => {
             dispatch::request_debug_frame_step(&mut state.diag, &state.match_state)
+        }
+        DebugCommand::SetLighting { lighting } => state
+            .match_state
+            .match_presentation
+            .lighting
+            .set_lab(lighting.map(LabLighting::units)),
+        DebugCommand::SetDynamicLights { lights } => {
+            state.match_state.match_presentation.dynamic_lights = lights.clamped();
         }
     }
 }

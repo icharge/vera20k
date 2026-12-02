@@ -393,10 +393,6 @@ pub struct CellLightGrid {
     /// Detached user-load staging also carries the process ColorScheme normal
     /// cache. It is deliberately absent from the saved file's value history.
     restore_history: Option<LightRgbKey>,
-    /// VERA's day/night cycle (`app::presentation::day_night`): a colour
-    /// multiplier over every Convert's RGB, 1000 per channel for none. Not
-    /// gamemd: presentation only, never saved, never read by the simulation.
-    time_tint: LightRgbKey,
 }
 
 /// Native Cell+104/+108/+10A values in VERA's saved local view.
@@ -408,28 +404,7 @@ pub struct SavedCellLighting {
     pub cells: Vec<((u16, u16), i32, i32, i32)>,
 }
 
-/// [`CellLightGrid::set_time_tint`]'s value for no tint.
-pub const NEUTRAL_TIME_TINT: LightRgbKey = [1000; 3];
-
 impl CellLightGrid {
-    /// VERA's day/night colour over every Convert ([`Self::palette_rgb`],
-    /// [`Self::color_scheme_rgb`], the compatibility tints); clamped like a
-    /// Convert's own RGB. [`NEUTRAL_TIME_TINT`] leaves the original picture.
-    pub fn set_time_tint(&mut self, tint: LightRgbKey) {
-        self.time_tint = tint.map(|v| v.clamp(0, 2000));
-    }
-
-    pub fn time_tint(&self) -> LightRgbKey {
-        self.time_tint
-    }
-
-    fn time_tinted(&self, key: LightRgbKey) -> LightRgbKey {
-        if self.time_tint == NEUTRAL_TIME_TINT {
-            return key;
-        }
-        std::array::from_fn(|i| (key[i] * self.time_tint[i] / 1000).clamp(0, 2000))
-    }
-
     pub fn new() -> Self {
         Self {
             cells: LookupMap::default(),
@@ -437,7 +412,6 @@ impl CellLightGrid {
             detail_level: 2,
             scheme_profile: LightProfile::neutral_scheme(),
             restore_history: None,
-            time_tint: NEUTRAL_TIME_TINT,
         }
     }
 
@@ -449,7 +423,6 @@ impl CellLightGrid {
             detail_level: 2,
             scheme_profile: LightProfile::neutral_scheme(),
             restore_history: None,
-            time_tint: NEUTRAL_TIME_TINT,
         }
     }
 
@@ -460,7 +433,6 @@ impl CellLightGrid {
             detail_level: detail_level.min(2),
             scheme_profile: LightProfile::neutral_scheme(),
             restore_history: None,
-            time_tint: NEUTRAL_TIME_TINT,
         }
     }
 
@@ -574,15 +546,13 @@ impl CellLightGrid {
     /// A cell retains its Convert pointer across a global retint, even when
     /// a later lookup of the same sampling RGB creates a different Convert.
     pub fn palette_rgb(&self, id: LightProfileId) -> LightRgbKey {
-        self.time_tinted(
-            self.profiles
-                .get(id)
-                .map_or([1000; 3], LightProfile::palette_rgb),
-        )
+        self.profiles
+            .get(id)
+            .map_or([1000; 3], LightProfile::palette_rgb)
     }
 
     pub fn color_scheme_rgb(&self) -> LightRgbKey {
-        self.time_tinted(self.scheme_profile.palette_rgb())
+        self.scheme_profile.palette_rgb()
     }
 
     pub fn color_scheme_normal_rgb(&self) -> LightRgbKey {
@@ -776,7 +746,7 @@ impl CellLightGrid {
             .or_else(|| self.profiles.get(self.profiles.default_profile_id()))
             .expect("default light profile is always present");
         let scalar = scalar as f32 / LIGHT_UNIT as f32;
-        key_to_rgb(self.time_tinted(profile.palette_rgb())).map(|channel| channel * scalar)
+        key_to_rgb(profile.palette_rgb()).map(|channel| channel * scalar)
     }
 }
 

@@ -902,14 +902,20 @@ pub(crate) struct MatchLighting {
     buildings: BTreeMap<u64, PointLight>,
     /// Replica of the simulation's radiation light sites, kept like `buildings`.
     radiation: BTreeMap<(u16, u16), PointLight>,
-    /// The profile cells are lit with: [`Self::base_profile`] under the day/night
-    /// cycle's ambient ([`Self::day_light`]).
+    /// The profile cells are lit with: [`Self::base_profile`], or the lighting
+    /// lab's values over it ([`Self::set_lab`]).
     profile: CellRelightProfile,
-    /// The profile the scenario lighting selects, before the day/night cycle.
+    /// The profile the scenario lighting selects.
     base_profile: CellRelightProfile,
-    /// The day/night cycle's lighting as last applied
-    /// ([`super::day_night`]); neutral without the cycle.
-    day_light: super::day_night::DayLight,
+    /// The debug lighting lab's map values, in `[Lighting]` percent units
+    /// (`app::debug_tools`); `None` lights the map as authored. Presentation
+    /// only: never saved, never read by the simulation.
+    lab: Option<LightingProfileUnits>,
+    /// The lab values the cells were last relit with.
+    applied_lab: Option<LightingProfileUnits>,
+    /// The ColorScheme normal RGB before the lab retinted it, restored when
+    /// the lab lets go.
+    lab_saved_rgb: Option<lighting::LightRgbKey>,
     /// The scenario lighting state (`ScenarioSession::lighting`) as the last
     /// global relight or [`Self::refresh`] applied it. Writes that refresh no
     /// cell ([`Self::after_pass`]) leave it behind the simulation's.
@@ -939,7 +945,9 @@ impl Default for MatchLighting {
             radiation: BTreeMap::new(),
             profile: lighting::normal_profile_units(&LightingConfig::default()).into(),
             base_profile: lighting::normal_profile_units(&LightingConfig::default()).into(),
-            day_light: super::day_night::DayLight::NEUTRAL,
+            lab: None,
+            applied_lab: None,
+            lab_saved_rgb: None,
             scenario: None,
             detail_level: 2,
             anim_intensities: BTreeMap::new(),
@@ -1098,6 +1106,13 @@ impl MatchLighting {
                 } => {
                     self.commit_source_cells(terrain, &mut dirty);
                     self.set_base_profile(scenario_profile(state, *cell_profile));
+                    if self.lab.is_some() {
+                        // The lab retints again after this pass's events.
+                        self.applied_lab = None;
+                        if let PaletteUpdate::Normal(rgb) = palette {
+                            self.lab_saved_rgb = Some(*rgb);
+                        }
+                    }
                     match palette {
                         PaletteUpdate::Preserve => {}
                         PaletteUpdate::RestoreNormal => self.grid.set_alternate_rgb(None),
@@ -1185,39 +1200,81 @@ impl MatchLighting {
     ) {
         self.retire_disposed_anims(sim);
         self.set_detail_level(terrain, sim, detail_level);
-        self.follow_day_night(sim);
+        self.follow_lab();
     }
 
-    /// Light cells with `base` under the day/night cycle's current ambient.
+    /// The map's own lighting, as the scenario selects it now.
+    pub(crate) fn map_profile(&self) -> LightingProfileUnits {
+        self.base_profile.units
+    }
+
+    /// The profile the cells are lit with: the map's, or the lab's.
+    pub(crate) fn lit_profile(&self) -> LightingProfileUnits {
+        self.profile.units
+    }
+
+    /// The map's building light sources as last applied, each with the
+    /// height of its cell in leptons, for VERA's dynamic lights.
+    pub(crate) fn point_lights(&self) -> impl Iterator<Item = (PointLight, i32)> + '_ {
+        self.buildings.values().map(|light| {
+            let cell = (
+                u16::try_from(light.center_x.div_euclid(256)).unwrap_or(0),
+                u16::try_from(light.center_y.div_euclid(256)).unwrap_or(0),
+            );
+            let level = self.heights.get(&cell).copied().unwrap_or(0);
+            (
+                light.clone(),
+                i32::from(level) * crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS,
+            )
+        })
+    }
+
+    pub(crate) fn lab(&self) -> Option<LightingProfileUnits> {
+        self.lab
+    }
+
+    /// The debug lighting lab's values, applied at the end of the next pass
+    /// ([`Self::follow_lab`]); `None` returns to the map's own lighting.
+    pub(crate) fn set_lab(&mut self, lab: Option<LightingProfileUnits>) {
+        self.lab = lab;
+    }
+
     fn set_base_profile(&mut self, base: CellRelightProfile) {
         self.base_profile = base;
-        self.profile = day_profile(base, self.day_light);
+        self.profile = lab_profile(base, self.lab);
     }
 
-    /// VERA's day/night cycle ([`super::day_night`]), after the pass's ordered
-    /// events: a new colour retints every Convert; a new ambient relights every
-    /// cell's retained scalars with the scaled profile, as a global lighting
-    /// change does, so point lights keep their added light. Without the cycle
-    /// this restores the neutral state and does nothing more.
-    fn follow_day_night(&mut self, sim: &Simulation) {
-        let want = super::day_night::DayNight::from_env()
-            .map_or(super::day_night::DayLight::NEUTRAL, |cycle| {
-                cycle.light(sim.session().tick())
-            });
-        if self.grid.time_tint() != want.tint {
-            self.grid.set_time_tint(want.tint);
+    /// Relight every cell with the lab's values, as a global lighting change
+    /// does (point lights keep their added light), and retint every Convert
+    /// with its colour; or put the map's own lighting back.
+    fn follow_lab(&mut self) {
+        if self.lab == self.applied_lab {
+            return;
         }
-        if self.day_light.ambient_permille != want.ambient_permille {
-            self.day_light = want;
-            self.profile = day_profile(self.base_profile, want);
-            self.grid.refresh_retained_scalars(
-                self.global_cells
-                    .iter()
-                    .filter_map(|cell| self.heights.get(cell).map(|height| (*cell, *height))),
-                self.profile.units,
-            );
+        self.profile = lab_profile(self.base_profile, self.lab);
+        self.grid.refresh_retained_scalars(
+            self.global_cells
+                .iter()
+                .filter_map(|cell| self.heights.get(cell).map(|height| (*cell, *height))),
+            self.profile.units,
+        );
+        match self.lab {
+            Some(lab) => {
+                self.lab_saved_rgb
+                    .get_or_insert(self.grid.color_scheme_normal_rgb());
+                self.grid.retint_normal_rgb([
+                    lab.red_percent.saturating_mul(10),
+                    lab.green_percent.saturating_mul(10),
+                    lab.blue_percent.saturating_mul(10),
+                ]);
+            }
+            None => {
+                if let Some(rgb) = self.lab_saved_rgb.take() {
+                    self.grid.retint_normal_rgb(rgb);
+                }
+            }
         }
-        self.day_light = want;
+        self.applied_lab = self.lab;
     }
 
     /// Install, load and tool/fixture mutations: re-derive the sources and
@@ -1394,14 +1451,15 @@ fn source_maps(sim: &Simulation) -> (BTreeMap<u64, PointLight>, BTreeMap<(u16, u
     )
 }
 
-/// `base` with its ambient scaled by the day/night cycle.
-fn day_profile(base: CellRelightProfile, day: super::day_night::DayLight) -> CellRelightProfile {
-    if day.ambient_permille == 1000 {
-        return base;
+/// `base` with the lighting lab's values in place of the map's.
+fn lab_profile(base: CellRelightProfile, lab: Option<LightingProfileUnits>) -> CellRelightProfile {
+    match lab {
+        Some(units) => CellRelightProfile {
+            units,
+            top_level_units: units.level_units,
+        },
+        None => base,
     }
-    let mut profile = base;
-    profile.units.ambient_percent = base.units.ambient_percent * day.ambient_permille / 1000;
-    profile
 }
 
 /// The cells' sampling profile: the current ambient, the ordinary RGB, the

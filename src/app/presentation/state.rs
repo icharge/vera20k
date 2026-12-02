@@ -183,6 +183,8 @@ pub(crate) struct MatchPresentationState {
     /// The timer lines' drawing tree.
     pub(crate) super_timer_hud: crate::app::presentation::text_hud::TextHud,
     pub(crate) combat_lights: crate::app::presentation::combat_lights::CombatLightRuntime,
+    /// VERA's dynamic lights, set by the debug lighting lab.
+    pub(crate) dynamic_lights: crate::app::presentation::dynamic_lights::DynamicLights,
     /// The sole client owner of native GScreenClass shake offsets; input
     /// events decay it and Simulation only sends ordered axis writes.
     pub(crate) screen_shake: super::screen_shake::ScreenShakeState,

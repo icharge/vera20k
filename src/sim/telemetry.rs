@@ -619,6 +619,24 @@ pub struct DebugToolsReport {
     /// App-owned session epoch; no commands are accepted without one.
     pub session: Option<u64>,
     pub cheats: Option<CheatReport>,
+    /// App-filled lighting lab readback (`app::debug_tools`).
+    #[serde(default)]
+    pub lighting: Option<LightingLabReport>,
+}
+
+/// The lighting lab's readback: the map's own `[Lighting]` values, the lab's
+/// values over them, and the dynamic light settings. Lighting values are
+/// `[ambient, red, green, blue]` in percent and `[ground, level]` in
+/// thousandths, as the map's profile holds them.
+#[cfg(feature = "debug-tools")]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LightingLabReport {
+    pub map: [i32; 6],
+    pub lab: Option<[i32; 6]>,
+    pub shader: String,
+    pub headlights: i32,
+    pub glow: i32,
+    pub strength: i32,
 }
 
 /// Original contributor's trainer readback, bounded to the local house.
@@ -955,6 +973,7 @@ impl Simulation {
                     )
                     .map(str::to_owned),
                     session: None,
+                    lighting: None,
                     cheats: trainer_available(&self.session, &self.debug_tools, &self.houses).then(
                         || CheatReport {
                             infinite_money: flags.infinite_money,

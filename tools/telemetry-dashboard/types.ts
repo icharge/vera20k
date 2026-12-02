@@ -247,6 +247,18 @@ export interface DebugToolsReport {
   /** Changes when the authoritative match changes; old commands are rejected. */
   session: number | null;
   cheats: CheatReport | null;
+  /** The lighting lab's readback; absent from builds without it. */
+  lighting?: LightingLabReport | null;
+}
+
+/** [ambient, red, green, blue] in percent, [ground, level] in thousandths. */
+export interface LightingLabReport {
+  map: number[];
+  lab: number[] | null;
+  shader: "classic" | "enhanced";
+  headlights: number;
+  glow: number;
+  strength: number;
 }
 
 /** Process-level resources, filled by the app layer. */

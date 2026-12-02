@@ -6,6 +6,7 @@
  */
 import { onLocaleChange, t } from "./i18n.js";
 import { CheatReport, DebugPanel, OverlayFlags, TelemetrySnapshot } from "./types.js";
+import { LightingCommand, setupLightingLab, updateLightingLab } from "./lighting-lab.js";
 
 const CHEAT_SWITCHES = [
   "infinite_money", "infinite_power", "instant_build", "build_anywhere",
@@ -19,7 +20,8 @@ type DebugCommand =
   | { cmd: "cycle_speed_type"; forward: boolean }
   | { cmd: "frame_step" }
   | { cmd: "set_cheats"; flags: CheatFlags }
-  | { cmd: "cheat_action"; action: "heal_all" | "veteran_all" | "superweapons_ready" };
+  | { cmd: "cheat_action"; action: "heal_all" | "veteran_all" | "superweapons_ready" }
+  | LightingCommand;
 
 export interface DebugCommandEnvelope {
   session: number;
@@ -260,6 +262,7 @@ function render(): void {
     : t("tools.unavailable");
   renderSwitches(latest?.debug ?? null);
   syncCheats(capability?.cheats ?? null);
+  updateLightingLab(capability?.lighting ?? null, canCommand());
   if (dialog().open) renderEvents(latest?.debug ?? null);
 }
 
@@ -274,6 +277,7 @@ export function setupDebugTools(sender: (envelope: DebugCommandEnvelope) => void
   transmit = sender;
   buildSwitches();
   bindCheats();
+  setupLightingLab(send);
   document.getElementById("debug-tools-open")!.addEventListener("click", () => {
     if (!latest?.debug_tools || !connected) return;
     if (!dialog().open) dialog().showModal();

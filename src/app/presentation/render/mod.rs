@@ -742,6 +742,19 @@ pub(crate) fn render_game(
                 .combat_lights
                 .draw_records(&mut presentation.detail.borrow_mut()),
         );
+        // VERA's dynamic lights (debug lighting lab), after the native vector.
+        if let (Some(frame), Some(runtime)) = (
+            state.match_state.sim_runtime.frame(),
+            state.match_state.sim_runtime.presentation(),
+        ) {
+            combat_lights.extend(crate::app::presentation::dynamic_lights::records(
+                presentation.dynamic_lights,
+                presentation.lighting.lit_profile(),
+                frame,
+                runtime.simulation.session().binary_frame(),
+                presentation.lighting.point_lights(),
+            ));
+        }
     }
     let persistent_lights = persistent_light_start..combat_lights.len();
     if let Some(runtime) = state.match_state.sim_runtime.presentation() {

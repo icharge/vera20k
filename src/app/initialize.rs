@@ -1318,6 +1318,7 @@ impl App {
                     saved_game_browser: None,
                     in_game_options: startup_in_game_options,
                     combat_lights: Default::default(),
+                    dynamic_lights: Default::default(),
                     screen_shake: Default::default(),
                     line_trails: Default::default(),
                     lasers: Default::default(),

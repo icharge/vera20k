@@ -768,6 +768,7 @@ fn public_asset(path: &str) -> Option<(&'static str, &'static str)> {
         "/map3d.js" => Some(("map3d.js", "text/javascript; charset=utf-8")),
         "/types.js" => Some(("types.js", "text/javascript; charset=utf-8")),
         "/debug-tools.js" => Some(("debug-tools.js", "text/javascript; charset=utf-8")),
+        "/lighting-lab.js" => Some(("lighting-lab.js", "text/javascript; charset=utf-8")),
         "/vendor/three.core.js" => Some(("vendor/three.core.js", "text/javascript; charset=utf-8")),
         "/vendor/three.module.js" => {
             Some(("vendor/three.module.js", "text/javascript; charset=utf-8"))

@@ -5,6 +5,7 @@
  * the engine independently validates both before applying it.
  */
 import { onLocaleChange, t } from "./i18n.js";
+import { setupLightingLab, updateLightingLab } from "./lighting-lab.js";
 const CHEAT_SWITCHES = [
     "infinite_money", "infinite_power", "instant_build", "build_anywhere",
     "invincible", "reveal_map", "tech_all", "tech_boost",
@@ -240,6 +241,7 @@ function render() {
         : t("tools.unavailable");
     renderSwitches(latest?.debug ?? null);
     syncCheats(capability?.cheats ?? null);
+    updateLightingLab(capability?.lighting ?? null, canCommand());
     if (dialog().open)
         renderEvents(latest?.debug ?? null);
 }
@@ -254,6 +256,7 @@ export function setupDebugTools(sender) {
     transmit = sender;
     buildSwitches();
     bindCheats();
+    setupLightingLab(send);
     document.getElementById("debug-tools-open").addEventListener("click", () => {
         if (!latest?.debug_tools || !connected)
             return;

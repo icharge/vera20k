@@ -1,0 +1,190 @@
+//! VERA's dynamic lights, an experiment the debug lighting lab
+//! (`app::debug_tools`) switches on: vehicles light the ground ahead of them,
+//! and the map's lamps and lit buildings glow in their light's colour. Off
+//! (the Classic shader) the picture is the original.
+//!
+//! Not gamemd. The lights are drawn by the tactical combat-light pass
+//! ([`crate::render::combat_light`]) as extra records after the persistent
+//! light vector: each brightens the composed battlefield through one of the
+//! native round light masks. How strongly they show follows the map's own
+//! ambient (`[Lighting] Ambient=`, or the lab's): a bright day map shows
+//! nothing, a night map shows them fully. Presentation only: nothing here
+//! reaches the simulation, a save, the network or a replay.
+
+use crate::app::presentation::frame::PresentationFrame;
+use crate::map::entities::EntityCategory;
+use crate::map::lighting::{LightingProfileUnits, PointLight};
+use crate::render::combat_light::CombatLightDrawRecord;
+use crate::sim::projectile::ProjectileCoord;
+
+/// The highest normal light mask (`combat_light`'s 64 round masks).
+const MAX_MASK: i32 = 63;
+/// The record flags that keep a channel from brightening
+/// (`combat_light.wgsl`): red, green and blue.
+const NO_RED: u32 = 2;
+const NO_GREEN: u32 = 4;
+const NO_BLUE: u32 = 8;
+/// How far ahead of a vehicle its headlight pool sits, in leptons.
+const HEADLIGHT_REACH: f64 = 230.0;
+
+/// The lab's choice of picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LabShader {
+    /// The original picture: no dynamic lights.
+    #[default]
+    Classic,
+    /// Headlights and lamp glow over the original picture.
+    Enhanced,
+}
+
+/// The lab's dynamic light settings; the debug panel sets them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DynamicLights {
+    pub shader: LabShader,
+    /// Headlight pool size, 0..=63 (a light mask); 0 is none.
+    pub headlights: i32,
+    /// Lamp glow size, percent of the light's own radius, 0..=200.
+    pub glow: i32,
+    /// How many times each light draws, 1..=3: each draw brightens again.
+    pub strength: i32,
+}
+
+impl Default for DynamicLights {
+    fn default() -> Self {
+        Self {
+            shader: LabShader::Classic,
+            headlights: 18,
+            glow: 100,
+            strength: 2,
+        }
+    }
+}
+
+impl DynamicLights {
+    /// The settings with every value inside its range.
+    pub(crate) fn clamped(self) -> Self {
+        Self {
+            shader: self.shader,
+            headlights: self.headlights.clamp(0, MAX_MASK),
+            glow: self.glow.clamp(0, 200),
+            strength: self.strength.clamp(1, 3),
+        }
+    }
+}
+
+/// How dark the lit profile makes the map, 0.0 (day) ..= 1.0 (night): full at
+/// an ambient of 0.40 and below, none from 0.85 up.
+pub(crate) fn darkness(lit: LightingProfileUnits) -> f64 {
+    ((85.0 - f64::from(lit.ambient_percent)) / 45.0).clamp(0.0, 1.0)
+}
+
+/// The frame's dynamic light records, in draw order: lamp glow, then
+/// headlights. Empty for the Classic shader or a bright map.
+pub(crate) fn records(
+    settings: DynamicLights,
+    lit: LightingProfileUnits,
+    frame: &PresentationFrame,
+    binary_frame: u32,
+    point_lights: impl Iterator<Item = (PointLight, i32)>,
+) -> Vec<CombatLightDrawRecord> {
+    let mut records = Vec::new();
+    let dark = darkness(lit);
+    if settings.shader != LabShader::Enhanced || dark <= 0.05 {
+        return records;
+    }
+    let repeat = settings.strength.clamp(1, 3) as usize;
+    for (light, z) in point_lights {
+        if !light.active || light.intensity <= 0 {
+            continue;
+        }
+        // A light's radius in leptons to world pixels across: a cell is 256
+        // leptons and 60 pixels wide, and a mask of layer L is 2L+1 pixels
+        // in radius.
+        let radius_px = f64::from(light.radius_leptons) * 60.0 / 256.0 / 2.0;
+        let layer = (radius_px * f64::from(settings.glow) / 100.0 * dark / 2.0).round() as i32;
+        if layer < 3 {
+            continue;
+        }
+        let record = CombatLightDrawRecord {
+            coord: ProjectileCoord::new(light.center_x, light.center_y, z),
+            surface_index: layer.min(MAX_MASK),
+            flags: colour_flags(light.tint),
+        };
+        records.extend(std::iter::repeat_n(record, repeat));
+    }
+    let size = (f64::from(settings.headlights) * dark).round() as i32;
+    if size >= 3 {
+        for (object, _) in crate::app::presentation::instances::drawn_display_entities(frame) {
+            if object.category() != EntityCategory::Unit || object.in_tube || object.on_carryall {
+                continue;
+            }
+            let coord = crate::sim::movement::ground_pose::position_world_coord(&object.position);
+            let [dx, dy] = ahead(object.body_facing.current(binary_frame));
+            let record = CombatLightDrawRecord {
+                coord: ProjectileCoord::new(
+                    coord.x + (dx * HEADLIGHT_REACH) as i32,
+                    coord.y + (dy * HEADLIGHT_REACH) as i32,
+                    coord.z,
+                ),
+                surface_index: size.min(MAX_MASK),
+                // Warm white: blue stays as it is.
+                flags: NO_BLUE,
+            };
+            records.extend(std::iter::repeat_n(record, repeat));
+        }
+    }
+    records
+}
+
+/// The world direction a 16-bit DirStruct faces, as (x, y) leptons per
+/// lepton: 0 is north (-y), a quarter turn east (+x).
+fn ahead(dir: u16) -> [f64; 2] {
+    let radians = f64::from(dir) / 65536.0 * std::f64::consts::TAU;
+    [radians.sin(), -radians.cos()]
+}
+
+/// The channels a light of `tint` (1000 a full channel) leaves alone: those
+/// well under its strongest.
+fn colour_flags(tint: [i32; 3]) -> u32 {
+    let top = tint.iter().copied().max().unwrap_or(0).max(1);
+    [NO_RED, NO_GREEN, NO_BLUE]
+        .into_iter()
+        .zip(tint)
+        .filter(|(_, channel)| channel * 10 < top * 6)
+        .fold(0, |flags, (flag, _)| flags | flag)
+}
+
+#[cfg(all(test, tests_app_presentation))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn darkness_follows_the_map_ambient() {
+        let lit = |ambient_percent| LightingProfileUnits {
+            ambient_percent,
+            red_percent: 100,
+            green_percent: 100,
+            blue_percent: 100,
+            ground_units: 0,
+            level_units: 0,
+        };
+        assert_eq!(darkness(lit(100)), 0.0);
+        assert_eq!(darkness(lit(40)), 1.0);
+    }
+
+    #[test]
+    fn headlights_point_where_the_vehicle_faces() {
+        let [x, y] = ahead(0);
+        assert!(x.abs() < 1e-9 && y < -0.99);
+        let [x, _] = ahead(0x4000);
+        assert!(x > 0.99);
+    }
+
+    #[test]
+    fn a_coloured_lamp_keeps_its_weak_channels() {
+        assert_eq!(colour_flags([1000, 1000, 1000]), 0);
+        assert_eq!(colour_flags([1000, 300, 200]), NO_GREEN | NO_BLUE);
+    }
+}
