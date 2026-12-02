@@ -21,6 +21,8 @@ use crate::sim::projectile::ProjectileCoord;
 const MAX_MASK: i32 = 63;
 /// `combat_light.wgsl`'s additive light flag; the colour rides in bits 8..31.
 const ADDITIVE: u32 = 16;
+/// `combat_light.wgsl`'s shadow flag; the strength rides in bits 8..15.
+const SHADE: u32 = 32;
 /// The warm light round lit buildings, 0..=255 a channel.
 const BUILDING_COLOUR: [i32; 3] = [255, 170, 90];
 /// A headlight's warm white, 0..=255 a channel.
@@ -137,73 +139,6 @@ impl DynamicLights {
     }
 }
 
-/// The frame's object shadows, leaned for the lab's sun: each object's own
-/// shadow (a voxel unit's stencil, an SHP's shadow frame, a tree's) is
-/// stretched away from the sun by the shadow length, and a voxel stencil
-/// turns soft ([`crate::render::draw_state::FX_SOFT_SHADOW`]) and as dark as
-/// the shadow slider says, lighter at night. The Classic shader, or a zero
-/// shadow slider, leaves every shadow as the game draws it.
-pub(crate) fn lean_shadows(
-    settings: DynamicLights,
-    lit: LightingProfileUnits,
-    layers: &mut [crate::app::presentation::render::draw_plan_lowering::ObjectLayerPass],
-) {
-    use crate::app::presentation::render::draw_plan_lowering::ObjectTexture;
-    use crate::render::draw_state::{FX_SHADOW, FX_SOFT_SHADOW};
-    use crate::render::terrain_draw::TerrainPiece;
-    if settings.shader != LabShader::Enhanced || settings.shadows <= 0 {
-        return;
-    }
-    let strength = f64::from(settings.shadows) / 100.0 * (1.0 - 0.6 * darkness(lit));
-    // The way the shadow falls, on screen: away from the sun. The isometric
-    // view draws a ground step (x, y) at screen (x - y, (x + y) / 2).
-    let away = f64::from((settings.sun + 180).rem_euclid(360)).to_radians();
-    let ground = [away.sin(), -away.cos()];
-    let screen = [ground[0] - ground[1], (ground[0] + ground[1]) / 2.0];
-    let length = screen[0].hypot(screen[1]).max(1e-6);
-    let fall = [screen[0] / length, screen[1] / length];
-    let stretch = 0.45 * f64::from(settings.shadow_length - 1);
-    let lean = |instance: &mut crate::render::batch::SpriteInstance| {
-        for axis in 0..2 {
-            let grown = instance.size[axis] * (stretch * fall[axis].abs()) as f32;
-            instance.size[axis] += grown;
-            if fall[axis] < 0.0 {
-                instance.position[axis] -= grown;
-            }
-        }
-    };
-    for layer in layers {
-        let crate::app::presentation::render::draw_plan_lowering::ObjectLayerPass {
-            instances,
-            runs,
-            building_base_runs,
-            static_tree_runs,
-            ..
-        } = layer;
-        for run in runs
-            .iter()
-            .chain(building_base_runs.iter())
-            .chain(static_tree_runs.iter())
-        {
-            let painted = matches!(
-                run.target,
-                ObjectTexture::TerrainShp(TerrainPiece::Shadow)
-                    | ObjectTexture::SpriteAtlasEdit(_, TerrainPiece::Shadow)
-            );
-            let range = run.start as usize..(run.start + run.count) as usize;
-            for instance in instances.get_mut(range).into_iter().flatten() {
-                if instance.draw_state.fx_flags & FX_SHADOW != 0 {
-                    instance.draw_state.fx_flags |= FX_SOFT_SHADOW;
-                    instance.alpha = strength.clamp(0.0, 1.0) as f32;
-                    lean(instance);
-                } else if painted {
-                    lean(instance);
-                }
-            }
-        }
-    }
-}
-
 /// How dark the lit profile makes the map, 0.0 (day) ..= 1.0 (night): full at
 /// an ambient of 0.40 and below, none from 0.85 up.
 pub(crate) fn darkness(lit: LightingProfileUnits) -> f64 {
@@ -247,6 +182,62 @@ pub(crate) fn records(
             flags: additive(light_colour(light.tint), 0.55 * dark),
         };
         records.extend(std::iter::repeat_n(record, repeat));
+    }
+    // Soft sun shadows, under everything the lights add: strongest by day,
+    // a faint moon shadow at night.
+    let shade = f64::from(settings.shadows) / 100.0 * (1.0 - 0.6 * dark);
+    if shade >= 0.02 {
+        // The sun's direction as a DirStruct; shadows fall the other way.
+        let away = ((settings.sun + 180).rem_euclid(360) as u32 * 65536 / 360) as u16;
+        let [dx, dy] = ahead(away);
+        let step = crate::render::sun_shadow::STEP_LEPTONS;
+        let layer = crate::render::sun_shadow::layer_for(away);
+        let mut cast = |x: i32, y: i32, z: i32, strength: f64| {
+            for step_index in 0..settings.shadow_length {
+                let reach = f64::from(step * step_index);
+                records.push(CombatLightDrawRecord {
+                    coord: ProjectileCoord::new(
+                        x + (dx * reach) as i32,
+                        y + (dy * reach) as i32,
+                        z,
+                    ),
+                    surface_index: layer,
+                    flags: SHADE | (((strength * 255.0).clamp(0.0, 255.0) as u32) << 8),
+                });
+            }
+        };
+        for (object, _) in crate::app::presentation::instances::drawn_display_entities(frame) {
+            if object.in_tube || object.on_carryall {
+                continue;
+            }
+            let coord = crate::sim::movement::ground_pose::position_world_coord(&object.position);
+            match object.category() {
+                EntityCategory::Unit => cast(coord.x, coord.y, coord.z, shade),
+                EntityCategory::Infantry => cast(coord.x, coord.y, coord.z, shade * 0.5),
+                EntityCategory::Structure => {
+                    let Some((width, height)) = types.and_then(|(interner, rules)| {
+                        interner
+                            .object_type(object.type_ref(), rules)
+                            .map(|kind| kind.foundation.dimensions())
+                    }) else {
+                        continue;
+                    };
+                    // Each foundation cell casts; their overlap darkens the
+                    // middle, so a building's shadow keeps its shape.
+                    for cell_x in 0..i32::from(width) {
+                        for cell_y in 0..i32::from(height) {
+                            cast(
+                                coord.x + cell_x * 256,
+                                coord.y + cell_y * 256,
+                                coord.z,
+                                shade * 0.55,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     // Warm light spilling round lit buildings, as wide as their foundation.
     // VERA's look, not a gamemd light: every structure bigger than a wall.

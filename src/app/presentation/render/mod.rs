@@ -719,12 +719,6 @@ pub(crate) fn render_game(
     );
     let after_sidebar = render_started.map(|_| Instant::now());
 
-    // VERA's lighting lab leans every object's own shadow for its sun.
-    crate::app::presentation::dynamic_lights::lean_shadows(
-        state.match_state.match_presentation.dynamic_lights,
-        state.match_state.match_presentation.lighting.lit_profile(),
-        &mut world.object_layers,
-    );
     // Phase 6: Upload all instances to GPU buffer pool.
     let rendered_verdict = upload_to_gpu(state, encoder, &world, &debug, &ui, &sidebar);
     let after_upload = render_started.map(|_| Instant::now());

@@ -269,21 +269,6 @@ fn voxel_pixel(in: VertexOutput, byte: u32, z: i32) -> FragOutput {
     // 1 - 0.5^2.2 = 0.782 rather than 0.5 (the bridge shadow's 128/255 is a
     // recorded lighter drift; this path takes the closer value).
     if ((in.fx_flags & 64u) != 0u) {
-        // VERA's soft sun shadows (FX_SOFT_SHADOW = 1 << 8): the share of
-        // the 5x5 stencil texels round this one that are set, so the shadow
-        // fades over its last two texels; the alpha alone sets how dark.
-        if ((in.fx_flags & 256u) != 0u) {
-            let texel = 1.0 / vec2f(textureDimensions(atlas));
-            var covered = 0.0;
-            for (var dy = -2; dy <= 2; dy++) {
-                for (var dx = -2; dx <= 2; dx++) {
-                    let at = in.atlas_uv + vec2f(f32(dx), f32(dy)) * texel;
-                    covered += select(0.0, 1.0, textureLoad(atlas, vec2i(at / texel), 0).r != 0u);
-                }
-            }
-            out.color = vec4f(0.0, 0.0, 0.0, in.alpha * covered / 25.0);
-            return out;
-        }
         out.color = vec4f(0.0, 0.0, 0.0, 0.782 * in.alpha);
         return out;
     }
