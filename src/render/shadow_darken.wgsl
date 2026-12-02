@@ -30,7 +30,9 @@ fn fs_darken(@builtin(position) position: vec4f) -> @location(0) vec4f {
             count += 1.0;
         }
     }
-    let coverage = total / max(count, 1.0);
+    // Twice the blurred share, capped: the shadow stays full up to its own
+    // edge (no lighter seam where it meets a wall) and fades just outside it.
+    let coverage = min(2.0 * total / max(count, 1.0), 1.0);
     if (coverage <= 0.0) {
         discard;
     }
