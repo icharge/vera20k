@@ -546,13 +546,24 @@ pub(crate) fn modern_paint<'a>(
     let reveal = reveal.clamp(0.0, 1.0).min(panel_in.clamp(0.0, 1.0));
     let framed = radar.is_none();
     // The panel slides in from past the window's right edge.
-    let dx = ((1.0 - reveal) * (layout.screen.w - layout.panel.x).max(0) as f32).round() as i32;
+    // Radar's centred panel fades in where it stands instead.
+    let (dx, panel_alpha) = if framed {
+        let slide = (1.0 - reveal) * (layout.screen.w - layout.panel.x).max(0) as f32;
+        (slide.round() as i32, 1.0)
+    } else {
+        (0, reveal * reveal * (3.0 - 2.0 * reveal))
+    };
     let mut panel = Vec::new();
     if reveal > 0.0 {
-        modern_menu::column_slice(art.panel, shifted(layout.panel, dx), 1.0, &mut panel);
+        modern_menu::column_slice(
+            art.panel,
+            shifted(layout.panel, dx),
+            panel_alpha,
+            &mut panel,
+        );
         for (rect, button) in layout.buttons.iter().zip(buttons) {
             let slice = art.buttons[button.look as usize];
-            modern_menu::row_slice(slice, shifted(*rect, dx), 1.0, &mut panel);
+            modern_menu::row_slice(slice, shifted(*rect, dx), panel_alpha, &mut panel);
         }
     }
     let mut frame = Vec::new();
@@ -615,7 +626,8 @@ pub(crate) fn modern_paint<'a>(
         path_a_reveal: None,
     };
     let mut labels = Vec::new();
-    if reveal > 0.0 {
+    // Text has no fade: on a fading panel it shows once the panel is mostly in.
+    if reveal > 0.0 && panel_alpha >= 0.6 {
         labels.push(label(
             text.heading.to_uppercase().into(),
             shifted(layout.heading, dx),
