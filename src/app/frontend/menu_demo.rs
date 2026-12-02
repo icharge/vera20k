@@ -313,12 +313,18 @@ impl MenuDemo {
             MenuBackground::Frontline => begin_mission(
                 state,
                 DEFAULT_MISSION,
-                Some(crate::map::source::MENU_FRONTLINE),
+                Some(vera_battle_map(
+                    crate::map::source::MENU_FRONTLINE,
+                    crate::util::ra2_launch::enabled(),
+                )),
             ),
             MenuBackground::Invasion => begin_mission(
                 state,
                 DEFAULT_MISSION,
-                Some(crate::map::source::MENU_INVASION),
+                Some(vera_battle_map(
+                    crate::map::source::MENU_INVASION,
+                    crate::util::ra2_launch::enabled(),
+                )),
             ),
             MenuBackground::Mission(id) => begin_mission(state, id, None),
             MenuBackground::Random => begin_random_battle(state),
@@ -384,6 +390,17 @@ pub(crate) fn configured_background(
 
 /// The battle the menus play when the player picked none.
 pub(crate) const DEFAULT_BACKGROUND: MenuBackground = MenuBackground::Frontline;
+
+/// The map of VERA's own battle `yr_map`: in RA2 Mode (`ra2`), Heartland,
+/// the battle made from Red Alert 2's units, since Frontline's and Invasion's
+/// Yuri's Revenge units do not exist there.
+fn vera_battle_map(yr_map: &'static str, ra2: bool) -> &'static str {
+    if ra2 {
+        crate::map::source::MENU_HEARTLAND
+    } else {
+        yr_map
+    }
+}
 
 /// The campaign record VERA's own battles start under: the record lends its
 /// campaign identity (CD, continuation) only; the map is the battle's own.
@@ -565,6 +582,17 @@ mod tests {
     use crate::sim::house_state::HouseOutcomeKind;
     use crate::ui::game_screen::GameScreen;
     use crate::ui::main_menu_shell::MenuBackground;
+
+    #[test]
+    fn ra2_mode_plays_heartland_for_veras_own_battles() {
+        use crate::map::source::{MENU_FRONTLINE, MENU_HEARTLAND, MENU_INVASION};
+        assert_eq!(
+            super::vera_battle_map(MENU_FRONTLINE, false),
+            MENU_FRONTLINE
+        );
+        assert_eq!(super::vera_battle_map(MENU_FRONTLINE, true), MENU_HEARTLAND);
+        assert_eq!(super::vera_battle_map(MENU_INVASION, true), MENU_HEARTLAND);
+    }
 
     #[test]
     fn a_random_battle_gives_way_only_when_its_time_is_up() {

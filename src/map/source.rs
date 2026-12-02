@@ -33,6 +33,9 @@ pub(super) const ICE_LAKE: &str = "vera-ice-lake.map";
 pub const MENU_FRONTLINE: &str = "vera-menu-frontline.map";
 /// VERA's second menu battle, the Soviet invasion of a city.
 pub const MENU_INVASION: &str = "vera-menu-invasion.map";
+/// RA2 Mode's menu battle, made only from Red Alert 2's units: VERA's other
+/// battles need Yuri's Revenge's.
+pub const MENU_HEARTLAND: &str = "vera-menu-heartland.map";
 
 pub fn bundled_map_bytes(name: &str) -> Option<&'static [u8]> {
     if name.eq_ignore_ascii_case(ICE_LAKE) {
@@ -41,6 +44,8 @@ pub fn bundled_map_bytes(name: &str) -> Option<&'static [u8]> {
         Some(include_bytes!("bundled/vera-menu-frontline.map").as_slice())
     } else if name.eq_ignore_ascii_case(MENU_INVASION) {
         Some(include_bytes!("bundled/vera-menu-invasion.map").as_slice())
+    } else if name.eq_ignore_ascii_case(MENU_HEARTLAND) {
+        Some(include_bytes!("bundled/vera-menu-heartland.map").as_slice())
     } else {
         None
     }
@@ -1503,6 +1508,16 @@ mod tests {
             start.iter().any(|action| action.kind == 20
                 && action.params.get(1).map(String::as_str) == Some("HM2"))
         );
+    }
+
+    #[test]
+    fn the_ra2_battle_is_allies_against_soviets() {
+        let bytes = super::bundled_map_bytes("vera-menu-heartland.map").unwrap();
+        let map = crate::map::map_file::MapFile::from_bytes(bytes).unwrap();
+        assert_eq!(map.cells.len(), 5950);
+        let houses = map.ini.section("Houses").unwrap().registry_ids();
+        assert_eq!(houses, ["British", "Americans", "Russians", "Neutral"]);
+        assert!(map.ini.section("TMSAIR").is_some() && map.ini.section("TMAAIR").is_some());
     }
 
     #[test]
