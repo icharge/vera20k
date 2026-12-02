@@ -11,18 +11,30 @@
 
 use crate::render::batch::{BatchRenderer, BatchTexture};
 
-/// One object picture to cast: which uploaded instance, from which atlas,
-/// and whether that is an SHP page (else a voxel unit atlas page).
+/// How a mark goes into the layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkKind {
+    /// A voxel unit's picture, cast from its ground contact.
+    Voxel,
+    /// An SHP frame's silhouette, cast from its bottom rows.
+    ShpSilhouette,
+    /// The game's own painted shadow frame, turned for the lab's sun.
+    Painted,
+}
+
+/// One picture to mark: the instance as the battlefield draw built it, its
+/// atlas page, and how it goes in.
 pub(crate) struct ShadowMark<'a> {
     pub atlas: &'a BatchTexture,
-    pub shp: bool,
-    pub buffer: &'a wgpu::Buffer,
-    pub instance: u32,
+    pub kind: MarkKind,
+    pub instance: crate::render::batch::SpriteInstance,
 }
 
 pub(crate) struct ShadowLayer {
     mark_pipeline: wgpu::RenderPipeline,
     mark_shp_pipeline: wgpu::RenderPipeline,
+    mark_painted_pipeline: wgpu::RenderPipeline,
+    instances: Option<wgpu::Buffer>,
     darken_pipeline: wgpu::RenderPipeline,
     darken_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
@@ -77,7 +89,10 @@ impl ShadowLayer {
             }],
         });
         let attributes = crate::render::batch::SPRITE_INSTANCE_ATTRIBUTES;
-        let mark = |label: &str, shader: &wgpu::ShaderModule, pictures: &wgpu::BindGroupLayout| {
+        let mark = |label: &str,
+                    shader: &wgpu::ShaderModule,
+                    vertex: &str,
+                    pictures: &wgpu::BindGroupLayout| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: &[
@@ -92,7 +107,7 @@ impl ShadowLayer {
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point: Some("vs_mark"),
+                    entry_point: Some(vertex),
                     buffers: &[Some(wgpu::VertexBufferLayout {
                         array_stride: crate::render::batch::INSTANCE_STRIDE,
                         step_mode: wgpu::VertexStepMode::Instance,
@@ -120,11 +135,19 @@ impl ShadowLayer {
         let mark_pipeline = mark(
             "Sun Shadow Mark",
             &mark_shader,
+            "vs_mark",
             &batch.unit_atlas_bind_group_layout,
         );
         let mark_shp_pipeline = mark(
             "Sun Shadow Mark SHP",
             &mark_shp_shader,
+            "vs_mark",
+            batch.texture_bind_group_layout(),
+        );
+        let mark_painted_pipeline = mark(
+            "Sun Shadow Mark Painted",
+            &mark_shp_shader,
+            "vs_painted",
             batch.texture_bind_group_layout(),
         );
         let darken_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -192,6 +215,8 @@ impl ShadowLayer {
         Self {
             mark_pipeline,
             mark_shp_pipeline,
+            mark_painted_pipeline,
+            instances: None,
             darken_pipeline,
             darken_layout,
             params,
@@ -259,6 +284,24 @@ impl ShadowLayer {
             return;
         };
         queue.write_buffer(&self.lean, 0, bytemuck::cast_slice(&lean));
+        let bytes = (marks.len() as u64) * crate::render::batch::INSTANCE_STRIDE;
+        if self
+            .instances
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < bytes)
+        {
+            self.instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Sun Shadow Marks"),
+                size: bytes.next_power_of_two(),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let Some(instances) = self.instances.as_ref() else {
+            return;
+        };
+        let uploaded: Vec<_> = marks.iter().map(|mark| mark.instance).collect();
+        queue.write_buffer(instances, 0, bytemuck::cast_slice(&uploaded));
         queue.write_buffer(
             &self.params,
             0,
@@ -283,15 +326,15 @@ impl ShadowLayer {
             });
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);
             pass.set_bind_group(2, &self.lean_group, &[]);
-            for mark in marks {
-                pass.set_pipeline(if mark.shp {
-                    &self.mark_shp_pipeline
-                } else {
-                    &self.mark_pipeline
+            pass.set_vertex_buffer(0, instances.slice(..));
+            for (index, mark) in (0u32..).zip(marks) {
+                pass.set_pipeline(match mark.kind {
+                    MarkKind::Voxel => &self.mark_pipeline,
+                    MarkKind::ShpSilhouette => &self.mark_shp_pipeline,
+                    MarkKind::Painted => &self.mark_painted_pipeline,
                 });
                 pass.set_bind_group(1, &mark.atlas.bind_group, &[]);
-                pass.set_vertex_buffer(0, mark.buffer.slice(..));
-                pass.draw(0..6, mark.instance..mark.instance + 1);
+                pass.draw(0..6, index..index + 1);
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

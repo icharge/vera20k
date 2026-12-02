@@ -778,26 +778,21 @@ pub(super) fn dispatch_draw_passes(
             .shadow_marks
             .iter()
             .filter_map(|mark| {
-                let (buffer, _) = pool.get_page("object_layer", mark.layer)?;
                 let presentation = &match_state.match_presentation;
-                let (atlas, shp) = match mark.target {
+                let atlas = match mark.target {
                     ObjectTexture::UnitAtlasPage(page) => {
-                        (presentation.unit_atlas.as_ref()?.page_texture(page)?, false)
+                        presentation.unit_atlas.as_ref()?.page_texture(page)?
                     }
-                    ObjectTexture::UnitPosePage(page) => (pose_cache.page_texture(page)?, false),
-                    ObjectTexture::ShpPage(page) => (
-                        &presentation.sprite_atlas.as_ref()?.page(page)?.texture,
-                        true,
-                    ),
-                    ObjectTexture::TerrainShp(_) => {
-                        (&presentation.overlay_atlas.as_ref()?.texture, true)
+                    ObjectTexture::UnitPosePage(page) => pose_cache.page_texture(page)?,
+                    ObjectTexture::ShpPage(page) | ObjectTexture::SpriteAtlasEdit(page, _) => {
+                        &presentation.sprite_atlas.as_ref()?.page(page)?.texture
                     }
+                    ObjectTexture::TerrainShp(_) => &presentation.overlay_atlas.as_ref()?.texture,
                     _ => return None,
                 };
                 Some(crate::render::shadow_layer::ShadowMark {
                     atlas,
-                    shp,
-                    buffer,
+                    kind: mark.kind,
                     instance: mark.instance,
                 })
             })

@@ -137,13 +137,13 @@ impl DynamicLights {
     }
 }
 
-/// A voxel unit's picture the sun shadow layer lays on the ground
-/// ([`crate::render::shadow_layer`]): its Display layer, atlas and instance.
+/// A picture the sun shadow layer marks ([`crate::render::shadow_layer`]):
+/// its atlas, the instance as the battlefield draw built it, and how.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DivertedShadow {
-    pub layer: usize,
     pub target: crate::app::presentation::render::draw_plan_lowering::ObjectTexture,
-    pub instance: u32,
+    pub instance: crate::render::batch::SpriteInstance,
+    pub kind: crate::render::shadow_layer::MarkKind,
 }
 
 /// The sun shadow layer's darkness (0..1): its black's alpha over the
@@ -172,10 +172,10 @@ pub(crate) fn shadow_lean(settings: DynamicLights) -> [f32; 4] {
     ]
 }
 
-/// Under the Enhanced shader, the game's own shadows (a voxel unit's
-/// footprint stencil, the painted SHP shadow frames) draw nothing, and every
-/// object's picture (voxel units, infantry, buildings, trees) goes to the sun
-/// shadow layer to cast a silhouette shadow. The Classic shader, or no
+/// Under the Enhanced shader, the game's own shadows move to the sun shadow
+/// layer: a voxel unit's picture casts in place of its footprint stencil, and
+/// each painted SHP shadow frame (infantry, buildings, trees) keeps its shape,
+/// turned for the lab's sun. The battlefield draw no longer draws them. The Classic shader, or no
 /// shadow, changes nothing.
 pub(crate) fn divert_shadows(
     settings: DynamicLights,
@@ -183,12 +183,13 @@ pub(crate) fn divert_shadows(
 ) -> Vec<DivertedShadow> {
     use crate::app::presentation::render::draw_plan_lowering::ObjectTexture;
     use crate::render::draw_state::FX_SHADOW;
+    use crate::render::shadow_layer::MarkKind;
     use crate::render::terrain_draw::TerrainPiece;
     let mut diverted = Vec::new();
     if settings.shader != LabShader::Enhanced || settings.shadows <= 0 {
         return diverted;
     }
-    for (layer, pass) in layers.iter_mut().enumerate() {
+    for pass in layers.iter_mut() {
         let crate::app::presentation::render::draw_plan_lowering::ObjectLayerPass {
             instances,
             runs,
@@ -206,36 +207,32 @@ pub(crate) fn divert_shadows(
                 continue;
             };
             match run.target {
+                // A voxel unit's own stencil is only its footprint under the
+                // body: its picture casts instead.
                 ObjectTexture::UnitAtlasPage(_) | ObjectTexture::UnitPosePage(_) => {
-                    for (offset, instance) in pieces.iter_mut().enumerate() {
+                    for instance in pieces.iter_mut() {
                         if instance.draw_state.fx_flags & FX_SHADOW != 0 {
                             instance.alpha = 0.0;
                         } else if instance.alpha > 0.0 {
                             diverted.push(DivertedShadow {
-                                layer,
                                 target: run.target,
-                                instance: run.start + offset as u32,
+                                instance: *instance,
+                                kind: MarkKind::Voxel,
                             });
                         }
                     }
                 }
-                // An infantryman's, a building's or a tree's own frame casts.
-                ObjectTexture::ShpPage(_) | ObjectTexture::TerrainShp(TerrainPiece::Body) => {
-                    for (offset, instance) in pieces.iter().enumerate() {
-                        if instance.alpha >= 1.0 {
-                            diverted.push(DivertedShadow {
-                                layer,
-                                target: run.target,
-                                instance: run.start + offset as u32,
-                            });
-                        }
-                    }
-                }
-                // The painted shadow frames give way to the cast ones: an
-                // empty quad draws nothing.
+                // A painted shadow frame (infantry, buildings, trees, anims)
+                // keeps its shape: the layer turns it for the sun, and the
+                // battlefield draw gets an empty quad.
                 ObjectTexture::TerrainShp(TerrainPiece::Shadow)
                 | ObjectTexture::SpriteAtlasEdit(_, TerrainPiece::Shadow) => {
-                    for instance in pieces {
+                    for instance in pieces.iter_mut() {
+                        diverted.push(DivertedShadow {
+                            target: run.target,
+                            instance: *instance,
+                            kind: MarkKind::Painted,
+                        });
                         instance.size = [0.0, 0.0];
                     }
                 }

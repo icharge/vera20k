@@ -63,6 +63,40 @@ fn vs_mark(@builtin(vertex_index) idx: u32, instance: Instance) -> MarkOutput {
     return out;
 }
 
+// The screen direction the game's painted shadows fall (right, a little
+// up): `vs_painted` turns a painted shadow frame from it to the lab's.
+const NATIVE_FALL: vec2f = vec2f(0.944, -0.33);
+
+// A painted shadow frame (the game's own shadow art) turned round its left
+// middle, roughly where it meets its object, from the game's direction to
+// the lab's, and stretched by the shadow length: at the default sun it is
+// the game's own shadow, softened by the darken pass.
+@vertex
+fn vs_painted(@builtin(vertex_index) idx: u32, instance: Instance) -> MarkOutput {
+    var quad = array<vec2f, 6>(
+        vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0),
+        vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+    );
+    let local = quad[idx];
+    let world = instance.position + local * instance.size;
+    let pivot = instance.position + vec2f(0.0, 0.5 * instance.size.y);
+    let c = dot(NATIVE_FALL, lean.xy);
+    let s = NATIVE_FALL.x * lean.y - NATIVE_FALL.y * lean.x;
+    let d = (world - pivot) * (lean.z / 0.7);
+    let laid = pivot + vec2f(c * d.x - s * d.y, s * d.x + c * d.y);
+    let pixel = (laid - camera.camera_pos) * camera.zoom;
+    var out: MarkOutput;
+    out.clip_position = vec4f(
+        pixel.x / camera.screen_size.x * 2.0 - 1.0,
+        1.0 - pixel.y / camera.screen_size.y * 2.0,
+        0.0,
+        1.0,
+    );
+    out.atlas_uv = instance.uv_origin + local * instance.uv_size;
+    out.source_palette = instance.source_palette;
+    return out;
+}
+
 @fragment
 fn fs_mark(in: MarkOutput) -> @location(0) vec4f {
     if (in.source_palette != 0u) {
