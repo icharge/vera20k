@@ -1,11 +1,11 @@
 // VERA's sun shadow layer (`render::shadow_layer`): not gamemd.
 //
-// `vs_mark`/`fs_mark` draw a voxel unit's own shadow stencil (its unit atlas
-// picture) into an R8 coverage layer, leaned away from the lab's sun: the
-// quad's far side moves along `fx_params.xy` (the screen direction the shadow
-// falls, scaled by the stretch), its near side stays under the unit.
-// `vs_full`/`fs_darken` then blur that layer and darken the battlefield
-// under it, once for the whole screen.
+// `vs_mark`/`fs_mark` lay each voxel unit's silhouette (its unit atlas
+// picture) on the ground away from the lab's sun, into an R8 coverage layer:
+// a pixel `h` rows above the picture's bottom drops `lean.w * h` rows and
+// slides `lean.z * h` along the screen direction the shadow falls
+// (`lean.xy`), as a sun at that height would cast it. `shadow_darken.wgsl`
+// then blurs the layer and darkens the battlefield under it.
 
 struct Camera {
     screen_size: vec2f,
@@ -21,13 +21,15 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var atlas: texture_2d<u32>;
 @group(1) @binding(1) var atlas_hd: texture_2d<u32>;
+// xy: the screen direction shadows fall (unit length); z: slide per row of
+// height; w: drop per row of height.
+@group(2) @binding(0) var<uniform> lean: vec4f;
 
 struct Instance {
     @location(0) position: vec2f,
     @location(1) size: vec2f,
     @location(2) uv_origin: vec2f,
     @location(3) uv_size: vec2f,
-    @location(9) fx_params: vec4f,
 };
 
 struct MarkOutput {
@@ -43,15 +45,9 @@ fn vs_mark(@builtin(vertex_index) idx: u32, instance: Instance) -> MarkOutput {
     );
     let local = quad[idx];
     let world = instance.position + local * instance.size;
-    let centre = instance.position + 0.5 * instance.size;
-    let fall = instance.fx_params.xy;
-    let length = max(length(fall), 1e-6);
-    let dir = fall / length;
-    // How far this corner lies along the fall, from the near edge.
-    let reach = 0.5 * (abs(dir.x) * instance.size.x + abs(dir.y) * instance.size.y);
-    let along = dot(world - centre, dir) + reach;
-    let leaned = world + fall * along;
-    let pixel = (leaned - camera.camera_pos) * camera.zoom;
+    let height = (instance.position.y + instance.size.y) - world.y;
+    let laid = world + vec2f(0.0, lean.w * height) + lean.xy * lean.z * height;
+    let pixel = (laid - camera.camera_pos) * camera.zoom;
     var out: MarkOutput;
     out.clip_position = vec4f(
         pixel.x / camera.screen_size.x * 2.0 - 1.0,

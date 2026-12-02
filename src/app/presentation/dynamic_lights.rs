@@ -67,7 +67,7 @@ impl Default for DynamicLights {
             headlights: 18,
             glow: 100,
             strength: 1,
-            shadows: 45,
+            shadows: 80,
             sun: 225,
             shadow_length: 2,
         })
@@ -102,7 +102,7 @@ fn parse_env_lab(value: &str) -> (Option<[i32; 4]>, Option<DynamicLights>) {
         let values = numbers(rest)?;
         let [headlights, glow, strength] = <[i32; 3]>::try_from(values.get(..3)?).ok()?;
         let [shadows, sun, shadow_length] =
-            <[i32; 3]>::try_from(values.get(3..6).unwrap_or(&[45, 225, 2])).ok()?;
+            <[i32; 3]>::try_from(values.get(3..6).unwrap_or(&[80, 225, 2])).ok()?;
         Some(
             DynamicLights {
                 shader: match shader.trim() {
@@ -137,7 +137,7 @@ impl DynamicLights {
     }
 }
 
-/// A voxel unit's shadow stencil the sun shadow layer draws instead
+/// A voxel unit's picture the sun shadow layer lays on the ground
 /// ([`crate::render::shadow_layer`]): its Display layer, atlas and instance.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DivertedShadow {
@@ -146,16 +146,36 @@ pub(crate) struct DivertedShadow {
     pub instance: u32,
 }
 
-/// The sun shadow layer's darkness (0..1) and blur, in screen pixels.
+/// The sun shadow layer's darkness (0..1): its black's alpha over the
+/// battlefield. The game's own shadow halves the encoded colour, which this
+/// alpha blend reaches at 0.782 (`sprite_voxel_shader.wgsl`); a full slider
+/// matches it, and night leaves 40% of it.
 pub(crate) fn shadow_darkness(settings: DynamicLights, lit: LightingProfileUnits) -> f32 {
-    (f64::from(settings.shadows) / 100.0 * (1.0 - 0.6 * darkness(lit)) * 0.85) as f32
+    (f64::from(settings.shadows) / 100.0 * (1.0 - 0.6 * darkness(lit)) * 0.782) as f32
 }
 
-/// Under the Enhanced shader, take every voxel unit's own shadow stencil out
-/// of the battlefield draw (it draws clear) and hand it to the sun shadow
-/// layer, leaned away from the lab's sun: the instance's `fx_params.xy`
-/// carry the screen direction the shadow falls, scaled by its stretch
-/// (`shadow_layer.wgsl`). The Classic shader, or no shadow, diverts nothing.
+/// How the sun shadow layer lays a picture down (`shadow_layer.wgsl`'s
+/// `lean`): the screen direction shadows fall, then per row of height the
+/// slide along it and the drop. A longer shadow is a lower sun.
+pub(crate) fn shadow_lean(settings: DynamicLights) -> [f32; 4] {
+    // Away from the sun, on screen: a ground step (x, y) draws at screen
+    // (x - y, (x + y) / 2).
+    let away = f64::from((settings.sun + 180).rem_euclid(360)).to_radians();
+    let ground = [away.sin(), -away.cos()];
+    let screen = [ground[0] - ground[1], (ground[0] + ground[1]) / 2.0];
+    let length = screen[0].hypot(screen[1]).max(1e-6);
+    [
+        (screen[0] / length) as f32,
+        (screen[1] / length) as f32,
+        0.5 * settings.shadow_length as f32,
+        0.55,
+    ]
+}
+
+/// Under the Enhanced shader, every voxel unit's own shadow stencil (its
+/// footprint under the body) draws clear, and the unit's pictures go to the
+/// sun shadow layer to cast a silhouette shadow. The Classic shader, or no
+/// shadow, changes nothing.
 pub(crate) fn divert_shadows(
     settings: DynamicLights,
     layers: &mut [crate::app::presentation::render::draw_plan_lowering::ObjectLayerPass],
@@ -166,17 +186,6 @@ pub(crate) fn divert_shadows(
     if settings.shader != LabShader::Enhanced || settings.shadows <= 0 {
         return diverted;
     }
-    // Away from the sun, on screen: a ground step (x, y) draws at screen
-    // (x - y, (x + y) / 2).
-    let away = f64::from((settings.sun + 180).rem_euclid(360)).to_radians();
-    let ground = [away.sin(), -away.cos()];
-    let screen = [ground[0] - ground[1], (ground[0] + ground[1]) / 2.0];
-    let length = screen[0].hypot(screen[1]).max(1e-6);
-    let stretch = 0.35 * f64::from(settings.shadow_length);
-    let fall = [
-        (screen[0] / length * stretch) as f32,
-        (screen[1] / length * stretch) as f32,
-    ];
     for (layer, pass) in layers.iter_mut().enumerate() {
         for run in &pass.runs {
             if !matches!(
@@ -189,17 +198,15 @@ pub(crate) fn divert_shadows(
                 let Some(instance) = pass.instances.get_mut(index as usize) else {
                     continue;
                 };
-                if instance.draw_state.fx_flags & FX_SHADOW == 0 {
-                    continue;
+                if instance.draw_state.fx_flags & FX_SHADOW != 0 {
+                    instance.alpha = 0.0;
+                } else if instance.alpha > 0.0 {
+                    diverted.push(DivertedShadow {
+                        layer,
+                        target: run.target,
+                        instance: index,
+                    });
                 }
-                instance.alpha = 0.0;
-                instance.draw_state.fx_params[0] = fall[0];
-                instance.draw_state.fx_params[1] = fall[1];
-                diverted.push(DivertedShadow {
-                    layer,
-                    target: run.target,
-                    instance: index,
-                });
             }
         }
     }

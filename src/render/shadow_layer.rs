@@ -1,8 +1,8 @@
 //! VERA's sun shadow layer, the lighting lab's Enhanced shadows (not gamemd).
 //!
-//! Each voxel unit's own shadow stencil is drawn into an R8 coverage layer,
-//! leaned away from the lab's sun (`shadow_layer.wgsl`), instead of darkening
-//! the battlefield where it stands. One full-screen pass then blurs the layer
+//! Each voxel unit's silhouette is laid on the ground away from the lab's sun
+//! into an R8 coverage layer (`shadow_layer.wgsl`); the unit's own shadow
+//! stencil, only its footprint under the body, no longer draws. One full-screen pass then blurs the layer
 //! and darkens the battlefield under it (`shadow_darken.wgsl`), so the soft
 //! edge costs the same however many units cast. The app diverts the stencils
 //! (`app::presentation::dynamic_lights::divert_shadows`); with the Classic
@@ -22,6 +22,8 @@ pub(crate) struct ShadowLayer {
     darken_pipeline: wgpu::RenderPipeline,
     darken_layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
+    lean: wgpu::Buffer,
+    lean_group: wgpu::BindGroup,
     target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup, [u32; 2])>,
 }
 
@@ -39,11 +41,39 @@ impl ShadowLayer {
             label: Some("Sun Shadow Darken"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shadow_darken.wgsl").into()),
         });
+        let lean_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Sun Shadow Lean"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let lean = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sun Shadow Lean"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let lean_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Sun Shadow Lean"),
+            layout: &lean_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: lean.as_entire_binding(),
+            }],
+        });
         let mark_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Sun Shadow Mark Layout"),
             bind_group_layouts: &[
                 Some(batch.camera_bind_group_layout()),
                 Some(&batch.unit_atlas_bind_group_layout),
+                Some(&lean_layout),
             ],
             immediate_size: 0,
         });
@@ -144,12 +174,15 @@ impl ShadowLayer {
             darken_pipeline,
             darken_layout,
             params,
+            lean,
+            lean_group,
             target: None,
         }
     }
 
-    /// Mark `marks` into the layer, then darken `view`'s `scissor` rectangle
-    /// under them by `darkness` (0..1) with a blur `radius` pixels wide.
+    /// Lay `marks` into the layer by `lean` (`shadow_layer.wgsl`), then darken
+    /// `view`'s `scissor` rectangle under them by `darkness` (0..1) with a
+    /// blur `radius` pixels wide.
     #[allow(clippy::too_many_arguments, reason = "one frame's draw inputs")]
     pub(crate) fn draw(
         &mut self,
@@ -161,6 +194,7 @@ impl ShadowLayer {
         size: [u32; 2],
         scissor: [u32; 4],
         marks: &[ShadowMark<'_>],
+        lean: [f32; 4],
         darkness: f32,
         radius: f32,
     ) {
@@ -203,6 +237,7 @@ impl ShadowLayer {
         let Some((_, layer_view, darken_group, _)) = self.target.as_ref() else {
             return;
         };
+        queue.write_buffer(&self.lean, 0, bytemuck::cast_slice(&lean));
         queue.write_buffer(
             &self.params,
             0,
@@ -227,6 +262,7 @@ impl ShadowLayer {
             });
             pass.set_pipeline(&self.mark_pipeline);
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);
+            pass.set_bind_group(2, &self.lean_group, &[]);
             for mark in marks {
                 pass.set_bind_group(1, &mark.atlas.bind_group, &[]);
                 pass.set_vertex_buffer(0, mark.buffer.slice(..));

@@ -728,6 +728,9 @@ pub(crate) fn render_game(
         state.match_state.match_presentation.dynamic_lights,
         state.match_state.match_presentation.lighting.lit_profile(),
     );
+    let shadow_lean = crate::app::presentation::dynamic_lights::shadow_lean(
+        state.match_state.match_presentation.dynamic_lights,
+    );
     // Phase 6: Upload all instances to GPU buffer pool.
     let rendered_verdict = upload_to_gpu(state, encoder, &world, &debug, &ui, &sidebar);
     let after_upload = render_started.map(|_| Instant::now());
@@ -1121,6 +1124,7 @@ pub(crate) fn render_game(
             ground_lights,
             shadow_marks: &shadow_marks,
             shadow_darkness,
+            shadow_lean,
             sidebar_unavailable: &sidebar.unavailable,
             sidebar_flash: &sidebar.flash,
             sidebar_gclock: &sidebar.gclock,

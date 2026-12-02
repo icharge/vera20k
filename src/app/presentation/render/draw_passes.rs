@@ -77,6 +77,7 @@ pub(super) struct DrawPassData<'a> {
     /// Voxel units' shadows for the sun shadow layer, and how dark it is.
     pub shadow_marks: &'a [crate::app::presentation::dynamic_lights::DivertedShadow],
     pub shadow_darkness: f32,
+    pub shadow_lean: [f32; 4],
     pub sidebar_unavailable: &'a [SpriteInstance],
     pub sidebar_flash: &'a [SpriteInstance],
     pub sidebar_gclock: &'a [SpriteInstance],
@@ -804,8 +805,9 @@ pub(super) fn dispatch_draw_passes(
             [camera.screen_size[0] as u32, camera.screen_size[1] as u32],
             [tac_x, tac_y, tac_w, tac_h],
             &marks,
+            data.shadow_lean,
             data.shadow_darkness,
-            2.0 * camera.zoom,
+            1.5 * camera.zoom,
         );
         renderer
             .terrain_draw_renderer
