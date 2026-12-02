@@ -5,6 +5,7 @@ mod modern;
 mod modern_panel;
 mod state;
 mod style;
+mod style_spec;
 mod typed_codes;
 
 pub use layout::{
@@ -19,10 +20,11 @@ pub(crate) use modern::{
     tv_x, tv_y,
 };
 pub(crate) use modern_panel::{
-    FRAME_ART, MAIN_MENU_BUTTONS, ModernPanelLayout, PANEL_ART, compute_modern_main_menu_layout,
+    MAIN_MENU_BUTTONS, ModernPanelLayout, compute_modern_main_menu_layout,
     compute_modern_page_layout, modern_panel_layout,
 };
 pub(crate) use state::HAS_EDITION_SWITCH;
+pub(crate) use style_spec::{FrameArt, StyleSpec};
 pub use state::{
     MAIN_MENU_DIALOG, MainMenuControlId, MainMenuShellAction, MainMenuShellState,
     action_for_control, hovered_control, pressed_control, return_code_for_action,

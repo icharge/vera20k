@@ -20,7 +20,7 @@ use crate::render::chrome_atlas::ChromeAtlasEntry;
 use crate::render::modern_menu::{self, ButtonLook, ModernMenuArt};
 use crate::render::radar_menu::{RadarMenuArt, RadarScene};
 use crate::render::shell_paint::{PaintLabel, SHELL_TEXT_RGB_ENABLED};
-use crate::ui::main_menu_shell::{MenuStyle, ModernPanelLayout, PANEL_ART, modern_panel_layout};
+use crate::ui::main_menu_shell::{MenuStyle, ModernPanelLayout, modern_panel_layout};
 use crate::ui::shell::descriptor::DialogResourceId;
 use crate::ui::shell::geom::{RectPx, ShellAlign};
 
@@ -139,6 +139,7 @@ pub(crate) fn ensure_art(
             see_through: frontend.menu_style == MenuStyle::Radar,
         },
         pack,
+        layout.spec,
     );
 }
 
@@ -421,13 +422,13 @@ fn scan_lights(
     layout: &ModernPanelLayout,
     now_ms: u64,
 ) -> Vec<SpriteInstance> {
-    use crate::ui::main_menu_shell::FRAME_ART;
+    let frame_art = &layout.spec.frame;
     let s = layout.screen;
     let fs = layout.frame_scale;
-    let (inner, outer) = (FRAME_ART.grid.0 * fs, FRAME_ART.grid.1 * fs);
+    let (inner, outer) = (frame_art.grid.0 * fs, frame_art.grid.1 * fs);
     let thick = outer - inner;
     // The straight runs: from past one corner piece to before the next.
-    let [l, t, r, b] = FRAME_ART.edges.map(|e| e * fs);
+    let [l, t, r, b] = frame_art.edges.map(|e| e * fs);
     let (w, h) = (s.w as f32, s.h as f32);
     let runs = [
         // (start, end, fixed coordinate, horizontal)
@@ -502,9 +503,8 @@ const BAR_TRAIL: f32 = 5.0;
 /// meter. The bar is in the frame's bottom-left corner, which keeps its
 /// shape at the frame's scale.
 fn bar_chase(art: &ModernMenuArt, layout: &ModernPanelLayout, now_ms: u64) -> Vec<SpriteInstance> {
-    use crate::ui::main_menu_shell::FRAME_ART;
     let fs = layout.frame_scale;
-    let (bx, from_foot, bw, bh) = FRAME_ART.bar;
+    let (bx, from_foot, bw, bh) = layout.spec.frame.bar;
     let (x, y) = (bx * fs, layout.screen.h as f32 - from_foot * fs);
     let (w, h) = (bw * fs, bh * fs);
     if w < 2.0 || h < 1.0 {
@@ -581,7 +581,8 @@ impl RadarUnfold {
         let alpha = ease((g - 0.45) * 4.0);
         let open = ease((g - 0.55) / 0.45);
         let scale = layout.panel_scale;
-        let (head, foot) = (PANEL_ART.top * scale, PANEL_ART.foot * scale);
+        let panel_art = &layout.spec.panel_art;
+        let (head, foot) = (panel_art.top * scale, panel_art.foot * scale);
         let full = layout.panel.h as f32;
         let height = (head + foot) + (full - head - foot).max(0.0) * open;
         let panel = RectPx::new(

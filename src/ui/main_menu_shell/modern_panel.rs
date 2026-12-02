@@ -8,83 +8,17 @@
 //! Presentation only: the buttons are the page's own (their ids, actions,
 //! help and sounds); this only places them.
 
+use super::style_spec::{LogoHold, PanelHold, StyleSpec};
 use crate::ui::shell::geom::RectPx;
 
-/// The window frame's art (`render::modern_menu`, `frame.png`): its size,
-/// the edges a nine-slice keeps (left, top, right, bottom; the bottom left
-/// holds the psi plate), its band's width inside which the battle shows, and
-/// how high the psi plate stands from its foot.
-pub(crate) struct FrameArt {
-    pub(crate) size: (f32, f32),
-    pub(crate) edges: [f32; 4],
-    pub(crate) band: f32,
-    pub(crate) plate: f32,
-    /// The red grid's band, from the window's edge, inside the steel.
-    pub(crate) grid: (f32, f32),
-    /// The digital bar by the psi plate: its left, its top from the art's
-    /// foot, its width and height, and its stripes' pitch.
-    pub(crate) bar: (f32, f32, f32, f32),
-    pub(crate) bar_period: f32,
-}
-
-pub(crate) const FRAME_ART: FrameArt = FrameArt {
-    size: (1672.0, 941.0),
-    edges: [320.0, 110.0, 320.0, 110.0],
-    band: 64.0,
-    plate: 82.0,
-    grid: (22.0, 60.0),
-    bar: (126.0, 61.0, 86.0, 11.0),
-    bar_period: 6.5,
-};
-
-/// The menu panel's art (`panel.png`): its width, the head and foot a
-/// column slice keeps, the heading's box in the head and the buttons'
-/// column, in its pixels.
-pub(crate) struct PanelArt {
-    pub(crate) width: f32,
-    pub(crate) top: f32,
-    pub(crate) foot: f32,
-    pub(crate) heading: (f32, f32, f32, f32),
-    pub(crate) column: (f32, f32),
-}
-
-pub(crate) const PANEL_ART: PanelArt = PanelArt {
-    width: 842.0,
-    top: 222.0,
-    foot: 109.0,
-    heading: (225.0, 80.0, 620.0, 142.0),
-    column: (86.0, 758.0),
-};
-
-/// The buttons' art height (`button_*.png`).
-pub(crate) const BUTTON_ART_H: f32 = 160.0;
-
-/// The layout's design size: at this window every length below is in
-/// screen pixels.
-const DESIGN_W: f32 = 1280.0;
-const DESIGN_H: f32 = 720.0;
-const PANEL_W: f32 = 380.0;
-const BUTTON_H: f32 = 40.0;
-/// Radar's panel is narrower and its buttons a little shorter, so more of
-/// the radar shows beside it.
-const RADAR_PANEL_W: f32 = 300.0;
-const RADAR_BUTTON_H: f32 = 36.0;
-const BUTTON_GAP: f32 = 6.0;
-/// Between the panel's head or foot and the buttons.
-const PAD: f32 = 6.0;
-const MARGIN: f32 = 14.0;
-const LINE_H: f32 = 20.0;
-/// The room the logo is given over the main menu's panel.
-const LOGO_H: f32 = 190.0;
-/// The clear space between the logo and the panel.
-const LOGO_GAP: f32 = 26.0;
-/// How much wider than the panel the logo may stand, out over the battle.
-const LOGO_WIDEN: f32 = 1.35;
 /// The main menu's buttons, the most a Modern page shows.
 pub(crate) const MAIN_MENU_BUTTONS: usize = 7;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModernPanelLayout {
+    /// The style's layout this was made from (`style_spec`): its frame's
+    /// and panel's slice lines, which the paint needs with the rectangles.
+    pub(crate) spec: &'static StyleSpec,
     pub(crate) screen: RectPx,
     /// Screen pixels per design pixel.
     pub(crate) unit: f32,
@@ -115,69 +49,78 @@ fn px(v: f32) -> i32 {
 }
 
 /// The Modern layout of a `screen_w` x `screen_h` window with `buttons`
-/// buttons, in `style` (Modern, or Radar's narrower panel). Any size gives a
-/// layout, a degenerate one at worst; nothing here divides by zero or
-/// indexes by the window.
+/// buttons, from `style`'s built-in layout (`StyleSpec::of`: Modern's, or
+/// Radar's narrower panel in the middle). Any size gives a layout, a
+/// degenerate one at worst; nothing here divides by zero or indexes by the
+/// window.
 pub(crate) fn modern_panel_layout(
     screen_w: i32,
     screen_h: i32,
     buttons: usize,
     style: super::MenuStyle,
 ) -> ModernPanelLayout {
-    let (panel_design_w, button_design_h) = if style == super::MenuStyle::Radar {
-        (RADAR_PANEL_W, RADAR_BUTTON_H)
-    } else {
-        (PANEL_W, BUTTON_H)
-    };
+    layout_of(StyleSpec::of(style), screen_w, screen_h, buttons)
+}
+
+/// [`modern_panel_layout`] from a style's layout `spec`.
+fn layout_of(
+    spec: &'static StyleSpec,
+    screen_w: i32,
+    screen_h: i32,
+    buttons: usize,
+) -> ModernPanelLayout {
+    let (frame_art, panel_art) = (&spec.frame, &spec.panel_art);
+    let (panel_design_w, button_design_h) = (spec.panel_width, spec.button_height);
+    let (design_w, design_h) = (spec.design.0.max(1.0), spec.design.1.max(1.0));
+    let art_w = panel_art.width.max(1.0);
     let (w, h) = (screen_w.max(1) as f32, screen_h.max(1) as f32);
     let screen = RectPx::new(0, 0, screen_w.max(0), screen_h.max(0));
-    let frame_scale = (w / FRAME_ART.size.0)
-        .min(h / FRAME_ART.size.1)
+    let frame_scale = (w / frame_art.size.0.max(1.0))
+        .min(h / frame_art.size.1.max(1.0))
         .clamp(0.15, 2.0);
-    let band = FRAME_ART.band * frame_scale;
+    let band = frame_art.band * frame_scale;
     // The panel's height in design pixels for `n` buttons.
-    let head = PANEL_ART.top * panel_design_w / PANEL_ART.width;
-    let foot = PANEL_ART.foot * panel_design_w / PANEL_ART.width;
-    let column_h =
-        |n: f32| head + PAD + n * (button_design_h + BUTTON_GAP) - BUTTON_GAP + PAD + foot;
+    let head = panel_art.top * panel_design_w / art_w;
+    let foot = panel_art.foot * panel_design_w / art_w;
+    let (pad, gap) = (spec.pad, spec.button_gap);
+    let column_h = |n: f32| head + pad + n * (button_design_h + gap) - gap + pad + foot;
     // The unit fits the main menu's panel (the tallest), its margins and
     // some logo to the window's height, and leaves the battle at least half
     // a wide window; every page shares it, so their art and text match.
-    let tall = column_h(buttons.max(MAIN_MENU_BUTTONS) as f32) + 2.0 * MARGIN + LINE_H + LOGO_H;
-    let unit = ((h - 2.0 * band) / tall)
-        .min(h / DESIGN_H)
-        .min(w * 0.46 / panel_design_w)
-        .min(w / DESIGN_W * 1.6)
+    let tall = column_h(buttons.max(MAIN_MENU_BUTTONS) as f32)
+        + 2.0 * spec.margin
+        + spec.line_height
+        + spec.logo_room;
+    let unit = ((h - 2.0 * band) / tall.max(1.0))
+        .min(h / design_h)
+        .min(w * spec.panel_max_width / panel_design_w.max(1.0))
+        .min(w / design_w * 1.6)
         .clamp(0.15, 4.0);
     let u = |v: f32| v * unit;
-    let margin = band + u(MARGIN);
+    let margin = band + u(spec.margin);
     let panel_w = u(panel_design_w).min(w - 2.0 * margin).max(1.0);
-    let panel_scale = panel_w / PANEL_ART.width;
+    let panel_scale = panel_w / art_w;
     let panel_h = u(column_h(buttons as f32));
-    let version_h = u(LINE_H);
-    let radar = style == super::MenuStyle::Radar;
-    // Modern's panel stands at the right; Radar's in the middle, over the
-    // radar's middle.
-    let panel_x = if radar {
-        (w - panel_w) / 2.0
-    } else {
-        w - margin - panel_w
+    let version_h = u(spec.line_height);
+    let panel_x = match spec.panel_hold {
+        PanelHold::Middle => (w - panel_w) / 2.0,
+        PanelHold::Right => w - margin - panel_w,
     };
     let panel_y = (h - margin - version_h - panel_h).max(margin);
     let panel = RectPx::new(px(panel_x), px(panel_y), px(panel_w), px(panel_h));
-    let (hx0, hy0, hx1, hy1) = PANEL_ART.heading;
+    let (hx0, hy0, hx1, hy1) = panel_art.heading;
     let heading = RectPx::new(
         px(panel_x + hx0 * panel_scale),
         px(panel_y + hy0 * panel_scale),
         px((hx1 - hx0) * panel_scale),
         px((hy1 - hy0) * panel_scale),
     );
-    let (cx0, cx1) = PANEL_ART.column;
-    let first = panel_y + PANEL_ART.top * panel_scale + u(PAD);
+    let (cx0, cx1) = panel_art.column;
+    let first = panel_y + panel_art.top * panel_scale + u(pad);
     let button_h = u(button_design_h);
     let buttons = (0..buttons)
         .map(|i| {
-            let y = first + i as f32 * u(button_design_h + BUTTON_GAP);
+            let y = first + i as f32 * u(button_design_h + gap);
             RectPx::new(
                 px(panel_x + cx0 * panel_scale),
                 px(y),
@@ -196,33 +139,34 @@ pub(crate) fn modern_panel_layout(
     // in the right half of the window), its top just under the frame's top
     // band and a clear gap above the panel.
     let logo_top = band + u(2.0);
-    let logo_h = panel_y - logo_top - u(LOGO_GAP);
-    // Radar's stands centred over its panel, as wide as the window's middle.
-    let logo_w = if radar {
-        (w * 0.6).max(panel_w)
-    } else {
-        (panel_w * LOGO_WIDEN).min(w * 0.5).max(panel_w)
-    };
-    let logo_x = if radar {
-        (w - logo_w) / 2.0
-    } else {
-        panel_x + panel_w - logo_w
+    let logo_h = panel_y - logo_top - u(spec.logo_gap);
+    let (logo_w, logo_x) = match spec.logo_hold {
+        // Centred in the window, as wide as its share of it.
+        LogoHold::Centre => {
+            let logo_w = (w * spec.logo_max_width).max(panel_w);
+            (logo_w, (w - logo_w) / 2.0)
+        }
+        LogoHold::OverPanel { widen } => {
+            let logo_w = (panel_w * widen).min(w * spec.logo_max_width).max(panel_w);
+            (logo_w, panel_x + panel_w - logo_w)
+        }
     };
     let logo =
         (logo_h >= u(30.0)).then(|| RectPx::new(px(logo_x), px(logo_top), px(logo_w), px(logo_h)));
     let left_w = panel_x - 2.0 * margin;
     let status = RectPx::new(
         px(margin),
-        px(h - FRAME_ART.plate * frame_scale - u(6.0 + LINE_H)),
+        px(h - frame_art.plate * frame_scale - u(6.0 + spec.line_height)),
         px(left_w.max(0.0)),
-        px(u(LINE_H)),
+        px(u(spec.line_height)),
     );
     ModernPanelLayout {
+        spec,
         screen,
         unit,
         frame_scale,
         panel_scale,
-        button_scale: button_h / BUTTON_ART_H,
+        button_scale: button_h / spec.button_art_height.max(1.0),
         status,
         logo,
         panel,
@@ -313,6 +257,25 @@ mod tests {
             }
             assert!(inside(layout.screen, layout.version), "{w}x{h}: version");
         }
+    }
+
+    /// The built-in files (`menu_modern.ini`, `menu_radar.ini`) place the
+    /// panel, the buttons and the logo where the constants they replaced
+    /// did: these rectangles are the ones that code gave at 1600x900.
+    #[test]
+    fn the_built_in_files_keep_each_styles_layout() {
+        use super::super::MenuStyle;
+        let rect = RectPx::new;
+        let modern = modern_panel_layout(1600, 900, 7, MenuStyle::Modern);
+        assert_eq!(modern.panel, rect(1111, 283, 413, 519));
+        assert_eq!(modern.buttons[0], rect(1153, 398, 330, 43));
+        assert_eq!(modern.buttons[6], rect(1153, 698, 330, 43));
+        assert_eq!(modern.logo, Some(rect(966, 63, 558, 191)));
+        let radar = modern_panel_layout(1600, 900, 7, MenuStyle::Radar);
+        assert_eq!(radar.panel, rect(622, 303, 356, 495));
+        assert_eq!(radar.buttons[0], rect(659, 404, 284, 43));
+        assert_eq!(radar.buttons[6], rect(659, 703, 284, 43));
+        assert_eq!(radar.logo, Some(rect(320, 64, 960, 209)));
     }
 
     #[test]

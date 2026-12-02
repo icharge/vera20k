@@ -182,8 +182,33 @@ start from a copy of them.
   style again in Options, after changing them.
 
 This is the first step of the menu style packs (`render::menu_pack`). Not yet: a
-`menu.ini` for a style's layout, slice lines and animations, pictures of other sizes,
-the logo, and styles of a mod's own name.
+pack's own `menu.ini`, pictures of other sizes, the logo, and styles of a mod's own
+name.
+
+### Where the layout comes from
+
+Modern's and Radar's layout is data, not code: two INI files built into the game,
+[`menu_modern.ini`](../src/ui/main_menu_shell/menu_modern.ini) and
+[`menu_radar.ini`](../src/ui/main_menu_shell/menu_radar.ini), which
+`ui::main_menu_shell::style_spec` reads. Radar's file is written over Modern's, so it
+holds only what differs: a narrower panel in the window's middle, shorter buttons and a
+centred logo.
+
+| Section | Keys |
+| --- | --- |
+| `[Style]` | `Design` (the window size the lengths are written for) |
+| `[Frame]` | `Size`, `Slice` (left, top, right, bottom), `Band`, `Plate`, `Grid`, `Bar`, `Stripes` |
+| `[Panel]` | `Hold` (`Right` or `Middle`), `Width`, `MaxWidth` (a share of the window, `46%`), `Margin`, `Pad`, `ArtWidth`, `Slice`, `Heading`, `Column` |
+| `[Buttons]` | `RowHeight`, `Gap`, `ArtHeight` |
+| `[Logo]` | `Hold` (`OverPanel` or `Centre`), `Room`, `Gap`, `Widen`, `MaxWidth` |
+| `[Text]` | `LineHeight` |
+
+Lengths under `[Panel]`, `[Buttons]`, `[Logo]` and `[Text]` are pixels of the design
+window and scale with the player's window; the rest are pixels of the picture they
+describe. Capitals don't count in sections and keys. A value a key does not take (a
+word for a number, a negative length, a share over 100%) keeps the value under it and
+is reported; a mistake never stops the menu. The game does not read a pack's own
+`menu.ini` yet: that is the next step, and these are the keys it will take.
 
 ## The battle behind the menu
 

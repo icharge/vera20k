@@ -18,7 +18,7 @@ use crate::render::chrome_atlas::{ChromeAtlasEntry, ChromePiece, pack_chrome_atl
 use crate::render::gpu::GpuContext;
 use crate::render::menu_pack::{MenuPack, PictureSize};
 use crate::render::shell_paint;
-use crate::ui::main_menu_shell::{FRAME_ART, PANEL_ART};
+use crate::ui::main_menu_shell::{FrameArt, StyleSpec};
 use crate::ui::shell::geom::RectPx;
 
 const FRAME_PNG: &[u8] = include_bytes!("modern_menu/frame.png");
@@ -114,12 +114,12 @@ pub(crate) struct ModernMenuArt {
 }
 
 /// The digital bar's stripes lit, at frame scale `scale`: slanted bars as
-/// the frame's art draws them (`FRAME_ART.bar`), bright red-orange.
-fn bar_stripes(scale: f32) -> ChromePiece {
-    let (_, _, bw, bh) = FRAME_ART.bar;
+/// `frame`'s art draws them (`FrameArt::bar`), bright red-orange.
+fn bar_stripes(frame: &FrameArt, scale: f32) -> ChromePiece {
+    let (_, _, bw, bh) = frame.bar;
     let w = ((bw * scale).round() as u32).clamp(1, 1024);
     let h = ((bh * scale).round() as u32).clamp(1, 256);
-    let period = (FRAME_ART.bar_period * scale).max(2.0);
+    let period = (frame.bar_period * scale).max(2.0);
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         // The stripes lean right going up, as the art's do.
@@ -161,10 +161,11 @@ impl ModernMenuArt {
         batch: &BatchRenderer,
         scale: ArtScale,
         pack: &MenuPack,
+        spec: &StyleSpec,
     ) {
         if current.as_ref().is_none_or(|art| art.key != scale.key()) {
             // A failure keeps the old art rather than none.
-            if let Some(art) = Self::build(gpu, batch, scale, pack) {
+            if let Some(art) = Self::build(gpu, batch, scale, pack, spec) {
                 *current = Some(art);
             }
         }
@@ -175,7 +176,9 @@ impl ModernMenuArt {
         batch: &BatchRenderer,
         scale: ArtScale,
         pack: &MenuPack,
+        spec: &StyleSpec,
     ) -> Option<Self> {
+        let (frame_art, panel_art) = (&spec.frame, &spec.panel_art);
         let decode =
             |name: &str, built_in: &[u8]| pack.picture(name, built_in, PictureSize::AsBuiltIn);
         let key = scale.key();
@@ -188,7 +191,7 @@ impl ModernMenuArt {
         let mut pieces = vec![
             resampled(&decode("frame.png", FRAME_PNG)?, fs, "frame"),
             resampled(&decode("panel.png", panel_png)?, ps, "panel"),
-            bar_stripes(fs),
+            bar_stripes(frame_art, fs),
         ];
         for (name, png) in BUTTON_NAMES.into_iter().zip(button_pngs) {
             pieces.push(resampled(&decode(name, png)?, bs, "button"));
@@ -212,17 +215,17 @@ impl ModernMenuArt {
             texture,
             frame: Slice {
                 entry: entries[0],
-                edges: edges(FRAME_ART.edges, fs),
+                edges: edges(frame_art.edges, fs),
             },
             panel: Slice {
                 entry: entries[1],
-                edges: edges([0.0, PANEL_ART.top, 0.0, PANEL_ART.foot], ps),
+                edges: edges([0.0, panel_art.top, 0.0, panel_art.foot], ps),
             },
             bar_lit: entries[2],
             buttons: std::array::from_fn(|look| button(3 + look)),
             frame_grid: Slice {
                 entry: entries[7],
-                edges: edges(FRAME_ART.edges, fs),
+                edges: edges(frame_art.edges, fs),
             },
         })
     }
