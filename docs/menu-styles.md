@@ -52,7 +52,10 @@ not offer them), and a pick applies at once.
   the bezel encloses, less 22 native pixels). The controller, the press sounds and
   every action are the retail page's. The television stretches over the spread
   area: its rounded sides keep their shape (the outer 22% each side) and its straight
-  top and bottom run longer (`shell_paint::three_slice_quads`).
+  top and bottom run longer (`shell_paint::three_slice_quads`). In a tall window it
+  grows down its height the same way: its rounded top and bottom keep their shape (the
+  outer 43% each, `TV_EDGE_V`) and its straight sides run longer, the picture's
+  opening and the radar grid following (`tv_y`).
 
   **TV Picture** (Options, Experimental) picks what lies over
   the battle in it: **Clear** is the battle alone, **Crt** adds faint scanlines, and

@@ -13,19 +13,19 @@ pub use layout::{
     compute_wide_layout, compute_widescreen_layout, movie_base_for_responsive_width,
     movie_base_for_screen_width,
 };
-pub(crate) use modern::{
-    OPENING_CENTRE, TV_EDGE, TvPicture, compute_modern_layout, opening_bands,
-    tv_x,
-};
 pub(crate) use layout::{nodes, retail_column_fits};
+pub(crate) use modern::{
+    OPENING_CENTRE, TV_EDGE, TV_EDGE_V, TvPicture, compute_modern_layout, opening_bands, tv_scale,
+    tv_x, tv_y,
+};
 pub(crate) use modern_panel::{
     FRAME_ART, MAIN_MENU_BUTTONS, ModernPanelLayout, PANEL_ART, compute_modern_main_menu_layout,
     compute_modern_page_layout, modern_panel_layout,
 };
 pub(crate) use state::HAS_EDITION_SWITCH;
-pub(crate) use style::{MenuBackground, MenuHideAfter, MenuStyle};
 pub use state::{
     MAIN_MENU_DIALOG, MainMenuControlId, MainMenuShellAction, MainMenuShellState,
     action_for_control, hovered_control, pressed_control, return_code_for_action,
 };
+pub(crate) use style::{MenuBackground, MenuHideAfter, MenuStyle};
 pub use typed_codes::{MainMenuTypedCode, MainMenuTypedCodes, VideoCodeFlags};

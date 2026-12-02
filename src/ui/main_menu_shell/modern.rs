@@ -68,6 +68,61 @@ ini_enum!(TvPicture {
 /// when it widens; the middle, whose top and bottom are straight, stretches.
 pub(crate) const TV_EDGE: f32 = 0.22;
 
+/// The share of the television's height at its top and its bottom that
+/// keeps its shape when it grows taller (a tall window); the middle, where
+/// its sides run straight (native rows 245 to 325), stretches.
+pub(crate) const TV_EDGE_V: f32 = 0.43;
+
+/// The television's own scale over `tv`: the factor that keeps its shape,
+/// its spare length on the other axis taken by its straight middle.
+pub(crate) fn tv_scale(tv: RectPx) -> f32 {
+    (tv.w as f32 / RA2TS_L_W as f32).min(tv.h as f32 / RA2TS_L_H as f32)
+}
+
+/// A native coordinate along one axis of the television (`0..len`) drawn
+/// over `start..start + extent` at `scale`: its outer `edge` share at each
+/// end at its own scale, the middle stretched over the rest.
+fn sliced(native: f32, len: f32, edge: f32, start: f32, extent: f32, scale: f32) -> f32 {
+    let kept = len * edge;
+    let middle = (extent - 2.0 * kept * scale).max(0.0);
+    if native <= kept {
+        start + native * scale
+    } else if native >= len - kept {
+        start + extent - (len - native) * scale
+    } else {
+        start + kept * scale + (native - kept) / (len - 2.0 * kept) * middle
+    }
+}
+
+/// [`sliced`] backwards: the native coordinate at a window coordinate.
+fn unsliced(window: f32, len: f32, edge: f32, start: f32, extent: f32, scale: f32) -> f32 {
+    let kept = len * edge;
+    let middle = (extent - 2.0 * kept * scale).max(0.0);
+    let offset = window - start;
+    if offset <= kept * scale {
+        offset / scale
+    } else if offset >= extent - kept * scale {
+        len - (extent - offset) / scale
+    } else if middle > 0.0 {
+        kept + (offset - kept * scale) / middle * (len - 2.0 * kept)
+    } else {
+        kept
+    }
+}
+
+/// The window y of the television's native y (0..570) drawn over `tv`.
+pub(crate) fn tv_y(native_y: f32, tv: RectPx) -> f32 {
+    let len = RA2TS_L_H as f32;
+    sliced(
+        native_y,
+        len,
+        TV_EDGE_V,
+        tv.y as f32,
+        tv.h as f32,
+        tv_scale(tv),
+    )
+}
+
 /// The picture's opening inside the RA2TS television, in its 632x570
 /// pixels, measured from the movie's frame: the area its metal bezel
 /// encloses, less the black border inside the bezel (22 pixels), as every
@@ -168,18 +223,15 @@ pub(crate) const OPENING_CENTRE: (f32, f32) = (317.0, 278.0);
 /// The window x of the television's native x (0..632) drawn over `tv`: its
 /// outer [`TV_EDGE`] at its own scale, the middle stretched over the rest.
 pub(crate) fn tv_x(native_x: f32, tv: RectPx) -> f32 {
-    let w = RA2TS_L_W as f32;
-    let scale = tv.h as f32 / RA2TS_L_H as f32;
-    let edge = w * TV_EDGE;
-    let (left, width) = (tv.x as f32, tv.w as f32);
-    let middle = (width - 2.0 * edge * scale).max(0.0);
-    if native_x <= edge {
-        left + native_x * scale
-    } else if native_x >= w - edge {
-        left + width - (w - native_x) * scale
-    } else {
-        left + edge * scale + (native_x - edge) / (w - 2.0 * edge) * middle
-    }
+    let len = RA2TS_L_W as f32;
+    sliced(
+        native_x,
+        len,
+        TV_EDGE,
+        tv.x as f32,
+        tv.w as f32,
+        tv_scale(tv),
+    )
 }
 
 /// The picture's opening in a television drawn over `tv`, as horizontal
@@ -187,7 +239,7 @@ pub(crate) fn tv_x(native_x: f32, tv: RectPx) -> f32 {
 /// anywhere within it (so no band reaches over the black border).
 pub(crate) fn opening_bands(tv: RectPx, band: i32) -> Vec<RectPx> {
     let band = band.max(1);
-    let scale = tv.h as f32 / RA2TS_L_H as f32;
+    let scale = tv_scale(tv);
     if scale <= 0.0 {
         return Vec::new();
     }
@@ -213,13 +265,22 @@ pub(crate) fn opening_bands(tv: RectPx, band: i32) -> Vec<RectPx> {
     };
     let first = f32::from(OPENING_ROWS[0].0);
     let last = f32::from(OPENING_ROWS[OPENING_ROWS.len() - 1].0);
-    let top = tv.y + (first * scale).ceil() as i32;
-    let bottom = tv.y + (last * scale).floor() as i32;
+    let top = tv_y(first, tv).ceil() as i32;
+    let bottom = tv_y(last, tv).floor() as i32;
     let mut out = Vec::new();
     let mut y = top;
     while y < bottom {
         let h = band.min(bottom - y);
-        let native = |row: i32| (row - tv.y) as f32 / scale;
+        let native = |row: i32| {
+            unsliced(
+                row as f32,
+                RA2TS_L_H as f32,
+                TV_EDGE_V,
+                tv.y as f32,
+                tv.h as f32,
+                scale,
+            )
+        };
         if let Some((left, right)) = span(native(y), native(y + h).min(last)) {
             let x0 = tv_x(left, tv).ceil() as i32;
             let x1 = tv_x(right, tv).floor() as i32;
@@ -266,6 +327,25 @@ mod tests {
         assert_eq!(tv_x(632.0, tv), 1076.0);
         assert!((tv_x(100.0, tv) - 100.0 * scale).abs() < 0.01);
         assert!((tv_x(600.0, tv) - (1076.0 - 32.0 * scale)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_tall_television_keeps_its_top_and_bottom_and_stretches_its_sides() {
+        // 632 wide, twice its native height: its own scale is 1.
+        let tv = RectPx::new(0, 0, 632, 1140);
+        assert_eq!(tv_x(100.0, tv), 100.0);
+        assert_eq!(tv_y(0.0, tv), 0.0);
+        assert_eq!(tv_y(570.0, tv), 1140.0);
+        assert!((tv_y(100.0, tv) - 100.0).abs() < 0.01);
+        assert!((tv_y(500.0, tv) - (1140.0 - 70.0)).abs() < 0.01);
+        // The opening runs the stretched height, inside the border.
+        let bands = opening_bands(tv, 4);
+        let (first, last) = (bands.first().unwrap(), bands.last().unwrap());
+        assert!(
+            first.y >= 20 && last.y + last.h <= 1140 - 25,
+            "{first:?} {last:?}"
+        );
+        assert!(last.y > 1000, "{last:?}");
     }
 
     #[test]
