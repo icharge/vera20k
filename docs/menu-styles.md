@@ -298,6 +298,59 @@ else one in the settings folder beside `VERA.INI`, which it makes if there is no
 The menu shows where it saved. Other numbers (sizes, slice lines, times, colours) are
 not dragged: write them in the file, which the game reloads as you save it.
 
+### A module for your style
+
+A style can carry a small program, `menu.wasm`, in its folder beside `menu.ini`. It is
+a client module, the kind a mod's `ui.wasm` is ([Wasm modules](wasm-modules/guide.md)),
+written with the same SDK in Rust or TypeScript and run in the same sandbox: it has no
+files, no network and no clock, and a limit on how much it may compute each frame. The
+game calls it once for every frame the menu draws.
+
+```
+menus/
+  Steel/
+    menu.ini
+    menu.wasm
+    badge.png
+```
+
+On the menu a module can:
+
+| Do | With |
+| --- | --- |
+| Add texts, pictures and buttons of its own | `Ui::create_with(NodeKind::Text, ...)`, `Image`, `Button`; `set_label`, `set_art` |
+| Place them | `Hold` (0 top left to 8 bottom right, 4 the middle), `X`, `Y`, `Width`, `Height`, in pixels of the style's design window |
+| Hear of a click on one of its buttons | the `Click` event |
+| Move the style's panel and logo, for motion the keys above don't have | `Ui::find("Panel")` or `"Logo"`, then `X` and `Y`: how far it stands from where the style puts it |
+| Show and hide its parts | `set_visible` |
+| Keep a few bytes between runs | `Storage` |
+| Write a line to the game log | `client::log` |
+
+A picture is a PNG in the style's folder, named without a path (`badge.png`). A button
+is drawn in the style's own button pictures. A module holds at most 64 parts and 16
+pictures.
+
+What belongs to a match is not there on the menu: reading units, sending orders or
+messages, the camera, sounds and hotkeys answer "not found", "refused" or "unsupported".
+A module made for a match therefore loads on the menu and simply finds nothing. A menu
+module cannot press the menu's own buttons or open a page.
+
+[`sdk/examples/menu-swap`](../sdk/examples/menu-swap/src/lib.rs) is a sample: a line of
+text, a button that glides the panel to the other side of the window and remembers the
+side, and a logo that bobs. Build it and copy the result into a style's folder:
+
+```sh
+cd sdk/examples/menu-swap
+cargo build --release
+cp target/wasm32-unknown-unknown/release/menu_swap.wasm "<a style's folder>/menu.wasm"
+```
+
+* The module loads with the style and again whenever its file is saved, like `menu.ini`.
+* A module that cannot be loaded, or that crashes or runs past its limit, is switched
+  off. The menu shows a line saying so and carries on without it.
+* While Edit Style is on, what the module does to the panel and the logo waits.
+* A `menu.wasm` over 8 MB is skipped.
+
 ### Check a style without starting the game
 
 `asset menu-check <folder>` reads a style's folder the way the game does and prints what

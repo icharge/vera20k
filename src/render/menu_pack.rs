@@ -34,7 +34,7 @@ const MAX_NAMED_STYLES: usize = 32;
 /// How often the folders are looked at again, in milliseconds.
 const RECHECK_MS: u64 = 1000;
 /// Every file a style's folder may hold, for [`MenuPack::stamp`].
-const FILES: [&str; 15] = [
+const FILES: [&str; 16] = [
     LAYOUT_FILE,
     "frame.png",
     "frame_grid.png",
@@ -50,7 +50,12 @@ const FILES: [&str; 15] = [
     "pulse.png",
     "logo_yr.png",
     "logo_ra2.png",
+    MODULE_FILE,
 ];
+/// The style's own Wasm module in its folder (`frontend::menu_module`).
+const MODULE_FILE: &str = "menu.wasm";
+/// The largest `menu.wasm` read; a larger one is skipped.
+const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The size a replacement picture must have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +238,31 @@ impl MenuPack {
                 .map_err(|error| log::warn!("Could not read {}: {error}", path.display()))
                 .ok()
         })
+    }
+
+    /// The style's own `menu.wasm`: the first folder's that has one of a
+    /// sensible size. None without one.
+    pub(crate) fn module_file(&self) -> Option<Vec<u8>> {
+        self.folders.iter().find_map(|folder| {
+            let path = folder.join(MODULE_FILE);
+            let len = crate::util::file_system::metadata(&path).ok()?.len();
+            if len > MAX_MODULE_BYTES {
+                log::warn!(
+                    "{} is over {MAX_MODULE_BYTES} bytes, skipped",
+                    path.display()
+                );
+                return None;
+            }
+            crate::util::file_system::read(&path)
+                .map_err(|error| log::warn!("Could not read {}: {error}", path.display()))
+                .ok()
+        })
+    }
+
+    /// The folder's name under `menus/`: what a style's module's storage
+    /// is kept under.
+    pub(crate) fn name(&self) -> &str {
+        &self.style
     }
 
     /// Where Edit Style saves this style's layout: the `menu.ini` in use

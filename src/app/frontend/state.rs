@@ -85,6 +85,13 @@ pub(crate) struct FrontendState {
     /// picture of the wrong size), for the menu to show its maker; empty
     /// when all of it holds. Made again whenever the folder changes.
     pub(crate) menu_pack_notes: Vec<String>,
+    /// The style's own Wasm module (`menus/<Style>/menu.wasm`,
+    /// `frontend::menu_module`), loaded and dropped with its folder.
+    pub(crate) menu_module: Option<super::menu_module::MenuModule>,
+    /// The pictures the module's `Image` nodes name, from the style's
+    /// folder: each read once, None for one that is not there.
+    pub(crate) menu_module_images:
+        Vec<(String, Option<(crate::render::batch::BatchTexture, (u32, u32))>)>,
     /// Edit Style under way on the Modern or Radar main menu
     /// (`frontend::menu_edit`): the placement as dragged so far.
     pub(crate) menu_edit: Option<super::menu_edit::MenuEdit>,

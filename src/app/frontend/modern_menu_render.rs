@@ -72,6 +72,7 @@ pub(crate) fn ensure_art(
     renderer: &crate::app::renderer_state::RendererState,
     settings_dir: Option<&std::path::Path>,
     named_pack: &str,
+    storage_root: Option<&std::path::Path>,
 ) {
     if !frontend.menu_style.modern_panel() {
         return;
@@ -107,6 +108,27 @@ pub(crate) fn ensure_art(
         {
             log::warn!("{folder} menu's menu.ini: {problem}");
             frontend.menu_pack_notes.push(format!("menu.ini {problem}"));
+        }
+        // The style's own module (`frontend::menu_module`) goes with the
+        // files it was loaded from, and what it moved with it.
+        frontend.menu_module = None;
+        frontend.menu_module_images.clear();
+        if frontend.menu_edit.is_none() {
+            crate::ui::main_menu_shell::StyleSpec::set_edit(None);
+        }
+        let module = frontend
+            .menu_pack
+            .as_ref()
+            .and_then(|pack| Some((pack.module_file()?, pack.name().to_owned(), storage_root?)));
+        if let Some((bytes, name, root)) = module {
+            let spec = crate::ui::main_menu_shell::StyleSpec::of(frontend.menu_style);
+            match super::menu_module::MenuModule::load(&bytes, root, &name, spec) {
+                Ok(module) => frontend.menu_module = Some(module),
+                Err(note) => {
+                    log::warn!("{folder} menu's {note}");
+                    frontend.menu_pack_notes.push(note);
+                }
+            }
         }
     }
     let (w, h) = crate::app::frontend::shell_layout::shell_screen_size(&renderer.gpu);
@@ -164,7 +186,62 @@ pub(crate) fn ensure_art(
         layout.spec,
         &mut frontend.menu_pack_notes,
     );
+    // The style's own module: its frame, then what it asked of the menu.
+    // A fault switches it off; the menu says so and carries on.
+    if !panel_page {
+        return;
+    }
+    let Some(module) = frontend.menu_module.as_mut() else {
+        return;
+    };
+    match module.frame(now_ms) {
+        Ok(()) => {
+            if frontend.menu_edit.is_none()
+                && let Some(placement) = module.nodes.placement()
+            {
+                crate::ui::main_menu_shell::StyleSpec::set_edit(Some(placement));
+            }
+            // The pictures its nodes name, each read once from the folder.
+            for (node, _) in module.nodes.placed(&layout) {
+                let wanted = node.kind == super::menu_module::Kind::Image
+                    && !node.art.is_empty()
+                    && frontend.menu_module_images.len() < MAX_MODULE_IMAGES
+                    && !frontend
+                        .menu_module_images
+                        .iter()
+                        .any(|(name, _)| *name == node.art);
+                if wanted {
+                    let image = pack.own_picture(&node.art).map(|picture| {
+                        let texture = renderer
+                            .batch_renderer
+                            .create_updatable_texture(
+                                &renderer.gpu.device,
+                                &renderer.gpu.queue,
+                                picture.as_raw(),
+                                picture.width(),
+                                picture.height(),
+                                wgpu::FilterMode::Linear,
+                            )
+                            .1;
+                        (texture, picture.dimensions())
+                    });
+                    frontend.menu_module_images.push((node.art.clone(), image));
+                }
+            }
+        }
+        Err(note) => {
+            log::warn!("{folder} menu's {note}");
+            frontend.menu_pack_notes.push(note);
+            frontend.menu_module = None;
+            if frontend.menu_edit.is_none() {
+                crate::ui::main_menu_shell::StyleSpec::set_edit(None);
+            }
+        }
+    }
 }
+
+/// The most pictures one module's nodes may name.
+const MAX_MODULE_IMAGES: usize = 16;
 
 /// The Modern page on screen and since when: a newly opened page's panel
 /// slides in from the right, so moving between pages is a transition
@@ -850,7 +927,7 @@ pub(crate) fn modern_frame<'a>(
                 &layout.spec.radar,
             )
         });
-    let paint = modern_paint(
+    let mut paint = modern_paint(
         art,
         radar,
         logo,
@@ -861,6 +938,63 @@ pub(crate) fn modern_frame<'a>(
         panel_in(frontend, crate::util::time::Instant::now()),
         frontend.modern_frame.map_or(1.0, FrameFade::alpha),
     );
+    // The style's own module's nodes, over the panel: its texts, its
+    // buttons in the style's button art, its pictures.
+    if let Some(module) = frontend.menu_module.as_ref() {
+        use super::menu_module::Kind;
+        let centred = ShellAlign::H_CENTER | ShellAlign::V_CENTER;
+        let mut faces = Vec::new();
+        for (node, rect) in module.nodes.placed(&layout) {
+            match node.kind {
+                Kind::Text => paint.labels.push(PaintLabel {
+                    text: node.label.clone().into(),
+                    rect,
+                    align: ShellAlign::V_CENTER,
+                    rgb: layout.spec.text.caption,
+                    path_a_reveal: None,
+                }),
+                Kind::Button => {
+                    let look = if module.nodes.hovered(rect) {
+                        ButtonLook::Hover
+                    } else {
+                        ButtonLook::Normal
+                    };
+                    modern_menu::row_slice(art.buttons[look as usize], rect, 1.0, &mut faces);
+                    paint.labels.push(PaintLabel {
+                        text: node.label.clone().into(),
+                        rect,
+                        align: centred,
+                        rgb: layout.spec.text.caption,
+                        path_a_reveal: None,
+                    });
+                }
+                Kind::Image => {
+                    let picture = frontend
+                        .menu_module_images
+                        .iter()
+                        .find(|(name, _)| *name == node.art)
+                        .and_then(|(_, image)| image.as_ref());
+                    if let Some((texture, _)) = picture {
+                        paint.draws.push(TexturedDraw {
+                            texture,
+                            instances: vec![crate::render::shell_paint::quad(
+                                [rect.x as f32, rect.y as f32],
+                                [rect.w as f32, rect.h as f32],
+                                ([0.0, 0.0], [1.0, 1.0]),
+                                [1.0; 3],
+                                1.0,
+                                crate::render::shell_paint::MOVIE_DEPTH,
+                            )],
+                        });
+                    }
+                }
+            }
+        }
+        paint.draws.push(TexturedDraw {
+            texture: &art.texture,
+            instances: faces,
+        });
+    }
     frame.labels = paint.labels;
     frame
         .labels

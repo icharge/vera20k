@@ -1,0 +1,25 @@
+# A menu style's own module (docs/menu-styles.md, "A module for your style"):
+# a button that moves the menu panel to the other side of the window, and a
+# logo that bobs. `cargo build --release` builds it for wasm32
+# (.cargo/config.toml); copy the result into a style's folder as `menu.wasm`.
+[package]
+name = "menu-swap"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Menu style module example, menu.wasm"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+vera20k-sdk = { path = "../../rust/vera20k-sdk" }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
