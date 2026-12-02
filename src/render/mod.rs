@@ -56,7 +56,6 @@ pub(crate) mod hud_paint;
 pub(crate) mod interface_picture;
 pub(crate) mod headlight_beam;
 pub(crate) mod laser;
-pub(crate) mod sun_shadow;
 pub(crate) mod line_trail;
 pub mod loading_screen_chrome;
 pub mod locomotor_visual;

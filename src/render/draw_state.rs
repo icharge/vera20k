@@ -70,6 +70,10 @@ pub const FX_SHADOW: u32 = 1 << 6;
 /// Voxel body waterline clip. `sinking_row` carries Techno+3CA's retained
 /// world row; ordinary alpha remains in its own lane.
 pub(crate) const FX_SINKING_CLIP: u32 = 1 << 7;
+/// VERA's soft sun shadows (`app::presentation::dynamic_lights`): with
+/// [`FX_SHADOW`], the stencil fades towards its edges and darkens by the
+/// instance alpha alone. Not gamemd; the lighting lab sets it.
+pub(crate) const FX_SOFT_SHADOW: u32 = 1 << 8;
 
 /// Resolved native visual character; the simulation owns the query and clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
