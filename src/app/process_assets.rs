@@ -457,7 +457,7 @@ impl ProcessAssets {
 
     fn changed_tiles(&self, assets: &AssetManager) -> &crate::map::theater::ChangedTiles {
         self.changed_tiles
-            .get_or_init(|| crate::map::theater::changed_tiles(assets))
+            .get_or_init(|| assets.without_server_mods(crate::map::theater::changed_tiles))
     }
 
     /// Recovery uses the process's already resolved choice, never a new Auto
@@ -1290,8 +1290,12 @@ impl ProcessAssets {
         // game's are kept apart (`terrain_files`): they change no match whose
         // map names only tiles the original game has.
         let theater_inis: Vec<&str> = theater_inis.iter().map(String::as_str).collect();
-        let mut terrain_files =
-            crate::rules::retail_sources::files_changing_shipped_inis(assets, &theater_inis);
+        // YURINET: the server mods' files change no player's game against
+        // another's (every YuriNET player has them; the rules digest still
+        // compares what they merged), so these lists look under them.
+        let mut terrain_files = assets.without_server_mods(|assets| {
+            crate::rules::retail_sources::files_changing_shipped_inis(assets, &theater_inis)
+        });
         for file in &self.changed_tiles(assets).files {
             if !terrain_files.contains(file) {
                 terrain_files.push(file.clone());
@@ -1300,8 +1304,9 @@ impl ProcessAssets {
         if assets.mod_selected() {
             compared.extend(&theater_inis);
         }
-        self.changed_game_files =
-            crate::rules::retail_sources::files_changing_shipped_inis(assets, &compared);
+        self.changed_game_files = assets.without_server_mods(|assets| {
+            crate::rules::retail_sources::files_changing_shipped_inis(assets, &compared)
+        });
         // A mounted `ares.mix` (a selected mod's, or the installation's with
         // the player's Ares setting On) makes the game an Ares game
         // (`rules::ares_switch`): its INIs and Rules are read the Ares way even
@@ -1394,7 +1399,9 @@ impl ProcessAssets {
             // A mode roster the game folder changes names the mode INIs
             // itself, and is a changed game file: its modes say nothing of
             // the archives that hold them.
-            let roster_changed = !files_changing_shipped_inis(assets, &[roots.modes()]).is_empty();
+            let roster_changed = !assets
+                .without_server_mods(|assets| files_changing_shipped_inis(assets, &[roots.modes()]))
+                .is_empty();
             let inis: Vec<(&str, bool)> = crcs
                 .not_original()
                 .into_iter()
@@ -1411,7 +1418,7 @@ impl ProcessAssets {
                     NativeIni::Art => Some((roots.art(), false)),
                 })
                 .collect();
-            original_files(assets, roots.rules(), &inis)
+            assets.without_server_mods(|assets| original_files(assets, roots.rules(), &inis))
         };
     }
 

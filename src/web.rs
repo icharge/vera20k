@@ -393,7 +393,7 @@ pub fn set_server_mods(folders: Vec<String>, games: Vec<String>) -> Result<(), J
     let stack = folders
         .into_iter()
         .zip(games)
-        .map(|(folder, games)| crate::app::server_mod::StackMod {
+        .map(|(folder, games)| crate::util::server_mods::StackMod {
             dir: std::path::PathBuf::from(format!("{}/{folder}", crate::util::config::WEB_MODS_DIR)),
             games: games
                 .split(',')
@@ -403,7 +403,7 @@ pub fn set_server_mods(folders: Vec<String>, games: Vec<String>) -> Result<(), J
                 .collect(),
         })
         .collect();
-    crate::app::server_mod::set_web_stack(stack);
+    crate::util::server_mods::set_web_stack(stack);
     Ok(())
 }
 
