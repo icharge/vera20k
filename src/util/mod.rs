@@ -44,6 +44,8 @@ pub mod import_status;
 pub mod ini_roots;
 pub mod ini_writer;
 pub mod ra2_launch;
+pub mod server_mods;
+pub mod ini_text_merge;
 pub mod lcw;
 pub mod legacy_crt_rng;
 pub mod lepton;

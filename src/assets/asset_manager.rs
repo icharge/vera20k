@@ -80,7 +80,15 @@ struct LooseAsset {
     bytes: OnceLock<Option<Arc<[u8]>>>,
     installation_copy: Option<Box<LooseAsset>>,
     case_collision: bool,
+    /// YURINET: laid over the game by a server mod
+    /// ([`AssetManager::apply_server_mods`]).
+    server_mod: bool,
 }
+
+/// YURINET: while set, lookups skip the server mods' files and find what lies
+/// under them ([`AssetManager::without_server_mods`]).
+static SERVER_MODS_HIDDEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 impl LooseAsset {
     /// Borrowed asset APIs need stable storage, but loose files may be rewritten
@@ -1196,6 +1204,9 @@ impl<Room: RoomIniSources> AssetStore<Room> {
         // each one during SessionClass scenario enumeration, immediately
         // before opening its embedded PKT, and retains that registered object.
         manager.catalog_named_nested_archives();
+        // YURINET: the YuriNET server mods, laid over everything above
+        // (util::server_mods, vera20k docs/server-mod.md).
+        manager.apply_server_mods(&crate::util::server_mods::dirs());
         log::info!(
             "Retail archive search order ({} registered archives, first match wins):",
             manager.archives.len()
@@ -2191,7 +2202,7 @@ impl<Room: RoomIniSources> AssetStore<Room> {
         name: &str,
         unmounted: &'a [UnmountedArchive<'a>],
     ) -> Option<(&'a str, &'a [u8])> {
-        if let Some(loose) = self.installed_loose_asset(name)
+        if let Some(loose) = self.unpinned_loose_asset(name)
             && let Some(bytes) = loose.bytes()
         {
             return Some((loose.source_name.as_str(), bytes));
@@ -2816,6 +2827,7 @@ impl<Room: RoomIniSources> AssetStore<Room> {
                     bytes: OnceLock::new(),
                     installation_copy: None,
                     case_collision,
+                    server_mod: false,
                 },
             );
         }
@@ -2823,11 +2835,88 @@ impl<Room: RoomIniSources> AssetStore<Room> {
         Ok(files)
     }
 
+    /// YURINET: lays the YuriNET server mods' files (each folder's top-level
+    /// files, in load order, a later one winning) over the game, the
+    /// player's mod and its archives: a file is found there first. An INI
+    /// the game already has is merged into it key by key
+    /// (`util::ini_text_merge`), so a server mod ships only what it adds or
+    /// changes and the rules check sees the merged file; any other file
+    /// replaces the game's. The server mod's own `mod.ini` is not a game file.
+    pub fn apply_server_mods(&mut self, dirs: &[PathBuf]) {
+        for dir in dirs {
+            let files = match Self::open_loose_root(dir) {
+                Ok(files) => files,
+                Err(error) => {
+                    log::warn!("Server mod {}: {error}", dir.display());
+                    continue;
+                }
+            };
+            let mut names: Vec<String> = files.keys().cloned().collect();
+            names.sort();
+            let mut files = files;
+            for name in names {
+                if matches!(name.as_str(), "mod.ini" | "mod-files.txt" | "stack.ini") {
+                    continue;
+                }
+                let mut asset = files.remove(&name).expect("a listed name");
+                if name.ends_with(".ini") {
+                    let delta = asset.bytes().map(<[u8]>::to_vec);
+                    match (self.get(&name), delta) {
+                        (Some(base), Some(delta)) => {
+                            let merged = crate::util::ini_text_merge::merge(&base, &delta);
+                            log::info!(
+                                "Server mod {}: {name} merged into the game's ({} -> {} bytes)",
+                                dir.display(),
+                                base.len(),
+                                merged.len()
+                            );
+                            asset.bytes = OnceLock::from(Some(Arc::<[u8]>::from(merged)));
+                        }
+                        (_, None) => {
+                            log::warn!("Server mod {}: cannot read {name}", dir.display());
+                            continue;
+                        }
+                        (None, Some(_)) => {}
+                    }
+                }
+                asset.source_name = format!("server-mod:{}", asset.path.display());
+                asset.server_mod = true;
+                asset.installation_copy = self.loose_files.remove(&name).map(Box::new);
+                self.loose_files.insert(name, asset);
+            }
+        }
+    }
+
+    /// YURINET: runs `work` with the server mods' files out of sight, so it
+    /// sees the game and the player's mod as they are on their own: which
+    /// of the player's files change the original game is no business of
+    /// the server mods, which every YuriNET player has alike.
+    pub fn without_server_mods<T>(&self, work: impl FnOnce(&Self) -> T) -> T {
+        use std::sync::atomic::Ordering;
+        let before = SERVER_MODS_HIDDEN.swap(true, Ordering::SeqCst);
+        let result = work(self);
+        SERVER_MODS_HIDDEN.store(before, Ordering::SeqCst);
+        result
+    }
+
+    /// YURINET: whether a server mod laid a file of this name over the game.
+    pub fn server_mod_file(&self, name: &str) -> bool {
+        loose_lookup_key(name)
+            .and_then(|key| self.loose_files.get(&key))
+            .is_some_and(|asset| asset.server_mod)
+    }
+
     fn loose_asset(&self, name: &str) -> Option<&LooseAsset> {
         if self.pinned(name).is_some() {
             return None;
         }
-        self.installed_loose_asset(name)
+        let mut asset = self.installed_loose_asset(name)?;
+        if SERVER_MODS_HIDDEN.load(std::sync::atomic::Ordering::SeqCst) {
+            while asset.server_mod {
+                asset = asset.installation_copy.as_deref()?;
+            }
+        }
+        Some(asset)
     }
 
     fn installed_loose_asset(&self, name: &str) -> Option<&LooseAsset> {
@@ -2837,8 +2926,24 @@ impl<Room: RoomIniSources> AssetStore<Room> {
 
     fn mod_loose_asset(&self, name: &str) -> Option<&LooseAsset> {
         let directory = self.mod_dir()?;
-        self.installed_loose_asset(name)
-            .filter(|asset| asset.path.parent() == Some(directory))
+        // Under a server mod's copy, the mod's own is the one beneath it.
+        let mut asset = self.installed_loose_asset(name)?;
+        while asset.server_mod {
+            asset = asset.installation_copy.as_deref()?;
+        }
+        Some(asset).filter(|asset| asset.path.parent() == Some(directory))
+    }
+
+    /// [`Self::installed_loose_asset`], skipping the server mods' files while
+    /// they are out of sight ([`Self::without_server_mods`]).
+    fn unpinned_loose_asset(&self, name: &str) -> Option<&LooseAsset> {
+        let mut asset = self.installed_loose_asset(name)?;
+        if SERVER_MODS_HIDDEN.load(std::sync::atomic::Ordering::SeqCst) {
+            while asset.server_mod {
+                asset = asset.installation_copy.as_deref()?;
+            }
+        }
+        Some(asset)
     }
 
     /// Unreadable catalogued files must not hide a readable MIX fallback.
@@ -2981,6 +3086,67 @@ pub mod test_support {
             std::fs::write(path, make_new_format_mix_bytes(entry_name, body))
                 .expect("write test MIX");
         }
+    }
+
+    #[test]
+    fn server_mods_lay_files_over_the_game_and_merge_its_inis() {
+        let install = TestDirectory::new("server-mod-install");
+        std::fs::write(install.path().join("RULESMD.INI"), b"[A]
+x=1
+").unwrap();
+        install.write_mix("expandmd01.mix", "unit.shp", b"stock unit");
+        let player = TestDirectory::new("server-mod-player");
+        std::fs::write(player.path().join("rulesmd.ini"), b"[A]
+x=5
+[P]
+p=1
+").unwrap();
+        let first = TestDirectory::new("server-mod-first");
+        std::fs::write(first.path().join("rulesmd.ini"), b"[A]
+y=2
+").unwrap();
+        std::fs::write(first.path().join("unit.shp"), b"server unit").unwrap();
+        std::fs::write(first.path().join("mod.ini"), b"[Menu]
+Style=Radar
+").unwrap();
+        let second = TestDirectory::new("server-mod-second");
+        std::fs::write(second.path().join("RulesMD.ini"), b"[A]
+y=3
+[B]
+z=4
+").unwrap();
+        let mut assets =
+            super::AssetManager::from_roots(install.path(), Some(player.path())).unwrap();
+        assert!(assets.mount_named_archive("expandmd01.mix", true).unwrap());
+        assets.apply_server_mods(&[first.path().to_path_buf(), second.path().to_path_buf()]);
+
+        // The player's mod's rules, then each server mod's keys, in order.
+        assert_eq!(
+            assets.get("rulesmd.ini").unwrap(),
+            b"[A]
+x=5
+y=3
+[P]
+p=1
+
+[B]
+z=4
+"
+        );
+        assert_eq!(assets.get("unit.shp").unwrap(), b"server unit");
+        assert!(assets.server_mod_file("rulesmd.ini") && assets.server_mod_file("UNIT.SHP"));
+        // A server mod's own mod.ini is not a game file.
+        assert!(!assets.server_mod_file("mod.ini"));
+        // Out of sight, the game and the player's mod are as they are.
+        assets.without_server_mods(|assets| {
+            assert_eq!(assets.get("rulesmd.ini").unwrap(), b"[A]
+x=5
+[P]
+p=1
+");
+            assert_eq!(assets.get("unit.shp").unwrap(), b"stock unit");
+        });
+        assert_eq!(assets.get("unit.shp").unwrap(), b"server unit");
     }
 
     impl Drop for TestDirectory {

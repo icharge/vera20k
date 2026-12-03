@@ -11,11 +11,12 @@ the official lobby, and every YuriNET feature is off or invisible with retail se
 | --- | --- |
 | `main` | The official VERA20k, unchanged. It only ever fast-forwards to `upstream/main`. |
 | `yurinet/main` | YuriNET's integration branch: `main` plus the YuriNET feature branches merged in. YuriNET builds come from here. |
+| `yurinet/launch` | The launch build: `yurinet/main` plus the server mods' game files, INI merge, mod stack, browser loading, destroy-anim house colours and the save fixes, without the menu branch. The launcher release workflow builds it. |
 | `yurinet/<feature>` | One YuriNET feature, branched from `main` and merged into `yurinet/main`. |
 | `fix/<topic>`, `feature/<topic>` | A change meant for everyone, branched from `main` and offered upstream as a pull request. |
 
-Remotes: `upstream` (and its alias `github.com`) is the official repository (YuriPlanet/vera20k),
-`origin` is the fork (icharge/vera20k). The fork's `origin/main` is not kept current: branch from
+Remotes: `yuriplanet` is the official repository (YuriPlanet/vera20k), `icharge` is the fork
+(icharge/vera20k). The fork's `origin/main` is not kept current: branch from
 `main` after fast-forwarding it to `upstream/main`, never from `origin/main`.
 
 ### Workflow
@@ -85,6 +86,9 @@ compares it with the official VERA20k (`upstream/main`, checked 2026-11-30 at 69
 
 | Feature | What it does | Setting | Branch / commits | Upstream |
 | --- | --- | --- | --- | --- |
+| YuriNET server mods (launch build) | The server mod code from `yurinet/server-mod` (04e8f7728) without the menu branch it was built on: the launcher's `VERA20K_SERVER_MOD` folder with its `stack.ini`, each mod for both editions or one (`util::server_mods`); their top-level files load last over the game and the player's mod, and their INIs merge key by key (`util::ini_text_merge`, `AssetManager::apply_server_mods`); Quick Match's changed-files checks look under them; saves keep the art fingerprint without them; the browser page fetches, checks and caches them (`?server-mod=`, `set_server_mods`). Leaves out `[Menu] Style=` (needs the menu styles): a server mod's menu style is ignored until the menus land. docs/server-mod.md. | `VERA20K_SERVER_MOD` | `yurinet/launch` | Not there (YuriNET only, kept private). |
+| Destroy anims in house colours | `YuriNET.HouseRemap=yes` on a building's art draws its DestroyAnim in its house colours. | art INI `YuriNET.HouseRemap=` | `yurinet/launch` (from `yurinet/destroy-anim-remap` a70e95c80) | Not there. |
+| Browser game fills the window | The browser build's canvas follows the browser window (resizes, full screen, leaving full screen) instead of staying at the size it opened at (1024x768, or 800x600 from a saved shell size). The menus scale to the window with their shape kept, the match view grows with it, and clicks land where the cursor is. Only `tools/wasm/index.html` changes: winit writes the launch size onto the canvas as inline styles, and the page's stylesheet now overrides them. | None | `fix/web-canvas-fills-window` b5878c231 (from `main`'s ancestor f0e5a0ebb, applies to current `main` as is), merged into `yurinet/main` | Not there: upstream's browser build stays at its launch size. Generic: a candidate for an upstream PR (not offered yet). |
 | Lobby operator icon | VERA's online lobby list draws only rank badges beside names. A chat-lobby operator without a badge (YuriNET's lobby bot, YuriBOT, and the Quick Match matchbot) now shows the retail list's operator icon, `woloper.pcx` (a lightning bolt), in the badge's place. | None: it shows for any operator the lobby marks (member flags bit 0). | `yurinet/operator-icon` e09217379, merged b19ee1478 | Not there: an operator without a rank badge shows nothing. YuriNET-only for now; could be offered upstream. |
 | This file and the README link | Branch rules, feature list, how to point the game at YuriNET and build web and desktop alike. | None | `yurinet/main` e7a98cb49, 3b9cb13c3, b24535e8b | Fork-only. |
 

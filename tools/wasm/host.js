@@ -547,6 +547,137 @@ async function copyToStorage(onFile) {
 }
 const inUse = error => error?.name === 'NoModificationAllowedError' || String(error?.message).startsWith('in_use:');
 
+// YURINET: the YuriNET server mods (docs/server-mod.md). The launcher opens this page with
+// `?server-mod=<the YuriNET server's https origin>`; the page fetches the server's manifest (every
+// enabled mod in load order, with the editions it plays for), checks every file against its
+// SHA-256, keeps the last good set in Cache Storage for when the server cannot be reached, and
+// imports each mod as a mod folder, which the engine reads as the server mods (`set_server_mods`).
+// Without the parameter, or with no good set, the game plays without them.
+const SERVER_MOD_CACHE = 'yurinet-server-mod';
+const SERVER_MOD_LIMITS = { mods: 32, files: 256, file: 16 * 1024 * 1024, mod: 64 * 1024 * 1024, total: 128 * 1024 * 1024, depth: 7 };
+
+function serverModOrigin() {
+    const raw = new URLSearchParams(location.search).get('server-mod');
+    if (!raw) return null;
+    try {
+        const url = new URL(raw);
+        const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+        if (url.username || url.password) return null;
+        if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return url.origin + url.pathname.replace(/\/+$/, '');
+    } catch { /* not an address */ }
+    return null;
+}
+
+const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
+const sha256 = async bytes => hex(await crypto.subtle.digest('SHA-256', bytes));
+const DEVICE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const partOk = part => /^[A-Za-z0-9 _\-][A-Za-z0-9 _.\-]{0,63}$/.test(part)
+    && !part.endsWith(' ') && !part.endsWith('.') && !DEVICE.test(part.split('.')[0]);
+const versionText = lines => sha256(new TextEncoder().encode(lines.join('')));
+
+async function checkServerManifest(manifest) {
+    if (manifest?.format !== 2 || !Array.isArray(manifest.mods) || manifest.mods.length > SERVER_MOD_LIMITS.mods) {
+        throw new Error('unknown server mod manifest');
+    }
+    const ids = new Set();
+    let total = 0;
+    for (const mod of manifest.mods) {
+        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(mod.id) || ids.has(mod.id)) throw new Error(`bad server mod id ${mod.id}`);
+        ids.add(mod.id);
+        if (!Array.isArray(mod.games) || mod.games.length > 1 || !mod.games.every(g => g === 'ra2' || g === 'yr')) throw new Error(`${mod.id}: bad editions`);
+        if (!Array.isArray(mod.files) || mod.files.length > SERVER_MOD_LIMITS.files) throw new Error(`${mod.id}: too many files`);
+        let bytes = 0;
+        const seen = new Set();
+        for (const file of mod.files) {
+            const parts = String(file.path).split('/');
+            if (parts.length > SERVER_MOD_LIMITS.depth || !parts.every(partOk)) throw new Error(`bad path ${file.path}`);
+            if (!/^[0-9a-f]{64}$/.test(file.sha256) || !(file.size >= 0) || file.size > SERVER_MOD_LIMITS.file) throw new Error(`bad file ${file.path}`);
+            if (seen.has(file.path.toLowerCase())) throw new Error(`${file.path} is listed twice`);
+            seen.add(file.path.toLowerCase());
+            bytes += file.size;
+        }
+        if (bytes > SERVER_MOD_LIMITS.mod) throw new Error(`${mod.id} is too large`);
+        total += bytes;
+        if (await versionText(mod.files.map(f => `${f.path}\0${f.sha256}\n`)) !== mod.version) throw new Error(`${mod.id}: version does not match its files`);
+    }
+    if (total > SERVER_MOD_LIMITS.total) throw new Error('server mods are too large');
+    if (await versionText(manifest.mods.map(m => `${m.id}\0${m.games.join(',')}\0${m.version}\n`)) !== manifest.version) {
+        throw new Error('server mod version does not match its mods');
+    }
+}
+
+/** Each mod with its files from `cache` (every one present and matching), or null. */
+async function cachedServerMods(cache, manifest) {
+    const mods = [];
+    for (const mod of manifest.mods) {
+        const files = [];
+        for (const file of mod.files) {
+            const response = await cache.match(`/server-mod/files/${file.sha256}`);
+            if (!response) return null;
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytes.length !== file.size || await sha256(bytes) !== file.sha256) return null;
+            files.push([file.path, bytes]);
+        }
+        mods.push({ id: mod.id, games: mod.games, files });
+    }
+    return mods;
+}
+
+/** The server mods: the server's newest, else the last good set, else null. */
+async function fetchServerMods(origin) {
+    const cache = await caches.open(SERVER_MOD_CACHE);
+    try {
+        const response = await fetch(`${origin}/server-mod/manifest.json`, { cache: 'no-store', redirect: 'error' });
+        if (!response.ok) throw new Error(`server mod manifest: ${response.status}`);
+        const manifest = await response.json();
+        await checkServerManifest(manifest);
+        for (const file of manifest.mods.flatMap(m => m.files)) {
+            if (await cache.match(`/server-mod/files/${file.sha256}`)) continue;
+            const got = await fetch(`${origin}/server-mod/files/${file.sha256}`, { redirect: 'error' });
+            if (!got.ok) throw new Error(`server mod ${file.path}: ${got.status}`);
+            const bytes = new Uint8Array(await got.arrayBuffer());
+            if (bytes.length !== file.size || await sha256(bytes) !== file.sha256) throw new Error(`${file.path} did not match its hash`);
+            await cache.put(`/server-mod/files/${file.sha256}`, new Response(bytes));
+        }
+        const mods = await cachedServerMods(cache, manifest);
+        if (!mods) throw new Error('server mod files went missing');
+        await cache.put('/server-mod/current.json', new Response(JSON.stringify(manifest)));
+        // Files no mod uses any more.
+        const keep = new Set(manifest.mods.flatMap(m => m.files).map(f => `/server-mod/files/${f.sha256}`));
+        for (const request of await cache.keys()) {
+            const path = new URL(request.url).pathname;
+            if (path.startsWith('/server-mod/files/') && !keep.has(path)) await cache.delete(request);
+        }
+        return mods;
+    } catch (error) {
+        console.warn('YuriNET server mods: using the last good set:', error);
+        const current = await cache.match('/server-mod/current.json');
+        if (!current) return null;
+        const manifest = await current.json();
+        await checkServerManifest(manifest);
+        return cachedServerMods(cache, manifest);
+    }
+}
+
+async function loadServerMods() {
+    const origin = serverModOrigin();
+    if (!origin || !engine.set_server_mods) return;
+    try {
+        const mods = await fetchServerMods(origin);
+        if (!mods) return;
+        const folders = [];
+        for (const mod of mods) {
+            const folder = `YuriNET ${mod.id}`;
+            for (const [path, bytes] of mod.files) engine.import_mod_file(folder, path, bytes);
+            folders.push(folder);
+        }
+        engine.set_server_mods(folders, mods.map(m => m.games.join(',')));
+        console.info(`YuriNET server mods: ${mods.map(m => m.id).join(', ') || 'none'}`);
+    } catch (error) {
+        console.warn('YuriNET server mods: playing without them:', error);
+    }
+}
+
 async function launch() {
     // Requested inside the click, before any await. Full screen puts the page edge at the screen
     // edge, so edge scrolling works; the engine keeps drawing its own cursor.
@@ -570,6 +701,7 @@ async function launch() {
         });
         bar.style.width = '100%';
         await mount_retail(files);
+        await loadServerMods();
         // The engine began fetching its first fonts when it loaded.
         await fonts_ready();
         set_lock_cursor_override(lockCursor);
