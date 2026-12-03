@@ -122,7 +122,12 @@ impl PreparedSavedGame {
                 .take_radar_events()
                 .ok_or(crate::render::radar::SavedRadarEventsError::Missing)?,
         )?;
-        if saved.fixed_art_hash() != view.rules_owner.fixed_art().content_hash() {
+        // YURINET: saves keep and compare the art without the server mods
+        // (`util::server_mods::save_art_hash`), which are laid on top for
+        // playing and are no part of a save (Charge, 2026-12-02).
+        let art_hash =
+            crate::util::server_mods::save_art_hash(view.rules_owner.fixed_art().content_hash());
+        if saved.fixed_art_hash() != art_hash {
             return Err(PreparedLoadError::Resources(
                 "fixed ARTMD differs from the saved game".into(),
             ));

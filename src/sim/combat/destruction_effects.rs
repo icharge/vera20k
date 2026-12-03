@@ -1316,7 +1316,14 @@ impl Simulation {
                     house: owner,
                     palette: self.interner.intern(name),
                 })
-            } else if rules.ares() {
+            } else if rules.ares()
+                || rules
+                    .art()
+                    .anim_runtime_config(anim)
+                    .is_some_and(|config| config.yurinet_house_remap)
+            {
+                // YuriNET: `YuriNET.HouseRemap=yes` on the anim asks for the
+                // Ares result without Ares (art_data.rs).
                 Some(crate::sim::anim_class::AnimRemap::House(owner))
             } else {
                 None
