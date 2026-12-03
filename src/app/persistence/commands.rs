@@ -376,7 +376,7 @@ fn prepare_save<'a>(
     let resources = crate::sim::snapshot::scenario_resources::SavedScenarioResourcesRef::capture(
         &runtime.resources,
         processed,
-        rules_owner.fixed_art().content_hash(),
+        crate::util::server_mods::save_art_hash(rules_owner.fixed_art().content_hash()),
         terrain,
         map,
     );

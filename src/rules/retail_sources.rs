@@ -56,7 +56,7 @@ pub fn select_ini(assets: &AssetManager, name: &str) -> Result<SelectedIni, Stri
 /// [`select_ini`] for a game that ships `ares.mix` or not: such a game loads
 /// its INIs with Ares' syntax and `[#include]` (`ares_switch::ares_way`), as
 /// its launch does.
-pub(crate) fn select_game_ini(
+pub fn select_game_ini(
     assets: &AssetManager,
     name: &str,
     ships_ares: bool,
