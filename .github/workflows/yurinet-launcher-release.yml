@@ -1,10 +1,17 @@
 name: YuriNET launcher release
 
 # Builds YuriNET's VERA20K for every platform the YuriNET Launcher downloads it on and
-# publishes them as one GitHub release of this fork. The launcher reads the latest release's
-# `yurinet-vera20k-<platform>.json` (YuriNET repo: desktop/src-tauri/src/engine_update.rs) and
-# installs the ZIP it names, checked by size and SHA-256. Started by hand from the branch to ship
-# (normally yurinet/main).
+# publishes them in the public downloads repository (RELEASE_REPO, icharge/yurinet-release): the
+# ZIPs and manifests as release `vera20k-v<version>`, and the four manifests again on the
+# `vera20k` release, which always holds the newest ones. The launcher reads
+# `releases/download/vera20k/yurinet-vera20k-<platform>.json` there (YuriNET repo:
+# desktop/src-tauri/src/engine_update.rs) and installs the ZIP it names (an absolute URL into the
+# versioned release), checked by size and SHA-256. Neither release is marked latest: that is left
+# to the launcher's own installers in the same repository. Started by hand from the branch to ship
+# (normally yurinet/launch).
+#
+# Publishing to another repository needs the secret YURINET_RELEASE_TOKEN in this fork: a
+# fine-grained token with Contents read and write on RELEASE_REPO only.
 #
 # These are changed builds of VERA20K, shown in the launcher as "YuriNET build · VERA20K engine"
 # with the VERA20K owner's permission. VERA20K_COMMIT is left unset, so VERA20K's own updater stays
@@ -14,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version, e.g. 0.4.4-yurinet.1 (the tag is yurinet-v<version>)'
+        description: 'Release version, e.g. 0.1.0 (the tag is vera20k-v<version>)'
         required: true
       features:
         description: 'Cargo features (empty: the shipping set; "wasm-net" to meet browser players)'
@@ -29,6 +36,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  RELEASE_REPO: icharge/yurinet-release
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -167,14 +175,15 @@ jobs:
           size=$(wc -c < "out/$zip" | tr -d ' ')
           if command -v sha256sum > /dev/null; then sha=$(sha256sum "out/$zip" | cut -d' ' -f1);
           else sha=$(shasum -a 256 "out/$zip" | cut -d' ' -f1); fi
-          python3 - "$PLATFORM" "$VERSION" "$SHA" "$zip" "$size" "$sha" "$GITHUB_REPOSITORY" \
+          python3 - "$PLATFORM" "$VERSION" "$SHA" "$zip" "$size" "$sha" "$GITHUB_REPOSITORY" "$RELEASE_REPO" \
             > "out/yurinet-vera20k-$PLATFORM.json" <<'PYTHON'
           import json, sys
-          platform, version, commit, zip_name, size, sha, repo = sys.argv[1:]
+          platform, version, commit, zip_name, size, sha, repo, release_repo = sys.argv[1:]
+          url = f"https://github.com/{release_repo}/releases/download/vera20k-v{version}/{zip_name}"
           print(json.dumps({
               "format": 1, "engine": "vera20k", "platform": platform, "version": version,
               "commit": commit, "source": f"https://github.com/{repo}/tree/{commit}",
-              "zip": {"url": zip_name, "size": int(size), "sha256": sha},
+              "zip": {"url": url, "size": int(size), "sha256": sha},
           }, indent=2))
           PYTHON
           cat "out/yurinet-vera20k-$PLATFORM.json"
@@ -198,7 +207,7 @@ jobs:
       - name: Publish the release
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.YURINET_RELEASE_TOKEN }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
@@ -206,7 +215,16 @@ jobs:
           for platform in windows-x64 linux-x64 macos-arm64 macos-x64; do
             test -f "out/yurinet-vera20k-$platform.json"
           done
-          gh release create "yurinet-v$VERSION" out/* \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+          test -n "$GH_TOKEN" || { echo "set the YURINET_RELEASE_TOKEN secret (Contents: write on $RELEASE_REPO)"; exit 1; }
+          source="https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+          gh release create "vera20k-v$VERSION" out/* \
+            --repo "$RELEASE_REPO" --latest=false \
             --title "YuriNET build $VERSION (VERA20K engine)" \
-            --notes "YuriNET's build of VERA20K for the YuriNET Launcher, which installs and updates it by itself. Changed from VERA20K; not an official VERA20K build. Source: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+            --notes "YuriNET's build of VERA20K for the YuriNET Launcher, which installs and updates it by itself. Changed from VERA20K; not an official VERA20K build. Source (GPLv3): $source"
+          # The launcher's fixed address: the newest manifests, each naming its ZIP above.
+          if ! gh release view vera20k --repo "$RELEASE_REPO" > /dev/null 2>&1; then
+            gh release create vera20k --repo "$RELEASE_REPO" --latest=false \
+              --title "YuriNET build of VERA20K: newest" \
+              --notes "The YuriNET Launcher reads the newest VERA20K build's manifests here. Builds: the vera20k-v* releases."
+          fi
+          gh release upload vera20k out/yurinet-vera20k-*.json --repo "$RELEASE_REPO" --clobber
