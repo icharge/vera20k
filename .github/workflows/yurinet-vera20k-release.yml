@@ -130,7 +130,7 @@ jobs:
           extra=()
           if [ -n "$FEATURES" ]; then extra=(--features "$FEATURES"); fi
           cargo build --locked --profile shipping --target ${{ matrix.rust-target }} \
-            --no-default-features "${extra[@]}" -p vera20k --bin vera20k
+            --no-default-features ${extra[@]+"${extra[@]}"} -p vera20k --bin vera20k
       - name: Package
         shell: bash
         env:
