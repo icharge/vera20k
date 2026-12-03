@@ -18,7 +18,7 @@ pub(crate) enum MarkKind {
     Voxel,
     /// An SHP frame's silhouette, cast from its bottom rows.
     ShpSilhouette,
-    /// The game's own painted shadow frame, turned for the lab's sun.
+    /// The game's own painted shadow frame, where the game draws it.
     Painted,
 }
 

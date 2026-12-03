@@ -172,10 +172,11 @@ pub(crate) fn shadow_lean(settings: DynamicLights) -> [f32; 4] {
     ]
 }
 
-/// Under the Enhanced shader, the game's own shadows move to the sun shadow
-/// layer: a voxel unit's picture casts in place of its footprint stencil, and
-/// each painted SHP shadow frame (infantry, buildings, trees) keeps its shape,
-/// turned for the lab's sun. The battlefield draw no longer draws them. The Classic shader, or no
+/// Under the Enhanced shader, the game's own shadows of objects on the ground
+/// move to the sun shadow layer: a voxel unit's picture casts away from the
+/// lab's sun in place of its footprint stencil, and each painted SHP shadow
+/// frame (infantry, buildings, trees) keeps its shape and place, softened.
+/// Flying objects keep the game's own shadows. The Classic shader, or no
 /// shadow, changes nothing.
 pub(crate) fn divert_shadows(
     settings: DynamicLights,
@@ -189,7 +190,9 @@ pub(crate) fn divert_shadows(
     if settings.shader != LabShader::Enhanced || settings.shadows <= 0 {
         return diverted;
     }
-    for pass in layers.iter_mut() {
+    // Display layers 0..=2 stand on the ground; Air (3) and Top (4) objects
+    // fly, and keep the game's own shadow on the terrain below them.
+    for pass in layers.iter_mut().take(3) {
         let crate::app::presentation::render::draw_plan_lowering::ObjectLayerPass {
             instances,
             runs,
@@ -223,7 +226,7 @@ pub(crate) fn divert_shadows(
                     }
                 }
                 // A painted shadow frame (infantry, buildings, trees, anims)
-                // keeps its shape: the layer turns it for the sun, and the
+                // keeps its shape and place, softened by the layer; the
                 // battlefield draw gets an empty quad.
                 ObjectTexture::TerrainShp(TerrainPiece::Shadow)
                 | ObjectTexture::SpriteAtlasEdit(_, TerrainPiece::Shadow) => {
