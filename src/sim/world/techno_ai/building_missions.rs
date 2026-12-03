@@ -127,9 +127,11 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::sim::anim_class::anim_owner_coords;
 use crate::sim::ares_transports::ares_kick_out_hospital_armory;
+use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::building_art::aim_building_turret_anim;
 use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::set_building_anim_slot;
+use crate::sim::building_art::update_super_weapon_anims;
 use crate::sim::building_upgrades::BuildingUpgradeArtNames;
 use crate::sim::cell_kernel::nearest_cell_object;
 use crate::sim::combat::gattling::gattling_increase;
@@ -157,12 +159,17 @@ use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::wave::ActiveWaveLinks;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
+use crate::sim::world::CallFollowUp;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::ExpiryListeners;
 use crate::sim::world::FrameChannel;
+use crate::sim::world::WorldMap;
 use crate::sim::world::gap_generator::building_operational_state;
 use crate::sim::world::gap_generator::toggle_gap_supercharge;
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::LifecycleOutput;
+use crate::sim::world::lifecycle::ObjectPlacementScope;
+use crate::sim::world::planning::PlanningState;
 use crate::sim::world::planning::planning_enter_idle;
 use crate::sim::world::world_spawn::building_enter_idle_mode;
 pub(crate) use ares_prism_forwarding::AresPrismForwarding;
@@ -286,23 +293,47 @@ const SPECIAL_ANIM_SLOT: u8 = 10;
 
 ///4509D0 runs once before Techno AI. The native type/control owner decides
 /// Stage/ready, including idle and sale; neither mission steps its own clock.
-pub(super) fn update_animation(sim: &mut Simulation, id: u64, rules: &RuleSet) {
-    let Some(entity) = sim.substrate.entities.get(id) else {
+pub(super) fn update_animation(
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    building_upgrade_art_names: &BuildingUpgradeArtNames,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &mut FogState,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    expiry_listeners: &mut ExpiryListeners,
+    map: &mut WorldMap,
+    dirty_cells: &mut DirtyCells,
+    power_states: &PowerStates,
+    super_weapons: &SuperWeapons,
+    alpha_shapes: &mut AlphaShapes,
+    id: u64,
+    rules: &RuleSet,
+) {
+    let Some(entity) = substrate.entities.get(id) else {
         return;
     };
-    let Some(object) = sim.object_type(entity.type_ref(), rules) else {
+    let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return;
     };
     // UpdateAnimation451149 calls the same Building HasTurret query as firing.
     let has_turret = entity
         .building_upgrades()
-        .has_turret(object, rules, &sim.interner);
+        .has_turret(object, rules, &*interner);
     let archive_less_sale =
         crate::sim::production::archive_less_sale(rules.into(), &object.id, entity);
-    let now = sim.session.binary_frame() as i32;
-    let options = sim.session.game_options();
-    if let Some(entity) = sim
-        .substrate
+    let now = session.binary_frame() as i32;
+    let options = session.game_options();
+    if let Some(entity) = substrate
         .entities
         .get_mut_if(id, |entity| entity.building_body_advances(now, has_turret))
     {
@@ -310,13 +341,38 @@ pub(super) fn update_animation(sim: &mut Simulation, id: u64, rules: &RuleSet) {
     }
     // 450F9E..451145, between the step and the ready admission, which it
     // does not touch.
-    sim.update_super_weapon_anims(id, rules);
+    update_super_weapon_anims(
+        object_placement_scope_depth,
+        substrate,
+        interner,
+        building_upgrade_art_names,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        fog,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        houses,
+        expiry_listeners,
+        map,
+        dirty_cells,
+        power_states,
+        super_weapons,
+        alpha_shapes,
+        id,
+        rules,
+    );
     // 451234..45128C, the tail before the ready admission: the turret
     // animation in slot 9 takes its frame from the heading.
     aim_building_turret_anim(
-        &sim.substrate.entities,
-        &mut sim.substrate.anims,
-        sim.session.binary_frame(),
+        &substrate.entities,
+        &mut substrate.anims,
+        session.binary_frame(),
         id,
         has_turret,
     );
@@ -376,9 +432,49 @@ pub(super) fn dispatch(
     }
     let delay = match current {
         Some(MissionType::Guard | MissionType::Sticky | MissionType::AreaGuard) => {
-            mission_guard(sim, id, rules, ctx)
+            let visit = mission_guard(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &mut sim.scenario_rng,
+                &mut sim.main_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &sim.houses,
+                &sim.map,
+                &sim.super_weapons,
+                &sim.ares_tunnels,
+                id,
+                rules,
+                ctx,
+            );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
+            match visit {
+                GuardVisit::Done(delay) => delay,
+                GuardVisit::RateTail => {
+                    let delay = mission_guard_rate_tail(
+                        &mut sim.substrate,
+                        &sim.interner,
+                        &sim.terrain_objects,
+                        &sim.session,
+                        &mut sim.scenario_rng,
+                        &sim.house_alliances,
+                        &mut sim.lifecycle_test_events,
+                        &sim.houses,
+                        &sim.map,
+                        &sim.ares_tunnels,
+                        id,
+                        rules,
+                    );
+                    sim.apply_call_follow_ups(rules, &mut ctx.effects);
+                    delay
+                }
+            }
         }
-        Some(MissionType::Attack) => mission_attack(sim, id, rules, ctx, bridge_state_changed),
+        Some(MissionType::Attack) => mission_attack(sim, id, rules, ctx),
         Some(MissionType::Construction) => mission_construction(sim, id, rules, ctx),
         Some(MissionType::Unload) => match mission_unload(sim, id, rules, ctx) {
             Some(delay) => delay,
@@ -392,7 +488,7 @@ pub(super) fn dispatch(
             &mut sim.scenario_rng,
             &mut sim.sound_events,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             id,
             rules,
@@ -456,7 +552,7 @@ fn mission_construction(
             if let Some(world) = anim_owner_coords(
                 &sim.substrate.entities,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 id,
             ) {
                 sim.sound_events
@@ -555,14 +651,30 @@ fn mission_unload(
     // Ares 3.0 100174A0 (hook 0x0044D8A7): a loaded tunnel entrance unloads
     // one member of its owner's network (`sim::ares_tunnel`).
     if rules.ares()
-        && let Some(delay) = crate::sim::transport_unload::ares_tunnel_mission_unload(
+        && let Some((owner, tunnel, member)) =
+            crate::sim::transport_unload::ares_tunnel_unload_member(
+                &sim.substrate.entities,
+                &sim.interner,
+                &sim.ares_tunnels,
+                rules,
+                id,
+            )
+    {
+        crate::sim::transport_unload::ares_tunnel_unload_one(
             sim,
             rules,
             id,
+            owner,
+            tunnel,
+            member,
             &mut ctx.effects,
-        )
-    {
-        return Some(delay);
+        );
+        return Some(crate::sim::transport_unload::unload_epilogue(
+            &mut sim.scenario_rng,
+            &sim.substrate,
+            rules,
+            id,
+        ));
     }
     let entity = sim.substrate.entities.get(id)?;
     let object = sim.object_type(entity.type_ref(), rules)?;
@@ -594,7 +706,7 @@ fn mission_unload(
         &sim.house_alliances,
         &sim.houses,
         &sim.reveal_viewers,
-        &sim.resolved_terrain,
+        &sim.map.resolved_terrain,
         &mut sim.power_states,
         id,
         rules,
@@ -606,7 +718,7 @@ fn mission_unload(
         &mut sim.substrate.entities,
         &sim.interner,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         id,
         MissionId::from_known(MissionType::Guard),
@@ -657,7 +769,7 @@ fn mission_factory_unload(
                     &mut sim.substrate,
                     &sim.interner,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                     sim.session.binary_frame(),
                     product,
                     MissionType::Guard,
@@ -685,7 +797,7 @@ fn mission_factory_unload(
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.expiry_listeners,
-                sim.smudge_grid.as_ref(),
+                sim.map.smudge_grid.as_ref(),
                 &mut sim.alpha_shapes,
                 id,
                 18,
@@ -707,10 +819,10 @@ fn mission_factory_unload(
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.expiry_listeners,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &sim.power_states,
                 &mut sim.alpha_shapes,
@@ -724,7 +836,18 @@ fn mission_factory_unload(
             //Draw-dirty and activation sound remain presentation dependencies.
         }
         1 => {
-            if !clear_factory_exit_bib(sim, id, track, rules, ctx) {
+            let busy = clear_factory_exit_bib(
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.interner,
+                &sim.houses,
+                id,
+                track,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
+            if !busy {
                 //44DE3C: no synchronous early fallthrough into state2.
                 sim.substrate
                     .entities
@@ -741,7 +864,7 @@ fn mission_factory_unload(
                     &mut sim.substrate.entities,
                     &sim.interner,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                     sim.session.binary_frame(),
                     product,
                     MissionId::from_known(MissionType::Move),
@@ -792,10 +915,10 @@ fn mission_factory_unload(
                         sim.playfield_bounds(),
                         sim.playfield_size_height(),
                         &mut sim.substrate,
-                        &sim.path_grid,
-                        &sim.resolved_terrain,
-                        &sim.shared_cell_dummy,
-                        sim.overlay_grid.as_ref(),
+                        &sim.map.path_grid,
+                        &sim.map.resolved_terrain,
+                        &sim.map.shared_cell_dummy,
+                        sim.map.overlay_grid.as_ref(),
                         product,
                         0x42,
                         track,
@@ -845,10 +968,10 @@ fn mission_factory_unload(
                 &sim.substrate.occupancy,
                 &mut sim.substrate.entities,
                 &sim.interner,
-                *sim.object_placement_scope_depth,
+                sim.object_placement_scope.depth(),
                 *sim.buildup_bypass,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 false,
@@ -873,72 +996,108 @@ fn mission_factory_unload(
 ///away from the head's centre (`0x0044962F..0x0044968F`), and the handler
 ///remains at state1. The empty-head path executes no Scatter and advances on
 ///its next dispatch.
+///
+///The head's Scatters are left for the world caller, and the neighbours'
+///pass behind them ([`CallFollowUp::ExitBibNeighbours`]): it reads the
+///neighbours after those Scatters, as gamemd does, since a Teleport man's
+///immediate Process (`0x0051D478`) can carry him into one.
+///
+///[`CallFollowUp::ExitBibNeighbours`]: crate::sim::world::CallFollowUp::ExitBibNeighbours
 fn clear_factory_exit_bib(
-    sim: &mut Simulation,
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    houses: &Houses,
     producer: u64,
     track: crate::sim::components::DriveCoord,
     rules: &RuleSet,
-    ctx: &mut ObjectAiCtx<'_>,
 ) -> bool {
-    use crate::sim::movement::locomotor::MovementLayer;
     let head = ((track.x / 256) as i16, (track.y / 256) as i16);
-    let busy = |sim: &Simulation, (x, y): (i16, i16)| {
-        // A negative word misses the map: the shared dummy holds no object.
-        let cell = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
-        nearest_cell_object(
-            &sim.substrate.occupancy,
-            &sim.substrate.entities,
-            cell,
-            MovementLayer::Ground,
-            Some(producer),
-        )
-        .map(|_| cell)
-    };
-    let Some(cell) = busy(sim, head) else {
+    let Some(cell) = exit_bib_busy(occupancy, entities, producer, head) else {
         return false;
     };
-    let flags = crate::sim::movement::ScatterFlags::new(true, true);
-    // The neighbours' source: the head Cell's centre at Z 0
-    // (`0x004495AD..0x004495D6`), not the track coordinate.
-    let centre = crate::sim::components::DriveCoord::cell(cell.0, cell.1, 0);
     scatter_cell_objects(
-        &sim.substrate.occupancy,
-        &sim.substrate.entities,
-        &mut sim.substrate.call_follow_ups,
-        &sim.interner,
-        &sim.houses,
+        occupancy,
+        entities,
+        &mut *call_follow_ups,
+        interner,
+        houses,
         cell,
-        MovementLayer::Ground,
+        crate::sim::movement::locomotor::MovementLayer::Ground,
         None,
-        flags,
+        crate::sim::movement::ScatterFlags::new(true, true),
         rules,
     );
-    sim.apply_call_follow_ups(rules, &mut ctx.effects);
-    for (dx, dy) in crate::util::direction::DIRECTION_DELTAS {
-        let Some(neighbour) = busy(
-            sim,
-            (
-                head.0.wrapping_add(dx as i16),
-                head.1.wrapping_add(dy as i16),
-            ),
-        ) else {
-            continue;
-        };
-        scatter_cell_objects(
-            &sim.substrate.occupancy,
-            &sim.substrate.entities,
-            &mut sim.substrate.call_follow_ups,
-            &sim.interner,
-            &sim.houses,
-            neighbour,
-            MovementLayer::Ground,
-            Some(centre),
-            flags,
-            rules,
-        );
-        sim.apply_call_follow_ups(rules, &mut ctx.effects);
-    }
+    call_follow_ups.push(crate::sim::world::CallFollowUp::ExitBibNeighbours { producer, cell });
     true
+}
+
+/// The bib clear's test of one Cell (`0x0044956B`, `0x0044963A`): its
+/// nearest ground object other than `producer`, by Find_Nearest_Object
+/// (`0x0047C3D0`). A negative word misses the map: the shared dummy holds
+/// no object.
+fn exit_bib_busy(
+    occupancy: &crate::sim::occupancy::OccupancyGrid,
+    entities: &crate::sim::entity_store::EntityStore,
+    producer: u64,
+    (x, y): (i16, i16),
+) -> Option<(u16, u16)> {
+    let cell = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+    nearest_cell_object(
+        occupancy,
+        entities,
+        cell,
+        crate::sim::movement::locomotor::MovementLayer::Ground,
+        Some(producer),
+    )
+    .map(|_| cell)
+}
+
+impl Simulation {
+    /// The bib clear's neighbours ([`clear_factory_exit_bib`],
+    /// `0x0044962F..0x0044968F`), after the busy head `cell`'s Scatters:
+    /// each of its eight neighbours (`Adjacent_Cell` `0x00481810` from
+    /// North) holding an object other than `producer` scatters away from
+    /// the head's centre at Z 0 (`0x004495AD..0x004495D6`), its Scatters
+    /// made before the next neighbour is read.
+    #[inline(never)]
+    pub(crate) fn scatter_exit_bib_neighbours(
+        &mut self,
+        producer: u64,
+        cell: (u16, u16),
+        rules: &RuleSet,
+        frame_effects: &mut crate::sim::world::FrameEffects<'_>,
+    ) {
+        let head = (cell.0 as i16, cell.1 as i16);
+        let centre = crate::sim::components::DriveCoord::cell(cell.0, cell.1, 0);
+        for (dx, dy) in crate::util::direction::DIRECTION_DELTAS {
+            let Some(neighbour) = exit_bib_busy(
+                &self.substrate.occupancy,
+                &self.substrate.entities,
+                producer,
+                (
+                    head.0.wrapping_add(dx as i16),
+                    head.1.wrapping_add(dy as i16),
+                ),
+            ) else {
+                continue;
+            };
+            scatter_cell_objects(
+                &self.substrate.occupancy,
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.houses,
+                neighbour,
+                crate::sim::movement::locomotor::MovementLayer::Ground,
+                Some(centre),
+                crate::sim::movement::ScatterFlags::new(true, true),
+                rules,
+            );
+            self.apply_call_follow_ups(rules, frame_effects);
+        }
+    }
 }
 
 /// `Queue_Mission(mission, false)` then Commence, as both handlers switch
@@ -981,31 +1140,60 @@ fn rate_delay(scenario_rng: &mut SimRng, frames: i32, multiplier: i32) -> i32 {
     base.wrapping_mul(multiplier).wrapping_add(jitter)
 }
 
-/// `BuildingClass::Mission_Guard` (`0x004496B0`).
-fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut ObjectAiCtx<'_>) -> i32 {
+/// Where [`mission_guard`] left `BuildingClass::Mission_Guard`.
+enum GuardVisit {
+    /// It returned this delay.
+    Done(i32),
+    /// It goes on to the reload query and the Rate tail
+    /// ([`mission_guard_rate_tail`]) once the notes its bib clear left have
+    /// applied, as gamemd Scatters before them.
+    RateTail,
+}
+
+/// `BuildingClass::Mission_Guard` (`0x004496B0`) up to the reload query
+/// (`0x00449970`).
+fn mission_guard(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    main_rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    houses: &Houses,
+    map: &WorldMap,
+    super_weapons: &SuperWeapons,
+    ares_tunnels: &AresTunnels,
+    id: u64,
+    rules: &RuleSet,
+    ctx: &mut ObjectAiCtx<'_>,
+) -> GuardVisit {
     // The head (`0x004496C1..0x004496DF`), armed or not, before anything else
     // the handler reads or draws.
     gattling_step(
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.main_rng,
-        &sim.fog,
-        &sim.house_alliances,
-        &mut sim.sound_events,
-        &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        &sim.super_weapons,
+        &mut *substrate,
+        interner,
+        session,
+        &mut *main_rng,
+        fog,
+        alliances,
+        &mut *sounds,
+        houses,
+        map.resolved_terrain.as_ref(),
+        super_weapons,
         id,
         rules,
         StageCall::Update,
         &mut ctx.effects,
     );
-    let Some(entity) = sim.substrate.entities.get(id) else {
-        return 0;
+    let Some(entity) = substrate.entities.get(id) else {
+        return GuardVisit::Done(0);
     };
-    let Some(obj) = sim.interner.object_type(entity.type_ref(), rules) else {
-        return 0;
+    let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
+        return GuardVisit::Done(0);
     };
     let current = entity
         .mission
@@ -1013,41 +1201,41 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
         .known()
         .unwrap_or(MissionType::Guard);
     // vt+0x2AC, `BuildingClass::Is_Armed 0x00458DB0`.
-    if combat_weapon::is_armed(entity, obj, &sim.substrate.entities, rules, &sim.interner) {
+    if combat_weapon::is_armed(entity, obj, &substrate.entities, rules, interner) {
         let empty_garrison = obj.can_be_occupied && entity.passenger_role().occupants().is_empty();
         let has_target = entity.attack_target.target().is_some();
-        if let Some(entity) = sim.substrate.entities.get_mut(id) {
+        if let Some(entity) = substrate.entities.get_mut(id) {
             // `0x00449701`.
             entity.mission_leaf.set_building_ready_latch(1);
         }
         if !obj.emp_pulse_cannon && !empty_garrison && has_target {
             queue_and_commence(
-                &mut sim.substrate,
-                &sim.interner,
-                &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                sim.session.binary_frame(),
+                &mut *substrate,
+                interner,
+                houses,
+                map.resolved_terrain.as_ref(),
+                session.binary_frame(),
                 id,
                 MissionType::Attack,
                 rules,
             );
-            return 1;
+            return GuardVisit::Done(1);
         }
         // `0x004497AF..0x004497DA`: the AARate delay.
         let frames = rules.mission_control.aa_rate_frames(current);
-        return rate_delay(&mut sim.scenario_rng, frames, 1);
+        return GuardVisit::Done(rate_delay(&mut *rng, frames, 1));
     }
     if obj.has_stupid_guard_mode {
-        return STUPID_GUARD_DELAY;
+        return GuardVisit::Done(STUPID_GUARD_DELAY);
     }
     let status = entity.mission.handler_state();
     if status == 0
-        && let Some(entity) = sim.substrate.entities.get_mut(id)
+        && let Some(entity) = substrate.entities.get_mut(id)
     {
         // `0x0044995D..0x00449966`: the idle body, then status 1.
         entity.begin_building_body(
             crate::sim::building_construction::BuildingBodyMode::Idle,
-            sim.session.binary_frame() as i32,
+            session.binary_frame() as i32,
         );
         entity.mission.set_handler_state(1);
     }
@@ -1055,7 +1243,7 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
     // (`+0x16A9/+0x16AA/+0x16AB`) takes the contact arm.
     if status == 1
         && (obj.unit_repair || obj.unit_reload || obj.bunker)
-        && let Some(depot) = sim.substrate.entities.get(id)
+        && let Some(depot) = substrate.entities.get(id)
     {
         //449839..44994A: scan contacts in slot order, raw GetCoords 3D
         //distance <64 (no Building foundation discount), then NEED_MOVE;
@@ -1064,22 +1252,22 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
         //contacts as they stood when it began.
         let contacts: Vec<_> = depot.seldom.radio_contacts.iter_live().collect();
         for contact in contacts {
-            let Some(unit) = sim.substrate.entities.get(contact) else {
+            let Some(unit) = substrate.entities.get(contact) else {
                 continue;
             };
             if unit.mission.effective() != MissionId::from_known(MissionType::Enter) {
                 continue;
             }
-            let Some(depot) = sim.substrate.entities.get(id) else {
+            let Some(depot) = substrate.entities.get(id) else {
                 break;
             };
             let center = crate::sim::movement::ground_pose::object_get_coords(
                 depot,
-                sim.resolved_terrain.as_ref(),
+                map.resolved_terrain.as_ref(),
             );
             let position = crate::sim::movement::ground_pose::object_get_coords(
                 unit,
-                sim.resolved_terrain.as_ref(),
+                map.resolved_terrain.as_ref(),
             );
             if crate::util::native_x87::distance_3d_leptons(
                 [center.x, center.z, center.y],
@@ -1089,15 +1277,15 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
                 continue;
             }
             if crate::sim::radio::transmit_object_message(
-                &mut sim.substrate,
-                &sim.interner,
-                &sim.house_alliances,
-                &sim.houses,
-                &sim.ares_tunnels,
-                &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
-                sim.session.binary_frame(),
-                &mut sim.lifecycle_test_events,
+                &mut *substrate,
+                interner,
+                alliances,
+                houses,
+                ares_tunnels,
+                terrain_objects,
+                map.resolved_terrain.as_ref(),
+                session.binary_frame(),
+                &mut *lifecycle_test_events,
                 id,
                 contact,
                 crate::sim::radio::RadioMessage::NeedToMove,
@@ -1105,29 +1293,76 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
                 rules,
             ) == crate::sim::radio::RadioResponse::Roger
             {
-                let _ = sim.mission_queue_exact(
+                let _ = mission_queue_exact(
+                    &substrate.occupancy,
+                    &mut substrate.entities,
+                    interner,
+                    houses,
+                    map.resolved_terrain.as_ref(),
+                    session.binary_frame(),
                     id,
                     MissionId::from_known(MissionType::Repair),
                     0,
-                    sim.session.binary_frame(),
+                    session.binary_frame(),
                     &LiveReadyInputProvider { rules },
                 );
-                return 1;
+                return GuardVisit::Done(1);
             }
         }
     }
     //449929..449940: after status1's contact scan, re-read the factory type
     //and clear its bib through the same449540 owner as Unload. Ignore its
     //answer: Guard remains in status1 even when the head is already clear.
+    //The bib's Scatters and its neighbours' pass are notes the dispatch
+    //applies before the tail.
     if status == 1
-        && let Some(entity) = sim.substrate.entities.get(id)
-        && let Some(object) = sim.object_type(entity.type_ref(), rules)
+        && let Some(entity) = substrate.entities.get(id)
+        && let Some(object) = interner.object_type(entity.type_ref(), rules)
         && object.weapons_factory
     {
         let location = crate::sim::movement::ground_pose::position_world_coord(&entity.position);
         let track = crate::sim::movement::factory_exit_track_coordinate(location, object);
-        clear_factory_exit_bib(sim, id, track, rules, ctx);
+        clear_factory_exit_bib(
+            &substrate.occupancy,
+            &substrate.entities,
+            &mut substrate.call_follow_ups,
+            interner,
+            houses,
+            id,
+            track,
+            rules,
+        );
     }
+    GuardVisit::RateTail
+}
+
+/// `BuildingClass::Mission_Guard`'s tail (`0x00449970..0x00449A36`): the
+/// reload query, then the Rate draw.
+fn mission_guard_rate_tail(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    houses: &Houses,
+    map: &WorldMap,
+    ares_tunnels: &AresTunnels,
+    id: u64,
+    rules: &RuleSet,
+) -> i32 {
+    let Some(entity) = substrate.entities.get(id) else {
+        return 0;
+    };
+    let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
+        return 0;
+    };
+    let current = entity
+        .mission
+        .current()
+        .known()
+        .unwrap_or(MissionType::Guard);
     // `0x00449970..0x004499B5`, reached from every status: a UnitReload
     // type in radio contact (`0x0065AE30`, any slot filled) asks its first
     // contact QUERY_RELOADED 0x1D (vt+0x274, `0x0065ACB0`: slot 0 only, 0
@@ -1135,58 +1370,59 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
     // same way, and on ROGER queues Repair without Commence (vt+0x1E8). It
     // falls through to the Rate tail and its draw either way.
     if obj.unit_reload
-        && sim
-            .substrate
+        && substrate
             .entities
             .get(id)
             .is_some_and(|entity| !entity.seldom.radio_contacts.is_empty())
     {
         use crate::sim::radio::{RadioMessage, RadioResponse};
         if crate::sim::radio::transmit_object_message_to_contact(
-            &mut sim.substrate,
-            &sim.interner,
-            &sim.house_alliances,
-            &sim.houses,
-            &sim.ares_tunnels,
-            &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
-            sim.session.binary_frame(),
-            &mut sim.lifecycle_test_events,
+            &mut *substrate,
+            interner,
+            alliances,
+            houses,
+            ares_tunnels,
+            terrain_objects,
+            map.resolved_terrain.as_ref(),
+            session.binary_frame(),
+            &mut *lifecycle_test_events,
             id,
             RadioMessage::QueryReloaded,
             rules,
         ) != RadioResponse::Roger
             && crate::sim::radio::transmit_object_message_to_contact(
-                &mut sim.substrate,
-                &sim.interner,
-                &sim.house_alliances,
-                &sim.houses,
-                &sim.ares_tunnels,
-                &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
-                sim.session.binary_frame(),
-                &mut sim.lifecycle_test_events,
+                &mut *substrate,
+                interner,
+                alliances,
+                houses,
+                ares_tunnels,
+                terrain_objects,
+                map.resolved_terrain.as_ref(),
+                session.binary_frame(),
+                &mut *lifecycle_test_events,
                 id,
                 RadioMessage::NeedToMove,
                 rules,
             ) == RadioResponse::Roger
         {
-            let _ = sim.mission_queue_exact(
+            let _ = mission_queue_exact(
+                &substrate.occupancy,
+                &mut substrate.entities,
+                interner,
+                houses,
+                map.resolved_terrain.as_ref(),
+                session.binary_frame(),
                 id,
                 MissionId::from_known(MissionType::Repair),
                 0,
-                sim.session.binary_frame(),
+                session.binary_frame(),
                 &LiveReadyInputProvider { rules },
             );
         }
     }
     // `0x004499BB..0x00449A36`: Rate for a depot, three times it otherwise.
     let frames = rules.mission_control.rate_frames(current);
-    rate_delay(
-        &mut sim.scenario_rng,
-        frames,
-        if obj.unit_repair { 1 } else { 3 },
-    )
+    rate_delay(&mut *rng, frames, if obj.unit_repair { 1 } else { 3 })
 }
 
 /// `BuildingClass::Mission_Attack` (`0x0044ACF0`).
@@ -1195,9 +1431,21 @@ fn mission_attack(
     id: u64,
     rules: &RuleSet,
     ctx: &mut ObjectAiCtx<'_>,
-    bridge_state_changed: &mut bool,
 ) -> i32 {
-    let Some((target, weapon)) = attack_prelude(sim, id, rules) else {
+    let prelude = attack_prelude(
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &sim.houses,
+        &sim.map,
+        &mut sim.planning,
+        id,
+        rules,
+    );
+    sim.apply_call_follow_ups(rules, &mut ctx.effects);
+    let Some((target, weapon)) = prelude else {
         return 1;
     };
     let mut code = fire_error_at(
@@ -1211,8 +1459,8 @@ fn mission_attack(
         &sim.house_alliances,
         &sim.active_wave_links,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &sim.power_states,
         rules,
         id,
@@ -1225,7 +1473,7 @@ fn mission_attack(
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             id,
             rules,
@@ -1243,8 +1491,8 @@ fn mission_attack(
             &sim.house_alliances,
             &sim.active_wave_links,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &sim.power_states,
             rules,
             id,
@@ -1253,16 +1501,7 @@ fn mission_attack(
             true,
         );
     }
-    attack_arm(
-        sim,
-        id,
-        rules,
-        target,
-        weapon,
-        code,
-        ctx,
-        bridge_state_changed,
-    )
+    attack_arm(sim, id, rules, target, weapon, code, ctx)
 }
 
 /// Mission_Attack up to its GetFireError (`0x0044B00F`): with no target, the
@@ -1270,36 +1509,57 @@ fn mission_attack(
 /// which answers `None`;
 /// otherwise SelectWeapon (`0x0044AFF2`) and `+0x6DD = 1` (`0x0044B008`),
 /// answering the target and weapon.
-fn attack_prelude(sim: &mut Simulation, id: u64, rules: &RuleSet) -> Option<(TargetKind, i32)> {
-    let entity = sim.substrate.entities.get(id)?;
+fn attack_prelude(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    map: &WorldMap,
+    planning: &mut PlanningState,
+    id: u64,
+    rules: &RuleSet,
+) -> Option<(TargetKind, i32)> {
+    let entity = substrate.entities.get(id)?;
     let Some(target) = entity.attack_target.target() else {
-        let _ = sim.assign_target_represented(
+        let _ = crate::sim::mission::authority::leave_target_represented(
+            &substrate.entities,
+            &mut substrate.call_follow_ups,
+            &substrate.voxel_anims,
+            interner,
+            terrain_objects,
+            session,
+            alliances,
+            houses,
+            map.resolved_terrain.as_ref(),
+            map.overlay_grid.as_ref(),
             id,
             None,
             rules,
-            &mut crate::sim::world::FrameEffects::default(),
+            true,
         );
-        clear_support_count(&mut sim.substrate, id);
+        clear_support_count(&mut *substrate, id);
         //44AFA5..44AFB1: the warp-in readiness gate precedes705D60 ->6385C0.
         planning_enter_idle(
-            &sim.substrate.occupancy,
-            &mut sim.substrate.entities,
-            &sim.interner,
-            &sim.session,
-            &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            &mut sim.planning,
+            &substrate.occupancy,
+            &mut substrate.entities,
+            interner,
+            session,
+            houses,
+            map.resolved_terrain.as_ref(),
+            &mut *planning,
             id,
             rules,
             true,
         );
-        if !waits(&sim.substrate.entities, id) {
+        if !waits(&substrate.entities, id) {
             queue_and_commence(
-                &mut sim.substrate,
-                &sim.interner,
-                &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                sim.session.binary_frame(),
+                &mut *substrate,
+                interner,
+                houses,
+                map.resolved_terrain.as_ref(),
+                session.binary_frame(),
                 id,
                 MissionType::Guard,
                 rules,
@@ -1308,18 +1568,18 @@ fn attack_prelude(sim: &mut Simulation, id: u64, rules: &RuleSet) -> Option<(Tar
         return None;
     };
     let weapon = select_weapon(
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.terrain_objects,
-        &sim.house_alliances,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
-        sim.session.binary_frame(),
+        &substrate.entities,
+        interner,
+        terrain_objects,
+        alliances,
+        map.resolved_terrain.as_ref(),
+        map.overlay_grid.as_ref(),
+        session.binary_frame(),
         rules,
         id,
         Some(target),
     );
-    if let Some(entity) = sim.substrate.entities.get_mut(id) {
+    if let Some(entity) = substrate.entities.get_mut(id) {
         entity.mission_leaf.set_building_ready_latch(1);
     }
     Some((target, weapon))
@@ -1335,11 +1595,39 @@ fn attack_arm(
     weapon: i32,
     code: FireError,
     ctx: &mut ObjectAiCtx<'_>,
-    bridge_state_changed: &mut bool,
 ) -> i32 {
     match code {
         FireError::Ok => {
-            fire_arm(sim, id, rules, target, weapon, ctx, bridge_state_changed);
+            fire_arm(
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.building_upgrade_art_names,
+                &mut sim.terrain_objects,
+                &sim.ore_growth_config,
+                &mut sim.ore_growth_state,
+                &sim.session,
+                &sim.object_placement_scope,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &mut sim.projectiles,
+                &mut sim.waves,
+                &sim.houses,
+                &mut sim.expiry_listeners,
+                &mut sim.map,
+                &mut sim.dirty_cells,
+                &sim.power_states,
+                &mut sim.alpha_shapes,
+                id,
+                rules,
+                target,
+                weapon,
+                ctx,
+            );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
             // The tail every OK arm reaches (`0x0044B6D6..0x0044B724`).
             if !gattling_step(
                 &mut sim.substrate,
@@ -1350,7 +1638,7 @@ fn attack_arm(
                 &sim.house_alliances,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.super_weapons,
                 id,
                 rules,
@@ -1372,7 +1660,7 @@ fn attack_arm(
                 &sim.interner,
                 &sim.session,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &mut sim.planning,
                 id,
                 rules,
@@ -1391,7 +1679,7 @@ fn attack_arm(
                 &sim.house_alliances,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.super_weapons,
                 id,
                 rules,
@@ -1402,7 +1690,7 @@ fn attack_arm(
                 &mut sim.substrate,
                 &sim.interner,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 MissionType::Guard,
@@ -1419,7 +1707,7 @@ fn attack_arm(
                 &mut sim.substrate.entities,
                 &sim.interner,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 rules,
@@ -1434,7 +1722,7 @@ fn attack_arm(
                 &sim.house_alliances,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.super_weapons,
                 id,
                 rules,
@@ -1467,7 +1755,7 @@ fn attack_arm(
                 &sim.house_alliances,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.super_weapons,
                 id,
                 rules,
@@ -1478,7 +1766,7 @@ fn attack_arm(
                 &mut sim.substrate.entities,
                 &sim.interner,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 rules,
@@ -1499,7 +1787,7 @@ fn attack_arm(
                 &sim.house_alliances,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.super_weapons,
                 id,
                 rules,
@@ -1514,7 +1802,7 @@ fn attack_arm(
                 &mut sim.substrate.entities,
                 &sim.interner,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 rules,
@@ -1753,23 +2041,43 @@ pub(super) fn gattling_idle(
 /// = 1) for [`process_delayed_fire`]; any other calls the existing live
 /// receiver at FireAt (`0x0044B6D0`) before the Gattling charge in its tail.
 fn fire_arm(
-    sim: &mut Simulation,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    building_upgrade_art_names: &BuildingUpgradeArtNames,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    fog: &mut FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    expiry_listeners: &mut ExpiryListeners,
+    map: &mut WorldMap,
+    dirty_cells: &mut DirtyCells,
+    power_states: &PowerStates,
+    alpha_shapes: &mut AlphaShapes,
     id: u64,
     rules: &RuleSet,
     target: TargetKind,
     weapon: i32,
-    ctx: &mut ObjectAiCtx<'_>,
-    bridge_state_changed: &mut bool,
+    ctx: &ObjectAiCtx<'_>,
 ) {
     //44B2BC..44B2F7: any nonzero count admits slot0 only. A hole falls
     //through; a present type suppresses all other shot arms, even when its
     //712130 predicate refuses to fire. The common OK tail still runs.
-    let first_upgrade = sim.substrate.entities.get(id).and_then(|entity| {
+    let first_upgrade = substrate.entities.get(id).and_then(|entity| {
         let upgrades = entity.building_upgrades();
         (upgrades.count() != 0)
             .then(|| upgrades.types()[0])
             .flatten()
-            .and_then(|type_ref| sim.interner.object_type(type_ref, rules))
+            .and_then(|type_ref| interner.object_type(type_ref, rules))
     });
     if let Some(upgrade) = first_upgrade {
         if combat_weapon::has_shared_or_bursting_weapons(upgrade, rules) {
@@ -1777,69 +2085,86 @@ fn fire_arm(
                 //44B2DD/44B6C7 reload TarCom for EACH FireAt. The previous
                 //transaction may clear/retask it or remove the actor; no
                 //extra rearm, health or selection gate belongs here. A null
-                //target returns before FireAt6FDDAE has any side effect.
-                if let Some(target) = sim
-                    .substrate
-                    .entities
-                    .get(id)
-                    .and_then(|entity| entity.attack_target.target())
-                {
-                    *bridge_state_changed |= sim
-                        .commit_fire_visit(
-                            crate::sim::combat::world_fire::FireVisit::Building {
-                                id,
-                                shot: BuildingShot::Mission { weapon, target },
-                            },
-                            rules,
-                            ctx.overlay_registry,
-                            &mut ctx.effects,
-                        )
-                        .bridge_state_changed;
-                }
+                //target returns before FireAt6FDDAE has any side effect. The
+                //shots are the arm's last act: each note reloads the TarCom
+                //when it applies, after the shot before it.
+                substrate
+                    .call_follow_ups
+                    .push(CallFollowUp::BuildingFireAt {
+                        id,
+                        weapon,
+                        target: None,
+                        registry: ctx.overlay_registry.is_some(),
+                    });
             }
         }
         return;
     }
-    let Some(obj) = sim
-        .substrate
+    let Some(obj) = substrate
         .entities
         .get(id)
-        .and_then(|entity| sim.interner.object_type(entity.type_ref(), rules))
+        .and_then(|entity| interner.object_type(entity.type_ref(), rules))
     else {
         return;
     };
     if rules.ares() {
         // Ares BuildingClass_Mi_Attack_IsPrism (100167E0, hook 0x44B2FE) takes
         // the arm for a `PrismForwarding=` tower in place of the PrismType test.
-        if ares_prism_forwarding::mission_attack_prism(sim, id, rules, obj) {
+        if ares_prism_forwarding::mission_attack_prism(
+            object_placement_scope.depth(),
+            substrate,
+            interner,
+            building_upgrade_art_names,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            fog,
+            alliances,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            houses,
+            expiry_listeners,
+            map,
+            dirty_cells,
+            power_states,
+            alpha_shapes,
+            id,
+            rules,
+            obj,
+        ) {
             return;
         }
     } else if rules.is_prism_type(obj) {
         prism_arm(
-            sim.object_placement_scope_depth(),
-            &mut sim.substrate,
-            &mut sim.interner,
-            &sim.building_upgrade_art_names,
-            &mut sim.terrain_objects,
-            &sim.ore_growth_config,
-            &mut sim.ore_growth_state,
-            &sim.session,
-            &mut sim.scenario_rng,
-            &mut sim.native_unique_ids,
-            &mut sim.fog,
-            &mut sim.lifecycle_test_events,
-            &mut sim.sound_events,
-            &mut sim.projectiles,
-            &mut sim.waves,
-            &sim.houses,
-            &mut sim.expiry_listeners,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
-            &mut sim.dirty_cells,
-            &sim.power_states,
-            &mut sim.alpha_shapes,
+            object_placement_scope.depth(),
+            substrate,
+            interner,
+            building_upgrade_art_names,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            rng,
+            native_unique_ids_slot,
+            fog,
+            lifecycle_test_events,
+            sounds,
+            projectiles,
+            waves,
+            houses,
+            expiry_listeners,
+            &mut map.resolved_terrain,
+            &map.shared_cell_dummy,
+            &mut map.overlay_grid,
+            &mut map.smudge_grid,
+            dirty_cells,
+            power_states,
+            alpha_shapes,
             id,
             rules,
             obj,
@@ -1858,29 +2183,29 @@ fn fire_arm(
                 WeaponSlot::Primary
             };
             arm_delayed_fire(
-                sim.object_placement_scope_depth(),
-                &mut sim.substrate,
-                &mut sim.interner,
-                &sim.building_upgrade_art_names,
-                &mut sim.terrain_objects,
-                &sim.ore_growth_config,
-                &mut sim.ore_growth_state,
-                &sim.session,
-                &mut sim.scenario_rng,
-                &mut sim.native_unique_ids,
-                &mut sim.fog,
-                &mut sim.lifecycle_test_events,
-                &mut sim.sound_events,
-                &mut sim.projectiles,
-                &mut sim.waves,
-                &mut sim.expiry_listeners,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
-                &mut sim.dirty_cells,
-                &sim.power_states,
-                &mut sim.alpha_shapes,
+                object_placement_scope.depth(),
+                substrate,
+                interner,
+                building_upgrade_art_names,
+                terrain_objects,
+                ore_growth_config,
+                ore_growth_state,
+                session,
+                rng,
+                native_unique_ids_slot,
+                fog,
+                lifecycle_test_events,
+                sounds,
+                projectiles,
+                waves,
+                expiry_listeners,
+                &mut map.resolved_terrain,
+                &map.shared_cell_dummy,
+                &mut map.overlay_grid,
+                &mut map.smudge_grid,
+                dirty_cells,
+                power_states,
+                alpha_shapes,
                 id,
                 rules,
                 obj,
@@ -1889,17 +2214,14 @@ fn fire_arm(
             );
         }
         None => {
-            *bridge_state_changed |= sim
-                .commit_fire_visit(
-                    crate::sim::combat::world_fire::FireVisit::Building {
-                        id,
-                        shot: BuildingShot::Mission { weapon, target },
-                    },
-                    rules,
-                    ctx.overlay_registry,
-                    &mut ctx.effects,
-                )
-                .bridge_state_changed;
+            substrate
+                .call_follow_ups
+                .push(CallFollowUp::BuildingFireAt {
+                    id,
+                    weapon,
+                    target: Some(target),
+                    registry: ctx.overlay_registry.is_some(),
+                });
         }
     }
 }
@@ -2239,97 +2561,108 @@ pub(super) fn process_delayed_fire(
     }
     if rules.ares() {
         ares_prism_forwarding::update_prism(sim, id, rules, ctx, bridge_state_changed);
-    } else {
-        stock_delayed_fire(sim, id, rules, ctx, bridge_state_changed);
+    } else if let Some(shot) = stock_delayed_fire(
+        &sim.substrate.occupancy,
+        &mut sim.substrate.entities,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &mut sim.lifecycle_outputs,
+        &sim.active_wave_links,
+        &sim.houses,
+        &sim.map,
+        &sim.power_states,
+        id,
+        rules,
+    ) {
+        *bridge_state_changed |= sim
+            .commit_fire_visit(shot, rules, ctx.overlay_registry, &mut ctx.effects)
+            .bridge_state_changed;
     }
 }
 
-/// The stock body of [`process_delayed_fire`].
+/// The stock body of [`process_delayed_fire`], up to its FireAt: the shot
+/// (`0x00450492`) its caller makes right after.
 fn stock_delayed_fire(
-    sim: &mut Simulation,
+    occupancy: &OccupancyGrid,
+    entities: &mut EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
+    active_wave_links: &ActiveWaveLinks,
+    houses: &Houses,
+    map: &WorldMap,
+    power_states: &PowerStates,
     id: u64,
     rules: &RuleSet,
-    ctx: &mut ObjectAiCtx<'_>,
-    bridge_state_changed: &mut bool,
-) {
-    let now = sim.session.binary_frame() as i32;
+) -> Option<crate::sim::combat::world_fire::FireVisit> {
+    let now = session.binary_frame() as i32;
     // Health 0 returned before the call (`0x00440072`), and an unarmed slot
     // counts nothing.
-    let Some(entity) = sim.substrate.entities.get_mut_if(id, |entity| {
+    let entity = entities.get_mut_if(id, |entity| {
         !entity.death.is_dying()
             && entity.health.current() != 0
             && entity.building.pending_building_fire.pending().is_some()
-    }) else {
-        return;
-    };
-    let Some(fire) = entity.building.pending_building_fire.count_down() else {
-        return;
-    };
+    })?;
+    let fire = entity.building.pending_building_fire.count_down()?;
     match fire {
         DelayedFire::Weapon(slot) => {
-            let Some(target) = entity.attack_target.target() else {
-                return;
-            };
+            let target = entity.attack_target.target()?;
             let weapon = match slot {
                 WeaponSlot::Primary => 0,
                 WeaponSlot::Secondary => 1,
             };
-            if fire_error_at(
-                &sim.substrate.occupancy,
-                &sim.substrate.entities,
-                &sim.substrate.voxel_anims,
-                &sim.interner,
-                &sim.terrain_objects,
-                &sim.session,
-                &sim.fog,
-                &sim.house_alliances,
-                &sim.active_wave_links,
-                &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
-                &sim.power_states,
+            let fires = fire_error_at(
+                occupancy,
+                entities,
+                voxel_anims,
+                interner,
+                terrain_objects,
+                session,
+                fog,
+                alliances,
+                active_wave_links,
+                houses,
+                map.resolved_terrain.as_ref(),
+                map.overlay_grid.as_ref(),
+                power_states,
                 rules,
                 id,
                 Some(target),
                 weapon,
                 true,
-            ) == FireError::Ok
-            {
-                *bridge_state_changed |= sim
-                    .commit_fire_visit(
-                        crate::sim::combat::world_fire::FireVisit::Building {
-                            id,
-                            shot: BuildingShot::Delayed { slot, target },
-                        },
-                        rules,
-                        ctx.overlay_registry,
-                        &mut ctx.effects,
-                    )
-                    .bridge_state_changed;
-            }
+            ) == FireError::Ok;
+            fires.then_some(crate::sim::combat::world_fire::FireVisit::Building {
+                id,
+                shot: BuildingShot::Delayed { slot, target },
+            })
         }
         DelayedFire::SupportBeam { to } => {
             crate::sim::combat::laser::support(
-                &sim.substrate.entities,
-                &sim.interner,
-                &sim.terrain_objects,
-                &sim.session,
-                &mut sim.lifecycle_outputs,
-                sim.resolved_terrain.as_ref(),
+                entities,
+                interner,
+                terrain_objects,
+                session,
+                lifecycle_outputs,
+                map.resolved_terrain.as_ref(),
                 rules,
                 id,
                 to,
             );
-            let entity = sim
-                .substrate
-                .entities
-                .get_mut(id)
-                .expect("live support source");
+            let entity = entities.get_mut(id).expect("live support source");
             entity.building.prism_support_count.reset();
             entity
                 .seldom
                 .rearm_timer
                 .start(now, rules.general.prism_support.delay);
+            None
         }
     }
 }
@@ -2643,7 +2976,7 @@ impl Simulation {
             .get(id)
             .is_some_and(|entity| entity.attack_target.target().is_some())
         {
-            let _ = mission_attack(self, id, rules, &mut ctx, &mut false);
+            let _ = mission_attack(self, id, rules, &mut ctx);
         }
         process_delayed_fire(self, id, rules, &mut ctx, &mut false);
     }

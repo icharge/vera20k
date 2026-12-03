@@ -27,6 +27,8 @@ use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::world::CallFollowUp;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
@@ -299,11 +301,11 @@ pub(crate) fn try_to_deploy(
         &mut sim.substrate,
         &sim.interner,
         &mut sim.lifecycle_test_events,
-        &mut sim.zone_grid,
-        &mut sim.path_grid,
-        &sim.structure_navigation_cells,
-        &mut sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &mut sim.map.zone_grid,
+        &mut sim.map.path_grid,
+        &sim.map.structure_navigation_cells,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         id,
         rules,
         registry,
@@ -320,8 +322,8 @@ pub(crate) fn try_to_deploy(
             &sim.session,
             &sim.debug_tools,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             rules,
             registry,
             yard,
@@ -339,11 +341,11 @@ pub(crate) fn try_to_deploy(
                 &sim.fog,
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
-                &mut sim.zone_grid,
-                &mut sim.path_grid,
-                &sim.structure_navigation_cells,
-                &mut sim.resolved_terrain,
-                &mut sim.overlay_grid,
+                &mut sim.map.zone_grid,
+                &mut sim.map.path_grid,
+                &sim.map.structure_navigation_cells,
+                &mut sim.map.resolved_terrain,
+                &mut sim.map.overlay_grid,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
                 id,
@@ -369,8 +371,8 @@ pub(crate) fn try_to_deploy(
                     &sim.session,
                     &sim.debug_tools,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     rules,
                     registry,
                     yard,
@@ -401,11 +403,11 @@ pub(crate) fn try_to_deploy(
         &sim.fog,
         &mut sim.lifecycle_test_events,
         &mut sim.houses,
-        &mut sim.zone_grid,
-        &mut sim.path_grid,
-        &sim.structure_navigation_cells,
-        &mut sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &mut sim.map.zone_grid,
+        &mut sim.map.path_grid,
+        &sim.map.structure_navigation_cells,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         &mut sim.power_states,
         &sim.trigger_runtime,
         id,
@@ -578,7 +580,7 @@ pub(crate) fn mission_unload(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             id,
@@ -619,7 +621,7 @@ pub(crate) fn mission_unload(
                     &sim.interner,
                     &sim.session,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                     &sim.ext_modules,
                     id,
                     rules,
@@ -715,22 +717,26 @@ pub(crate) fn finish_retry(substrate: &mut ObjectSubstrate, id: u64, accepted: b
     }
 }
 
+/// The MCV receiver of `UnitClass::Per_Cell_Process`
+/// (`0x00739EEC..0x00739EF8`): a pending deploy is its last act
+/// ([`CallFollowUp::McvDeploy`]), which its world caller applies right after
+/// the call.
 pub(crate) fn per_cell_process(
-    sim: &mut Simulation,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
     id: u64,
-    rules: &RuleSet,
     registry: Option<&OverlayTypeRegistry>,
-    effects: &mut FrameEffects<'_>,
 ) {
     // 0x739EEC..0x739EF8 has no current-mission guard. Stop and Move do not
     // erase pending intent; native Deploy decides whether NavCom allows it.
-    if sim
-        .substrate
-        .entities
+    if entities
         .get(id)
         .is_some_and(|e| !e.death.is_dying() && e.seldom.mcv_deploy_pending.is_pending())
     {
-        sim.deploy_mcv(id, rules, registry, effects);
+        call_follow_ups.push(CallFollowUp::McvDeploy {
+            id,
+            registry: registry.is_some(),
+        });
     }
 }
 

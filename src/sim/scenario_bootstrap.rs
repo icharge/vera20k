@@ -30,6 +30,10 @@ mod scenario_special_money_retail_tests;
 #[path = "building_ai_sale_tag_retail_tests.rs"]
 mod building_ai_sale_tag_retail_tests;
 
+#[cfg(all(test, tests_sim_p_s))]
+#[path = "scenario_vera_ai_retail_tests.rs"]
+mod scenario_vera_ai_retail_tests;
+
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
 
@@ -43,8 +47,6 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 #[cfg(any(test, feature = "test-support"))]
 use crate::map::waypoints::Waypoint;
 use crate::rng_continuation::MapGenRngContinuation;
-#[cfg(test)]
-use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 #[cfg(test)]
 use crate::sim::house_state::HouseDifficulty;
@@ -78,8 +80,6 @@ use crate::sim::world::install_variant_advanced_main_rng;
 #[cfg(any(test, feature = "test-support"))]
 pub use launch_houses::apply_explicit_skirmish_launch_session;
 pub(crate) use launch_houses::apply_skirmish_launch_alliances;
-#[cfg(test)]
-pub(crate) use launch_houses::native_ai_opening_grant;
 pub use launch_houses::{
     LaunchController, MatchLaunchDescriptor, MatchNetworkStart, NormalizedSkirmishSlot,
     SkirmishLaunchApplyResult, UnresolvedShellChoice, apply_launch_shroud_option,

@@ -11,6 +11,7 @@ use crate::sim::find_nearby_cell::NearbySearchOptions;
 use crate::sim::find_nearby_cell::nearby_wheel_cell;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
+use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::{MissionId, MissionType};
@@ -53,69 +54,69 @@ const FREE_UNIT_FALLBACK_ATTEMPTS: [NearbySearchOptions; 2] = [
 /// Grand_Opening446AE3..446B10 (gamemd) suppresses a human-controlled
 /// House's FreeUnit when its retained nonzero start quote is no greater than
 /// BuildingType::GetCost45ED50. Zero is the nonproduction constructor sentinel.
-/// The original spatial FreeUnit corpus bounds placement below.
-pub(crate) fn spawn_building_free_unit(
-    sim: &mut Simulation,
+/// The original spatial FreeUnit corpus bounds placement below. Answers the
+/// building's site for the free unit, which the caller spawns
+/// ([`try_spawn_building_free_unit`]).
+#[must_use = "spawn the free unit there (try_spawn_building_free_unit)"]
+pub(crate) fn building_free_unit_site(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    houses: &Houses,
     stable_id: u64,
     rules: &RuleSet,
-    overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-    effects: &mut FrameEffects<'_>,
-) -> bool {
-    let Some((owner_id, type_ref, rx, ry, width, height)) =
-        sim.substrate.entities.get(stable_id).and_then(|entity| {
-            if entity.category() != EntityCategory::Structure || entity.death.is_dying() {
-                return None;
-            }
-            let object = sim.object_type(entity.type_ref(), rules)?;
-            let human = sim
-                .houses
-                .get(&entity.owner())
-                .is_some_and(|house| house.is_controlled_by_human(sim.session.rule_policy()));
-            if human
-                && entity.production_start_price() != 0
-                && entity.production_start_price() <= rules.type_cost(object)
-            {
-                return None;
-            }
-            let (width, height) = entity.seldom.type_facts.foundation().dimensions();
-            Some((
-                entity.owner(),
-                entity.type_ref(),
-                entity.position.rx(),
-                entity.position.ry(),
-                width,
-                height,
-            ))
+) -> Option<FreeUnitSite> {
+    entities.get(stable_id).and_then(|entity| {
+        if entity.category() != EntityCategory::Structure || entity.death.is_dying() {
+            return None;
+        }
+        let object = interner.object_type(entity.type_ref(), rules)?;
+        let human = houses
+            .get(&entity.owner())
+            .is_some_and(|house| house.is_controlled_by_human(session.rule_policy()));
+        if human
+            && entity.production_start_price() != 0
+            && entity.production_start_price() <= rules.type_cost(object)
+        {
+            return None;
+        }
+        let (width, height) = entity.seldom.type_facts.foundation().dimensions();
+        Some(FreeUnitSite {
+            owner: entity.owner(),
+            building_type: entity.type_ref(),
+            rx: entity.position.rx(),
+            ry: entity.position.ry(),
+            width,
+            height,
         })
-    else {
-        return false;
-    };
-    try_spawn_building_free_unit(
-        sim,
-        rules,
-        owner_id,
-        type_ref,
-        rx,
-        ry,
-        width,
-        height,
-        overlay_registry,
-        effects,
-    )
+    })
 }
 
-fn try_spawn_building_free_unit(
-    sim: &mut Simulation,
-    rules: &RuleSet,
+/// A building's owner, type, cell and foundation, for its FreeUnit.
+pub(crate) struct FreeUnitSite {
     owner: InternedId,
     building_type: InternedId,
-    building_rx: u16,
-    building_ry: u16,
+    rx: u16,
+    ry: u16,
     width: u16,
     height: u16,
+}
+
+pub(crate) fn try_spawn_building_free_unit(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    site: FreeUnitSite,
     overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
     effects: &mut FrameEffects<'_>,
 ) -> bool {
+    let FreeUnitSite {
+        owner,
+        building_type,
+        rx: building_rx,
+        ry: building_ry,
+        width,
+        height,
+    } = site;
     let Some(free_unit_type) = rules.building_free_unit(sim.interner.resolve(building_type)) else {
         return false;
     };
@@ -132,7 +133,7 @@ fn try_spawn_building_free_unit(
     // object is not on the map until one does.
     let (initial_rx, initial_ry) = primary.unwrap_or(search_seed);
     let initial_z =
-        terrain_cell_level(sim.resolved_terrain.as_ref(), initial_rx, initial_ry).unwrap_or(0);
+        terrain_cell_level(sim.map.resolved_terrain.as_ref(), initial_rx, initial_ry).unwrap_or(0);
     let Some(free_unit_id) = sim.construct_object_limbo_at_height(
         free_unit_type,
         owner,
@@ -189,10 +190,10 @@ fn try_spawn_building_free_unit(
             &sim.substrate.raw_cell_occupation,
             &sim.substrate.entities,
             &sim.terrain_objects,
-            sim.zone_grid.as_ref(),
-            sim.path_grid.as_deref(),
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             sim.session.binary_frame(),
             rules,
             free_unit_type,
@@ -264,7 +265,7 @@ fn try_place_free_unit(
             rx,
             ry,
             facing,
-            terrain_cell_level(sim.resolved_terrain.as_ref(), rx, ry).unwrap_or(0),
+            terrain_cell_level(sim.map.resolved_terrain.as_ref(), rx, ry).unwrap_or(0),
             PlacementEvidence::EvaluateMark,
             rules,
             overlay_registry,
@@ -299,7 +300,7 @@ fn try_place_free_unit(
         &mut sim.substrate.entities,
         &sim.interner,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         free_unit_id,
         MissionId::from_known(mission),

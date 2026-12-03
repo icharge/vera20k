@@ -726,10 +726,10 @@ mod tests {
                     &mut sim.projectiles,
                     &mut sim.waves,
                     &mut sim.expiry_listeners,
-                    &mut sim.resolved_terrain,
-                    &sim.shared_cell_dummy,
-                    &mut sim.overlay_grid,
-                    &mut sim.smudge_grid,
+                    &mut sim.map.resolved_terrain,
+                    &sim.map.shared_cell_dummy,
+                    &mut sim.map.overlay_grid,
+                    &mut sim.map.smudge_grid,
                     &mut sim.dirty_cells,
                     &sim.power_states,
                     &mut sim.alpha_shapes,
@@ -770,10 +770,10 @@ mod tests {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.expiry_listeners,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &sim.power_states,
                 &mut sim.alpha_shapes,
@@ -881,7 +881,7 @@ mod tests {
             sim.anim(anim).unwrap().runtime().paused,
             "4467D0 initial pause"
         );
-        sim.visit_building_operational(
+        sim.visit_building_operational_for_test(
             id,
             &rules,
             None,
@@ -906,7 +906,7 @@ mod tests {
             .or_default()
             .set_total_drain_for_test(100);
         sim.session.set_binary_frame_for_test(20);
-        sim.visit_building_operational(
+        sim.visit_building_operational_for_test(
             id,
             &rules,
             None,
@@ -928,7 +928,7 @@ mod tests {
             .get_mut(&owner)
             .unwrap()
             .set_total_output_for_test(100);
-        sim.visit_building_operational(
+        sim.visit_building_operational_for_test(
             id,
             &rules,
             None,
@@ -953,6 +953,7 @@ mod tests {
     /// 4547C0 pauses each Powered slot, 4545D0 resumes it. GAAIRC/AMRADR omit
     /// Powered (constructor 45E04B defaults false), unlike NARADR/NAPSIS.
     #[test]
+    #[ignore = "slow; CI runs it"]
     fn retail_building_animations_follow_house_power_loss_and_restore() {
         fn settle(sim: &mut Simulation, rules: &RuleSet) {
             for _ in 0..300 {
@@ -1088,10 +1089,10 @@ mod tests {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.expiry_listeners,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &sim.power_states,
                 &mut sim.alpha_shapes,
@@ -1138,10 +1139,10 @@ mod tests {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.expiry_listeners,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &sim.power_states,
                 &mut sim.alpha_shapes,
@@ -1160,6 +1161,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "slow; CI runs it"]
     fn original_192_building_edges_keep_normal_and_special_outages_distinct() {
         let rows: Vec<serde_json::Value> = serde_json::from_str(crate::test_fixture::text(
             "tools/spatial_oracle/building_power_dispatch.json",
@@ -1215,10 +1217,10 @@ mod tests {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.expiry_listeners,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &sim.power_states,
                 &mut sim.alpha_shapes,
@@ -1247,10 +1249,10 @@ mod tests {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.expiry_listeners,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &sim.power_states,
                 &mut sim.alpha_shapes,
@@ -1287,7 +1289,7 @@ mod tests {
                 sim.session.binary_frame(),
                 i["outage"].as_u64().unwrap() as i32,
             );
-            sim.visit_building_operational(
+            sim.visit_building_operational_for_test(
                 id,
                 &rules,
                 None,

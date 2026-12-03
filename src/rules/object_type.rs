@@ -31,8 +31,6 @@ use crate::rules::ini_parser::IniSection;
 pub use crate::rules::ini_parser::ini_value::TechnoTypeCategory;
 use crate::rules::jumpjet_params::JumpjetParams;
 use crate::rules::locomotor_type::{LocomotorKind, MovementZone, SpeedType};
-#[cfg(test)]
-use crate::rules::sound_ini::SoundRegistry;
 use crate::rules::terrain_rules::LandType;
 use crate::util::fixed_math::SimFixed;
 use crate::util::native_x87::NativeF64Bits;
@@ -214,9 +212,9 @@ impl Default for InfantryPips {
 }
 
 impl InfantryPips {
-    pub(crate) fn apply_pass(&mut self, section: &IniSection) {
-        self.pip = section.read_pip("Pip", self.pip);
-        self.occupy_pip = section.read_pip("OccupyPip", self.occupy_pip);
+    pub(crate) fn apply_pass(&mut self, section: &IniSection, npatch_fixes: bool) {
+        self.pip = section.read_pip_with("Pip", self.pip, npatch_fixes);
+        self.occupy_pip = section.read_pip_with("OccupyPip", self.occupy_pip, npatch_fixes);
     }
 }
 
@@ -1401,7 +1399,7 @@ pub struct ObjectType {
     pub super_weapon: Option<String>,
     /// Secondary superweapon type ID, typically from an upgrade (SuperWeapon2= in rules.ini).
     pub super_weapon2: Option<String>,
-    /// VERA's `SuperWeaponPerBuilding=` (default no; `docs/superweapon-limit.md`):
+    /// VERA's `SuperWeaponPerBuilding=` (default no; `docs/en/superweapon-limit.md`):
     /// each building of this type charges its own shot of the Supers it
     /// provides, rather than the house's one charge alone. gamemd has no such
     /// key; the Superweapon Limit sets it.
@@ -1708,14 +1706,14 @@ pub struct ObjectType {
     /// The Jumpjet cruise reads it on a Unit owner at arrival
     /// (`State3_Translate 0x0054C1FE`).
     pub is_simple_deployer: bool,
-    /// Tiberian Sun's `IsLimpetMine=` (docs/ts-limpets.md), a BuildingType
+    /// Tiberian Sun's `IsLimpetMine=` (docs/en/ts-limpets.md), a BuildingType
     /// key: Firestorm 2.0 `BuildingTypeClass::Read_INI @ 0x00440A40` reads it
     /// into BuildingType+0x890 with ReadBool over the current value
     /// (`0x00440C27..0x00440C3B`); the constructor zeroes it (`0x0043F666`).
     /// A limpet mine cannot be ordered to attack, and vehicles drive into
     /// its cell (`sim::limpet`).
     pub is_limpet_mine: bool,
-    /// Tiberian Sun's `IsLimpetDrone=` (docs/ts-limpets.md), a VehicleType
+    /// Tiberian Sun's `IsLimpetDrone=` (docs/en/ts-limpets.md), a VehicleType
     /// key: Firestorm 2.0 `UnitTypeClass::Read_INI @ 0x0065BBA0` reads it into
     /// UnitType+0x4A2 with ReadBool over the current value
     /// (`0x0065BE44..0x0065BE67`); the constructor zeroes it (`0x0065B764`).
@@ -2667,7 +2665,7 @@ pub struct ObjectType {
     /// Tiberian Sun Firestorm's InfantryType `IsWebImmune=` (`+0x4B7`, read
     /// with the current value as default by `InfantryTypeClass::Read_INI`
     /// `0x004DA8E0` at `0x004DAB40`; constructor false, `0x004DA229`): a web
-    /// leaves this infantryman alone (`docs/ts-webs.md`). gamemd has no
+    /// leaves this infantryman alone (`docs/en/ts-webs.md`). gamemd has no
     /// such key.
     pub is_web_immune: bool,
     /// TechnoType `+0xC8F`, projected from the Rules passes: see

@@ -247,16 +247,8 @@ impl FireWorld for LiveFire<'_> {
 }
 
 /// `ParticleSystemClass::AI_Fire @ 0x0062F9A0`. The system stays in the
-/// store: a particle's damage reaches other objects synchronously.
-pub(super) fn tick_system(
-    sim: &mut Simulation,
-    rules: &RuleSet,
-    system: u64,
-    context: UninitContext<'_>,
-) {
-    tick_system_with(sim, rules, system, &mut LiveFire(context));
-}
-
+/// store: a particle's damage reaches other objects synchronously. The live
+/// game's `world` is [`LiveFire`].
 pub(super) fn tick_system_with(
     sim: &mut Simulation,
     rules: &RuleSet,
@@ -288,8 +280,8 @@ pub(super) fn tick_system_with(
         }
         super::system_ai::move_dispatch(
             &mut p,
-            sim.resolved_terrain.as_ref(),
-            &sim.shared_cell_dummy,
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
             sim.session.binary_frame(),
             rules,
         );
@@ -330,7 +322,7 @@ pub(super) fn tick_system_with(
         &sim.substrate.voxel_anims,
         &sim.interner,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         rules,
         owner,
@@ -379,7 +371,7 @@ pub(super) fn tick_system_with(
         &mut sim.substrate,
         &mut sim.scenario_rng,
         &mut sim.native_unique_ids,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         &mut sim.alpha_shapes,
         rules,
         system,
@@ -612,6 +604,7 @@ fn damage_cell(
     };
     let cell = (rx, ry);
     let deck = sim
+        .map
         .resolved_terrain
         .as_ref()
         .and_then(|terrain| terrain.cell(rx, ry))
@@ -630,7 +623,7 @@ fn damage_cell(
     let mut current =
         cell_objects(&sim.substrate.occupancy, &sim.terrain_objects, cell, layer).next();
     while let Some(member) = current {
-        let terrain = sim.resolved_terrain.as_ref();
+        let terrain = sim.map.resolved_terrain.as_ref();
         let receiver = match member {
             CellObjectMember::Entity(id) => sim.substrate.entities.get(id).map(|entity| {
                 let location = crate::sim::movement::ground_pose::object_location(entity, terrain);

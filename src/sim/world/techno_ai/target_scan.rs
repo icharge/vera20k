@@ -53,6 +53,7 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::ScanBatch;
 use crate::sim::world::Simulation;
 use crate::sim::world::TypeTechLevels;
+use crate::sim::world::WorldMap;
 use crate::sim::world::display_layers::DisplayLayers;
 use crate::sim::world::planning::PlanningState;
 use crate::sim::world::planning::planning_has_remaining_nodes;
@@ -471,8 +472,8 @@ pub(crate) fn passive_target_acquire(
         &sim.active_wave_links,
         &sim.team_script_vm,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &sim.power_states,
         &sim.planning,
         id,
@@ -939,8 +940,8 @@ impl Simulation {
             &self.house_alliances,
             &self.active_wave_links,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             &self.power_states,
             rules,
             id,
@@ -948,6 +949,80 @@ impl Simulation {
             check_range,
         )
     }
+
+    /// NPATCH (NPExt bug-fix item 92, issue #2952): whether the slot
+    /// SelectWeapon (vt+0x2E4) picks carries a vanilla receiver-side immunity
+    /// the target type holds. GetFireError (`0x006FCB6A` Verses,
+    /// `0x006FC3F4` mind control) tests neither ReceiveDamage's
+    /// `Radiation=`/`ImmuneToRadiation=` gate (`0x701BFE`) nor
+    /// `PsychicDamage=`/`ImmuneToPsionicWeapons=` (`0x701C31`) nor
+    /// `Poison=`/`ImmuneToPoison=` (`0x701C64`), so an unforced action must
+    /// ask this apart. The Psychedelic/ImmuneToPsionics pair is already
+    /// refused by the T26 check and stays out. Only under the switch; a
+    /// forced order and the Infiltrate/C4 arm stay overrides.
+    pub fn selected_warhead_type_immune(&self, rules: &RuleSet, id: u64, target: u64) -> bool {
+        selected_warhead_type_immune(
+            &self.substrate.entities,
+            &self.interner,
+            &self.terrain_objects,
+            &self.house_alliances,
+            &self.map,
+            self.session.binary_frame(),
+            rules,
+            id,
+            target,
+        )
+    }
+}
+
+/// NPATCH (NPExt bug-fix item 92, issue #2952): whether the slot
+/// SelectWeapon (vt+0x2E4) picks carries a vanilla receiver-side immunity
+/// the target type holds. GetFireError (`0x006FCB6A` Verses,
+/// `0x006FC3F4` mind control) tests neither ReceiveDamage's
+/// `Radiation=`/`ImmuneToRadiation=` gate (`0x701BFE`) nor
+/// `PsychicDamage=`/`ImmuneToPsionicWeapons=` (`0x701C31`) nor
+/// `Poison=`/`ImmuneToPoison=` (`0x701C64`), so an unforced action must
+/// ask this apart. The Psychedelic/ImmuneToPsionics pair is already
+/// refused by the T26 check and stays out. Only under the switch; a
+/// forced order and the Infiltrate/C4 arm stay overrides.
+pub fn selected_warhead_type_immune(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    alliances: &HouseAlliances,
+    map: &WorldMap,
+    binary_frame: u32,
+    rules: &RuleSet,
+    id: u64,
+    target: u64,
+) -> bool {
+    if !rules.npatch_fixes() {
+        return false;
+    }
+    let weapon = select_weapon(
+        entities,
+        interner,
+        terrain_objects,
+        alliances,
+        map.resolved_terrain.as_ref(),
+        map.overlay_grid.as_ref(),
+        binary_frame,
+        rules,
+        id,
+        Some(TargetKind::Entity(target)),
+    );
+    let Some(warhead) = weapon_at_index(entities, interner, rules, id, weapon)
+        .and_then(|weapon| rules.weapon_warhead(weapon))
+    else {
+        return false;
+    };
+    let Some(target_type) = entities
+        .get(target)
+        .and_then(|entity| interner.object_type(entity.type_ref(), rules))
+    else {
+        return false;
+    };
+    crate::sim::combat::damage::warhead_type_immunity(warhead, target_type).any()
 }
 
 /// GetFireError (vt+0x3C0, range asked when `check_range`) of the slot
@@ -1249,8 +1324,8 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
             &self.sim.interner,
             &self.sim.terrain_objects,
             &self.sim.house_alliances,
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             self.sim.session.binary_frame(),
             self.rules,
             self.id,
@@ -1272,8 +1347,8 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
             &self.sim.house_alliances,
             &self.sim.active_wave_links,
             &self.sim.houses,
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             &self.sim.power_states,
             self.rules,
             self.id,
@@ -1324,10 +1399,10 @@ impl<'r> ScanHost for WorldScan<'_, 'r> {
             &self.sim.team_script_vm,
             &self.sim.houses,
             &mut self.sim.scan_batch,
-            self.sim.zone_grid.as_ref(),
-            self.sim.path_grid.as_deref(),
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.zone_grid.as_ref(),
+            self.sim.map.path_grid.as_deref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             &self.sim.power_states,
             ScanCall::Turn,
             self.rules,
@@ -1434,10 +1509,10 @@ impl Simulation {
             &self.active_wave_links,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            self.path_grid.as_deref(),
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            self.map.path_grid.as_deref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             &self.power_states,
             rules,
             overlay_registry,
@@ -1743,10 +1818,10 @@ impl Simulation {
             &self.team_script_vm,
             &self.houses,
             &mut self.scan_batch,
-            self.zone_grid.as_ref(),
-            self.path_grid.as_deref(),
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            self.map.path_grid.as_deref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             &self.power_states,
             rules,
             overlay_registry,
@@ -1891,7 +1966,7 @@ mod tests {
             if blocked {
                 overlays.place_overlay(13, 12, wall, 0);
             }
-            *sim.overlay_grid = Some(overlays);
+            *sim.map.overlay_grid = Some(overlays);
             let actor = sim.substrate.entities.get(scanner).unwrap();
             let subject = FireSubject {
                 occupancy: &sim.substrate.occupancy,
@@ -1903,8 +1978,8 @@ mod tests {
                 alliances: &sim.house_alliances,
                 active_wave_links: &sim.active_wave_links,
                 houses: &sim.houses,
-                terrain: sim.resolved_terrain.as_ref(),
-                overlays: sim.overlay_grid.as_ref(),
+                terrain: sim.map.resolved_terrain.as_ref(),
+                overlays: sim.map.overlay_grid.as_ref(),
                 power_states: &sim.power_states,
                 rules,
                 fog: Some(sim.fog.fire_view(&sim.house_alliances)),
@@ -1916,8 +1991,8 @@ mod tests {
                     &sim.interner,
                     &sim.terrain_objects,
                     &sim.house_alliances,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     sim.session.binary_frame(),
                     rules,
                     scanner,
@@ -2470,8 +2545,8 @@ mod tests {
                     &sim.active_wave_links,
                     &sim.team_script_vm,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     &sim.power_states,
                     &sim.planning,
                     1,

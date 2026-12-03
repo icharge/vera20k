@@ -42,7 +42,7 @@ pub struct GeneralRules {
     /// ReceiveDamage starts each Techno's radar combat flash with it.
     pub radar_combat_flash_time: i32,
     /// `[General] CraterLevel=`, which gamemd does not read: Firestorm's
-    /// meteor craters (`docs/terrain-deformation.md`). Firestorm 2.0 0x5C4600
+    /// meteor craters (`docs/en/terrain-deformation.md`). Firestorm 2.0 0x5C4600
     /// gives Rules `+0x2B8` 4 and 0x5C9A39 reads it with `INIClass::Get_Int`
     /// (0x4DD0C0, gamemd's ReadInteger) without a clamp. Retail sets 1. It
     /// acts only while `[CombatDamage] TerrainDeformation=` is on.
@@ -364,18 +364,29 @@ pub struct GeneralRules {
     /// VERA: `[JumpjetControls] SmoothFacing=` (default no). When set, a
     /// Jumpjet's body no longer snaps to its locomotor's stale heading on
     /// take-off and turns at its ROT for an Unload
-    /// ([docs/jumpjet-smooth-facing.md]).
+    /// ([docs/en/jumpjet-smooth-facing.md]).
     pub jumpjet_smooth_facing: bool,
     /// VERA: `[JumpjetControls] LandNearby=` (default 0, at most 8). A
     /// Jumpjet refused its landing cell lands on the nearest clear cell
     /// within this many cells instead of hovering
-    /// ([docs/jumpjet-land-nearby.md]).
+    /// ([docs/en/jumpjet-land-nearby.md]).
     pub jumpjet_land_nearby: i32,
     /// VERA: `[General] AINearestEnemy=` (default no). When set, a computer
     /// house picks the nearest enemy base instead of the first house in the
     /// array, and equal anger goes to the nearer house
-    /// ([docs/ai-nearest-enemy.md]).
+    /// ([docs/en/ai-nearest-enemy.md]).
     pub ai_nearest_enemy: bool,
+    /// VERA: `[General] AIMassTeamPhase=` (default no). When set, the native
+    /// `TeamDelays + 175 * HouseIndex` team-creation phase reuses the eight
+    /// retail seat phases (`175 * (index % 8)`) instead of stacking one per
+    /// house, so a hundred-house mass game does not make the last seats wait
+    /// half an hour for their first team ([docs/en/ai-mass-team-phase.md]).
+    pub ai_mass_team_phase: bool,
+    /// VERA: `[General] VeraAI=` (default yes). A skirmish or network
+    /// match's computer players play VERA AI unless it is off; the Options
+    /// page's Original AI and a mod's own rules turn it off in the scenario
+    /// root ([docs/en/vera-ai.md]).
+    pub vera_ai: bool,
     /// `[General] HoverHeight=`, Rules+0x5CC: the Hover altitude controller's
     /// cruise height in leptons (0x00513D20). Constructor 120 (0x00665E2B).
     pub hover_height: i32,
@@ -804,7 +815,7 @@ pub struct GeneralRules {
     /// entirely when the count is zero and otherwise plays
     /// `items[rand % count]` at the strike coordinate.
     pub lightning_sounds: Vec<String>,
-    /// The Firestorm ice chain's keys (docs/ts-ice.md).
+    /// The Firestorm ice chain's keys (docs/en/ts-ice.md).
     pub ice: crate::rules::ice_rules::IceRules,
     /// Displayed-credits tick cues from `[AudioVisual] CreditTicks=` (stock
     /// `CreditUp,CreditDown`), the `Rules+0x6D0` sound list (count `+0x6DC`).
@@ -868,7 +879,7 @@ pub struct GeneralRules {
     pub dig_anim: Option<String>,
     /// Tiberian Sun Firestorm's `[AudioVisual] WebbedInfantry=` (Rules
     /// `+0xF68`), the AnimType whose shapes a webbed infantryman's Struggle
-    /// frames come from (`docs/ts-webs.md`). gamemd has no such key.
+    /// frames come from (`docs/en/ts-webs.md`). gamemd has no such key.
     pub webbed_infantry: Option<String>,
     /// `[General] NukeTakeOff=` (stock `NUKETO`), the AnimType at `Rules+0x98`
     /// (ReadString then the AnimType lookup, `0x0066D829..0x0066D850`;
@@ -1684,6 +1695,11 @@ pub struct GeneralRules {
     /// Manhattan distance in cells a scattered cloud keeps from every cloud
     /// present.
     pub lightning_separation: i32,
+    /// VERA `[General] LightningStormMaxConcurrent=` (default 1, clamped to
+    /// `1..=20`): how many storms may rage or count down at once. The retail
+    /// game keeps one set of storm globals, so `1` is the original behavior;
+    /// a higher value lets a mod run several at once.
+    pub lightning_storm_max_concurrent: i32,
     /// [General] LightningWarhead (+17B4), constructor null.
     /// Retained factory binding from General671053; empty string means null.
     pub lightning_warhead: String,
@@ -1948,6 +1964,8 @@ impl Default for GeneralRules {
             jumpjet_smooth_facing: false,
             jumpjet_land_nearby: 0,
             ai_nearest_enemy: false,
+            ai_mass_team_phase: false,
+            vera_ai: true,
             // Rules constructor 0x00665E2B..0x00665E81.
             hover_height: 120,
             hover_bob: NativeF64Bits::from_bits(0x403e_0000_0000_0000),
@@ -2296,6 +2314,7 @@ impl Default for GeneralRules {
             lightning_scatter_delay: 10,
             lightning_cell_spread: 10,
             lightning_separation: 3,
+            lightning_storm_max_concurrent: 1,
             lightning_warhead: String::new(),
             weather_con_bolt_explosion: String::new(),
             weapon_nullify_anim: String::new(),
@@ -2567,6 +2586,14 @@ impl GeneralRules {
         let ai_nearest_enemy = ini
             .section("General")
             .is_some_and(|s| s.read_bool("AINearestEnemy", false));
+        // VERA key; absent keeps the original's 175-frames-per-house phase.
+        let ai_mass_team_phase = ini
+            .section("General")
+            .is_some_and(|s| s.read_bool("AIMassTeamPhase", false));
+        // VERA key; absent plays VERA AI.
+        let vera_ai = ini
+            .section("General")
+            .is_none_or(|s| s.read_bool("VeraAI", true));
         // VERA key; absent keeps the per-key NPatch detection.
         let npatch_enabled = ini
             .section("General")
@@ -2667,6 +2694,8 @@ impl GeneralRules {
                 jumpjet_smooth_facing,
                 jumpjet_land_nearby,
                 ai_nearest_enemy,
+                ai_mass_team_phase,
+                vera_ai,
                 condition_yellow: condition_yellow_native,
                 condition_red: condition_red_native,
                 path_delay,
@@ -2897,6 +2926,8 @@ impl GeneralRules {
             jumpjet_smooth_facing,
             jumpjet_land_nearby,
             ai_nearest_enemy,
+            ai_mass_team_phase,
+            vera_ai,
             npatch_enabled,
             // ReadGeneral 0x0066EDC5..0x0066EE83 reads these into their
             // fields with the current value as default (%-aware ReadDouble).
@@ -3374,6 +3405,14 @@ impl GeneralRules {
                 .read_int("LightningCellSpread", defaults.lightning_cell_spread),
             lightning_separation: general
                 .read_int("LightningSeparation", defaults.lightning_separation),
+            // VERA option: an out-of-range value is clamped rather than
+            // refused, so a mod's typo cannot disable or unbound the storm.
+            lightning_storm_max_concurrent: general
+                .read_int(
+                    "LightningStormMaxConcurrent",
+                    defaults.lightning_storm_max_concurrent,
+                )
+                .clamp(1, 20),
             // The sole ordered AV reader supplies these after projection.
             #[cfg(feature = "phobos")]
             timer_blink_color_scheme: defaults.timer_blink_color_scheme,

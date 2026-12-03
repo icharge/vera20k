@@ -64,6 +64,7 @@ use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::{super_nearly_ready, super_types_with_type};
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::team_script_vm::create_team;
+use crate::sim::team_script_vm::destroy_team;
 use crate::sim::team_script_vm::team_type_can_recruit;
 use crate::sim::team_script_vm::{
     TeamAiTriggerDefinition, TeamAiTriggerOwner, TeamMemberTypeIdentity, TeamTypeDefinition,
@@ -182,7 +183,7 @@ pub(crate) fn update_team_creation(
             &mut sim.scenario_rng,
             &mut sim.team_script_vm,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &mut sim.trigger_runtime,
             team_type,
             Some(owner),
@@ -190,7 +191,9 @@ pub(crate) fn update_team_creation(
         );
     }
     if let Some(house) = sim.houses.get_mut(&owner) {
-        let delay = house.difficulty_value(&rules.general.team_delays);
+        // VERA improvement: a house that plays VERA AI restarts on VERA AI's
+        // own `TeamDelays=` (docs/en/vera-ai.md).
+        let delay = house.difficulty_value(house.ai_rules(rules).team_delays());
         // A commander's `TeamDelayPercent=` re-paces every round after the
         // first. Reading it here instead of caching it on the house keeps the
         // personality in rules, where every client already agrees on it, and
@@ -248,8 +251,8 @@ fn select_team_types(
                 &sim.debug_tools,
                 &sim.team_script_vm,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                sim.resolved_terrain.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,
                 &sim.super_weapons,
                 &sim.trigger_runtime,
@@ -283,8 +286,11 @@ pub(crate) fn select_team_types_with(
     let enemy = house.enemy_house();
     let ratio = house.team_creation().ratio;
     let triggers_active = house.ai_activation().ai_triggers_active;
-    let team_cap = house.difficulty_value(&rules.general.total_ai_team_cap);
-    let max_defensive = house.difficulty_value(&rules.general.maximum_ai_defensive_teams);
+    // VERA improvement: VERA AI's own caps for a house that plays it
+    // (docs/en/vera-ai.md).
+    let ai = house.ai_rules(rules);
+    let team_cap = house.difficulty_value(ai.total_ai_team_cap());
+    let max_defensive = house.difficulty_value(ai.maximum_ai_defensive_teams());
     let mut picked = Vec::new();
     let roll = draw(sim, 1, 100);
     if roll <= ratio && triggers_active {
@@ -295,7 +301,17 @@ pub(crate) fn select_team_types_with(
         } else if let Some(oldest) = oldest_defense_team(&sim.team_script_vm, owner) {
             teams -= 1;
             defense_full = true;
-            sim.destroy_team(oldest, rules, frame_effects);
+            destroy_team(
+                &mut sim.substrate,
+                &sim.session,
+                &sim.object_placement_scope,
+                &mut sim.team_script_vm,
+                &sim.houses,
+                &mut sim.trigger_runtime,
+                oldest,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, frame_effects);
         }
         if teams < team_cap {
             picked = draw_ai_trigger(sim, rules, owner, enemy, defense_full, eligible, draw);
@@ -532,7 +548,8 @@ fn is_eligible(
         enemy.is_some(),
         rules.general.use_min_defense_rule,
         defense_teams,
-        house.difficulty_value(&rules.general.minimum_ai_defensive_teams),
+        // VERA improvement: VERA AI's own floor (docs/en/vera-ai.md).
+        house.difficulty_value(house.ai_rules(rules).minimum_ai_defensive_teams()),
         base_defense,
         defense_full,
     );

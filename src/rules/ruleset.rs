@@ -229,6 +229,17 @@ impl HouseCostFactors {
         ))
     }
 
+    /// [`Self::adjust`] without the FactoryPlant product. NPATCH (#2960)
+    /// keeps a country's `Cost*Mult` on organic units while the industrial
+    /// plant no longer discounts them.
+    pub(crate) fn country_adjust(&self, cost: i32, slot: usize) -> i32 {
+        use crate::util::native_x87::MaskedX87Chop53 as X87;
+        X87::ftol_i32_low_masked(X87::mul(
+            X87::load_i32(cost),
+            X87::load_f32(self.country[slot]),
+        ))
+    }
+
     /// Ares `HouseClass_GetCostMult` (`10041780`, hook `0x0050BEB0`,
     /// resuming at its `ret 4` `0x0050BF1E`), the FactoryPlant factor every
     /// caller stores as a float: `1 - (1 - product) * FactoryPlant.Multiplier`,
@@ -835,6 +846,9 @@ pub struct RuleSet {
     /// `[CommanderFeedback]`: the talking-head layer's own switches, next to
     /// the personalities they govern.
     commander_feedback: crate::rules::personality::CommanderFeedbackRules,
+    /// VERA AI's built-in values, which a computer house that plays VERA AI
+    /// reads in place of the match's ([docs/en/vera-ai.md]).
+    vera_ai: crate::rules::vera_ai::VeraAiRules,
     /// `[EndGameScreens]`: per-country score-page music and backgrounds.
     ///
     /// Empty for every rules set without that section — which is all retail
@@ -1006,7 +1020,7 @@ pub struct RuleSet {
     /// `[General] NPatch=yes` master switch: one feature key must not
     /// silently turn every NPExt fix on. Read through [`Self::npatch_fixes`].
     npatch_fixes: bool,
-    /// VERA: whether this game plays RA2 Mode (docs/ra2-mode.md), decided once
+    /// VERA: whether this game plays RA2 Mode (docs/en/ra2-mode.md), decided once
     /// at load from the launch's choice (`util::ra2_launch`). Read through
     /// [`Self::ra2`].
     ra2: bool,

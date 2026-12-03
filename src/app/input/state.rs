@@ -229,6 +229,10 @@ pub(crate) struct MatchInputState {
     pub(crate) zoom_level: f32,
     /// Target zoom level — mouse wheel sets this; `zoom_level` eases toward it.
     pub(crate) zoom_target: f32,
+    /// Lower zoom floor for a whole-map video. Only `--features video` sets
+    /// it; the game's wheel range keeps its native 0.5 floor.
+    #[cfg(feature = "video")]
+    pub(crate) zoom_floor_override: Option<f32>,
     /// World-space anchor point for zoom animation. The camera adjusts each frame
     /// so this world point stays at `zoom_anchor_screen` during the zoom ease.
     pub(crate) zoom_anchor_world: [f32; 2],
@@ -293,15 +297,6 @@ pub(crate) struct MatchInputState {
     /// sticky gesture lives here, beside the other pointer bytes, so the match
     /// teardown ladder resets it with them.
     pub(crate) touch_mapper: crate::app::input::touch::TouchMouseMapper,
-    /// The browser touch HUD's 框选 switch (`app::mobile_hud`): a one-finger
-    /// drag draws the select box instead of panning the camera.
-    #[cfg_attr(
-        not(any(
-            target_os = "android",
-            all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
-        )),
-        expect(dead_code, reason = "only the touch HUD sets it")
-    )]
     /// The browser touch HUD's force-fire button: the next order is given as
     /// with Ctrl held (`dispatch::is_ctrl_held`). Never set elsewhere.
     pub(crate) touch_force_fire: bool,
@@ -719,6 +714,8 @@ impl MatchInputState {
             pending_camera_scroll: Default::default(),
             zoom_level: 1.0,
             zoom_target: 1.0,
+            #[cfg(feature = "video")]
+            zoom_floor_override: None,
             zoom_anchor_world: [0.0, 0.0],
             zoom_anchor_screen: [0.0, 0.0],
             edge_scroll: crate::app::input::camera::EdgeScrollState::default(),

@@ -462,6 +462,7 @@ pub(crate) fn has_shared_or_bursting_weapons(obj: &ObjectType, rules: &RuleSet) 
 }
 
 /// `GetWeapon(1)` weapon id at the given veterancy.
+#[cfg(test)]
 pub(crate) fn secondary_for_tier(obj: &ObjectType, veterancy: u16) -> Option<&str> {
     weapon_for_index(obj, veterancy, 1).and_then(|record| record.weapon_id)
 }
@@ -689,7 +690,7 @@ fn projectile_aa(rules: &RuleSet, weapon: &WeaponType) -> bool {
 /// defaults (AA=no, AG=yes), as weapon selection does; retail weapons always
 /// name one.
 ///
-/// Tiberian Sun's `AV=` (docs/ts-limpets.md) comes first: Firestorm 2.0
+/// Tiberian Sun's `AV=` (docs/en/ts-limpets.md) comes first: Firestorm 2.0
 /// `WeaponTypeClass::Allowable_Threat @ 0x00681150` answers only `0x10`
 /// (vehicles, the same bit in gamemd's mask) for an AV projectile
 /// (`0x00681153..0x00681162`), whatever its AA and AG say.
@@ -1462,6 +1463,22 @@ pub(crate) fn firing_occupant_id(entity: &GameEntity, obj: &ObjectType) -> Optio
         .copied()
 }
 
+/// NPATCH (#2982, NPExt changelog item 66): the occupant a garrison kill
+/// credits — the rotation slot one step back from the post-advance fire index,
+/// i.e. the shooter. FireAt advanced the index before its bullet killed.
+pub(crate) fn garrison_shooter_id(entity: &GameEntity, obj: &ObjectType) -> Option<u64> {
+    if !is_occupied(entity, obj) {
+        return None;
+    }
+    let occupants = entity.passenger_role().occupants();
+    let count = occupants.ids().len();
+    if count == 0 {
+        return None;
+    }
+    let advanced = usize::try_from(occupants.fire_index()).ok()?;
+    occupants.ids().get((advanced + count - 1) % count).copied()
+}
+
 /// GetWeapon's WeaponType projection. Record metadata is resolved by the
 /// same owner that GetFLH consumes, [`get_weapon_record`].
 pub fn get_weapon<'r>(
@@ -1629,7 +1646,7 @@ mod tests {
         .unwrap();
         assert_eq!((selected.index, selected.weapon_id), (1, "SECOND"));
         assert_eq!(
-            world.power_down_building_upgrade(1, &rules, &mut Default::default()),
+            world.power_down_building_upgrade_for_test(1, &rules),
             world.interner.get("UP2")
         );
         let host = world.substrate.entities.get(1).unwrap();
@@ -1645,7 +1662,7 @@ mod tests {
             .is_none()
         );
         assert_eq!(
-            world.power_down_building_upgrade(1, &rules, &mut Default::default()),
+            world.power_down_building_upgrade_for_test(1, &rules),
             world.interner.get("UP1")
         );
         let host = world.substrate.entities.get(1).unwrap();
@@ -1734,144 +1751,6 @@ mod tests {
         assert_eq!((empty.weapon_id, empty.flh.height), (None, 9));
     }
 
-    #[test]
-    fn records_answer_as_their_weapon_names_in_any_rule_set() {
-        let gi = "[GI]\nStrength=100\nPrimary=GUN\nElitePrimary=EGUN\n\
-                  OccupyWeapon=OGUN\nEliteOccupyWeapon=EOGUN\n\
-                  [GUN]\nWarhead=WH\n[EGUN]\nWarhead=WH\n[OGUN]\nWarhead=WH\n\
-                  [EOGUN]\nWarhead=WH\n[WH]\n";
-        let rules =
-            RuleSet::from_ini(&IniFile::from_str(&format!("[InfantryTypes]\n0=GI\n{gi}"))).unwrap();
-        // FIRST allocates the same weapons in another order, so a handle
-        // read in the wrong set names another weapon.
-        let other = RuleSet::from_ini(&IniFile::from_str(&format!(
-            "[InfantryTypes]\n0=FIRST\n1=GI\n\
-             [FIRST]\nStrength=100\nPrimary=EOGUN\nSecondary=OGUN\nElitePrimary=EGUN\n{gi}"
-        )))
-        .unwrap();
-        assert_ne!(rules.weapon_handle("GUN"), other.weapon_handle("GUN"));
-        let copy = rules.clone().with_fresh_serial();
-        for owner in [&rules, &copy] {
-            let gi = owner.object("GI").unwrap();
-            for set in [&rules, &other, &copy] {
-                for (record, name) in [
-                    (weapon_for_index(gi, 0, 0), "GUN"),
-                    (weapon_for_index(gi, RANK_ELITE_U16, 0), "EGUN"),
-                    (occupant_weapon_record(gi, 0), "OGUN"),
-                    (occupant_weapon_record(gi, RANK_ELITE_U16), "EOGUN"),
-                ] {
-                    let record = record.unwrap();
-                    assert_eq!(record.weapon_id, Some(name));
-                    assert!(
-                        std::ptr::eq(record.weapon(set).unwrap(), set.weapon(name).unwrap()),
-                        "{name}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn passive_scan_occupied_building_uses_weapon_identity_without_target_fallback() {
-        let rules = RuleSet::from_ini(&IniFile::from_str(
-            "[BuildingTypes]\n0=HOUSE\n[InfantryTypes]\n0=GI\n1=ELITEGI\n\
-             [HOUSE]\nPrimary=AIR\nCanBeOccupied=yes\nCanOccupyFire=yes\n\
-             [GI]\nPrimary=AIR\nElitePrimary=AIR\nOccupyWeapon=GROUND\n\
-             [ELITEGI]\nPrimary=GROUND\nOccupyWeapon=GROUND\nEliteOccupyWeapon=AIR\n\
-             [WeaponTypes]\n0=GROUND\n1=AIR\n[GROUND]\nProjectile=AG\n[AIR]\nProjectile=AA\n\
-             [AG]\nAG=yes\nAA=no\n[AA]\nAG=yes\nAA=yes\n",
-        ))
-        .unwrap();
-        let obj = rules.object("HOUSE").unwrap();
-        // The building, and the occupant `occupant` at `veterancy` when given.
-        let bits = |occupant: Option<(&str, u16)>| {
-            let mut entities = EntityStore::new();
-            let mut building = GameEntity::test_default_of_category(
-                1,
-                "HOUSE",
-                "Americans",
-                5,
-                5,
-                EntityCategory::Structure,
-            );
-            if let Some((kind, veterancy)) = occupant {
-                let mut inside = GameEntity::test_default_of_category(
-                    2,
-                    kind,
-                    "Americans",
-                    5,
-                    5,
-                    EntityCategory::Infantry,
-                );
-                inside.veterancy.set_rank_for_test(veterancy);
-                entities.insert(inside);
-                building
-                    .passenger_role_mut_for_test()
-                    .occupants_mut()
-                    .add_for_test(2);
-            }
-            entities.insert(building);
-            let interner = crate::sim::intern::test_interner();
-            let building = entities.get(1).unwrap();
-            passive_scan_class_bits(&rules, obj, attacker_facts(building, obj), |index| {
-                get_weapon(building, obj, index, &entities, &rules, &interner)
-            })
-        };
-        assert_eq!(bits(None), 0xBC);
-        // Normal OccupyWeapon=GROUND overrides AA primary even though an AA
-        // target would be refused. Elite missing EliteOccupyWeapon uses its
-        // resolved elite primary, not the normal OccupyWeapon.
-        for (occupant, veterancy, expected) in [
-            ("GI", 0, false),
-            ("GI", 200, true),
-            ("ELITEGI", 0, false),
-            ("ELITEGI", 200, true),
-        ] {
-            assert_eq!(
-                bits(Some((occupant, veterancy))) & 4 != 0,
-                expected,
-                "{occupant} at {veterancy}"
-            );
-        }
-    }
-
-    #[test]
-    fn slot_zero_warhead_flag_reads_the_exact_medium_and_wood_verses_at_the_live_tier() {
-        for ares_way in [false, true] {
-            let _ares = crate::rules::ares_switch::read_ares_way(ares_way);
-            for medium in ["0%", "0.1%", "0.001"] {
-                let rules = RuleSet::from_ini(&IniFile::from_str(&format!(
-                    "[InfantryTypes]\n0=DOG\n[DOG]\nPrimary=BITE\nSecondary=SCANNER\nElitePrimary=ELITEBITE\n\
-                     [WeaponTypes]\n0=BITE\n1=SCANNER\n2=ELITEBITE\n\
-                     [BITE]\nProjectile=AG\nWarhead=SOFT\n[ELITEBITE]\nProjectile=AG\nWarhead=FULL\n\
-                     [SCANNER]\nProjectile=AA\nWarhead=FULL\n[AG]\nAA=no\nAG=yes\n[AA]\nAA=yes\nAG=yes\n\
-                     [SOFT]\nVerses=100%,100%,100%,100%,{medium},100%,0%,100%,100%,100%,100%\n\
-                     [FULL]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n"
-                ))).unwrap();
-                let obj = rules.object("DOG").unwrap();
-                let mut dog = GameEntity::test_default(1, "DOG", "Americans", 5, 5);
-                dog.set_category_for_test(EntityCategory::Infantry);
-                let entities = EntityStore::new();
-                let interner = crate::sim::intern::test_interner();
-                assert_eq!(
-                    passive_scan_class_bits(&rules, obj, attacker_facts(&dog, obj), |index| {
-                        get_weapon(&dog, obj, index, &entities, &rules, &interner)
-                    }),
-                    0xBC,
-                    "slot 0 AG and slot 1 AA+AG"
-                );
-                assert_eq!(
-                    primary_warhead_spares_medium_and_wood(&rules, obj, 0),
-                    !ares_way && medium != "0.001"
-                );
-                assert!(
-                    !primary_warhead_spares_medium_and_wood(&rules, obj, 200),
-                    "elite primary is resolved first"
-                );
-            }
-        }
-    }
-
     fn facts(kind: TechnoKind) -> AttackerFacts {
         AttackerFacts {
             kind,
@@ -1912,7 +1791,7 @@ mod tests {
                 Some(&TargetKind::Entity(99)),
                 &sim.substrate.entities,
                 &sim.terrain_objects,
-                sim.overlay_grid.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 sim.session.binary_frame(),
                 &interner,
                 None,
@@ -2329,29 +2208,6 @@ mod tests {
             infantry_muzzle(&rules, "HERO", 0, true, false),
             [60, 0, 101]
         );
-    }
-
-    #[test]
-    fn kratos_elite_muzzles_follow_rank_with_normal_weapons() {
-        let rules = RuleSet::from_ini_with_fixed_art_for_test(
-            &IniFile::from_str("[InfantryTypes]\n0=GI\n[GI]\nPrimary=GUN\nSecondary=GUN"),
-            &IniFile::from_str(
-                "[GI]\nPrimaryFireFLH=20,0,80\nElitePrimaryFireFLH=90,0,99\n\
-                ElitePrimaryCrawlingFLH=1Eh,4\nSecondaryCrawlingFLH=4,5,6\n\
-                EliteSecondaryFireFLH=8,9,72\nEliteSecondaryCrawlingFLH=77,88,99",
-            ),
-        )
-        .unwrap();
-        assert!(rules.kratos());
-        let gi = rules.object("GI").unwrap();
-        assert_eq!(gi.elite_weapon_at(0), None);
-        assert_eq!(gi.elite_weapon_at(1), None);
-        assert_eq!(infantry_muzzle(&rules, "GI", 0, false, true), [90, 0, 99]);
-        // Kratos's integer parser accepts a hex suffix and zero-fills the missing Z.
-        assert_eq!(infantry_muzzle(&rules, "GI", 0, true, true), [30, 4, 0]);
-        assert_eq!(infantry_muzzle(&rules, "GI", 1, true, false), [4, 5, 6]);
-        // v0.2.4 reads EliteSecondaryFireFLH for both stances.
-        assert_eq!(infantry_muzzle(&rules, "GI", 1, true, true), [8, 9, 72]);
     }
 
     // ---- Garrison ----------------------------------------------------------

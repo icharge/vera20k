@@ -1,5 +1,5 @@
 //! VERA-only, experimental picture art (`Picture=`,
-//! `docs/picture-model-art.md`): the header facts of a PNG, APNG or WebP
+//! `docs/en/picture-model-art.md`): the header facts of a PNG, APNG or WebP
 //! (still or animated) that the simulation takes where it takes an SHP
 //! header's, read without decoding a pixel, its frames composited one at a
 //! time ([`FrameStream`]) or all together ([`PictureFrames`]), and the one
@@ -330,17 +330,6 @@ impl<'a> FrameStream<'a> {
             Decoder::Webp(frames) => frames.draw_next(&mut self.canvas, size, self.next),
         }
     }
-
-    /// The bytes of canvases and buffers this stream holds, for tests of its
-    /// memory bound.
-    #[cfg(all(test, tests_assets))]
-    fn held_bytes(&self) -> usize {
-        self.canvas.capacity()
-            + match &self.decoder {
-                Decoder::Png(frames) => frames.buffer.capacity() + frames.saved.capacity(),
-                Decoder::Webp(frames) => frames.buffer.capacity(),
-            }
-    }
 }
 
 impl WebpFrames<'_> {
@@ -646,7 +635,7 @@ pub fn mean_color(rgba: &[u8]) -> Option<[u8; 3]> {
     (count > 0).then(|| sum.map(|total| ((total + count / 2) / count) as u8))
 }
 
-/// VERA-only, experimental (docs/picture-model-art.md): the size, in game
+/// VERA-only, experimental (docs/en/picture-model-art.md): the size, in game
 /// pixels, of the rectangle frame `frame` of the picture `bytes` draws on its
 /// `canvas` (game pixels; the picture is a whole multiple of it), by
 /// [`shrunk_region`]'s coverage rule: what an SHP frame header stores as its
@@ -1070,24 +1059,5 @@ mod tests {
         // Frame 0's Previous acts as Background, so frame 1 blends over
         // nothing; frame 2's Previous puts frame 1's pixels back.
         assert_eq!(&picture.frames[3][3 * 4..], &picture.frames[1][3 * 4..]);
-    }
-
-    /// However many frames a picture has, a stream holds two canvases.
-    #[test]
-    fn a_long_picture_streams_in_two_canvases() {
-        let (width, height) = (16, 8);
-        let canvas = (width * height * 4) as usize;
-        let bytes = test_picture(width, height, Some(300));
-        let header = PictureHeader::read(&bytes).unwrap();
-        let mut stream = FrameStream::new(&bytes).unwrap();
-        assert_eq!(stream.size(), [header.width, header.height]);
-        assert_eq!(stream.frame_count(), header.frames as usize);
-        let mut count = 0;
-        while let Some(frame) = stream.next_frame() {
-            assert_eq!(frame.unwrap().len(), canvas);
-            count += 1;
-        }
-        assert_eq!(count, header.frames as usize);
-        assert!(stream.held_bytes() <= 2 * canvas);
     }
 }

@@ -86,7 +86,7 @@
 //!   make no queue callback: warp alone keeps producing, while release alone
 //!   preserves a hold caused by another building's loss. Ares adds that
 //!   callback (hooks `0x004521C8`, `0x00452218`), run at the next factory
-//!   sweep (`Simulation::ares_refresh_temporal_factories`). GoOffline/GoOnline's
+//!   sweep (`building_power::ares_refresh_temporal_factories`). GoOffline/GoOnline's
 //!   independent +660 owner is called by map input and trigger61/62.
 //!   Not wired:
 //!   - `HouseClass::CanBuild`'s upgrade-prerequisite scan
@@ -133,12 +133,14 @@ use crate::sim::combat::gattling::gattling_update;
 use crate::sim::combat::in_range::assign_target_fire_teardown;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::ext_modules::module_target_before;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::assign_null_destination;
+use crate::sim::movement::teleport_movement::process_teleport;
 use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::ore_growth::OreGrowthConfig;
@@ -378,7 +380,7 @@ impl Simulation {
                     use crate::sim::world::display_layers::DisplayLayer;
                     let layer = crate::sim::world::entity_layer(
                         entity,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         Some((rules, &self.interner)),
                     );
                     // Ares 3.0 BulletClass_DetonateAt_CanTemporalTarget
@@ -416,10 +418,17 @@ impl Simulation {
                                 rules.npatch_fixes(),
                             )
                         {
-                            assign_target_fire_teardown(&self.substrate.occupancy, &mut self.substrate.entities, &self.interner, &self.terrain_objects, &self.house_alliances, self.resolved_terrain.as_ref(), self.overlay_grid.as_ref(), self.session.binary_frame(), firer, rules, registry);
+                            assign_target_fire_teardown(&self.substrate.occupancy, &mut self.substrate.entities, &self.interner, &self.terrain_objects, &self.house_alliances, self.map.resolved_terrain.as_ref(), self.map.overlay_grid.as_ref(), self.session.binary_frame(), firer, rules, registry);
                         }
                         // Wasm module `TargetChanged` (`ext_modules::control`).
-                        self.raise_module_target_changed(rules, effects, firer, before);
+                        if let Some(event) = ModuleEvent::target_changed(
+                            &self.trigger_runtime,
+                            &self.substrate.entities,
+                            firer,
+                            before,
+                        ) {
+                            self.raise_module_event(rules, effects, event);
+                        }
                         Some(bunker)
                     }
                     _ => Some(id),
@@ -562,7 +571,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.sound_events,
                     &self.houses,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     &self.super_weapons,
                     target,
                     rules,
@@ -610,7 +619,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.sound_events,
                 &self.houses,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 &self.super_weapons,
                 target,
                 rules,
@@ -656,7 +665,7 @@ impl Simulation {
 /// `0x00465D40`, as on the damage path) notifies its house it is under
 /// attack (`0x0071B0CA`), whose call ends by raising event 6 on that
 /// House's Tags, left for the caller
-/// ([`Self::notify_house_under_attack`]).
+/// ([`notify_house_under_attack`]).
 fn temporal_warp_start_notice(
     entities: &EntityStore,
     call_follow_ups: &mut CallFollowUps,
@@ -749,7 +758,7 @@ fn temporal_warp_start_notice(
 /// `TemporalClass::CanWarpTarget @ 0x0071AE50`: a `Warpable=` type, not
 /// under the Iron Curtain or a Force Shield (vtable `+0x160`), and not a
 /// Unit still standing in its war factory
-/// ([`Self::unit_in_contact_war_factory`]).
+/// ([`unit_in_contact_war_factory`]).
 ///
 /// Installed Ares replaces the body (hook `0x71AE50`,
 /// TechnoExt::CanWarpTarget `1004F300`): the target must also lack the
@@ -845,13 +854,13 @@ impl Simulation {
                 anim_owner_coords(
                     &self.substrate.entities,
                     &self.terrain_objects,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     head,
                 ),
                 anim_owner_coords(
                     &self.substrate.entities,
                     &self.terrain_objects,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     target,
                 ),
             )
@@ -1030,10 +1039,10 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 warp_away,
@@ -1120,10 +1129,10 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &self.houses,
-                &self.path_grid,
-                &self.resolved_terrain,
-                &self.shared_cell_dummy,
-                self.overlay_grid.as_ref(),
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                self.map.overlay_grid.as_ref(),
                 &self.ares_tunnels,
                 self.session.binary_frame(),
                 target,
@@ -1148,7 +1157,34 @@ impl Simulation {
                 .get(bunker)
                 .is_some_and(|building| building.category() == EntityCategory::Structure)
         {
-            crate::sim::docking::bunker_link::clear_bunker(self, bunker, rules);
+            crate::sim::docking::bunker_link::clear_bunker(
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &self.building_upgrade_art_names,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.projectiles,
+                &mut self.waves,
+                &mut self.bunker_wall_events,
+                &self.houses,
+                &mut self.expiry_listeners,
+                &mut self.map,
+                &mut self.dirty_cells,
+                &self.power_states,
+                &self.ares_tunnels,
+                &mut self.alpha_shapes,
+                bunker,
+                rules,
+            );
         }
         // 0x0071AA95..0x0071AAA7: an erased master's slaves pass to the
         // attacker's house (FreeSlaves, no supplied house). Its UnInit and
@@ -1190,7 +1226,7 @@ impl Simulation {
                 &mut self.trigger_effects,
                 &mut self.sound_events,
                 &self.houses,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 target,
                 true,
                 unit_lost_suppressed,
@@ -1667,10 +1703,10 @@ impl Simulation {
             &mut self.sound_events,
             &mut self.projectiles,
             &mut self.waves,
-            &mut self.resolved_terrain,
-            &self.shared_cell_dummy,
-            &mut self.overlay_grid,
-            &mut self.smudge_grid,
+            &mut self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            &mut self.map.overlay_grid,
+            &mut self.map.smudge_grid,
             &mut self.dirty_cells,
             &mut self.alpha_shapes,
             anim_name,
@@ -1817,10 +1853,10 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 id,
@@ -1850,10 +1886,10 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 id,
@@ -1880,7 +1916,14 @@ impl Simulation {
                 // Process even in Limbo. Its71930C..719322 early arm calls the
                 // existing TimerCheck owner; FootAI's later Limbo gate remains.
                 // Native execution: infantry_teleport_prologue.json (Steam gamemd).
-                self.process_teleport(id, rules, ctx);
+                if process_teleport(
+                    &mut self.substrate.entities,
+                    &self.map,
+                    self.session.binary_frame(),
+                    id,
+                ) {
+                    self.teleport_timer_check(id, rules, ctx);
+                }
             }
             if self
                 .substrate
@@ -1914,10 +1957,10 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 id,
@@ -1969,11 +2012,11 @@ impl Simulation {
                 &mut self.sound_events,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
-                &self.path_grid,
-                &self.resolved_terrain,
-                &self.shared_cell_dummy,
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 &self.ares_tunnels,
                 &self.trigger_runtime,

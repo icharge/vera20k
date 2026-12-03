@@ -30,6 +30,7 @@ use super::{
     FrameAdvanceError, SimSoundEvent, display_layers, techno_ai_cloak, techno_unlimbo_idle_mode,
 };
 use super::{FrameEffects, Simulation};
+pub(crate) use discovery::discover_techno;
 pub(crate) use discovery::install_watcher;
 pub(crate) use discovery::leave_player_discovery;
 pub(crate) use discovery::leave_techno_discovery;
@@ -66,12 +67,16 @@ pub(crate) use placement::base_reservation_house_index;
 pub(crate) use placement::drop_as_bomb;
 pub(crate) use placement::mark_entity_put_leaving_discovery;
 pub(crate) use placement::unmark_entity_remove;
+pub(in crate::sim::world) use pointer_expiry::announce_detach_all;
 pub(crate) use pointer_expiry::lose_projectile_targets;
 pub(crate) use pointer_expiry::notify_anim_pointer_expired;
+pub(crate) use pointer_expiry::shorten_passive_scan_timer;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use reveal::clear_lifecycle_test_events_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use reveal::trace_lifecycle_for_test;
+pub(crate) use uninit::begin_particle_system_retirement;
+pub(crate) use uninit::finish_particle_system_retirement;
 
 mod detach;
 mod discovery;
@@ -510,6 +515,12 @@ impl<'a> UninitContext<'a> {
         }
     }
 
+    /// The reveal direction this context carries
+    /// ([`Self::with_unlimbo_facing`]).
+    pub(crate) const fn requested_facing(&self) -> Option<u8> {
+        self.requested_facing
+    }
+
     /// Techno Unlimbo's direction for this synchronous reveal. The caller's
     /// raw Z stays in RevealPosition, through the existing type clamp before
     /// Mark; successful, alive Techno6F6DAA snaps the body before idle.
@@ -581,29 +592,88 @@ pub(crate) struct TargetingSweepReceipt {
     pub cell_detaches: Vec<crate::sim::combat::combat_aoe::CellTargetDetach>,
 }
 
+/// Native `0xA8E7AC`, the synchronous placement/destruction scope: a
+/// wrapping nesting dword, independent of the session's GameMode
+/// (`0xA8B238`). While it is open, Unlimbo, Mark, radio, Scatter and the
+/// immediate Walk/cell callbacks take their placement arms. Callers open
+/// and close it in pairs, so it is balanced at frame boundaries; it is not
+/// saved or hashed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ObjectPlacementScope {
+    depth: u32,
+}
+
+/// The bracket [`ObjectPlacementScope::open`] began, for
+/// [`ObjectPlacementScope::close`] to end.
+#[must_use = "close the placement scope it opened"]
+pub(crate) struct PlacementBracket(());
+
+/// The depth [`ObjectPlacementScope::suspend`] cleared, for
+/// [`ObjectPlacementScope::resume`] to put back.
+#[must_use = "resume the placement scope it suspended"]
+pub(crate) struct SuspendedPlacementScope(u32);
+
+impl ObjectPlacementScope {
+    /// The caller-owned bracket. Native factory `0x00444575..0x00444979` /
+    /// `0x00444EE6` holds it through Unlimbo, Mark and radio callbacks;
+    /// nested scopes increment and decrement the same dword.
+    /// SpawnSurvivors `0x00443141..0x00443288` and passenger escape
+    /// `0x00738030..0x007381A1` hold it through Scatter and the immediate
+    /// Walk/cell callbacks.
+    pub(crate) fn open(&mut self) -> PlacementBracket {
+        self.depth = self.depth.wrapping_add(1);
+        PlacementBracket(())
+    }
+
+    /// End the bracket [`Self::open`] began.
+    pub(crate) fn close(&mut self, bracket: PlacementBracket) {
+        let PlacementBracket(()) = bracket;
+        self.depth = self.depth.wrapping_sub(1);
+    }
+
+    /// Clear the scope until [`Self::resume`] puts it back, so what runs in
+    /// between uses ordinary admission even inside an initial-object scope.
+    /// Each caller cites the native save, clear and restore it follows.
+    pub(crate) fn suspend(&mut self) -> SuspendedPlacementScope {
+        SuspendedPlacementScope(std::mem::take(&mut self.depth))
+    }
+
+    /// Put back the depth [`Self::suspend`] cleared.
+    pub(crate) fn resume(&mut self, suspended: SuspendedPlacementScope) {
+        let SuspendedPlacementScope(depth) = suspended;
+        self.depth = depth;
+    }
+
+    /// How many placement scopes are open.
+    pub(crate) fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        object_placement_scope_active(self.depth)
+    }
+}
+
 impl Simulation {
-    /// A8E7AC's caller-owned bracket. Native factory444575..444979/444EE6
-    /// retains it through Unlimbo, Mark and radio callbacks; nested scopes
-    /// increment/decrement the same dword. SpawnSurvivors443141..443288
-    /// and passenger escape738030..7381A1 retain it through Scatter and
-    /// immediate Walk/cell callbacks. Session GameMode is A8B238.
+    /// `operation` inside an [`ObjectPlacementScope::open`] bracket.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn with_object_placement_scope<R>(
         &mut self,
         operation: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        *self.object_placement_scope_depth = self.object_placement_scope_depth.wrapping_add(1);
+        let bracket = self.object_placement_scope.open();
         let result = operation(self);
-        *self.object_placement_scope_depth = self.object_placement_scope_depth.wrapping_sub(1);
+        self.object_placement_scope.close(bracket);
         result
     }
 
     pub(crate) fn object_placement_scope_active(&self) -> bool {
-        object_placement_scope_active(*self.object_placement_scope_depth)
+        self.object_placement_scope.active()
     }
 
-    /// How many placement scopes are open (the A8B238 nesting dword).
+    /// How many placement scopes are open (the `0xA8E7AC` nesting dword).
     pub(crate) fn object_placement_scope_depth(&self) -> u32 {
-        *self.object_placement_scope_depth
+        self.object_placement_scope.depth()
     }
 }
 
@@ -612,17 +682,16 @@ pub(crate) fn object_placement_scope_active(object_placement_scope_depth: u32) -
 }
 
 impl Simulation {
-    /// Crate validation4A18F0 saves A8E7AC, clears it at4A190B, and
-    /// restores it on both success4A1A7D and refusal4A1A8E. Its callbacks
-    /// therefore use ordinary admission even inside an initial-object scope.
-    /// Source: original gamemd; crate_pickup and wall-autofill callers.
+    /// `operation` with the placement scope suspended
+    /// ([`ObjectPlacementScope::suspend`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn without_object_placement_scope<R>(
         &mut self,
         operation: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        let prior = std::mem::take(&mut *self.object_placement_scope_depth);
+        let suspended = self.object_placement_scope.suspend();
         let result = operation(self);
-        *self.object_placement_scope_depth = prior;
+        self.object_placement_scope.resume(suspended);
         result
     }
 

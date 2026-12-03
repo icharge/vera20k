@@ -14,8 +14,8 @@ use crate::sim::world::Simulation;
 use super::PRODUCTION_STEPS;
 use super::factory_lifecycle;
 use super::production_spawn::{
-    ExitArm, dock_exit, exit_arm, mark_war_factory_spawn_contact, naval_exit_cell,
-    unlimbo_held_naval_unit,
+    ExitArm, dock_exit, exit_arm, held_naval_unit_coord, mark_war_factory_spawn_contact,
+    naval_exit_cell,
 };
 use super::production_tech::production_category_for_object;
 use super::production_types::*;
@@ -254,6 +254,26 @@ pub fn dispatch_production_changes_for_tests(sim: &mut Simulation, rules: &RuleS
     spawned
 }
 
+/// NPatch bug-fix item 49 (#2954): the exit owner runs before native
+/// Factory_AI's constructing gate, so a war factory still under construction
+/// (`Building+534` is 0) emitted its finished vehicle into its own footprint.
+/// Only a war factory is held; cloning vats, hospitals, armories, transports
+/// and reinforcement exits keep every native admission.
+pub(in crate::sim) fn npatch_holds_unfinished_factory(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    rules: &RuleSet,
+    producer: u64,
+) -> bool {
+    rules.npatch_fixes()
+        && entities.get(producer).is_some_and(|entity| {
+            entity.in_construction_bstate()
+                && interner
+                    .object_type(entity.type_ref(), rules)
+                    .is_some_and(|object| object.weapons_factory)
+        })
+}
+
 /// BuildingClass::ExitObject_Main443C60 for one retained object.
 /// Human House PLACE and AI Building::Factory_AI use this same exit owner;
 /// their refund/retry/release policies remain with their respective callers.
@@ -270,6 +290,11 @@ pub(in crate::sim) fn exit_produced_object(
 ) -> crate::sim::ai_base_building::BuildingExit {
     use crate::sim::ai_base_building::{self, BuildingExit};
     use crate::sim::ai_unit_choice::UnitChoiceKind;
+    // NPatch item 49 (#2954): an unfinished war factory holds its finished
+    // vehicle instead of emitting it. The caller's retry policy keeps it.
+    if npatch_holds_unfinished_factory(&sim.substrate.entities, &sim.interner, rules, producer_id) {
+        return BuildingExit::TryLater;
+    }
     let Some(entity) = sim.substrate.entities.get_mut(stable_id) else {
         return BuildingExit::Failed;
     };
@@ -482,19 +507,26 @@ fn exit_naval(
         &sim.substrate.raw_cell_occupation,
         &sim.substrate.entities,
         &sim.terrain_objects,
-        sim.zone_grid.as_ref(),
-        sim.path_grid.as_deref(),
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.path_grid.as_deref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         sim.session.binary_frame(),
         producer_id,
         speed_type,
     ) else {
         return BuildingExit::Failed;
     };
-    let Some(spawned) =
-        unlimbo_held_naval_unit(sim, rules, stable_id, cell, overlay_registry, effects)
-    else {
+    let coord = held_naval_unit_coord(&sim.map, cell);
+    let Some(spawned) = sim.reveal_constructed_object_at_coord_with_overlay_context(
+        stable_id,
+        coord,
+        0x40,
+        crate::sim::world::PlacementEvidence::EvaluateMark,
+        rules,
+        overlay_registry,
+        effects,
+    ) else {
         return BuildingExit::Failed;
     };
     // Ares BuildingClass_KickOutUnit_Clone_NavalUnit (hook 0x0044441A ->
@@ -534,11 +566,11 @@ fn exit_naval(
         &mut sim.substrate,
         &sim.interner,
         &mut sim.lifecycle_test_events,
-        &mut sim.zone_grid,
-        &mut sim.path_grid,
-        &sim.structure_navigation_cells,
-        &mut sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &mut sim.map.zone_grid,
+        &mut sim.map.path_grid,
+        &sim.map.structure_navigation_cells,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         spawned,
         rules,
         overlay_registry,
@@ -546,7 +578,8 @@ fn exit_naval(
     let coord = crate::sim::movement::target_cell_coord(
         cell.0,
         cell.1,
-        sim.resolved_terrain
+        sim.map
+            .resolved_terrain
             .as_ref()
             .map(crate::map::resolved_terrain::NativeCellQuery::canonical)
             .as_ref(),
@@ -560,11 +593,11 @@ fn exit_naval(
         &sim.fog,
         &mut sim.lifecycle_test_events,
         &mut sim.houses,
-        &mut sim.zone_grid,
-        &mut sim.path_grid,
-        &sim.structure_navigation_cells,
-        &mut sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &mut sim.map.zone_grid,
+        &mut sim.map.path_grid,
+        &sim.map.structure_navigation_cells,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         &mut sim.power_states,
         &sim.trigger_runtime,
         spawned,
@@ -581,11 +614,11 @@ fn exit_naval(
         &sim.fog,
         &mut sim.lifecycle_test_events,
         &mut sim.houses,
-        &mut sim.zone_grid,
-        &mut sim.path_grid,
-        &sim.structure_navigation_cells,
-        &mut sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &mut sim.map.zone_grid,
+        &mut sim.map.path_grid,
+        &sim.map.structure_navigation_cells,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         &mut sim.power_states,
         &sim.trigger_runtime,
         spawned,
@@ -733,12 +766,13 @@ fn exit_land(
         || {
             crate::sim::movement::ground_pose::object_get_coords(
                 producer,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
             )
         },
     );
-    let placed = sim.with_object_placement_scope(|sim| {
-        let spawned = sim.reveal_constructed_object_at_coord_with_overlay_context(
+    let bracket = sim.object_placement_scope.open();
+    let placed = 'placement: {
+        let Some(spawned) = sim.reveal_constructed_object_at_coord_with_overlay_context(
             stable_id,
             coord,
             64,
@@ -746,7 +780,9 @@ fn exit_land(
             rules,
             overlay_registry,
             effects,
-        )?;
+        ) else {
+            break 'placement None;
+        };
         // The native successful suffix44459F..4445C9 re-marks around the
         // second coordinate write. Use the shared Mark/SetLocation owners.
         let mut context = crate::sim::world::UninitContext::new(rules).with_effects(effects);
@@ -756,12 +792,12 @@ fn exit_land(
             &sim.interner,
             &sim.session,
             &mut sim.lifecycle_test_events,
-            &mut sim.zone_grid,
-            &mut sim.path_grid,
-            &mut sim.structure_navigation_cells,
-            &mut sim.resolved_terrain,
-            sim.bridge_state.as_ref(),
-            &mut sim.overlay_grid,
+            &mut sim.map.zone_grid,
+            &mut sim.map.path_grid,
+            &mut sim.map.structure_navigation_cells,
+            &mut sim.map.resolved_terrain,
+            sim.map.bridge_state.as_ref(),
+            &mut sim.map.overlay_grid,
             spawned,
             context.reborrow(),
         );
@@ -780,7 +816,7 @@ fn exit_land(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             producer_id,
@@ -800,12 +836,15 @@ fn exit_land(
         // 0x004445F6 -> 100415B0) clones outside the A8E7AC scope, then
         // resumes at the common return 0x00444971.
         if rules.ares_form() {
-            sim.without_object_placement_scope(|sim| {
+            let suspended = sim.object_placement_scope.suspend();
+            {
                 kick_out_ares_clones(sim, rules, producer_id, spawned, overlay_registry, effects);
-            });
+            }
+            sim.object_placement_scope.resume(suspended);
         }
         Some(spawned)
-    });
+    };
+    sim.object_placement_scope.close(bracket);
     if placed.is_some() {
         BuildingExit::Placed
     } else {
@@ -861,8 +900,8 @@ fn exit_at_dock(
         &sim.house_alliances,
         &sim.team_script_vm,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         &sim.ares_firestorm,
         rules,
         producer_id,
@@ -887,8 +926,9 @@ fn exit_at_dock(
             effects,
         );
     }
-    let placed = sim.with_object_placement_scope(|sim| {
-        let spawned = sim.reveal_constructed_object_at_coord_with_overlay_context(
+    let bracket = sim.object_placement_scope.open();
+    let placed = 'placement: {
+        let Some(spawned) = sim.reveal_constructed_object_at_coord_with_overlay_context(
             stable_id,
             exit.coordinate,
             exit.facing,
@@ -896,7 +936,9 @@ fn exit_at_dock(
             rules,
             overlay_registry,
             effects,
-        )?;
+        ) else {
+            break 'placement None;
+        };
         if arm == ExitArm::Infantry {
             infantry_exit_tail(
                 sim,
@@ -913,7 +955,8 @@ fn exit_at_dock(
             generic_exit_tail(sim, rules, producer_id, spawned, exit.cell, effects);
         }
         Some(spawned)
-    });
+    };
+    sim.object_placement_scope.close(bracket);
     if placed.is_some() {
         BuildingExit::Placed
     } else {
@@ -1184,10 +1227,10 @@ fn infantry_exit_tail(
         &sim.session,
         &mut sim.scenario_rng,
         &sim.houses,
-        sim.zone_grid.as_ref(),
-        sim.path_grid.as_deref(),
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.zone_grid.as_ref(),
+        sim.map.path_grid.as_deref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         rules,
         producer_id,
         spawned,
@@ -1199,9 +1242,11 @@ fn infantry_exit_tail(
     // Ares BuildingClass_KickOutUnit_Infantry (hook 0x00444DBC -> 10041660)
     // clones before the HELLO, with the A8E7AC scope lowered around them.
     if rules.ares_form() {
-        sim.without_object_placement_scope(|sim| {
+        let suspended = sim.object_placement_scope.suspend();
+        {
             kick_out_ares_clones(sim, rules, producer_id, spawned, overlay_registry, effects);
-        });
+        }
+        sim.object_placement_scope.resume(suspended);
     }
     // Shared radio owner supplies HELLO bookkeeping and the
     // literal9 receiver; neither is an invented contact write.
@@ -1212,7 +1257,7 @@ fn infantry_exit_tail(
         &sim.houses,
         &sim.ares_tunnels,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         &mut sim.lifecycle_test_events,
         producer_id,
@@ -1229,7 +1274,7 @@ fn infantry_exit_tail(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             producer_id,
@@ -1457,10 +1502,10 @@ fn generic_exit_tail(
             &sim.terrain_objects,
             &mut sim.scenario_rng,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            sim.path_grid.as_deref(),
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             sim.session.binary_frame(),
             rules,
             &producer,
@@ -1517,11 +1562,11 @@ fn exit_aircraft(
         &sim.fog,
         &mut sim.lifecycle_test_events,
         &mut sim.houses,
-        &mut sim.zone_grid,
-        &mut sim.path_grid,
-        &sim.structure_navigation_cells,
-        &mut sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &mut sim.map.zone_grid,
+        &mut sim.map.path_grid,
+        &sim.map.structure_navigation_cells,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         &mut sim.power_states,
         &sim.trigger_runtime,
         stable_id,
@@ -1542,13 +1587,14 @@ fn exit_aircraft(
         )
         .expect("an aircraft factory has a dock coordinate")
     };
-    let placed = sim.with_object_placement_scope(|sim| {
+    let bracket = sim.object_placement_scope.open();
+    let placed = 'placement: {
         let dock = dock_coordinate(
             &sim.substrate.entities,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.interner,
         );
-        let spawned = sim.reveal_constructed_object_at_coord_with_overlay_context(
+        let Some(spawned) = sim.reveal_constructed_object_at_coord_with_overlay_context(
             stable_id,
             dock,
             rules.general.pose_dir as u8,
@@ -1556,7 +1602,9 @@ fn exit_aircraft(
             rules,
             overlay_registry,
             effects,
-        )?;
+        ) else {
+            break 'placement None;
+        };
         for message in [RadioMessage::Hello, RadioMessage::Tether] {
             radio::transmit(
                 sim,
@@ -1570,7 +1618,7 @@ fn exit_aircraft(
         }
         let pad = dock_coordinate(
             &sim.substrate.entities,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &sim.interner,
         );
         foot_set_location_marked(
@@ -1582,11 +1630,11 @@ fn exit_aircraft(
             &sim.fog,
             &mut sim.lifecycle_test_events,
             &mut sim.houses,
-            &mut sim.zone_grid,
-            &mut sim.path_grid,
-            &sim.structure_navigation_cells,
-            &mut sim.resolved_terrain,
-            &mut sim.overlay_grid,
+            &mut sim.map.zone_grid,
+            &mut sim.map.path_grid,
+            &sim.map.structure_navigation_cells,
+            &mut sim.map.resolved_terrain,
+            &mut sim.map.overlay_grid,
             &mut sim.power_states,
             &sim.trigger_runtime,
             spawned,
@@ -1613,7 +1661,8 @@ fn exit_aircraft(
             );
         }
         Some(spawned)
-    });
+    };
+    sim.object_placement_scope.close(bracket);
     if placed.is_some() {
         BuildingExit::Placed
     } else {

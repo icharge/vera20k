@@ -13,7 +13,7 @@
 //! replays it.
 //! Action 56 adapts the author's ra2-mono QueryTeamSuperweaponProgress and
 //! primary-House/building-selector regression under VERA's GPLv3, reusing the
-//! existing shared owners. See `docs/script-action-56.md` for source mapping;
+//! existing shared owners. See `docs/en/script-action-56.md` for source mapping;
 //! the added authored regressions are not native-execution goldens.
 //!
 //! RESIDUALS:
@@ -134,7 +134,7 @@ impl Simulation {
                         &self.substrate.voxel_anims,
                         &self.terrain_objects,
                         &self.team_script_vm,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         team_id,
                     ) {
                         self.team_fire_super(
@@ -216,7 +216,7 @@ impl Simulation {
                         &self.house_alliances,
                         &self.team_script_vm,
                         &self.houses,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         team_id,
                         leader,
                         argument,
@@ -237,10 +237,10 @@ impl Simulation {
                         &self.team_script_vm,
                         &self.houses,
                         &mut self.scan_batch,
-                        self.zone_grid.as_ref(),
-                        self.path_grid.as_deref(),
-                        self.resolved_terrain.as_ref(),
-                        self.overlay_grid.as_ref(),
+                        self.map.zone_grid.as_ref(),
+                        self.map.path_grid.as_deref(),
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
                         &self.power_states,
                         team_id,
                         leader,
@@ -256,14 +256,14 @@ impl Simulation {
                         &self.substrate.voxel_anims,
                         &self.terrain_objects,
                         &self.team_script_vm,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         team_id,
                     )
                     && let Some(TeamTarget::Cell { x, y }) = team_target_cell_of_coord(
                         &self.substrate.entities,
                         &self.substrate.voxel_anims,
                         &self.terrain_objects,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         target,
                     )
                 {
@@ -295,8 +295,8 @@ impl Simulation {
                         &self.house_alliances,
                         &mut self.team_script_vm,
                         &self.houses,
-                        self.resolved_terrain.as_ref(),
-                        self.overlay_grid.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
                         team_id,
                         Some(target),
                         rules,
@@ -435,7 +435,7 @@ impl Simulation {
                     &self.substrate.voxel_anims,
                     &self.terrain_objects,
                     &self.team_script_vm,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     team_id,
                 ))
             {

@@ -27,6 +27,7 @@
 
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::ext_modules::module_target_before;
 use crate::sim::mission::MissionType;
 use crate::sim::projectile::ProjectileStore;
@@ -139,7 +140,7 @@ pub(super) fn overfly(
         &sim.substrate.entities,
         &sim.terrain_objects,
         &sim.projectiles,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         id,
         Some(target),
     ) > rules.general.paradrop_radius
@@ -166,12 +167,12 @@ pub(super) fn overfly(
     let over_playfield = sim.substrate.entities.get(id).is_some_and(|plane| {
         let location = crate::sim::movement::ground_pose::object_location(
             plane,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
         );
         crate::sim::cell_rect::cell_is_in_playfield_leptons(
             (location.x, location.y, location.z),
             sim.playfield_bounds(),
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
         )
     });
     if over_playfield {
@@ -195,7 +196,11 @@ fn give_up(sim: &mut Simulation, id: u64, rules: &RuleSet, frame_effects: &mut F
         );
     }
     // Wasm module `TargetChanged` (`ext_modules::control`).
-    sim.raise_module_target_changed(rules, frame_effects, id, before);
+    if let Some(event) =
+        ModuleEvent::target_changed(&sim.trigger_runtime, &sim.substrate.entities, id, before)
+    {
+        sim.raise_module_event(rules, frame_effects, event);
+    }
     sim.assign_aircraft_destination(id, None, rules, frame_effects);
     crate::sim::mission::authority::queue_mission(
         &mut sim.substrate.entities,

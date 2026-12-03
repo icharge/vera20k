@@ -117,7 +117,7 @@ pub(crate) fn receive_radio(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             target_sid,
@@ -310,7 +310,7 @@ fn building_receive(
                         &mut sim.projectiles,
                         &mut sim.waves,
                         &mut sim.expiry_listeners,
-                        sim.smudge_grid.as_ref(),
+                        sim.map.smudge_grid.as_ref(),
                         &mut sim.alpha_shapes,
                         building,
                         7,
@@ -323,7 +323,7 @@ fn building_receive(
                         &mut sim.projectiles,
                         &mut sim.waves,
                         &mut sim.expiry_listeners,
-                        sim.smudge_grid.as_ref(),
+                        sim.map.smudge_grid.as_ref(),
                         &mut sim.alpha_shapes,
                         building,
                         18,
@@ -345,10 +345,10 @@ fn building_receive(
                         &mut sim.projectiles,
                         &mut sim.waves,
                         &mut sim.expiry_listeners,
-                        &mut sim.resolved_terrain,
-                        &sim.shared_cell_dummy,
-                        &mut sim.overlay_grid,
-                        &mut sim.smudge_grid,
+                        &mut sim.map.resolved_terrain,
+                        &sim.map.shared_cell_dummy,
+                        &mut sim.map.overlay_grid,
+                        &mut sim.map.smudge_grid,
                         &mut sim.dirty_cells,
                         &sim.power_states,
                         &mut sim.alpha_shapes,
@@ -374,8 +374,8 @@ fn building_receive(
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
                 &sim.reveal_viewers,
-                &sim.path_grid,
-                &sim.resolved_terrain,
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
                 &mut sim.dirty_cells,
                 &mut sim.power_states,
                 &sim.ares_tunnels,
@@ -403,8 +403,8 @@ fn building_receive(
             &mut sim.lifecycle_test_events,
             &mut sim.houses,
             &sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.ares_tunnels,
@@ -428,8 +428,8 @@ fn building_receive(
             &mut sim.lifecycle_test_events,
             &mut sim.houses,
             &sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.ares_tunnels,
@@ -1143,7 +1143,7 @@ fn building_docking(
                         &sim.substrate.entities,
                         building_id,
                         Some(from),
-                        sim.resolved_terrain.as_ref(),
+                        sim.map.resolved_terrain.as_ref(),
                         rules,
                         &sim.interner,
                     )
@@ -1168,11 +1168,11 @@ fn building_docking(
             .is_some_and(|(building, unit)| {
                 let a = crate::sim::movement::ground_pose::object_get_coords(
                     building,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                 );
                 let b = crate::sim::movement::ground_pose::object_get_coords(
                     unit,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                 );
                 crate::util::native_x87::distance_3d_leptons([a.x, a.y, a.z], [b.x, b.y, b.z]) > 128
             });
@@ -1429,9 +1429,31 @@ fn unit_receive(
         RadioMessage::PrepareToDock => {
             unit_prepare_to_dock(sim, unit, sender, payload, rules, effects)
         }
-        // 0x00737A98: a harvester mid-unload leaves it, then the Foot arm.
+        // 0x00737A98..0x00737AF6: a harvester mid-unload leaves it (its latch drop
+        // `run_away_unlatch`, the Scatter, then `run_away_queue_harvest`), then the Foot arm.
         RadioMessage::RunAway => {
-            unit_run_away(sim, unit, rules, effects);
+            if run_away_unlatch(&mut sim.substrate, &sim.interner, unit, rules) {
+                if let Err(cause) = sim.scatter(
+                    unit,
+                    None,
+                    ScatterFlags::new(true, false),
+                    rules,
+                    Some(rules.overlay_registry()),
+                    effects,
+                ) {
+                    log::debug!("RUN_AWAY unit {unit} did not scatter: {cause}");
+                }
+                run_away_queue_harvest(
+                    &sim.substrate.occupancy,
+                    &mut sim.substrate.entities,
+                    &sim.interner,
+                    &sim.houses,
+                    sim.map.resolved_terrain.as_ref(),
+                    &sim.session,
+                    unit,
+                    rules,
+                );
+            }
             foot_receive(sim, unit, sender, msg, payload, rules, effects)
         }
         RadioMessage::CanDock => match sender {
@@ -1581,7 +1603,7 @@ fn unit_hold_still(
                 &sim.houses,
                 &sim.ares_tunnels,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 &mut sim.lifecycle_test_events,
                 unit,
@@ -1598,7 +1620,7 @@ fn unit_hold_still(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             unit,
@@ -1745,9 +1767,10 @@ fn unit_docking(
         // lookups answer None and compare equal.
         let retained_zone = |foot: &crate::sim::game_entity::GameEntity| {
             let (x, y) = foot.navigation.neighbor_state().cell();
-            sim.zone_grid
+            sim.map
+                .zone_grid
                 .as_ref()
-                .zip(sim.resolved_terrain.as_ref())
+                .zip(sim.map.resolved_terrain.as_ref())
                 .and_then(|(zones, terrain)| {
                     zones.get_zone_id_native(terrain, (x as u16, y as u16), movement_zone, false)
                 })
@@ -1762,7 +1785,7 @@ fn unit_docking(
         // Location (vt+0x1B8) is Water (2).
         let on_water = || {
             let at = crate::sim::movement::ground_pose::position_world_coord(&transport.position);
-            sim.resolved_terrain.as_ref().is_some_and(|terrain| {
+            sim.map.resolved_terrain.as_ref().is_some_and(|terrain| {
                 let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
                 let cell = cells.lookup(((at.x / 256) as i16, (at.y / 256) as i16));
                 cells.land_type(cell)
@@ -2053,39 +2076,51 @@ fn unit_prepare_to_dock(
     RadioResponse::Roger
 }
 
-/// RUN_AWAY, `UnitClass::Receive_Radio` case 0x17 (`0x00737A98..0x00737AF6`):
-/// a `Harvester=`/`Weeder=` unit with its unload latch up drops it, scatters
-/// (forced, not no-kidding — the Unit Scatter refuses while Unload is still
-/// current), queues Harvest and commences it when ready.
-fn unit_run_away(sim: &mut Simulation, unit: u64, rules: &RuleSet, effects: &mut FrameEffects<'_>) {
-    let latched_harvester = sim.substrate.entities.get(unit).is_some_and(|entity| {
+/// RUN_AWAY's latch drop, `UnitClass::Receive_Radio` case 0x17
+/// (`0x00737A98..0x00737AF6`): a `Harvester=`/`Weeder=` unit with its unload
+/// latch up drops it. Answers whether it did; [`unit_receive`] then makes the
+/// unit's Scatter (forced, not no-kidding — the Unit Scatter refuses while
+/// Unload is still current) and runs [`run_away_queue_harvest`].
+#[must_use = "a dropped latch owes the unit's Scatter, then run_away_queue_harvest"]
+fn run_away_unlatch(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    unit: u64,
+    rules: &RuleSet,
+) -> bool {
+    let latched_harvester = substrate.entities.get(unit).is_some_and(|entity| {
         entity.miner().is_some_and(|miner| miner.unload_active())
-            && sim
+            && interner
                 .object_type(entity.type_ref(), rules)
                 .is_some_and(|object| object.harvester || object.weeder)
     });
-    if !latched_harvester {
-        return;
+    if latched_harvester {
+        crate::sim::miner::clear_unload_latch(substrate, unit);
     }
-    crate::sim::miner::clear_unload_latch(&mut sim.substrate, unit);
-    if let Err(cause) = sim.scatter(
-        unit,
-        None,
-        ScatterFlags::new(true, false),
-        rules,
-        Some(rules.overlay_registry()),
-        effects,
-    ) {
-        log::debug!("RUN_AWAY unit {unit} did not scatter: {cause}");
-    }
-    let now = sim.session.binary_frame();
+    latched_harvester
+}
+
+/// RUN_AWAY's end, `UnitClass::Receive_Radio` case 0x17
+/// (`0x00737A98..0x00737AF6`), after the Scatter [`unit_receive`] makes for
+/// [`run_away_unlatch`]: the unit queues Harvest and commences it when ready.
+fn run_away_queue_harvest(
+    occupancy: &OccupancyGrid,
+    entities: &mut EntityStore,
+    interner: &StringInterner,
+    houses: &Houses,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    session: &ScenarioSession,
+    unit: u64,
+    rules: &RuleSet,
+) {
+    let now = session.binary_frame();
     let _ = mission_queue_exact(
-        &sim.substrate.occupancy,
-        &mut sim.substrate.entities,
-        &sim.interner,
-        &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.session.binary_frame(),
+        occupancy,
+        &mut *entities,
+        interner,
+        houses,
+        resolved_terrain,
+        session.binary_frame(),
         unit,
         MissionId::from_known(MissionType::Harvest),
         0,
@@ -2093,12 +2128,12 @@ fn unit_run_away(sim: &mut Simulation, unit: u64, rules: &RuleSet, effects: &mut
         &LiveReadyInputProvider { rules },
     );
     mission_host_promote(
-        &sim.substrate.occupancy,
-        &mut sim.substrate.entities,
-        &sim.interner,
-        &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.session.binary_frame(),
+        occupancy,
+        entities,
+        interner,
+        houses,
+        resolved_terrain,
+        session.binary_frame(),
         unit,
         now,
         rules,
@@ -2180,10 +2215,10 @@ fn aircraft_receive(
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                sim.path_grid.as_deref(),
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                sim.map.path_grid.as_deref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 sim.session.binary_frame(),
                 aircraft,
                 rules,
@@ -2196,7 +2231,7 @@ fn aircraft_receive(
                 &sim.houses,
                 &sim.ares_tunnels,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 &mut sim.lifecycle_test_events,
                 aircraft,
@@ -2565,7 +2600,7 @@ fn aircraft_move_here(
                 &sim.houses,
                 &sim.ares_tunnels,
                 &sim.terrain_objects,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 &mut sim.lifecycle_test_events,
                 aircraft,
@@ -2587,7 +2622,7 @@ fn aircraft_move_here(
         &mut sim.substrate.entities,
         &sim.interner,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         aircraft,
         MissionId::from_known(mission),
@@ -2657,8 +2692,8 @@ fn foot_receive(
                 &sim.session,
                 &sim.house_alliances,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 foot,
                 payload,
                 rules,
@@ -2681,8 +2716,8 @@ fn foot_receive(
                 &mut sim.lifecycle_test_events,
                 &mut sim.houses,
                 &sim.reveal_viewers,
-                &sim.path_grid,
-                &sim.resolved_terrain,
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
                 &mut sim.dirty_cells,
                 &mut sim.power_states,
                 &sim.ares_tunnels,
@@ -2719,8 +2754,8 @@ fn foot_receive(
                     &mut sim.lifecycle_test_events,
                     &mut sim.houses,
                     &sim.reveal_viewers,
-                    &sim.path_grid,
-                    &sim.resolved_terrain,
+                    &sim.map.path_grid,
+                    &sim.map.resolved_terrain,
                     &mut sim.dirty_cells,
                     &mut sim.power_states,
                     &sim.ares_tunnels,
@@ -2747,8 +2782,8 @@ fn foot_receive(
             &mut sim.lifecycle_test_events,
             &mut sim.houses,
             &sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             &mut sim.dirty_cells,
             &mut sim.power_states,
             &sim.ares_tunnels,
@@ -2943,11 +2978,11 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.sound_events,
             &sim.team_script_vm,
             &sim.houses,
-            sim.zone_grid.as_ref(),
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            sim.overlay_grid.as_ref(),
+            sim.map.zone_grid.as_ref(),
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            sim.map.overlay_grid.as_ref(),
             &sim.ares_firestorm,
             &sim.ares_tunnels,
             &sim.trigger_runtime,
@@ -2969,7 +3004,7 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             foot,
             MissionId::from_known(MissionType::Guard),
@@ -2982,7 +3017,7 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             foot,
             now,
@@ -2996,7 +3031,7 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             &mut sim.substrate.entities,
             &sim.interner,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             foot,
             MissionId::from_known(MissionType::Guard),

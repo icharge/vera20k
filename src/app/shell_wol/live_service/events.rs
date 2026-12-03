@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::net::SocketAddrV4;
 
-/// Whether a spawn.ini `[Relay] Ticket` is a watch ticket (docs/spawn.md
+/// Whether a spawn.ini `[Relay] Ticket` is a watch ticket (docs/en/spawn.md
 /// "Watching"): the relay protocol's own parser decides, not a version byte
 /// copied here.
 pub(crate) fn relay_ticket_is_watch(ticket: &str) -> bool {
@@ -56,7 +56,7 @@ pub(super) fn apply_event(
     kind: &str,
     payload: Value,
 ) -> Result<()> {
-    // A launcher's watcher hears only its renewals (docs/spawn.md "Watching").
+    // A launcher's watcher hears only its renewals (docs/en/spawn.md "Watching").
     if service.spawned_watch.is_some() && kind != "watch_renewed" {
         return Ok(());
     }
@@ -91,11 +91,21 @@ pub(super) fn apply_event(
             relay_uuid(&id)?;
             let awaited = super::lobby::awaits_watch(state.frontend.wol.as_ref(), &id);
             if let Err(error) = service.receive_watch_start(&id, awaited, || {
+                let rules_source = crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                );
                 let start = prepare_watch(
                     &mut state.frontend,
-                    state.platform.game_config.as_ref(),
+                    &mut state.dialogs,
+                    &state.shell_layout,
+                    &state.maps,
+                    state.config.game_config(),
                     &mut state.match_state,
+                    rules_source,
+                    &state.shell_rules,
                     &state.process_assets,
+                    &state.strings,
                     &state.renderer,
                     decode(payload)?,
                 )?;
@@ -111,10 +121,14 @@ pub(super) fn apply_event(
             }) {
                 log::warn!("Could not watch the match: {error:#}");
                 fail_watch(
+                    &mut state.shell_art,
                     &mut state.frontend,
+                    &mut state.dialogs,
+                    &state.shell_layout,
+                    &state.maps,
                     &state.platform.window,
                     &mut state.match_state,
-                    &state.process_assets,
+                    &state.strings,
                     service,
                     "VERA:WatchCouldNotStart",
                 );
@@ -146,7 +160,7 @@ pub(super) fn apply_event(
             service.relay_granted(crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32);
         }
         // The public lobby this player visits from a game room, whose state
-        // stays as it is (docs/lobby-protocol.md "Visiting the lobby").
+        // stays as it is (docs/en/lobby-protocol.md "Visiting the lobby").
         "joined" if payload["visit"].as_bool() == Some(true) => {
             let joined: wire::Joined = decode(payload)?;
             let members = joined
@@ -239,7 +253,7 @@ pub(super) fn apply_event(
             );
         }
         // The room's host left and the lobby made another player its host
-        // (docs/lobby-protocol.md "Host handover"): what this game agreed
+        // (docs/en/lobby-protocol.md "Host handover"): what this game agreed
         // with the old host is gone, and the room opens again.
         "host_changed" => {
             #[derive(Deserialize)]
@@ -381,11 +395,22 @@ pub(super) fn apply_event(
                 // host's room says it lacks the map. The host's own upload
                 // still waits for the poll, after the lobby's `map_available`.
                 if !state.match_state.session.host() {
+                    let rules_source = crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    );
                     poll_maps(
                         &mut state.frontend,
+                        &mut state.dialogs,
+                        &state.shell_layout,
+                        &state.maps,
                         &state.platform,
+                        &state.config,
                         &mut state.match_state,
+                        rules_source,
+                        &state.shell_rules,
                         &state.process_assets,
+                        &state.strings,
                         &state.renderer,
                         service,
                     );
@@ -395,7 +420,7 @@ pub(super) fn apply_event(
             // own local map and rules to the same server admission gate.
             let agreement = local_agreement(
                 &state.frontend,
-                state.platform.game_config.as_ref(),
+                state.config.game_config(),
                 &state.match_state.session,
                 &mut state.process_assets,
                 service.revision,
@@ -424,7 +449,7 @@ pub(super) fn apply_event(
                 },
             );
         }
-        // The lobby's answer to the host's `/balance` (docs/lobby-protocol.md).
+        // The lobby's answer to the host's `/balance` (docs/en/lobby-protocol.md).
         "balance" => {
             #[derive(Deserialize)]
             struct Team {
@@ -485,11 +510,21 @@ pub(super) fn apply_event(
             let total = payload["byte_length"]
                 .as_u64()
                 .ok_or_else(|| anyhow!("missing map length"))?;
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.shell_route,
+                &state.frontend.screen,
+            );
             maps::available(
                 &mut state.frontend,
+                &mut state.dialogs,
+                &state.shell_layout,
+                &state.maps,
                 &state.platform.window,
                 &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
                 &state.process_assets,
+                &state.strings,
                 &state.renderer,
                 service,
                 digest,
@@ -514,16 +549,25 @@ pub(super) fn apply_event(
                 return Ok(());
             }
             let options = p.hosted_pairing(&local).and_then(|pairing| {
+                let rules = crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    ),
+                    &state.shell_rules,
+                    &state.match_state.sim_runtime,
+                );
                 super::quick_match::online_start_options(
                     &state.frontend,
-                    state.platform.game_config.as_ref(),
-                    &state.match_state,
+                    &state.maps,
+                    state.config.game_config(),
+                    rules,
                     &state.process_assets,
                     pairing,
                 )
             });
             if p.announces_release() {
-                lobby_says_outdated(&mut state.frontend);
+                lobby_says_outdated(&mut state.frontend, state.external_launch.is_external());
             }
             let warning = p.warns_of_other_game();
             service_event(
@@ -608,10 +652,16 @@ pub(super) fn apply_event(
             let admitted = service.receive_lobby_start(payload, |service, start| {
                 // The lobby ended a visit to the public lobby for the match.
                 super::lobby::visit_ends(
+                    &mut state.shell_art,
                     &mut state.frontend,
+                    &mut state.dialogs,
+                    &state.shell_layout,
+                    &state.maps,
                     &state.platform.window,
                     &state.match_state,
+                    &state.shell_rules,
                     &state.process_assets,
+                    &state.strings,
                     &state.renderer,
                 );
                 begin_start(state, service, start)
@@ -633,11 +683,24 @@ pub(super) fn apply_event(
                 } else {
                     // A delayed callback after leaving its setup may finish
                     // only its match. Never leave the player's current room.
+                    let rules = crate::app::shell_rules::active_rules(
+                        crate::app::shell_rules::RulesSource::of(
+                            state.frontend.shell_route,
+                            &state.frontend.screen,
+                        ),
+                        &state.shell_rules,
+                        &state.match_state.sim_runtime,
+                    );
                     notice(
                         &mut state.frontend,
+                        &mut state.dialogs,
+                        &state.shell_layout,
+                        &state.maps,
                         &state.platform.window,
                         &state.match_state,
+                        rules,
                         &state.process_assets,
+                        &state.strings,
                         &state.renderer,
                         &tr(line),
                     );
@@ -724,14 +787,29 @@ pub(super) fn apply_event(
             cancel_pending(&mut state.frontend, &mut state.match_state, service);
             fail_start(state, &text);
         }
-        "error" => notice(
-            &mut state.frontend,
-            &state.platform.window,
-            &state.match_state,
-            &state.process_assets,
-            &state.renderer,
-            &tr("VERA:OnlineServiceRefused"),
-        ),
+        "error" => {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.shell_route,
+                    &state.frontend.screen,
+                ),
+                &state.shell_rules,
+                &state.match_state.sim_runtime,
+            );
+            notice(
+                &mut state.frontend,
+                &mut state.dialogs,
+                &state.shell_layout,
+                &state.maps,
+                &state.platform.window,
+                &state.match_state,
+                rules,
+                &state.process_assets,
+                &state.strings,
+                &state.renderer,
+                &tr("VERA:OnlineServiceRefused"),
+            )
+        }
         _ => {}
     }
     Ok(())

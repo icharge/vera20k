@@ -1,7 +1,7 @@
 //! Script10 / Team6EDB50 and the action-10 arm of Calc_Center6EAEE0.
 //!
 //! Adapted from the author's earlier ra2-mono follow-friendlies work; supplied
-//! under this repository's GPLv3. See docs/script-action-10.md for the source
+//! under this repository's GPLv3. See docs/en/script-action-10.md for the source
 //! mapping and deliberate differences from the C# implementation.
 
 use super::TeamTarget;
@@ -110,7 +110,7 @@ impl Simulation {
     /// target for live joined, stationary, armed Guard members. A tube exit
     /// is a Cell, so it cannot supply a target. The argument is unused.
     /// Evidence: the author's saved instruction-level action-10 dump from
-    /// gamemd.exe; addresses and evidence boundary in docs/script-action-10.md.
+    /// gamemd.exe; addresses and evidence boundary in docs/en/script-action-10.md.
     pub(super) fn team_action_follow_friendlies(
         &mut self,
         team_id: u64,
@@ -134,8 +134,8 @@ impl Simulation {
             &self.house_alliances,
             &mut self.team_script_vm,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             &self.ares_firestorm,
             team_id,
             rules,
@@ -183,7 +183,7 @@ impl Simulation {
             if let Some(held) = entity.attack_target.target()
                 && !target.is_some_and(|target| {
                     NavTargetRef::from(held)
-                        .same_pointer(target.into(), self.resolved_terrain.as_ref())
+                        .same_pointer(target.into(), self.map.resolved_terrain.as_ref())
                 })
             {
                 team_member_clear_target(
@@ -195,8 +195,8 @@ impl Simulation {
                     &self.session,
                     &self.house_alliances,
                     &self.houses,
-                    self.resolved_terrain.as_ref(),
-                    self.overlay_grid.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.overlay_grid.as_ref(),
                     id,
                     rules,
                 );
@@ -234,7 +234,7 @@ impl Simulation {
                     &mut self.substrate.entities,
                     &self.interner,
                     &self.houses,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     self.session.binary_frame(),
                     id,
                     MissionType::Attack,
@@ -249,8 +249,8 @@ impl Simulation {
                     &self.session,
                     &self.house_alliances,
                     &self.houses,
-                    self.resolved_terrain.as_ref(),
-                    self.overlay_grid.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.overlay_grid.as_ref(),
                     id,
                     target.into(),
                     rules,

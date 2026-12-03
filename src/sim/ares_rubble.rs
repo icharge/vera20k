@@ -27,11 +27,12 @@ use crate::sim::combat::destruction_effects::admit_death_anim;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::intern::StringInterner;
 use crate::sim::occupancy::CellObjectMember;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::house_kind;
 use crate::sim::world::native_cell_content;
 use crate::sim::world::techno_select;
 use crate::sim::world::{
-    ConcealOutcome, FrameEffects, PlacementEvidence, Simulation, UninitContext,
+    CallFollowUp, ConcealOutcome, FrameEffects, PlacementEvidence, Simulation, UninitContext,
 };
 
 impl Simulation {
@@ -64,7 +65,7 @@ impl Simulation {
         let location = crate::sim::movement::ground_pose::position_world_coord(&building.position);
         let coords = crate::sim::movement::ground_pose::object_get_coords(
             building,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         );
         // `Facing.current().value256()` (`((raw >> 7) + 1) >> 1`).
         let facing = building.body_facing_dir(self.session.binary_frame());
@@ -78,7 +79,7 @@ impl Simulation {
             &mut self.projectiles,
             &mut self.waves,
             &mut self.expiry_listeners,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             building_id,
         );
@@ -129,17 +130,17 @@ impl Simulation {
                         entity.health.set(strength.min(full));
                     }
                 }
-                let _ = self.with_object_placement_scope(|sim| {
-                    sim.reveal_constructed_object_at_coord_with_overlay_context(
-                        new_id,
-                        location,
-                        facing,
-                        PlacementEvidence::EvaluateMark,
-                        rules,
-                        registry,
-                        effects,
-                    )
-                });
+                let bracket = self.object_placement_scope.open();
+                let _ = self.reveal_constructed_object_at_coord_with_overlay_context(
+                    new_id,
+                    location,
+                    facing,
+                    PlacementEvidence::EvaluateMark,
+                    rules,
+                    registry,
+                    effects,
+                );
+                self.object_placement_scope.close(bracket);
             }
         }
         if let Some(anim) = switch.anim.as_deref() {
@@ -159,10 +160,10 @@ impl Simulation {
                 &mut self.projectiles,
                 &mut self.waves,
                 &mut self.houses,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -179,25 +180,31 @@ impl Simulation {
         }
         new
     }
+}
 
-    /// `BuildingClass_Destroy_RubbleYell @ 10017160` (hook `0x00441F12`): a
-    /// dying building whose type has `Rubble.Destroyed` or
-    /// `Rubble.Destroyed.Remove` switches with the `Rubble.Destroyed*` keys.
-    pub(crate) fn ares_destroy_into_rubble(
-        &mut self,
-        building_id: u64,
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let Some(switch) =
-            rubble_destroyed_switch(&self.substrate.entities, &self.interner, building_id, rules)
-        else {
-            return;
-        };
-        let _ = self.ares_switch_rubble(building_id, &switch, rules, registry, effects);
+/// `BuildingClass_Destroy_RubbleYell @ 10017160` (hook `0x00441F12`): a
+/// dying building whose type has `Rubble.Destroyed` or
+/// `Rubble.Destroyed.Remove` switches with the `Rubble.Destroyed*` keys,
+/// as its last act ([`CallFollowUp::RubbleSwitch`]), which the caller
+/// applies right after the call. `registry`: whether the caller passed
+/// the overlay types.
+pub(crate) fn ares_destroy_into_rubble(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    building_id: u64,
+    rules: &RuleSet,
+    registry: bool,
+) {
+    if rubble_destroyed_switch(entities, interner, building_id, rules).is_some() {
+        call_follow_ups.push(CallFollowUp::RubbleSwitch {
+            building: building_id,
+            registry,
+        });
     }
+}
 
+impl Simulation {
     /// `BuildingClass_Destroy_KickOutOfRubble @ 10017130` (hook `0x00441F2C`)
     /// for the same types, then `BuildingExt::KickOutOfRubble @ 10012970`:
     /// every Foot in each foundation cell's content (the deck list over a
@@ -233,7 +240,7 @@ impl Simulation {
             let feet: Vec<u64> = native_cell_content(
                 &self.substrate.occupancy,
                 &self.terrain_objects,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 cell,
             )
             .filter_map(|member| match member {
@@ -364,7 +371,7 @@ impl Simulation {
 }
 
 /// The `Rubble.Destroyed*` switch of a building's type, when it applies.
-fn rubble_destroyed_switch(
+pub(crate) fn rubble_destroyed_switch(
     entities: &EntityStore,
     interner: &StringInterner,
     building_id: u64,

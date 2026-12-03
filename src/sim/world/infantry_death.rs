@@ -188,10 +188,10 @@ impl InfantryDeathPostlude {
                 &mut world.waves,
                 &mut world.houses,
                 &world.effect_anims,
-                &mut world.resolved_terrain,
-                &world.shared_cell_dummy,
-                &mut world.overlay_grid,
-                &mut world.smudge_grid,
+                &mut world.map.resolved_terrain,
+                &world.map.shared_cell_dummy,
+                &mut world.map.overlay_grid,
+                &mut world.map.smudge_grid,
                 &mut world.dirty_cells,
                 &mut world.alpha_shapes,
                 rules,
@@ -217,10 +217,10 @@ impl InfantryDeathPostlude {
                     &mut world.waves,
                     &mut world.houses,
                     &world.effect_anims,
-                    &mut world.resolved_terrain,
-                    &world.shared_cell_dummy,
-                    &mut world.overlay_grid,
-                    &mut world.smudge_grid,
+                    &mut world.map.resolved_terrain,
+                    &world.map.shared_cell_dummy,
+                    &mut world.map.overlay_grid,
+                    &mut world.map.smudge_grid,
                     &mut world.dirty_cells,
                     &mut world.alpha_shapes,
                     rules,
@@ -316,10 +316,10 @@ impl InfantryDeathPostlude {
                 &mut world.waves,
                 &mut world.houses,
                 &world.effect_anims,
-                &mut world.resolved_terrain,
-                &world.shared_cell_dummy,
-                &mut world.overlay_grid,
-                &mut world.smudge_grid,
+                &mut world.map.resolved_terrain,
+                &world.map.shared_cell_dummy,
+                &mut world.map.overlay_grid,
+                &mut world.map.smudge_grid,
                 &mut world.dirty_cells,
                 &mut world.alpha_shapes,
                 rules,
@@ -356,10 +356,10 @@ impl InfantryDeathPostlude {
                 &mut world.waves,
                 &mut world.houses,
                 &world.effect_anims,
-                &mut world.resolved_terrain,
-                &world.shared_cell_dummy,
-                &mut world.overlay_grid,
-                &mut world.smudge_grid,
+                &mut world.map.resolved_terrain,
+                &world.map.shared_cell_dummy,
+                &mut world.map.overlay_grid,
+                &mut world.map.smudge_grid,
                 &mut world.dirty_cells,
                 &mut world.alpha_shapes,
                 rules,
@@ -789,11 +789,11 @@ impl Simulation {
                 &mut self.sound_events,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
-                &self.path_grid,
-                &self.resolved_terrain,
-                &self.shared_cell_dummy,
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 &self.trigger_runtime,
                 id,
@@ -828,14 +828,14 @@ impl Simulation {
             y,
             z: crate::sim::movement::ground_pose::object_world_z_leptons(
                 entity,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
             ),
         };
         let arm = infantry_death_arm(
             &self.substrate.entities,
             &self.interner,
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
             entity,
             inf_death,
             rules,
@@ -846,7 +846,7 @@ impl Simulation {
                 matches!(arm, InfantryDeathArm::Table(_))
                     && crate::sim::movement::air_movement::current_fly_height(
                         entity,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                     ) < 10
             })
         } else {
@@ -872,10 +872,10 @@ impl Simulation {
                 &mut self.waves,
                 &mut self.houses,
                 &mut self.expiry_listeners,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -913,11 +913,11 @@ impl Simulation {
                     &mut self.sound_events,
                     &self.team_script_vm,
                     &self.houses,
-                    self.zone_grid.as_ref(),
-                    &self.path_grid,
-                    &self.resolved_terrain,
-                    &self.shared_cell_dummy,
-                    self.overlay_grid.as_ref(),
+                    self.map.zone_grid.as_ref(),
+                    &self.map.path_grid,
+                    &self.map.resolved_terrain,
+                    &self.map.shared_cell_dummy,
+                    self.map.overlay_grid.as_ref(),
                     &self.ares_firestorm,
                     &self.trigger_runtime,
                     id,
@@ -943,10 +943,10 @@ impl Simulation {
                         &mut self.waves,
                         &mut self.houses,
                         &mut self.expiry_listeners,
-                        &mut self.resolved_terrain,
-                        &self.shared_cell_dummy,
-                        &mut self.overlay_grid,
-                        &mut self.smudge_grid,
+                        &mut self.map.resolved_terrain,
+                        &self.map.shared_cell_dummy,
+                        &mut self.map.overlay_grid,
+                        &mut self.map.smudge_grid,
                         &mut self.dirty_cells,
                         &mut self.alpha_shapes,
                         rules,
@@ -965,8 +965,8 @@ impl Simulation {
                     &self.interner,
                     &mut self.scenario_rng,
                     &mut self.substrate,
-                    &self.path_grid,
-                    &self.resolved_terrain,
+                    &self.map.path_grid,
+                    &self.map.resolved_terrain,
                     id,
                     rules,
                 ) {
@@ -988,11 +988,11 @@ impl Simulation {
                         &mut self.sound_events,
                         &self.team_script_vm,
                         &self.houses,
-                        self.zone_grid.as_ref(),
-                        &self.path_grid,
-                        &self.resolved_terrain,
-                        &self.shared_cell_dummy,
-                        self.overlay_grid.as_ref(),
+                        self.map.zone_grid.as_ref(),
+                        &self.map.path_grid,
+                        &self.map.resolved_terrain,
+                        &self.map.shared_cell_dummy,
+                        self.map.overlay_grid.as_ref(),
                         &self.ares_firestorm,
                         &self.trigger_runtime,
                         id,
@@ -1021,11 +1021,11 @@ impl Simulation {
                         &mut self.sound_events,
                         &self.team_script_vm,
                         &self.houses,
-                        self.zone_grid.as_ref(),
-                        &self.path_grid,
-                        &self.resolved_terrain,
-                        &self.shared_cell_dummy,
-                        self.overlay_grid.as_ref(),
+                        self.map.zone_grid.as_ref(),
+                        &self.map.path_grid,
+                        &self.map.resolved_terrain,
+                        &self.map.shared_cell_dummy,
+                        self.map.overlay_grid.as_ref(),
                         &self.ares_firestorm,
                         &self.trigger_runtime,
                         id,
@@ -1083,11 +1083,11 @@ impl Simulation {
             &mut self.sound_events,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            &self.path_grid,
-            &self.resolved_terrain,
-            &self.shared_cell_dummy,
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            self.map.overlay_grid.as_ref(),
             &self.ares_firestorm,
             &self.trigger_runtime,
             id,
@@ -1317,7 +1317,7 @@ mod corpse_tests {
             10,
             &sim.session.theater(),
             &rules,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             &mut sim.lighting_sources,
         );
         let nukedie = |sim: &Simulation| {
@@ -1346,6 +1346,55 @@ mod corpse_tests {
                 .is_none_or(|corpse| !corpse.lifecycle.object_alive())
         );
         assert_eq!(nukedie(&sim), 1);
+    }
+
+    /// NPATCH #2950 (NPExt changelog item 38): the same Die1 corpse in the
+    /// same radiation is not re-killed; the corpse finishes its own sequence.
+    #[test]
+    fn npatch_a_corpse_in_radiation_is_not_killed_again() {
+        let (mut sim, mut rules, id) = corpse_scene();
+        rules.set_npatch_fixes_for_test(true);
+        sim.session.set_binary_frame_for_test(10);
+        kill_with_die1(&mut sim, &rules, id);
+        sim.radiation.apply_detonation(
+            crate::sim::radiation::RadDetonation {
+                rx: 5,
+                ry: 5,
+                rad_level: 500,
+                spread: 2,
+                rad_type: None,
+                firing_house: None,
+                invoker: None,
+            },
+            10,
+            &sim.session.theater(),
+            &rules,
+            sim.map.resolved_terrain.as_ref(),
+            &mut sim.lighting_sources,
+        );
+        for frame in 10..24 {
+            sim.session.set_binary_frame_for_test(frame);
+            sim.advance_tick(&[], Some(&rules), None, None, 100);
+            assert!(
+                sim.substrate
+                    .entities
+                    .get(id)
+                    .is_some_and(|corpse| corpse.lifecycle.object_alive()),
+                "frame {frame}: the corpse stays in its own death animation"
+            );
+        }
+        // The Die1 sequence then finishes on its own; no radiation death.
+        for frame in 24..60 {
+            sim.session.set_binary_frame_for_test(frame);
+            sim.advance_tick(&[], Some(&rules), None, None, 100);
+        }
+        assert_eq!(
+            sim.anims()
+                .filter(|(_, anim)| sim.interner.resolve(anim.type_id()) == "NUKEDIE")
+                .count(),
+            0,
+            "no second, radiation death anim"
+        );
     }
 
     /// The InfDeath table (`0x00518D58`) dispatches on `InfDeath - 1` over
@@ -1523,10 +1572,10 @@ mod dead_body_tests {
                 &mut sim.projectiles,
                 &mut sim.waves,
                 &mut sim.houses,
-                &mut sim.resolved_terrain,
-                &sim.shared_cell_dummy,
-                &mut sim.overlay_grid,
-                &mut sim.smudge_grid,
+                &mut sim.map.resolved_terrain,
+                &sim.map.shared_cell_dummy,
+                &mut sim.map.overlay_grid,
+                &mut sim.map.smudge_grid,
                 &mut sim.dirty_cells,
                 &mut sim.alpha_shapes,
                 1,

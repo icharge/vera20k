@@ -76,6 +76,7 @@ pub(super) fn run_state_machine(
     frame_effects: &mut FrameEffects<'_>,
 ) -> BodyResult {
     let terrain = sim
+        .map
         .resolved_terrain
         .as_ref()
         .expect("bridge damage terrain");
@@ -102,8 +103,8 @@ pub(super) fn run_state_machine(
         }
     };
     let overlay = cell_overlay(
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         anchor,
     )
     .overlay_id;
@@ -162,6 +163,7 @@ struct LivePublication<'a> {
 impl LivePublication<'_> {
     fn terrain(&self) -> &ResolvedTerrainGrid {
         self.sim
+            .map
             .resolved_terrain
             .as_ref()
             .expect("live bridge terrain")
@@ -181,16 +183,23 @@ impl LivePublication<'_> {
     /// snapshot that could overwrite a later recursive receiver's writes.
     fn retain_real_write(&mut self, cell: Cell) {
         let Cell::Real(index) = cell else { return };
-        let terrain = self.sim.resolved_terrain.as_ref().expect("live terrain");
-        if !terrain.bridge_flag_authority_matches_shape(&self.sim.real_cell_bridge_flags_0x1180) {
-            *self.sim.real_cell_bridge_flags_0x1180 =
+        let terrain = self
+            .sim
+            .map
+            .resolved_terrain
+            .as_ref()
+            .expect("live terrain");
+        if !terrain.bridge_flag_authority_matches_shape(&self.sim.map.real_cell_bridge_flags_0x1180)
+        {
+            *self.sim.map.real_cell_bridge_flags_0x1180 =
                 terrain.capture_real_cell_bridge_flags_0x1180();
         }
         let resolved = &terrain.cells()[index];
         self.sim
+            .map
             .real_cell_bridge_flags_0x1180
             .set_allocated_cell(index, resolved.bridge_facts.raw_flags);
-        self.sim.dynamic_terrain_cells.record(resolved);
+        self.sim.map.dynamic_terrain_cells.record(resolved);
     }
 }
 
@@ -208,14 +217,15 @@ impl BridgePublicationHost for LivePublication<'_> {
     }
     fn state(&self, cell: Cell) -> u8 {
         cell_overlay(
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             cell,
         )
         .overlay_data
     }
     fn write_flags(&mut self, cell: Cell, flags: u32) {
         self.sim
+            .map
             .resolved_terrain
             .as_mut()
             .unwrap()
@@ -225,7 +235,7 @@ impl BridgePublicationHost for LivePublication<'_> {
     fn write_state(&mut self, cell: Cell, state: u8) {
         match self.real_coord(cell) {
             Some((x, y)) => {
-                if let Some(grid) = self.sim.overlay_grid.as_mut() {
+                if let Some(grid) = self.sim.map.overlay_grid.as_mut() {
                     grid.write_literal_bridge_state(x, y, state);
                 }
             }
@@ -238,6 +248,7 @@ impl BridgePublicationHost for LivePublication<'_> {
     }
     fn write_anchor(&mut self, cell: Cell, anchor: Option<Cell>) {
         self.sim
+            .map
             .resolved_terrain
             .as_mut()
             .unwrap()
@@ -247,7 +258,7 @@ impl BridgePublicationHost for LivePublication<'_> {
     fn clear_overlay(&mut self, cell: Cell) {
         match self.real_coord(cell) {
             Some((x, y)) => {
-                if let Some(grid) = self.sim.overlay_grid.as_mut() {
+                if let Some(grid) = self.sim.map.overlay_grid.as_mut() {
                     grid.clear_literal_overlay_identity(x, y);
                 }
             }
@@ -266,14 +277,44 @@ impl BridgePublicationHost for LivePublication<'_> {
     fn fallout(&mut self, cell: Cell, corrected_deck_level: Option<i16>) {
         self.collapsed = true;
         let point = self.coord(cell);
-        publish_bridge_cell_fallout(
+        // The ground receivers complete before the deck pass and debris RNG.
+        kill_ground_occupants_at(
             self.sim,
+            self.rules,
+            point.0 as u16,
+            point.1 as u16,
+            Some(self.rules.overlay_registry()),
+            &mut self.frame_effects,
+        );
+        publish_bridge_cell_fallout(
+            self.sim.playfield_bounds(),
+            &mut self.sim.substrate,
+            &mut self.sim.interner,
+            &mut self.sim.terrain_objects,
+            &self.sim.ore_growth_config,
+            &mut self.sim.ore_growth_state,
+            &self.sim.session,
+            &self.sim.object_placement_scope,
+            &mut self.sim.scenario_rng,
+            &mut self.sim.native_unique_ids,
+            &self.sim.fog,
+            &mut self.sim.lifecycle_test_events,
+            &mut self.sim.sound_events,
+            &mut self.sim.projectiles,
+            &mut self.sim.waves,
+            &mut self.sim.houses,
+            &mut self.sim.map,
+            &self.sim.bridge_explosions,
+            &self.sim.metallic_debris,
+            &mut self.sim.dirty_cells,
+            &mut self.sim.power_states,
+            &mut self.sim.alpha_shapes,
+            &self.sim.trigger_runtime,
             self.rules,
             PendingBridgeCell {
                 point,
                 corrected_deck_level,
             },
-            Some(self.rules.overlay_registry()),
             &mut self.frame_effects,
         );
     }
@@ -329,20 +370,20 @@ impl BridgePublicationHost for LivePublication<'_> {
     }
     fn zones(&mut self, query: CellCoord) {
         let _ = invalidate_bridge_zones(
-            &self.sim.resolved_terrain,
-            &mut self.sim.bridge_state,
+            &self.sim.map.resolved_terrain,
+            &mut self.sim.map.bridge_state,
             query,
         );
         publish_bridge_navigation(
             self.sim.playfield_bounds(),
             &self.sim.substrate.entities,
             &self.sim.interner,
-            &mut self.sim.zone_grid,
-            &mut self.sim.path_grid,
-            &mut self.sim.structure_navigation_cells,
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.bridge_state.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            &mut self.sim.map.zone_grid,
+            &mut self.sim.map.path_grid,
+            &mut self.sim.map.structure_navigation_cells,
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.bridge_state.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             self.rules,
         );
     }

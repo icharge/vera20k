@@ -17,6 +17,7 @@ use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::combat::{EntityDamageEvent, ReceiverCallFlags};
 use crate::sim::components::DriveCoord;
 use crate::sim::dirty_cells::DirtyCells;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::movement::{ground_pose, locomotor::MovementLayer};
@@ -24,6 +25,7 @@ use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::shroud_refresh::next_allocated_map_cell;
 use crate::sim::world::shroud_refresh::reset_allocated_map_cell_cursor;
+use crate::sim::world::world_spawn::construct_object_limbo_at_height;
 
 impl Simulation {
     /// Execute1186E2C20 -> Map588AC0. Clear footprint identities in the
@@ -35,9 +37,9 @@ impl Simulation {
         trigger_clear_all_smudges(
             self.playfield_bounds(),
             self.playfield_size_height(),
-            self.resolved_terrain.as_ref(),
-            &mut self.native_allocated_cell_cursor,
-            &mut self.smudge_grid,
+            self.map.resolved_terrain.as_ref(),
+            &mut self.map.native_allocated_cell_cursor,
+            &mut self.map.smudge_grid,
             &mut self.dirty_cells,
             rules,
         )
@@ -178,7 +180,7 @@ impl Simulation {
             }
             let strength = object.strength;
             if !recreate_all {
-                let Some(terrain) = self.resolved_terrain.as_ref() else {
+                let Some(terrain) = self.map.resolved_terrain.as_ref() else {
                     return false;
                 };
                 let cell = NativeCellQuery::canonical(terrain).lookup(at);
@@ -231,7 +233,15 @@ impl Simulation {
             // For Buildings, Type+8C=45E880 constructs43B740.
             // Allocation/cast failure is unsafe natively at50D40F. Rust reports
             // unavailable construction rather than inventing a successful no-op.
-            let Some(created) = self.construct_object_limbo_at_height(
+            let Some(created) = construct_object_limbo_at_height(
+                &mut self.substrate,
+                &mut self.interner,
+                &self.session,
+                &self.object_placement_scope,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.houses,
+                &mut self.planning,
                 type_id,
                 owner,
                 0,
@@ -244,7 +254,7 @@ impl Simulation {
                 return false;
             };
             //50D3E3/50D4C9 query Map5657A0 after the actual constructor callbacks.
-            let coord = self.resolved_terrain.as_ref().and_then(|terrain| {
+            let coord = self.map.resolved_terrain.as_ref().and_then(|terrain| {
                 let cells = NativeCellQuery::canonical(terrain);
                 crate::sim::cell_kernel::native_cell_own_coords(cells.lookup(at), &cells).map(
                     |(x, y, z)| DriveCoord {
@@ -285,7 +295,9 @@ impl Simulation {
             match placed {
                 // Wasm module `Birth` (RFC 0001 appendix 4.3) for the
                 // recreated object.
-                Some(placed) => self.raise_module_birth(rules, frame_effects, placed, None),
+                Some(placed) => {
+                    self.raise_module_event(rules, frame_effects, ModuleEvent::birth(placed, None))
+                }
                 //50D421/50D507 call F8 even after the placement method
                 // has already uninitialized a failed new object. Preserve
                 // the shared owner's repeated lifecycle/queue semantics.
@@ -325,18 +337,25 @@ mod tests {
             (11, "British"),
             (12, "Confederation"),
         ] {
-            let id = sim
-                .construct_object_limbo_at_height(
-                    "NANRCT",
-                    name,
-                    0,
-                    0,
-                    0,
-                    0,
-                    &rules,
-                    &mut FrameEffects::default(),
-                )
-                .unwrap();
+            let id = crate::sim::world::world_spawn::construct_object_limbo_at_height(
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.session,
+                &sim.object_placement_scope,
+                &mut sim.scenario_rng,
+                &mut sim.native_unique_ids,
+                &mut sim.houses,
+                &mut sim.planning,
+                "NANRCT",
+                name,
+                0,
+                0,
+                0,
+                0,
+                &rules,
+                &mut FrameEffects::default(),
+            )
+            .unwrap();
             sim.substrate
                 .entities
                 .get_mut(id)

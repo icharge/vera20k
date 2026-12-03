@@ -9,10 +9,13 @@ use crate::sim::intern::StringInterner;
 use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::ground_pose::set_object_height;
+use crate::sim::movement::jumpjet_movement::reinstall_jumpjet_runtime;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::display_registry::entity_display_layer;
 use crate::sim::world::fly_landing::finish_fly_layer_transition;
 use crate::sim::world::fly_landing::foot_land_zone_clear;
+use crate::sim::world::jumpjet_cruise::cruise_process;
+use crate::sim::world::jumpjet_cruise::jumpjet_cruise_runtime;
 use crate::sim::world::{FrameEffects, ObjectSubstrate, Simulation};
 
 impl Simulation {
@@ -64,25 +67,34 @@ impl Simulation {
                 entity_display_layer(
                     &self.substrate.entities,
                     &self.interner,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     stable_id,
                     rules,
                 )
             });
         // A cruising Jumpjet runs the native Update/State3 body
-        // (`world::jumpjet_cruise`).
-        let stats = match self.tick_jumpjet_cruise_one(stable_id, rules, effects)? {
-            // State 5's impact notice UnInits the wreck, so `Process`'s layer
-            // tail finds it dead (`0x0054B16C`); the object turn commits it.
-            Some(stats) if stats.impact => return Ok(stats),
-            Some(stats) => stats,
+        // (`world::jumpjet_cruise`) on the working copy of its instance, which
+        // goes back whatever Process answers.
+        let stats = match jumpjet_cruise_runtime(&self.substrate.entities, stable_id) {
+            Some(mut runtime) => {
+                let stats = cruise_process(self, &mut runtime, stable_id, rules, effects);
+                reinstall_jumpjet_runtime(&mut self.substrate.entities, stable_id, runtime);
+                let stats = stats?;
+                // State 5's impact notice UnInits the wreck, so `Process`'s
+                // layer tail finds it dead (`0x0054B16C`); the object turn
+                // commits it.
+                if stats.impact {
+                    return Ok(stats);
+                }
+                stats
+            }
             None => crate::sim::movement::air_movement::AirMovementTickStats::default(),
         };
         if let Some(before) = jumpjet_layer_before {
             Self::complete_jumpjet_display_process(
                 &self.interner,
                 &mut self.substrate,
-                &self.resolved_terrain,
+                &self.map.resolved_terrain,
                 stable_id,
                 before,
                 rules,
@@ -148,7 +160,7 @@ impl Simulation {
         let before = entity_display_layer(
             &self.substrate.entities,
             &self.interner,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             id,
             rules,
         );
@@ -157,11 +169,11 @@ impl Simulation {
             &mut self.substrate,
             &self.interner,
             &mut self.lifecycle_test_events,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &self.map.structure_navigation_cells,
+            &mut self.map.resolved_terrain,
+            &mut self.map.overlay_grid,
             id,
             rules,
             registry,
@@ -189,7 +201,7 @@ impl Simulation {
                 &self.interner,
                 &self.session,
                 &mut self.substrate,
-                &self.resolved_terrain,
+                &self.map.resolved_terrain,
                 id,
                 rules,
             );
@@ -197,7 +209,7 @@ impl Simulation {
         let after = entity_display_layer(
             &self.substrate.entities,
             &self.interner,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             id,
             rules,
         );
@@ -223,9 +235,9 @@ impl Simulation {
                     &self.substrate.voxel_anims,
                     &self.interner,
                     &self.terrain_objects,
-                    self.zone_grid.as_ref(),
-                    self.resolved_terrain.as_ref(),
-                    self.overlay_grid.as_ref(),
+                    self.map.zone_grid.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.overlay_grid.as_ref(),
                     id,
                     below,
                     rules,
@@ -247,18 +259,18 @@ impl Simulation {
                     &mut self.substrate,
                     &self.interner,
                     &mut self.lifecycle_test_events,
-                    &mut self.zone_grid,
-                    &mut self.path_grid,
-                    &self.structure_navigation_cells,
-                    &mut self.resolved_terrain,
-                    &mut self.overlay_grid,
+                    &mut self.map.zone_grid,
+                    &mut self.map.path_grid,
+                    &self.map.structure_navigation_cells,
+                    &mut self.map.resolved_terrain,
+                    &mut self.map.overlay_grid,
                     id,
                     rules,
                     registry,
                 );
                 let height = crate::sim::movement::air_movement::current_fly_height(
                     self.substrate.entities.get(id).unwrap(),
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                 );
                 set_object_height(
                     self.playfield_bounds(),
@@ -270,13 +282,13 @@ impl Simulation {
                     &self.fog,
                     &mut self.lifecycle_test_events,
                     &mut self.houses,
-                    &mut self.zone_grid,
-                    &mut self.path_grid,
-                    &mut self.structure_navigation_cells,
-                    &mut self.resolved_terrain,
-                    self.bridge_state.as_ref(),
-                    &mut self.overlay_grid,
-                    &mut self.smudge_grid,
+                    &mut self.map.zone_grid,
+                    &mut self.map.path_grid,
+                    &mut self.map.structure_navigation_cells,
+                    &mut self.map.resolved_terrain,
+                    self.map.bridge_state.as_ref(),
+                    &mut self.map.overlay_grid,
+                    &mut self.map.smudge_grid,
                     &mut self.dirty_cells,
                     &mut self.power_states,
                     &self.trigger_runtime,
@@ -294,11 +306,11 @@ impl Simulation {
                     &self.fog,
                     &mut self.lifecycle_test_events,
                     &mut self.houses,
-                    &mut self.zone_grid,
-                    &mut self.path_grid,
-                    &self.structure_navigation_cells,
-                    &mut self.resolved_terrain,
-                    &mut self.overlay_grid,
+                    &mut self.map.zone_grid,
+                    &mut self.map.path_grid,
+                    &self.map.structure_navigation_cells,
+                    &mut self.map.resolved_terrain,
+                    &mut self.map.overlay_grid,
                     &mut self.power_states,
                     &self.trigger_runtime,
                     id,
@@ -319,8 +331,8 @@ impl Simulation {
                     &mut self.lifecycle_test_events,
                     &mut self.houses,
                     &self.reveal_viewers,
-                    &self.path_grid,
-                    self.resolved_terrain.as_ref(),
+                    &self.map.path_grid,
+                    self.map.resolved_terrain.as_ref(),
                     &mut self.dirty_cells,
                     &mut self.power_states,
                     &self.ares_tunnels,
@@ -340,7 +352,7 @@ impl Simulation {
         Self::submit_entity_display(
             &self.interner,
             &mut self.substrate,
-            &self.resolved_terrain,
+            &self.map.resolved_terrain,
             id,
             rules,
             None,
@@ -360,11 +372,11 @@ impl Simulation {
                 &self.fog,
                 &mut self.lifecycle_test_events,
                 &mut self.houses,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                &mut self.overlay_grid,
+                &mut self.map.zone_grid,
+                &mut self.map.path_grid,
+                &self.map.structure_navigation_cells,
+                &mut self.map.resolved_terrain,
+                &mut self.map.overlay_grid,
                 &mut self.power_states,
                 &self.trigger_runtime,
                 id,

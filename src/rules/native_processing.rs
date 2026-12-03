@@ -16,10 +16,6 @@ use crate::rules::object_image::ImageTheater;
 #[cfg(test)]
 use crate::rules::object_type::ObjectCategory;
 #[cfg(test)]
-use crate::rules::prerequisite::Prerequisite;
-#[cfg(test)]
-use crate::rules::prerequisite::PrerequisiteGroup;
-#[cfg(test)]
 use crate::rules::projectile_type::ProjectileArtState;
 use crate::rules::ruleset::RuleSet;
 #[cfg(test)]
@@ -41,8 +37,6 @@ mod processed_type;
 mod registry_state;
 mod type_projections;
 
-#[cfg(test)]
-use ares_house_state::AresCountryState;
 use ares_house_state::{
     AresSideState, SideRegisteredTypes, default_curtain_modifiers, read_ares_type_ref,
     read_valueable_int_vector, read_valueable_type, read_valueable_type_vector,
@@ -371,6 +365,13 @@ impl RulesLayerStack {
         self
     }
 
+    fn npatch_fixes(&self) -> bool {
+        crate::rules::npatch_switch::NPatchInputs::fixes_from_layers(
+            self.npatch_setting,
+            self.layers.iter().map(|layer| &layer.ini),
+        )
+    }
+
     pub fn push(&mut self, kind: RulesLayerKind, ini: IniFile) {
         self.layers.push(RulesLayer { kind, ini });
     }
@@ -560,6 +561,7 @@ impl RulesLayerStack {
             };
         let _ares_way = crate::rules::ares_switch::read_ares_way(registry_state.reads_ares_way);
         let mut processor = RulesPassProcessor::with_registry_state(registry_state);
+        processor.npatch_fixes = self.npatch_fixes();
         processor.image_theater = theater;
         let mut after_map_result = None;
         for (index, (kind, ini)) in self.iter_passes().enumerate() {
@@ -878,9 +880,11 @@ pub(crate) fn process_native_campaign_rules_prepass(
     fixed_art: &IniFile,
     fixed_eva: &EvaRegistry,
     fixed_sounds: &SoundRegistry,
+    npatch_fixes: bool,
 ) -> Result<NativeTypeConstructionTrace, NativeRulesProcessingFailure> {
     let _ares_way = crate::rules::ares_switch::read_ares_way(registry_state.reads_ares_way);
     let mut processor = RulesPassProcessor::with_registry_state(registry_state);
+    processor.npatch_fixes = npatch_fixes;
     if let Some(ini) = scenario_named_ini
         && let Err(error) = processor.apply_pass(ini, fixed_art, fixed_eva, false, fixed_sounds)
     {

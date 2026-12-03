@@ -12,6 +12,7 @@ use crate::sim::entity_store::EntityStore;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
 use crate::sim::projectile::ProjectileTarget;
+use crate::sim::world::CallFollowUp;
 use crate::sim::world::expiry_listeners::{ExpiryListeners, ListenerStores};
 use crate::sim::world::substrate::ObjectKind;
 use crate::sim::world::{FrameEffects, Simulation};
@@ -24,16 +25,18 @@ use super::{
 };
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::sim::airstrike::airstrike_detach_preserves_target;
+use crate::sim::airstrike::airstrike_pointer_expired;
 use crate::sim::anim_class::AnimStore;
 use crate::sim::intern::StringInterner;
 use crate::sim::particles::ParticleSystemStore;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::smudge_grid::SmudgeGrid;
-use crate::sim::spawn_manager::SpawnManagerStore;
+use crate::sim::spawn_manager::{SpawnExpiryTail, SpawnManagerStore};
 use crate::sim::temporal::temporal_pointer_expired;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::wave::WaveStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::alpha_shape::AlphaShapes;
 use crate::sim::world::disk_laser::detach_disk_lasers;
@@ -274,8 +277,11 @@ fn removal_listener_order(
 }
 
 impl Simulation {
-    /// The detach-time targeting sweep: release every object currently shooting
-    /// at `detach_id`, which is leaving play *while still alive*.
+    /// The detach-time targeting sweep (`0x0070D4A0`): release every object
+    /// currently shooting at `target`, an object leaving play *while still
+    /// alive* (`TargetKind::Entity`) or a cell (`TargetKind::Cell`, the
+    /// CellClass pointer the area-damage, cliff, bridge, foundation and
+    /// wall-sale callers pass).
     ///
     /// This is not the pointer-expiry broadcast. The detaching object survives —
     /// it is being sold, changing owner, teleporting, or being detached by area
@@ -307,29 +313,9 @@ impl Simulation {
     ///
     /// After the Restore an aircraft now on Patrol restarts it
     /// (`0x0070D513..0x0070D532`, [`crate::sim::aircraft::restart_patrol_after_restore`]).
-    pub(crate) fn stop_all_targeting_on_detach(
-        &mut self,
-        detach_id: u64,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        self.stop_all_targeting_target(TargetKind::Entity(detach_id), rules, effects);
-    }
-
-    /// AreaDamage, cliff, bridge, foundation and wall-sale callers share the
-    /// 0x0070D4A0 sweep with a CellClass pointer. This is not PointerExpired:
-    /// Restore precedes the conditional target clear, in descending Techno order.
-    pub(crate) fn stop_all_targeting_cell(
-        &mut self,
-        rx: u16,
-        ry: u16,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) -> TargetingSweepReceipt {
-        self.stop_all_targeting_target(TargetKind::Cell(rx, ry), rules, effects)
-    }
-
-    fn stop_all_targeting_target(
+    ///
+    /// The receipt holds only the test log of a cell's detaches.
+    pub(crate) fn stop_all_targeting_target(
         &mut self,
         target: TargetKind,
         rules: &RuleSet,
@@ -351,7 +337,7 @@ impl Simulation {
             }
             if !listener_targets(
                 &self.substrate.entities,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 listener_id,
                 target,
             ) {
@@ -373,7 +359,7 @@ impl Simulation {
 
             let target_cleared = listener_targets(
                 &self.substrate.entities,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 listener_id,
                 target,
             );
@@ -405,11 +391,38 @@ impl Simulation {
             }
         }
         self.team_script_vm
-            .detach_target(target.into(), self.resolved_terrain.as_ref());
+            .detach_target(target.into(), self.map.resolved_terrain.as_ref());
         TargetingSweepReceipt {
             #[cfg(any(test, feature = "test-support"))]
             cell_detaches,
         }
+    }
+
+    /// The sweep ([`Self::stop_all_targeting_target`]) for the object
+    /// `detach_id`, its receipt dropped, as the owner-change, teleport and
+    /// Chronosphere callers make it.
+    #[cfg(test)]
+    pub(crate) fn stop_all_targeting_on_detach(
+        &mut self,
+        detach_id: u64,
+        rules: &RuleSet,
+        effects: &mut FrameEffects<'_>,
+    ) {
+        self.stop_all_targeting_target(TargetKind::Entity(detach_id), rules, effects);
+    }
+
+    /// The sweep ([`Self::stop_all_targeting_target`]) for the cell
+    /// `(rx, ry)`, as the area-damage, cliff, bridge, foundation and
+    /// wall-sale callers make it.
+    #[cfg(test)]
+    pub(crate) fn stop_all_targeting_cell(
+        &mut self,
+        rx: u16,
+        ry: u16,
+        rules: &RuleSet,
+        effects: &mut FrameEffects<'_>,
+    ) -> TargetingSweepReceipt {
+        self.stop_all_targeting_target(TargetKind::Cell(rx, ry), rules, effects)
     }
 }
 
@@ -478,14 +491,29 @@ impl Simulation {
                 rules,
                 effects,
             );
-            // Techno707B24 forwards this manager independently of control.
-            crate::sim::spawn_manager::notify_pointer_expired(
-                self,
+            // Techno707B24 forwards this manager independently of control;
+            // its PointerExpired arm's tail runs here.
+            if let Some(tail) = crate::sim::spawn_manager::notify_pointer_expired(
+                &mut self.substrate,
+                &self.kamikaze,
+                self.session.binary_frame(),
                 listener_id,
                 hut_id,
-                rules,
-                effects,
-            );
+            ) {
+                if tail == SpawnExpiryTail::KillAllSpawns {
+                    crate::sim::spawn_manager::kill_all_spawns_with_context(
+                        self,
+                        listener_id,
+                        UninitContext::new(rules).with_effects(effects),
+                    );
+                }
+                crate::sim::spawn_manager::clear_all_spawn_targets(
+                    self,
+                    listener_id,
+                    rules,
+                    effects,
+                );
+            }
         }
     }
 
@@ -496,7 +524,7 @@ impl Simulation {
     pub(crate) fn shorten_passive_scan_timer(&mut self, id: u64) -> bool {
         shorten_passive_scan_timer(
             &mut self.substrate.entities,
-            *self.object_placement_scope_depth,
+            self.object_placement_scope.depth(),
             &mut self.scenario_rng,
             self.session.binary_frame(),
             id,
@@ -632,7 +660,7 @@ impl Simulation {
         if clears_current_target {
             shorten_passive_scan_timer(
                 &mut self.substrate.entities,
-                *self.object_placement_scope_depth,
+                self.object_placement_scope.depth(),
                 &mut self.scenario_rng,
                 self.session.binary_frame(),
                 listener_id,
@@ -780,7 +808,7 @@ impl Simulation {
         // this zero test. VERA's carrier relation follows the same test.
         let hull_gone = !expired_object_alive
             || expired_health == 0
-            || object_placement_scope_active(*self.object_placement_scope_depth);
+            || object_placement_scope_active(self.object_placement_scope.depth());
         let clear_transporter =
             hull_gone && listener.passenger_role().transporter() == Some(expired_id);
         let clear_passenger_role =
@@ -806,7 +834,7 @@ impl Simulation {
         // only inside ScenarioInit(A8E7AC), after inherited Techno cleanup.
         // It neither depends on removed/control nor rewrites the fire cursor.
         let clear_occupant = listener.category() == EntityCategory::Structure
-            && object_placement_scope_active(*self.object_placement_scope_depth)
+            && object_placement_scope_active(self.object_placement_scope.depth())
             && listener
                 .passenger_role()
                 .occupants()
@@ -956,6 +984,7 @@ impl Simulation {
             && !self.terrain_objects.objects().contains_key(&expired_id)
             && self.projectiles.get(expired_id).is_none()
             && self
+                .map
                 .smudge_grid
                 .as_ref()
                 .and_then(|grid| grid.object(expired_id))
@@ -989,69 +1018,69 @@ impl Simulation {
         self.broadcast_pointer_expired(expired_id, PointerExpiryControl::Uninit, context);
     }
 
-    /// `DispatchPointerExpiredCleanup @ 0x007258D0` with control **0**, as
-    /// `FootClass::Crash` calls it directly (`0x004DED4F`). `Detach_All(false)`
-    /// ([`Self::detach_all`]) ends with the same announcement. It runs the same
-    /// `TechnoClass::PointerExpired` body as the UnInit path over the same
-    /// registered-object roster. The detaching object survives, so no
-    /// House-side BuildConst removal happens here.
-    ///
-    /// **The non-Techno listeners on that roster are control-INSENSITIVE**, read
-    /// this session and no longer a residual:
-    ///
-    /// * `WaveClass::PointerExpired @ 0x0075F610` (vtable `0x007F6BF4 + 0x28`)
-    ///   and `ParticleSystemClass::PointerExpired @ 0x0062FE90` branch on the
-    ///   control only inside the inherited `ObjectClass` call.
-    /// * `AnimClass`'s `+0x28` override is `0x00425150` (vtable
-    ///   `0x007E3354 + 0x28`; its only xref is that slot). It too forwards the
-    ///   control to `ObjectClass::PointerExpired` and takes no further branch on
-    ///   it.
-    /// * `BulletClass::PointerExpired @ 0x004684E0` branches on the control only
-    ///   for its trailing global-vector erase; the `+0x10C` target repair that
-    ///   substitutes `Get_CellClass` at the expired object's last cell — the arm
-    ///   `ProjectileStore::pointer_expired` receives — is unguarded.
-    /// * `ObjectClass::PointerExpired @ 0x005F5230` gates the `+0x30`
-    ///   successor relink on a nonzero control. Terrain's retained cell
-    ///   subsequence follows that gate through the same listener index.
-    ///
-    /// So a torpedo already in flight at a diving submarine falling to the sub's
-    /// last cell instead of tracking it is native behavior, not an approximation.
-    ///
-    /// The victim's FootClass parasite forward is control-insensitive too, so a
-    /// cloaking host releases its parasite; the rules place the released owner.
+    /// For a test: the control-0 announcement ([`announce_detach_all`]) as
+    /// `FootClass::Crash` makes it, applied right after.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn detach_all_pointer_expired(
         &mut self,
         expired_id: u64,
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) {
-        self.announce_detach_all(expired_id, UninitContext::new(rules).with_effects(effects));
-    }
-
-    /// [`Self::detach_all_pointer_expired`] under a caller's context.
-    pub(super) fn announce_detach_all(&mut self, expired_id: u64, context: UninitContext<'_>) {
-        if self.substrate.entities.contains(expired_id) {
-            self.broadcast_pointer_expired(expired_id, PointerExpiryControl::DetachAll, context);
-        }
-    }
-
-    /// Teleport Process7193CC..7193F4 calls Bullet::LoseTarget468430 on every
-    /// matching Bullet in reverse construction order, including non-Logic
-    /// bullets. Stable IDs retain that construction order in the store.
-    pub(crate) fn lose_projectile_targets(&mut self, target_id: u64, rules: &RuleSet) {
-        lose_projectile_targets(
+        announce_detach_all(
             &self.substrate.entities,
-            &self.substrate.spotlights,
-            &self.substrate.particle_systems,
-            &self.interner,
-            &self.terrain_objects,
-            *self.object_placement_scope_depth,
-            &mut self.projectiles,
-            self.resolved_terrain.as_ref(),
-            self.smudge_grid.as_ref(),
-            target_id,
-            rules,
-        )
+            &mut self.substrate.call_follow_ups,
+            expired_id,
+            None,
+        );
+        self.apply_call_follow_ups(rules, effects);
+    }
+}
+
+/// `DispatchPointerExpiredCleanup @ 0x007258D0` with control **0**, as
+/// `FootClass::Crash` calls it directly (`0x004DED4F`), for a stored
+/// object. `Detach_All(false)` ([`Simulation::detach_all`]) ends with the same
+/// announcement. It runs the same `TechnoClass::PointerExpired` body as
+/// the UnInit path over the same registered-object roster. The detaching
+/// object survives, so no House-side BuildConst removal happens here. The
+/// broadcast is the caller's last act ([`CallFollowUp::DetachAllExpired`]),
+/// which its world caller applies right after the call.
+///
+/// **The non-Techno listeners on that roster are control-INSENSITIVE**, read
+/// this session and no longer a residual:
+///
+/// * `WaveClass::PointerExpired @ 0x0075F610` (vtable `0x007F6BF4 + 0x28`)
+///   and `ParticleSystemClass::PointerExpired @ 0x0062FE90` branch on the
+///   control only inside the inherited `ObjectClass` call.
+/// * `AnimClass`'s `+0x28` override is `0x00425150` (vtable
+///   `0x007E3354 + 0x28`; its only xref is that slot). It too forwards the
+///   control to `ObjectClass::PointerExpired` and takes no further branch on
+///   it.
+/// * `BulletClass::PointerExpired @ 0x004684E0` branches on the control only
+///   for its trailing global-vector erase; the `+0x10C` target repair that
+///   substitutes `Get_CellClass` at the expired object's last cell — the arm
+///   `ProjectileStore::pointer_expired` receives — is unguarded.
+/// * `ObjectClass::PointerExpired @ 0x005F5230` gates the `+0x30`
+///   successor relink on a nonzero control. Terrain's retained cell
+///   subsequence follows that gate through the same listener index.
+///
+/// So a torpedo already in flight at a diving submarine falling to the sub's
+/// last cell instead of tracking it is native behavior, not an approximation.
+///
+/// The victim's FootClass parasite forward is control-insensitive too, so a
+/// cloaking host releases its parasite; the rules place the released owner.
+/// `facing`: the reveal direction the caller's lifecycle context carries.
+pub(in crate::sim::world) fn announce_detach_all(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    expired_id: u64,
+    facing: Option<u8>,
+) {
+    if entities.contains(expired_id) {
+        call_follow_ups.push(CallFollowUp::DetachAllExpired {
+            id: expired_id,
+            facing,
+        });
     }
 }
 
@@ -1276,7 +1305,7 @@ fn expiry_listener_index<'w>(
 }
 
 impl Simulation {
-    fn broadcast_pointer_expired(
+    pub(in crate::sim::world) fn broadcast_pointer_expired(
         &mut self,
         expired_id: u64,
         control: PointerExpiryControl,
@@ -1450,7 +1479,7 @@ impl Simulation {
                 Some((cell, tree.object_alive(), tree.health(), false, None))
             })
             .or_else(|| {
-                let smudge = self.smudge_grid.as_ref()?.object(expired_id)?;
+                let smudge = self.map.smudge_grid.as_ref()?.object(expired_id)?;
                 let location = smudge.location();
                 let cell = u16::try_from(crate::util::lepton::lepton_to_cell(location.x))
                     .ok()
@@ -1471,6 +1500,7 @@ impl Simulation {
 
         #[cfg(any(test, feature = "test-support"))]
         if let Some(smudge) = self
+            .map
             .smudge_grid
             .as_ref()
             .and_then(|grid| grid.object(expired_id))
@@ -1491,7 +1521,7 @@ impl Simulation {
                     &self.terrain_objects,
                     &self.projectiles,
                     &self.waves,
-                    &self.smudge_grid,
+                    &self.map.smudge_grid,
                     self.substrate.entities.keys_sorted(),
                 )
                 .into_iter()
@@ -1573,7 +1603,7 @@ impl Simulation {
                 &self.terrain_objects,
                 &self.projectiles,
                 &self.waves,
-                &self.smudge_grid,
+                &self.map.smudge_grid,
                 self.substrate.entities.keys_sorted(),
             )
             .into_iter()
@@ -1627,6 +1657,7 @@ impl Simulation {
                 ObjectKind::Wave => self.waves.get(listener_id).is_some(),
                 ObjectKind::Terrain => self.terrain_objects.get(listener_id).is_some(),
                 ObjectKind::Smudge => self
+                    .map
                     .smudge_grid
                     .as_ref()
                     .and_then(|grid| grid.object(listener_id))
@@ -1670,7 +1701,8 @@ impl Simulation {
                             .map(|tree| (tree.object_alive(), !tree.is_live()))
                     })
                     .or_else(|| {
-                        self.smudge_grid
+                        self.map
+                            .smudge_grid
                             .as_ref()?
                             .object(expired_id)
                             .map(|object| (object.object_alive(), object.in_limbo()))
@@ -1731,15 +1763,29 @@ impl Simulation {
                 // test, so it runs on a cloak dive as well as on UnInit. Ares
                 // 3.0 TechnoClass_PointerGotInvalid_SpawnCloakOwner (1004A910,
                 // hook 0x707B19) skips it for the manager's own owner unless
-                // it is removed, so a cloaking carrier keeps its spawns.
+                // it is removed, so a cloaking carrier keeps its spawns. The
+                // PointerExpired arm's tail runs here.
                 if !(context.rules.ares()
                     && control == PointerExpiryControl::DetachAll
                     && expired_id == listener_id)
-                {
-                    crate::sim::spawn_manager::notify_pointer_expired(
-                        self,
+                    && let Some(tail) = crate::sim::spawn_manager::notify_pointer_expired(
+                        &mut self.substrate,
+                        &self.kamikaze,
+                        self.session.binary_frame(),
                         listener_id,
                         expired_id,
+                    )
+                {
+                    if tail == SpawnExpiryTail::KillAllSpawns {
+                        crate::sim::spawn_manager::kill_all_spawns_with_context(
+                            self,
+                            listener_id,
+                            UninitContext::new(context.rules()).with_effects(context.effects()),
+                        );
+                    }
+                    crate::sim::spawn_manager::clear_all_spawn_targets(
+                        self,
+                        listener_id,
                         context.rules(),
                         context.effects(),
                     );
@@ -1771,12 +1817,23 @@ impl Simulation {
                     context.rules(),
                 );
                 self.apply_call_follow_ups(context.rules(), context.effects());
-                self.airstrike_pointer_expired(
+                airstrike_pointer_expired(
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.sound_events,
+                    &self.houses,
+                    &self.map,
+                    &self.super_weapons,
                     listener_id,
                     expired_id,
                     context.rules(),
                     context.effects(),
                 );
+                self.apply_call_follow_ups(context.rules(), context.effects());
                 // Then the Magnetron links (`0x00707B64..0x00707BAC`), also
                 // outside the control test.
                 self.locomotor_link_pointer_expired(
@@ -1855,9 +1912,9 @@ impl Simulation {
                         &self.substrate.particle_systems,
                         &self.interner,
                         &self.terrain_objects,
-                        *self.object_placement_scope_depth,
-                        self.resolved_terrain.as_ref(),
-                        self.smudge_grid.as_ref(),
+                        self.object_placement_scope.depth(),
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.smudge_grid.as_ref(),
                         expired_id,
                         context.reborrow(),
                     )
@@ -1900,7 +1957,7 @@ impl Simulation {
                                     &self.terrain_objects,
                                     &self.projectiles,
                                     &self.waves,
-                                    self.smudge_grid.as_ref(),
+                                    self.map.smudge_grid.as_ref(),
                                     expired_id,
                                 )
                                 .is_some(),

@@ -329,6 +329,7 @@ impl<'a> FireSubject<'a> {
             }),
             berserk: firer.berserk.is_active(),
             falling: firer.is_falling_down(),
+            crashing: firer.crash.is_crashing(),
             sinking: firer.sinking.is_active(),
             in_open_transport: firer.passenger_role().in_open_transport(),
             // The transport being the target (T9) is [`FirerPart::facts`]'s.
@@ -533,6 +534,7 @@ impl<'a> FireSubject<'a> {
                                 self.rules,
                             ),
                         in_limbo: entity.lifecycle.in_limbo(),
+                        crashing: entity.crash.is_crashing(),
                         sinking: entity.sinking.is_active(),
                         on_bridge: entity.on_bridge(),
                         z: self.terrain().map_or(0, |terrain| {
@@ -1245,10 +1247,10 @@ mod terrain_target_tests {
             Some(&target),
             &world.substrate.entities,
             &world.terrain_objects,
-            world.overlay_grid.as_ref(),
+            world.map.overlay_grid.as_ref(),
             world.session.binary_frame(),
             &world.interner,
-            world.resolved_terrain.as_ref(),
+            world.map.resolved_terrain.as_ref(),
             Some(&world.house_alliances),
         )
         .expect("a live Terrain Object is a selection target");
@@ -1263,8 +1265,8 @@ mod terrain_target_tests {
             alliances: &world.house_alliances,
             active_wave_links: &world.active_wave_links,
             houses: &world.houses,
-            terrain: world.resolved_terrain.as_ref(),
-            overlays: world.overlay_grid.as_ref(),
+            terrain: world.map.resolved_terrain.as_ref(),
+            overlays: world.map.overlay_grid.as_ref(),
             power_states: &world.power_states,
             rules,
             fog: None,
@@ -1282,7 +1284,7 @@ mod terrain_target_tests {
                 &target,
                 &world.substrate.entities,
                 &world.terrain_objects,
-                world.resolved_terrain.as_ref()
+                world.map.resolved_terrain.as_ref()
             )
         );
         assert!(

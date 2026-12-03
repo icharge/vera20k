@@ -19,16 +19,22 @@ use crate::sim::anim_class::AnimWorldCoord;
 use crate::sim::anim_class::bounce_landing_deck_z;
 use crate::sim::anim_class::spawn_named_anim;
 use crate::sim::bounce::BounceOutcome;
+use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::combat::{
     CombatLightRequest, DamageWriteback, EntityDamageEvent, RAD_NO_ATTACKER, ReceiverCallFlags,
     TerrainDamageEvent, world_receiver,
 };
+use crate::sim::dirty_cells::DirtyCells;
+use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
+use crate::sim::light_sources::LightingSources;
 use crate::sim::movement::ground_pose::{object_center_xy, position_world_xy};
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::CellObjectMember;
+use crate::sim::ore_growth::OreGrowthConfig;
+use crate::sim::ore_growth::OreGrowthState;
 use crate::sim::overlay_mark_host::RuntimeOverlayError;
 use crate::sim::projectile::ProjectileCoord;
 use crate::sim::projectile::ProjectileStore;
@@ -40,13 +46,19 @@ use crate::sim::voxel_anim::VoxelAnimAiStep;
 use crate::sim::voxel_anim::VoxelTypeDamage;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
+use crate::sim::world::FrameChannel;
+use crate::sim::world::LoadObjectLifecycle;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::WorldMap;
 use crate::sim::world::cell_content::cell_objects;
 use crate::sim::world::cell_content::next_cell_object;
+use crate::sim::world::gated::DebugTools;
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::ObjectPlacementScope;
 use crate::sim::world::sim_map_services::publish_tiberium_cells;
 use crate::sim::world::sim_object_admission::emit_debris_voxel;
 use crate::sim::world::techno_ai::bounce_cell_is_water;
+use crate::sim::world::terrain_deformation::dig_meteor_craters;
 use crate::sim::world::trigger_camera::trigger_waypoint_coord;
 
 /// The native caller's packet and target-coordinate contract. Anim423A01
@@ -211,8 +223,8 @@ impl Simulation {
                 occupancy: &self.substrate.occupancy,
                 entities: &self.substrate.entities,
                 interner: &self.interner,
-                terrain: self.resolved_terrain.as_ref(),
-                overlays: self.overlay_grid.as_ref(),
+                terrain: self.map.resolved_terrain.as_ref(),
+                overlays: self.map.overlay_grid.as_ref(),
                 rules,
             };
             body.update(&terrain)
@@ -256,8 +268,8 @@ impl Simulation {
                     &self.substrate.occupancy,
                     &self.substrate.entities,
                     &self.interner,
-                    self.resolved_terrain.as_ref(),
-                    self.overlay_grid.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.overlay_grid.as_ref(),
                     old_location,
                     rules,
                 ) {
@@ -283,10 +295,10 @@ impl Simulation {
                             &mut self.sound_events,
                             &mut self.projectiles,
                             &mut self.waves,
-                            &mut self.resolved_terrain,
-                            &self.shared_cell_dummy,
-                            &mut self.overlay_grid,
-                            &mut self.smudge_grid,
+                            &mut self.map.resolved_terrain,
+                            &self.map.shared_cell_dummy,
+                            &mut self.map.overlay_grid,
+                            &mut self.map.smudge_grid,
                             &mut self.dirty_cells,
                             &mut self.alpha_shapes,
                             rules,
@@ -361,15 +373,15 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.entities,
             &self.interner,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             location,
             rules,
         );
         let above = location.z
             >= bounce_landing_deck_z(
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
                 location,
             );
         if water && !above {
@@ -390,10 +402,10 @@ impl Simulation {
                         &mut self.sound_events,
                         &mut self.projectiles,
                         &mut self.waves,
-                        &mut self.resolved_terrain,
-                        &self.shared_cell_dummy,
-                        &mut self.overlay_grid,
-                        &mut self.smudge_grid,
+                        &mut self.map.resolved_terrain,
+                        &self.map.shared_cell_dummy,
+                        &mut self.map.overlay_grid,
+                        &mut self.map.smudge_grid,
                         &mut self.dirty_cells,
                         &mut self.alpha_shapes,
                         rules,
@@ -423,10 +435,10 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.projectiles,
                 &mut self.waves,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -451,10 +463,10 @@ impl Simulation {
                     &mut self.sound_events,
                     &mut self.projectiles,
                     &mut self.waves,
-                    &mut self.resolved_terrain,
-                    &self.shared_cell_dummy,
-                    &mut self.overlay_grid,
-                    &mut self.smudge_grid,
+                    &mut self.map.resolved_terrain,
+                    &self.map.shared_cell_dummy,
+                    &mut self.map.overlay_grid,
+                    &mut self.map.smudge_grid,
                     &mut self.dirty_cells,
                     &mut self.alpha_shapes,
                     rules,
@@ -470,7 +482,53 @@ impl Simulation {
             }
             return false;
         }
-        let changed = self.voxel_anim_expire_damage(type_id, impact, rules, effects);
+        // Expiry74A13E..225: the ExpireAnim, its area, then the area's light.
+        let changed = match voxel_anim_expire_anim(
+            &mut self.substrate,
+            &mut self.interner,
+            &self.voxel_type_damage,
+            &mut self.terrain_objects,
+            &self.ore_growth_config,
+            &mut self.ore_growth_state,
+            &self.session,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &mut self.native_unique_ids,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &mut self.projectiles,
+            &mut self.waves,
+            &mut self.map,
+            &mut self.dirty_cells,
+            &mut self.alpha_shapes,
+            type_id,
+            impact,
+            rules,
+        ) {
+            Some(area) => {
+                let changed = world_receiver::apply_area_damage(
+                    self,
+                    rules,
+                    Some(rules.overlay_registry()),
+                    area.coord,
+                    area.damage,
+                    area.warhead,
+                    true,
+                    (RAD_NO_ATTACKER, None, area.warhead_ref),
+                    effects,
+                )
+                .bridge_state_changed;
+                voxel_anim_expire_light(
+                    &self.voxel_type_damage,
+                    &mut self.combat_light_requests,
+                    type_id,
+                    area,
+                    rules,
+                );
+                changed
+            }
+            None => false,
+        };
         // Tiberian Sun's ExpireSound= at the retained Location on every dry
         // expiry, with or without an ExpireAnim=: Firestorm 2.0 VoxelAnimClass
         // AI 0x0065E482..0x0065E4AF. gamemd has no such sound.
@@ -504,8 +562,8 @@ impl Simulation {
                             &mut self.lifecycle_test_events,
                             &mut self.projectiles,
                             &mut self.waves,
-                            &self.resolved_terrain,
-                            self.smudge_grid.as_ref(),
+                            &self.map.resolved_terrain,
+                            self.map.smudge_grid.as_ref(),
                             &mut self.alpha_shapes,
                             child_id,
                             rules.voxel_anim_type(child_id),
@@ -524,7 +582,28 @@ impl Simulation {
             // Firestorm's meteor craters (Firestorm 2.0 0x65E58D), VERA's
             // terrain deformation.
             if !above {
-                self.dig_meteor_craters(impact, rules, effects);
+                dig_meteor_craters(
+                    self.playfield_bounds(),
+                    self.playfield_size_height(),
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.building_upgrade_art_names,
+                    &self.terrain_objects,
+                    &self.session,
+                    &mut self.scenario_rng,
+                    &self.fog,
+                    &mut self.lifecycle_test_events,
+                    &mut self.lighting_sources,
+                    &mut self.houses,
+                    &mut self.map,
+                    &mut self.dirty_cells,
+                    &mut self.power_states,
+                    &self.trigger_runtime,
+                    impact,
+                    rules,
+                    effects,
+                );
             }
             //74A303..572: ore in the eight neighbours of the impact cell,
             // AdjacentCell89F688 order, never the impact cell itself; each
@@ -536,169 +615,300 @@ impl Simulation {
                         (impact.y / 256).wrapping_add(dy) as u16,
                     )
                 });
-                ore = self.voxel_anim_place_tiberium(rules, &ring);
+                ore = voxel_anim_place_tiberium(
+                    self.playfield_bounds(),
+                    self.playfield_size_height(),
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &mut self.terrain_objects,
+                    &self.ore_growth_config,
+                    &mut self.ore_growth_state,
+                    &self.session,
+                    &self.debug_tools,
+                    &mut self.scenario_rng,
+                    &mut self.native_unique_ids,
+                    &mut self.load_objects,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &mut self.lighting_sources,
+                    &mut self.projectiles,
+                    &mut self.waves,
+                    &self.houses,
+                    &mut self.map,
+                    &mut self.dirty_cells,
+                    &mut self.alpha_shapes,
+                    rules,
+                    &ring,
+                );
             }
         } else if kind.is_tiberium
             && !above
-            && let Some(cell) = Self::map_coord_cell(&self.resolved_terrain, impact.x, impact.y)
+            && let Some(cell) = Self::map_coord_cell(&self.map.resolved_terrain, impact.x, impact.y)
         {
             //74A5B6..6F7: ore in the impact cell (565730).
-            ore = self.voxel_anim_place_tiberium(rules, &[cell]);
+            ore = voxel_anim_place_tiberium(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &self.debug_tools,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.load_objects,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.lighting_sources,
+                &mut self.projectiles,
+                &mut self.waves,
+                &self.houses,
+                &mut self.map,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                rules,
+                &[cell],
+            );
         }
         if let Err(error) = ore {
             log::warn!("voxel debris {id} expired without placing its ore: {error}");
         }
         changed
     }
+}
 
-    /// Expiry74A13E..225: without ExpireAnim, no anim, area or light.
-    fn voxel_anim_expire_damage(
-        &mut self,
-        type_id: VoxelAnimTypeId,
-        impact: IVec3,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) -> bool {
-        let kind = rules.voxel_anim_type(type_id);
-        let Some(expire) = kind.expire_anim.as_deref() else {
-            return false;
-        };
-        spawn_named_anim(
-            self.object_placement_scope_depth(),
-            &mut self.substrate,
-            &mut self.interner,
-            &mut self.terrain_objects,
-            &self.ore_growth_config,
-            &mut self.ore_growth_state,
-            &self.session,
-            &mut self.scenario_rng,
-            &mut self.native_unique_ids,
-            &mut self.lifecycle_test_events,
-            &mut self.sound_events,
-            &mut self.projectiles,
-            &mut self.waves,
-            &mut self.resolved_terrain,
-            &self.shared_cell_dummy,
-            &mut self.overlay_grid,
-            &mut self.smudge_grid,
-            &mut self.dirty_cells,
-            &mut self.alpha_shapes,
-            rules,
-            expire,
-            anim_coord(impact),
-            0,
-            0x2600,
-            -30,
-        );
-        let Some(warhead) = kind.warhead.as_deref().and_then(|name| rules.warhead(name)) else {
-            return false;
-        };
-        let warhead_ref = self.interner.intern(&warhead.id);
-        let coord = ProjectileCoord::new(impact.x, impact.y, impact.z);
-        let damage = voxel_type_damage(&self.voxel_type_damage, type_id, rules);
-        let changed = world_receiver::apply_area_damage(
-            self,
-            rules,
-            Some(rules.overlay_registry()),
-            coord,
-            damage,
-            warhead,
-            true,
-            (RAD_NO_ATTACKER, None, warhead_ref),
-            effects,
-        )
-        .bridge_state_changed;
-        //74A1F6..225 reloads the shared Type value after the nested area.
-        let damage = voxel_type_damage(&self.voxel_type_damage, type_id, rules);
-        self.combat_light_requests.emit(CombatLightRequest::Impact {
-            target_id: None,
-            damage,
-            warhead_ref,
-            coord,
-            force_create: false,
-            flags: 0,
-        });
-        changed
-    }
+/// Expiry74A13E..225 up to its area: without ExpireAnim, no anim, area or
+/// light. The ExpireAnim plays at the Bounce coords `impact`; with a
+/// Warhead, answers the area there for the shared Type damage, which the
+/// caller ([`Simulation::voxel_anim_expiry`]) applies, then lights
+/// ([`voxel_anim_expire_light`]).
+#[must_use = "apply_area_damage the area, then voxel_anim_expire_light"]
+fn voxel_anim_expire_anim<'r>(
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    voxel_type_damage_owner: &VoxelTypeDamage,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    map: &mut WorldMap,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    type_id: VoxelAnimTypeId,
+    impact: IVec3,
+    rules: &'r RuleSet,
+) -> Option<VoxelExpireArea<'r>> {
+    let kind = rules.voxel_anim_type(type_id);
+    let expire = kind.expire_anim.as_deref()?;
+    spawn_named_anim(
+        object_placement_scope.depth(),
+        substrate,
+        interner,
+        terrain_objects,
+        ore_growth_config,
+        ore_growth_state,
+        session,
+        rng,
+        native_unique_ids_slot,
+        lifecycle_test_events,
+        sounds,
+        projectiles,
+        waves,
+        &mut map.resolved_terrain,
+        &map.shared_cell_dummy,
+        &mut map.overlay_grid,
+        &mut map.smudge_grid,
+        dirty_cells,
+        alpha_shapes,
+        rules,
+        expire,
+        anim_coord(impact),
+        0,
+        0x2600,
+        -30,
+    );
+    let warhead = kind
+        .warhead
+        .as_deref()
+        .and_then(|name| rules.warhead(name))?;
+    let warhead_ref = interner.intern(&warhead.id);
+    let coord = ProjectileCoord::new(impact.x, impact.y, impact.z);
+    let damage = voxel_type_damage(voxel_type_damage_owner, type_id, rules);
+    Some(VoxelExpireArea {
+        coord,
+        damage,
+        warhead,
+        warhead_ref,
+    })
+}
 
-    /// Expiry ore74A385..566 (meteor ring) / 74A5F0..6F7 (ordinary): an
-    /// inline copy of PlaceTiberium487190's new-cell arm with amount 0
-    /// ([`crate::sim::tiberium::place_new_tiberium`]), for the Tiberium of
-    /// overlay 0x7F (OverlayToTiberiumIndex5FDD20; TIB2_01, Vinifera, in
-    /// retail). The ring dirties one union rectangle and the ordinary arm
-    /// none; both mark radar per cell. When overlay 0x7F is not Tiberium,
-    /// native reads Tiberiums[-1]; VERA places nothing there.
-    fn voxel_anim_place_tiberium(
-        &mut self,
-        rules: &RuleSet,
-        cells: &[(u16, u16)],
-    ) -> Result<(), RuntimeOverlayError> {
-        use crate::sim::tiberium::{NewTiberiumAdmission, TiberiumPlacementObjectContext};
+/// Expiry's light after its `area`: an Impact light at the area's
+/// coordinate for the Type's damage as the area left it.
+fn voxel_anim_expire_light(
+    voxel_type_damage_owner: &VoxelTypeDamage,
+    combat_light_requests: &mut FrameChannel<CombatLightRequest>,
+    type_id: VoxelAnimTypeId,
+    area: VoxelExpireArea<'_>,
+    rules: &RuleSet,
+) {
+    //74A1F6..225 reloads the shared Type value after the nested area.
+    let damage = voxel_type_damage(voxel_type_damage_owner, type_id, rules);
+    combat_light_requests.emit(CombatLightRequest::Impact {
+        target_id: None,
+        damage,
+        warhead_ref: area.warhead_ref,
+        coord: area.coord,
+        force_create: false,
+        flags: 0,
+    });
+}
 
-        let registry = rules.overlay_registry();
-        let mut placed = Vec::new();
-        for &requested in cells {
-            // VoxelAI74A38C..74A3A2 /74A5ED..74A602 first admits this
-            // cell, then classifies literal Overlay127. A blocked landing
-            // must not dereference an otherwise unused null Tiberium image.
-            let admitted = {
-                let (Some(terrain), Some(grid)) =
-                    (self.resolved_terrain.as_ref(), self.overlay_grid.as_ref())
-                else {
-                    return Ok(());
-                };
-                let objects = TiberiumPlacementObjectContext::new(
-                    &self.substrate.entities,
-                    &self.substrate.occupancy,
-                    &self.substrate.raw_cell_occupation,
-                    rules,
-                    &self.interner,
-                    self.terrain_objects.cell_index(),
-                );
-                crate::sim::tiberium::admit_new_tiberium_target(
-                    grid,
-                    self.terrain_objects.spawning_cells(),
-                    NewTiberiumAdmission::runtime(terrain, objects),
-                    requested,
-                )
-            };
-            let Some(cell) = admitted else {
-                continue;
-            };
-            let Some(type_id) = registry.tiberium_type_for_overlay(&rules.tiberium_types, 0x7F)?
+/// The area an expiry with an ExpireAnim and a Warhead owes at the Bounce
+/// coords ([`voxel_anim_expire_anim`]).
+#[derive(Clone, Copy)]
+struct VoxelExpireArea<'r> {
+    coord: ProjectileCoord,
+    damage: i32,
+    warhead: &'r crate::rules::warhead_type::WarheadType,
+    warhead_ref: InternedId,
+}
+
+/// Expiry ore74A385..566 (meteor ring) / 74A5F0..6F7 (ordinary): an
+/// inline copy of PlaceTiberium487190's new-cell arm with amount 0
+/// ([`crate::sim::tiberium::place_new_tiberium`]), for the Tiberium of
+/// overlay 0x7F (OverlayToTiberiumIndex5FDD20; TIB2_01, Vinifera, in
+/// retail). The ring dirties one union rectangle and the ordinary arm
+/// none; both mark radar per cell. When overlay 0x7F is not Tiberium,
+/// native reads Tiberiums[-1]; VERA places nothing there.
+fn voxel_anim_place_tiberium(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &mut TerrainObjectStore,
+    ore_growth_config: &OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    rng: &mut SimRng,
+    native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
+    load_objects: &mut LoadObjectLifecycle,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    lighting_sources: &mut LightingSources,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    houses: &Houses,
+    map: &mut WorldMap,
+    dirty_cells: &mut DirtyCells,
+    alpha_shapes: &mut AlphaShapes,
+    rules: &RuleSet,
+    cells: &[(u16, u16)],
+) -> Result<(), RuntimeOverlayError> {
+    use crate::sim::tiberium::{NewTiberiumAdmission, TiberiumPlacementObjectContext};
+
+    let registry = rules.overlay_registry();
+    let mut placed = Vec::new();
+    for &requested in cells {
+        // VoxelAI74A38C..74A3A2 /74A5ED..74A602 first admits this
+        // cell, then classifies literal Overlay127. A blocked landing
+        // must not dereference an otherwise unused null Tiberium image.
+        let admitted = {
+            let (Some(terrain), Some(grid)) =
+                (map.resolved_terrain.as_ref(), map.overlay_grid.as_ref())
             else {
-                continue;
+                return Ok(());
             };
-            if let Some(placement) =
-                crate::sim::tiberium::place_new_tiberium(self, rules, registry, cell, type_id, 0)?
-            {
-                placed.push(placement.cell());
-            }
-        }
-        // Ordinary ore keeps the existing batch Recalc policy. The shared
-        // constructor has already completed each lifecycle and special Mark
-        // callback, including nested CellAnim/Start, before the next cell.
-        if !placed.is_empty() {
-            publish_tiberium_cells(
-                self.playfield_bounds(),
-                &self.substrate.entities,
-                &self.interner,
-                *self.object_placement_scope_depth,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &mut self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                self.bridge_state.as_ref(),
-                &mut self.overlay_grid,
-                &mut self.dirty_cells,
+            let objects = TiberiumPlacementObjectContext::new(
+                &substrate.entities,
+                &substrate.occupancy,
+                &substrate.raw_cell_occupation,
                 rules,
-                registry,
-                &placed,
+                &*interner,
+                terrain_objects.cell_index(),
             );
+            crate::sim::tiberium::admit_new_tiberium_target(
+                grid,
+                terrain_objects.spawning_cells(),
+                NewTiberiumAdmission::runtime(terrain, objects),
+                requested,
+            )
+        };
+        let Some(cell) = admitted else {
+            continue;
+        };
+        let Some(type_id) = registry.tiberium_type_for_overlay(&rules.tiberium_types, 0x7F)? else {
+            continue;
+        };
+        if let Some(placement) = crate::sim::tiberium::place_new_tiberium(
+            playfield_bounds,
+            playfield_size_height,
+            object_placement_scope_depth,
+            substrate,
+            interner,
+            terrain_objects,
+            ore_growth_config,
+            ore_growth_state,
+            session,
+            debug_tools,
+            rng,
+            native_unique_ids_slot,
+            load_objects,
+            lifecycle_test_events,
+            sounds,
+            lighting_sources,
+            projectiles,
+            waves,
+            houses,
+            map,
+            dirty_cells,
+            alpha_shapes,
+            rules,
+            registry,
+            cell,
+            type_id,
+            0,
+        )? {
+            placed.push(placement.cell());
         }
-        Ok(())
     }
+    // Ordinary ore keeps the existing batch Recalc policy. The shared
+    // constructor has already completed each lifecycle and special Mark
+    // callback, including nested CellAnim/Start, before the next cell.
+    if !placed.is_empty() {
+        publish_tiberium_cells(
+            playfield_bounds,
+            &substrate.entities,
+            &*interner,
+            object_placement_scope_depth,
+            &mut map.zone_grid,
+            &mut map.path_grid,
+            &mut map.structure_navigation_cells,
+            &mut map.resolved_terrain,
+            map.bridge_state.as_ref(),
+            &mut map.overlay_grid,
+            &mut *dirty_cells,
+            rules,
+            registry,
+            &placed,
+        );
+    }
+    Ok(())
+}
 
+impl Simulation {
     /// Anim4239D3..23A88 / Voxel74A884..929: select the live ground-list
     /// head, test wrapping Manhattan XY radius, dispatch one concrete
     /// receiver, then read Object.Next after all synchronous callbacks.
@@ -711,7 +921,7 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> bool {
-        let Some(cell) = Self::map_coord_cell(&self.resolved_terrain, position.x, position.y)
+        let Some(cell) = Self::map_coord_cell(&self.map.resolved_terrain, position.x, position.y)
         else {
             return false;
         };
@@ -732,7 +942,7 @@ impl Simulation {
                     &self.substrate.occupancy,
                     &self.substrate.entities,
                     &self.terrain_objects,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     target,
                 )
             });
@@ -819,7 +1029,7 @@ impl Simulation {
                 &self.substrate.occupancy,
                 &self.substrate.entities,
                 &self.terrain_objects,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 target,
             );
         }

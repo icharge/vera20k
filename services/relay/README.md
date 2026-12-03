@@ -56,7 +56,7 @@ old/new routes during renewal; Leave acknowledgements, which need no admission,
 share that budget. Leave for a room the relay no longer holds also has a
 relay-wide 512/second. Only permitted handshakes count toward the relay's
 8,192/second: 1,024 players at their own rate, more than the lobby's sessions and
-an hour's new guests together (`../../docs/lobby-protocol.md`). A Pull that
+an hour's new guests together (`../../docs/en/lobby-protocol.md`). A Pull that
 reads the journal spends its sender's own 256/second before it reads.
 Relay-wide input of 16,384 datagrams/second, and ordering output of as many
 packets, count only datagrams that authenticate and pass their sender's own
@@ -134,7 +134,7 @@ Use them to distinguish rate limits, expired grants and authentication failures
 from packet loss and client timeouts.
 
 Modern ordering uses authenticated control kind 4 and a lobby-signed `VO1C` or
-`VO2C` certificate (see `../../docs/lobby-protocol.md`). The relay orders a match of
+`VO2C` certificate (see `../../docs/en/lobby-protocol.md`). The relay orders a match of
 two or more sources, or of one whose `VO2C` flags bit 1 the lobby set: one person
 who watches AI play, ordered so that others can watch it
 (`OrderingCertificate::relay_orders`). It refuses the Ready of any other one-source
@@ -349,7 +349,7 @@ error, naming the outlier's House (or the other side's, if it is the outlier),
 as it reaches the frame after that record.
 
 A federated match spreads its sources over up to six relays, each serving the
-players nearest it. The lobby-signed `VO1F` roster (see `../../docs/lobby-protocol.md`)
+players nearest it. The lobby-signed `VO1F` roster (see `../../docs/en/lobby-protocol.md`)
 rides in every CONFIRM after the cookie; a relay admits only the sources its
 own roster entry homes and recovers the match link key with its ticket key. It
 refuses Ready as an agreement mismatch unless the roster homes exactly the
@@ -382,7 +382,8 @@ coordinator as they arrive, as link kind 3, `[count]` then per report
 them, and its desync travels as a contribution of source 255 (batch ID
 `u64::MAX - 1`, the record's 14 bytes after its frame) for the frame after its
 seal, which every relay emits after that frame's end. Every relay also tells
-every other when it last heard its players (link kind 4, Silence below). Link packets go to the roster
+every other when it last heard its players (link kind 4, Silence below), and
+which of them it names as behind (link kind 5, Behind below). Link packets go to the roster
 address on the relay's existing UDP port and are authenticated by their MAC,
 whatever address they arrive from. Deploy and roll back every relay at once,
 so all run one version: relays of different versions can end the same startup
@@ -395,7 +396,7 @@ build has used (`VF3L` and `VF4L` next), so no two versions share a digit. A
 relay refuses a packet it cannot read: one refused FRAME stalls the
 merged stream, and refused reports leave desyncs and slow players unnoticed.
 Only a new kind whose loss changes no result needs none, as kind 4 did: an
-older relay only leaves that silence untold. The 32-byte link header and the
+older relay only leaves that silence untold, and so did kind 5. The 32-byte link header and the
 MAC domain stay the same in every version, so a relay that authenticates a link
 packet of another version cancels that startup at once. A relay too old to
 know this drops the packet and cancels at its 3-minute loading limit. Relays of
@@ -462,7 +463,7 @@ watchers receive `Inactive` with expected cursor 1. Released games show a game
 server failure; updated games say the match ended without a winner. A normal
 game signs its own ordinary close only after the ordered terminal frame.
 The lobby settles a marked game from the signed results, as described in the
-[federation outcome protocol](../../docs/lobby-protocol.md). Unmarked grants
+[federation outcome protocol](../../docs/en/lobby-protocol.md). Unmarked grants
 and two-relay matches continue to use VF1L. Enable the lobby's gate after all
 selected relays support the marked grants; disable it and drain marked matches
 before rolling relays back.
@@ -565,6 +566,30 @@ another relay's players only once that relay has sent such a report. An older
 relay rejects the kind as malformed, which touches nothing else, and never sends
 it, so its players are never named. Once a relay stops reporting, its link
 down, its players count as silent from the time of its last report.
+
+## Behind
+
+Pacing slows a match only so far (Pace, above), so the relay also tells every
+player who cannot keep up, and the game names them. A pace report carries on a
+run of lagging reports (catching up or behind, with a tick cost), or of
+keeping-up reports, when the one before it is at most 3 seconds old. A Behind
+report in a lagging run at least 10 seconds old (`BEHIND_NOTICE_MS`) names its
+player, across any gap in its reports, until a keeping-up run is 5 seconds old
+(`BEHIND_CLEAR_MS`): a game reports keeping up for up to 2 seconds after a stall
+before its new backlog counts (`PACE_BACKLOG_MS`). A player only catching up, as
+after a hitch, is never named. A game that does not measure its pace (minimized
+or covered, rejoining or leaving) reports keeping up, which ends its name too. While any active player is named
+and not silent, a player's Status ends, after the hop feedback, in `[silent
+sources u32][sources behind u32]`, the first 0 while nobody is silent; while
+nobody is named, it ends as Silence says. The names include the player reading
+them. Released games ignore the extra field, as any appended field.
+
+A relay names its own players by their reports. In a federated match, each time a
+relay tells the others when it last heard its players (Silence), it also sends
+link kind 5, `[LE sources u32]`: those of its active players it names. A relay
+names another relay's players as that relay last told it, and never while they
+are silent. An older relay rejects the kind as malformed, which touches nothing
+else, and never sends it, so its players are never named.
 
 ## Watchers
 

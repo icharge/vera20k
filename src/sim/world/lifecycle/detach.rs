@@ -4,7 +4,6 @@
 use crate::map::entities::EntityCategory;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
-use crate::sim::lifecycle_request::LifecycleRequest;
 use crate::sim::world::{FrameEffects, Simulation};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -17,6 +16,7 @@ use crate::sim::team_script_vm::leave_team;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::lifecycle::object_placement_scope_active;
+use crate::sim::world::lifecycle::pointer_expiry::announce_detach_all;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::lifecycle::reveal::trace_lifecycle_for_test;
 use crate::sim::world::world_commands::object_deselect;
@@ -108,7 +108,7 @@ impl Simulation {
                     &self.houses,
                     &self.ares_tunnels,
                     &self.terrain_objects,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     self.session.binary_frame(),
                     &mut self.lifecycle_test_events,
                     stable_id,
@@ -137,7 +137,7 @@ impl Simulation {
                             &self.houses,
                             &self.ares_tunnels,
                             &self.terrain_objects,
-                            self.resolved_terrain.as_ref(),
+                            self.map.resolved_terrain.as_ref(),
                             self.session.binary_frame(),
                             &mut self.lifecycle_test_events,
                             stable_id,
@@ -153,7 +153,7 @@ impl Simulation {
                 // The Foot prelude leaves the object's team first, unless an
                 // object-placement scope is open (`[0x00A8E7AC]`,
                 // `0x004D9736..0x004D9744`).
-                if all && !object_placement_scope_active(*self.object_placement_scope_depth) {
+                if all && !object_placement_scope_active(self.object_placement_scope.depth()) {
                     leave_team(
                         self.object_placement_scope_depth(),
                         &mut self.substrate.entities,
@@ -181,7 +181,7 @@ impl Simulation {
                         &self.houses,
                         &self.ares_tunnels,
                         &self.terrain_objects,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         self.session.binary_frame(),
                         &mut self.lifecycle_test_events,
                         stable_id,
@@ -236,7 +236,13 @@ impl Simulation {
         if all {
             self.notify_pointer_expired(stable_id, context);
         } else {
-            self.announce_detach_all(stable_id, context);
+            announce_detach_all(
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                stable_id,
+                context.requested_facing(),
+            );
+            self.apply_call_follow_ups(context.rules(), context.effects());
         }
     }
 
@@ -270,7 +276,7 @@ impl Simulation {
             let object = self.object_type(b.type_ref(), rules)?;
             let centre = crate::sim::movement::ground_pose::object_get_coords(
                 b,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
             );
             Some((
                 [
@@ -287,7 +293,7 @@ impl Simulation {
             let Some(at) = self.substrate.entities.get(contact).map(|c| {
                 crate::sim::movement::ground_pose::object_get_coords(
                     c,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                 )
             }) else {
                 continue;
@@ -405,11 +411,11 @@ impl Simulation {
             &mut self.sound_events,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            &self.path_grid,
-            &self.resolved_terrain,
-            &self.shared_cell_dummy,
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            self.map.overlay_grid.as_ref(),
             &self.ares_firestorm,
             &self.ares_tunnels,
             &self.trigger_runtime,
@@ -437,11 +443,11 @@ impl Simulation {
                 &mut self.sound_events,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
-                &self.path_grid,
-                &self.resolved_terrain,
-                &self.shared_cell_dummy,
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 &self.trigger_runtime,
                 stable_id,
@@ -468,11 +474,11 @@ impl Simulation {
                 &mut self.sound_events,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
-                &self.path_grid,
-                &self.resolved_terrain,
-                &self.shared_cell_dummy,
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                &self.map.path_grid,
+                &self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 &self.trigger_runtime,
                 stable_id,
@@ -553,11 +559,11 @@ impl Simulation {
             &mut self.sound_events,
             &self.team_script_vm,
             &self.houses,
-            self.zone_grid.as_ref(),
-            &self.path_grid,
-            &self.resolved_terrain,
-            &self.shared_cell_dummy,
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            &self.map.path_grid,
+            &self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
+            self.map.overlay_grid.as_ref(),
             &self.ares_firestorm,
             &self.ares_tunnels,
             &self.trigger_runtime,
@@ -575,7 +581,7 @@ impl Simulation {
             &self.houses,
             &self.ares_tunnels,
             &self.terrain_objects,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             self.session.binary_frame(),
             &mut self.lifecycle_test_events,
             stable_id,
@@ -610,22 +616,6 @@ impl Simulation {
             &mut self.lifecycle_outputs,
             stable_id,
         );
-    }
-
-    pub(crate) fn apply_lifecycle_request(
-        &mut self,
-        request: LifecycleRequest,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        match request {
-            LifecycleRequest::Uninit {
-                stable_id,
-                reason: _,
-            } => {
-                self.uninit_with_context(stable_id, UninitContext::new(rules).with_effects(effects))
-            }
-        }
     }
 }
 

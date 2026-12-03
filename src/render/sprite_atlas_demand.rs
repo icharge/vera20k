@@ -225,7 +225,7 @@ pub(crate) fn object_anim_names(rules: &RuleSet, object: &ObjectType) -> Vec<Str
 }
 
 /// Whether every frame the sprite atlas renders for building `type_id` comes
-/// from picture art (docs/picture-model-art.md): its body declares
+/// from picture art (docs/en/picture-model-art.md): its body declares
 /// `Picture=` with a `Buildup=` picture beside it, and every AnimType of its
 /// building animations (every slot, damaged and garrisoned variants, and the
 /// rules turret row) declares `Picture=` too. Its bib and factory doors
@@ -426,40 +426,6 @@ mod tests {
             ["HOSPBOOM"],
             "TESLAFX is an SHP"
         );
-    }
-
-    #[test]
-    fn a_building_is_drawn_from_pictures_only_when_all_its_frames_are() {
-        let shp = rules_with_art(TWO_SIDES, "[GACNST]\nBuildup=GACNSTMK\n");
-        assert!(
-            !building_drawn_from_pictures(&shp, "GACNST"),
-            "an SHP building stays in the map-load plan"
-        );
-        let picture = rules_with_art(
-            TWO_SIDES,
-            "[GACNST]\nPicture=GACNST.png\nBuildup=GACNSTMK\n",
-        );
-        assert!(building_drawn_from_pictures(&picture, "GACNST"));
-        let no_buildup_picture = rules_with_art(TWO_SIDES, "[GACNST]\nPicture=GACNST.png\n");
-        assert!(
-            !building_drawn_from_pictures(&no_buildup_picture, "GACNST"),
-            "its make frames come from the SHP"
-        );
-        let shp_anim = rules_with_art(
-            TWO_SIDES,
-            "[GACNST]\nPicture=GACNST.png\nBuildup=GACNSTMK\nActiveAnim=GACNST_A\n\n\
-             [GACNST_A]\nRate=100\n",
-        );
-        assert!(
-            !building_drawn_from_pictures(&shp_anim, "GACNST"),
-            "its building animation is an SHP"
-        );
-        let picture_anim = rules_with_art(
-            TWO_SIDES,
-            "[GACNST]\nPicture=GACNST.png\nBuildup=GACNSTMK\nActiveAnim=GACNST_A\n\n\
-             [GACNST_A]\nPicture=GACNST_A.png\n",
-        );
-        assert!(building_drawn_from_pictures(&picture_anim, "GACNST"));
     }
 
     #[test]

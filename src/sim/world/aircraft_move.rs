@@ -3,9 +3,10 @@
 //! state 0 search `AircraftClass::Find_Attack_Cell @ 0x00418E20`. Both read
 //! live objects and NavCom reservations; the search and the Rate epilogue
 //! draw Scenario RNG. Executable witnesses: tools/spatial_oracle/aircraft_move.*.
-use super::{FrameEffects, Simulation};
+use super::{FrameEffects, Simulation, UninitContext};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::aircraft::carryall::carryall_board_unit;
 use crate::sim::aircraft::carryall::carryall_tote_target;
 use crate::sim::aircraft::{enter_idle_mode_for, move_mission};
 use crate::sim::cell_rect::PlayfieldBounds;
@@ -19,6 +20,7 @@ use crate::sim::movement::{ground_pose, motion_query, nav_target_coordinate};
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::passenger::add_cargo_members;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
@@ -113,12 +115,12 @@ impl Simulation {
             &self.interner,
             &self.terrain_objects,
             &self.session,
-            *self.object_placement_scope_depth,
+            self.object_placement_scope.depth(),
             &mut self.scenario_rng,
             &self.team_script_vm,
-            self.zone_grid.as_ref(),
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.zone_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             id,
             target,
             rules,
@@ -420,7 +422,7 @@ impl move_mission::MoveHost for WorldMove<'_> {
             &self.sim.substrate.entities,
             &self.sim.substrate.voxel_anims,
             &self.sim.terrain_objects,
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
             Some((self.rules, &self.sim.interner)),
         )
         .expect("live aircraft NavCom coordinate");
@@ -434,10 +436,10 @@ impl move_mission::MoveHost for WorldMove<'_> {
             &mut self.sim.scenario_rng,
             &mut self.sim.sound_events,
             &self.sim.houses,
-            self.sim.zone_grid.as_ref(),
-            &self.sim.path_grid,
-            &self.sim.resolved_terrain,
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.zone_grid.as_ref(),
+            &self.sim.map.path_grid,
+            &self.sim.map.resolved_terrain,
+            self.sim.map.overlay_grid.as_ref(),
             self.id,
             coord,
             self.rules,
@@ -454,7 +456,7 @@ impl move_mission::MoveHost for WorldMove<'_> {
             &self.sim.substrate.voxel_anims,
             &self.sim.interner,
             &self.sim.terrain_objects,
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
             self.id,
             self.rules,
         )
@@ -468,7 +470,7 @@ impl move_mission::MoveHost for WorldMove<'_> {
             &self.sim.substrate.voxel_anims,
             &self.sim.interner,
             &self.sim.terrain_objects,
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
             self.id,
             self.rules,
         )
@@ -574,8 +576,8 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
                 &self.sim.house_alliances,
                 &mut self.sim.team_script_vm,
                 &self.sim.houses,
-                self.sim.resolved_terrain.as_ref(),
-                self.sim.overlay_grid.as_ref(),
+                self.sim.map.resolved_terrain.as_ref(),
+                self.sim.map.overlay_grid.as_ref(),
                 team,
                 target,
                 self.rules,
@@ -591,7 +593,7 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
             &self.sim.substrate.entities,
             &self.sim.substrate.voxel_anims,
             &self.sim.terrain_objects,
-            self.sim.resolved_terrain.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
             nav,
         )
         .expect("live aircraft NavCom coordinate");
@@ -605,10 +607,10 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
             &mut self.sim.scenario_rng,
             &mut self.sim.sound_events,
             &self.sim.houses,
-            self.sim.zone_grid.as_ref(),
-            &self.sim.path_grid,
-            &self.sim.resolved_terrain,
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.zone_grid.as_ref(),
+            &self.sim.map.path_grid,
+            &self.sim.map.resolved_terrain,
+            self.sim.map.overlay_grid.as_ref(),
             self.id,
             coord,
             self.rules,
@@ -625,9 +627,9 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
             &self.sim.substrate.voxel_anims,
             &self.sim.interner,
             &self.sim.terrain_objects,
-            self.sim.zone_grid.as_ref(),
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
+            self.sim.map.zone_grid.as_ref(),
+            self.sim.map.resolved_terrain.as_ref(),
+            self.sim.map.overlay_grid.as_ref(),
             self.id,
             nav,
             self.rules,
@@ -694,11 +696,11 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
                 &self.sim.fog,
                 &mut self.sim.lifecycle_test_events,
                 &mut self.sim.houses,
-                &mut self.sim.zone_grid,
-                &mut self.sim.path_grid,
-                &self.sim.structure_navigation_cells,
-                &mut self.sim.resolved_terrain,
-                &mut self.sim.overlay_grid,
+                &mut self.sim.map.zone_grid,
+                &mut self.sim.map.path_grid,
+                &self.sim.map.structure_navigation_cells,
+                &mut self.sim.map.resolved_terrain,
+                &mut self.sim.map.overlay_grid,
                 &mut self.sim.power_states,
                 &self.sim.trigger_runtime,
                 self.id,
@@ -711,11 +713,11 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
                 &mut self.sim.substrate,
                 &self.sim.interner,
                 &mut self.sim.lifecycle_test_events,
-                &mut self.sim.zone_grid,
-                &mut self.sim.path_grid,
-                &self.sim.structure_navigation_cells,
-                &mut self.sim.resolved_terrain,
-                &mut self.sim.overlay_grid,
+                &mut self.sim.map.zone_grid,
+                &mut self.sim.map.path_grid,
+                &self.sim.map.structure_navigation_cells,
+                &mut self.sim.map.resolved_terrain,
+                &mut self.sim.map.overlay_grid,
                 self.id,
                 self.rules,
                 Some(self.rules.overlay_registry()),
@@ -736,9 +738,14 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
         let entity = self.sim.substrate.entities.get(self.id)?;
         let at = ground_pose::position_world_coord(&entity.position);
         let cell = ((at.x / 256) as i16, (at.y / 256) as i16);
-        let bridge = self.sim.resolved_terrain.as_ref().is_some_and(|terrain| {
-            terrain.native_cell_flags(terrain.native_cell_identity(cell)) & 0x100 != 0
-        });
+        let bridge = self
+            .sim
+            .map
+            .resolved_terrain
+            .as_ref()
+            .is_some_and(|terrain| {
+                terrain.native_cell_flags(terrain.native_cell_identity(cell)) & 0x100 != 0
+            });
         let layer = if bridge {
             crate::sim::movement::locomotor::MovementLayer::Bridge
         } else {
@@ -753,9 +760,21 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
         )
     }
 
+    /// State 3's pickup (`0x00417275..0x004172A6`): the Unit's Limbo
+    /// (vt+0xD4), [`carryall_board_unit`], then `CargoClass::AddPassenger @
+    /// 0x004733A0` into the Carryall's hold, which Limbos the Unit again.
     fn pick_up(&mut self, unit: u64) {
-        self.sim
-            .carryall_pick_up(self.id, unit, self.rules, &mut self.effects);
+        let mut context = UninitContext::new(self.rules).with_effects(&mut self.effects);
+        let _ = self.sim.techno_limbo_with_context(unit, context.reborrow());
+        if let Some(size) = carryall_board_unit(
+            &mut self.sim.substrate.entities,
+            &self.sim.interner,
+            unit,
+            self.rules,
+        ) {
+            let _ = self.sim.techno_limbo_with_context(unit, context);
+            let _ = add_cargo_members(&mut self.sim.substrate.entities, self.id, &[(unit, size)]);
+        }
     }
 
     fn epilogue(&mut self) -> i32 {

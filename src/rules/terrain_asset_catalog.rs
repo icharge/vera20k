@@ -82,7 +82,7 @@ impl TerrainAssetCatalog {
                     let image_color = *image_colors
                         .entry(image.to_ascii_uppercase())
                         .or_insert_with(|| {
-                            // VERA-only (docs/picture-model-art.md): a declared
+                            // VERA-only (docs/en/picture-model-art.md): a declared
                             // picture's frame 0 mean colour stands in for the
                             // SHP header's.
                             #[cfg(not(all(
@@ -143,7 +143,7 @@ impl TerrainAssetCatalog {
                 continue;
             };
             let filename = terrain.shape_filename(theater_ext);
-            // VERA-only (docs/picture-model-art.md): a type whose art declares
+            // VERA-only (docs/en/picture-model-art.md): a type whose art declares
             // `Picture=` counts the picture's frames; its SHP is never opened.
             let picture = terrain.declared_picture(art);
             let spawner = terrain.spawns_tiberium && terrain.is_animated;
@@ -412,6 +412,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "slow; CI runs it"]
     fn retail_theater_spawner_keeps_own_shape_when_rules_image_changes() {
         // TerrainType InitTheater71DCD8..71DD3B replaces shape+A4 with
         // <stored type ID>.<theater>, independently of retained ImageFile.
@@ -522,7 +523,7 @@ mod tests {
         );
     }
 
-    /// VERA-only (docs/picture-model-art.md): a TerrainType whose image's
+    /// VERA-only (docs/en/picture-model-art.md): a TerrainType whose image's
     /// art declares `Picture=` takes the picture's frame count for the
     /// spawner timer and its frame 0 mean colour for its radar colour; its
     /// SHP is never opened.

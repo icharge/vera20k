@@ -289,7 +289,19 @@ pub(crate) fn dispatch_mission(
         Some(MissionType::Enter) => sim.aircraft_mission_enter(id, rules, &mut ctx.effects),
         Some(MissionType::Hunt) => sim.aircraft_mission_hunt(id, rules, ctx),
         Some(MissionType::Patrol) => sim.aircraft_mission_patrol(id, rules, ctx),
-        Some(MissionType::Retreat) => retreat_mission::retreat(sim, id, rules, &mut ctx.effects),
+        Some(MissionType::Retreat) => {
+            let delay = retreat_mission::retreat(
+                sim.playfield_bounds(),
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &mut sim.scenario_rng,
+                &sim.houses,
+                &sim.map,
+                id,
+            );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
+            delay
+        }
         Some(MissionType::Unload) => {
             crate::sim::transport_unload::mission_unload(sim, id, rules, registry, &mut ctx.effects)
         }
@@ -298,7 +310,7 @@ pub(crate) fn dispatch_mission(
                 &mut sim.substrate,
                 &sim.terrain_objects,
                 &sim.projectiles,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 id,
                 rules,
             );
@@ -330,8 +342,8 @@ pub(crate) fn dispatch_mission(
                 &sim.projectiles,
                 &mut sim.houses,
                 &sim.reveal_viewers,
-                &sim.path_grid,
-                &sim.resolved_terrain,
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
                 &mut sim.dirty_cells,
                 &mut sim.power_states,
                 &sim.trigger_runtime,
@@ -446,7 +458,7 @@ fn attack_visit(
                 &sim.session,
                 &mut sim.scenario_rng,
                 &sim.fog,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 id,
                 rules,
             );
@@ -467,7 +479,7 @@ fn attack_visit(
                 &sim.terrain_objects,
                 &sim.projectiles,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 id,
                 rules,
@@ -482,7 +494,7 @@ fn attack_visit(
                         &sim.interner,
                         &sim.terrain_objects,
                         &sim.projectiles,
-                        sim.resolved_terrain.as_ref(),
+                        sim.map.resolved_terrain.as_ref(),
                         sim.session.binary_frame(),
                         id,
                         target,

@@ -75,8 +75,9 @@
 //! # Stock actions (5.2)
 //!
 //! Stock actions run through the map trigger executor
-//! (`Simulation::run_untriggered_stock_action`, TActionClass::Execute
-//! `0x006DD8B0`) with no live trigger; the operands are mapped to what
+//! (`Simulation::apply_live_trigger_action`, TActionClass::Execute
+//! `0x006DD8B0`) with no live trigger (`StockActionCall::into_untriggered_action`),
+//! and their effects are published; the operands are mapped to what
 //! `TActionClass::Read @ 0x006DD5B0` would have stored:
 //!
 //! | Kinds | Mapping |
@@ -562,7 +563,7 @@ impl Run<'_, '_, '_, '_> {
 
     /// The coordinate of a cell's center on the ground.
     fn cell_center(&self, (x, y): (u16, u16)) -> Act<DriveCoord> {
-        let terrain = self.sim.resolved_terrain.as_ref();
+        let terrain = self.sim.map.resolved_terrain.as_ref();
         let coord = terrain.and_then(|terrain| {
             let cells = NativeCellQuery::canonical(terrain);
             let cell = cells.lookup((x as i16, y as i16));
@@ -709,7 +710,7 @@ impl Run<'_, '_, '_, '_> {
                         &mut self.sim.trigger_effects,
                         &mut self.sim.sound_events,
                         &mut self.sim.houses,
-                        self.sim.resolved_terrain.as_ref(),
+                        self.sim.map.resolved_terrain.as_ref(),
                         &self.sim.super_weapons,
                         owner,
                         rules,
@@ -725,7 +726,7 @@ impl Run<'_, '_, '_, '_> {
                         &mut self.sim.trigger_effects,
                         &mut self.sim.sound_events,
                         &mut self.sim.houses,
-                        self.sim.resolved_terrain.as_ref(),
+                        self.sim.map.resolved_terrain.as_ref(),
                         &self.sim.super_weapons,
                         owner,
                         rules,
@@ -887,10 +888,10 @@ impl Run<'_, '_, '_, '_> {
                         &mut self.sim.projectiles,
                         &mut self.sim.waves,
                         &mut self.sim.expiry_listeners,
-                        &mut self.sim.resolved_terrain,
-                        &self.sim.shared_cell_dummy,
-                        &mut self.sim.overlay_grid,
-                        &mut self.sim.smudge_grid,
+                        &mut self.sim.map.resolved_terrain,
+                        &self.sim.map.shared_cell_dummy,
+                        &mut self.sim.map.overlay_grid,
+                        &mut self.sim.map.smudge_grid,
                         &mut self.sim.dirty_cells,
                         &self.sim.power_states,
                         &mut self.sim.alpha_shapes,
@@ -1001,7 +1002,9 @@ impl Run<'_, '_, '_, '_> {
             self.ctx.rules,
             &removed,
         );
-        sim.raise_modifiers_expired(self.ctx.rules, self.ctx.frame_effects, &removed);
+        for event in super::ModuleEvent::modifiers_expired(&removed) {
+            sim.raise_module_event(self.ctx.rules, self.ctx.frame_effects, event);
+        }
         Ok(0)
     }
 
@@ -1129,8 +1132,8 @@ impl Run<'_, '_, '_, '_> {
                         alliances: &sim.house_alliances,
                         active_wave_links: &sim.active_wave_links,
                         houses: &sim.houses,
-                        terrain: sim.resolved_terrain.as_ref(),
-                        overlays: sim.overlay_grid.as_ref(),
+                        terrain: sim.map.resolved_terrain.as_ref(),
+                        overlays: sim.map.overlay_grid.as_ref(),
                         power_states: &sim.power_states,
                         rules,
                         fog: None,
@@ -1205,10 +1208,10 @@ impl Run<'_, '_, '_, '_> {
                 &mut self.sim.sound_events,
                 &mut self.sim.projectiles,
                 &mut self.sim.waves,
-                &mut self.sim.resolved_terrain,
-                &self.sim.shared_cell_dummy,
-                &mut self.sim.overlay_grid,
-                &mut self.sim.smudge_grid,
+                &mut self.sim.map.resolved_terrain,
+                &self.sim.map.shared_cell_dummy,
+                &mut self.sim.map.overlay_grid,
+                &mut self.sim.map.smudge_grid,
                 &mut self.sim.dirty_cells,
                 &mut self.sim.alpha_shapes,
                 rules,
@@ -1264,7 +1267,7 @@ impl Run<'_, '_, '_, '_> {
                 &sim.type_tech_levels,
                 &sim.house_alliances,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.ares_tunnels,
                 rules,
                 passenger,
@@ -1367,10 +1370,10 @@ impl Run<'_, '_, '_, '_> {
             &mut self.sim.projectiles,
             &mut self.sim.waves,
             &mut self.sim.houses,
-            &mut self.sim.resolved_terrain,
-            &self.sim.shared_cell_dummy,
-            &mut self.sim.overlay_grid,
-            &mut self.sim.smudge_grid,
+            &mut self.sim.map.resolved_terrain,
+            &self.sim.map.shared_cell_dummy,
+            &mut self.sim.map.overlay_grid,
+            &mut self.sim.map.smudge_grid,
             &mut self.sim.dirty_cells,
             &mut self.sim.alpha_shapes,
             rules,
@@ -1414,10 +1417,10 @@ impl Run<'_, '_, '_, '_> {
             &mut self.sim.waves,
             &mut self.sim.houses,
             &self.sim.effect_anims,
-            &mut self.sim.resolved_terrain,
-            &self.sim.shared_cell_dummy,
-            &mut self.sim.overlay_grid,
-            &mut self.sim.smudge_grid,
+            &mut self.sim.map.resolved_terrain,
+            &self.sim.map.shared_cell_dummy,
+            &mut self.sim.map.overlay_grid,
+            &mut self.sim.map.smudge_grid,
             &mut self.sim.dirty_cells,
             &self.sim.lightning_storm,
             &mut self.sim.alpha_shapes,
@@ -1477,8 +1480,8 @@ impl Run<'_, '_, '_, '_> {
                 &self.sim.house_alliances,
                 &self.sim.team_script_vm,
                 &self.sim.houses,
-                self.sim.resolved_terrain.as_ref(),
-                self.sim.overlay_grid.as_ref(),
+                self.sim.map.resolved_terrain.as_ref(),
+                self.sim.map.overlay_grid.as_ref(),
                 &self.sim.ares_firestorm,
                 id,
                 cell,
@@ -1494,7 +1497,7 @@ impl Run<'_, '_, '_, '_> {
             &self.sim.substrate,
             &self.sim.interner,
             &mut self.sim.scenario_rng,
-            &self.sim.resolved_terrain,
+            &self.sim.map.resolved_terrain,
             cell,
             infantry,
             rules,
@@ -1719,8 +1722,9 @@ impl Run<'_, '_, '_, '_> {
             );
         }
         // Wasm module `Birth` (appendix 4.3) for the object it made.
+        let birth = super::ModuleEvent::birth(placed, None);
         self.sim
-            .raise_module_birth(rules, self.ctx.frame_effects, placed, None);
+            .raise_module_event(rules, self.ctx.frame_effects, birth);
         Ok(placed as i64)
     }
 
@@ -1908,12 +1912,19 @@ impl Run<'_, '_, '_, '_> {
                 }
             }
         }
-        let handled = self.sim.run_untriggered_stock_action(
-            call,
+        // The map trigger executor (TActionClass::Execute 0x006DD8B0) with no live trigger,
+        // then the publication of its effects.
+        let (action, context) = call.into_untriggered_action();
+        let mut effects = Vec::new();
+        let handled = self.sim.apply_live_trigger_action(
+            &action,
+            context,
+            &mut effects,
             self.ctx.rules,
             self.ctx.overlay_registry,
             self.ctx.frame_effects,
         );
+        self.sim.publish_trigger_effects(effects);
         if handled {
             Ok(0)
         } else {

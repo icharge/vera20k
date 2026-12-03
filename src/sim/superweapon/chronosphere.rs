@@ -49,6 +49,7 @@ use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::AnimId;
 use crate::sim::anim_class::AnimStore;
+use crate::sim::combat::TargetKind;
 use crate::sim::components::{DriveCoord, NavTargetRef};
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::house_diplomacy::HouseAlliances;
@@ -61,6 +62,7 @@ use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::ore_growth::OreGrowthConfig;
 use crate::sim::ore_growth::OreGrowthState;
 use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::power_system::PowerStates;
 use crate::sim::production::unit_in_contact_war_factory;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::radar::{RadarEventRequest, RadarEventType};
@@ -77,7 +79,11 @@ use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
+use crate::sim::world::WorldMap;
+use crate::sim::world::ares_kill_cargo;
 use crate::sim::world::gated::LifecycleTestEvents;
+use crate::sim::world::lifecycle::ObjectPlacementScope;
+use crate::sim::world::lifecycle::lose_projectile_targets;
 use crate::sim::world::{SimSoundEvent, Simulation};
 
 /// Leptons case 3, CreateChronoAnim and case 4 each raise their anims
@@ -316,8 +322,8 @@ pub(super) fn launch_warp(
             radar: RadarEventRequest::new(RadarEventType::ImpactSilent, rx, ry),
         });
     }
-    let [dx, dy, dz] = deck_coords(sim.resolved_terrain.as_ref(), target);
-    let [sx, sy, sz] = deck_coords(sim.resolved_terrain.as_ref(), source);
+    let [dx, dy, dz] = deck_coords(sim.map.resolved_terrain.as_ref(), target);
+    let [sx, sy, sz] = deck_coords(sim.map.resolved_terrain.as_ref(), source);
     Simulation::release_super_anim(&mut sim.substrate, &mut sim.super_weapons, owner, sw_type);
     super::spawn_super_anim(
         sim.object_placement_scope_depth(),
@@ -333,10 +339,10 @@ pub(super) fn launch_warp(
         &mut sim.sound_events,
         &mut sim.projectiles,
         &mut sim.waves,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &mut sim.alpha_shapes,
         rules,
@@ -357,10 +363,10 @@ pub(super) fn launch_warp(
         &mut sim.sound_events,
         &mut sim.projectiles,
         &mut sim.waves,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &mut sim.alpha_shapes,
         rules,
@@ -369,9 +375,12 @@ pub(super) fn launch_warp(
     );
     let blocks = native_cells_3x3(source.0, source.1).zip(native_cells_3x3(target.0, target.1));
     for ((x, y), destination_cell) in blocks {
-        let Some(((rx, ry), layer)) =
-            selected_cell_list(sim.resolved_terrain.as_ref(), &sim.shared_cell_dummy, x, y)
-        else {
+        let Some(((rx, ry), layer)) = selected_cell_list(
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+            x,
+            y,
+        ) else {
             continue;
         };
         let mut next = sim
@@ -443,7 +452,7 @@ fn warp_object(
         sim.substrate.entities.get(id).is_some_and(|entity| {
             crate::sim::movement::air_movement::is_high_flying(
                 entity,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 Some((rules, &sim.interner)),
             )
         })
@@ -564,17 +573,44 @@ fn arm_chrono_warp(
             .get(bunker)
             .is_some_and(|building| building.category() == EntityCategory::Structure)
     {
-        crate::sim::docking::bunker_link::clear_bunker(sim, bunker, rules);
+        crate::sim::docking::bunker_link::clear_bunker(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.bunker_wall_events,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.map,
+            &mut sim.dirty_cells,
+            &sim.power_states,
+            &sim.ares_tunnels,
+            &mut sim.alpha_shapes,
+            bunker,
+            rules,
+        );
     }
     let (cx, cy) = warp.destination_cell;
-    let [x, y, z] = deck_coords(sim.resolved_terrain.as_ref(), (cx as u16, cy as u16));
+    let [x, y, z] = deck_coords(sim.map.resolved_terrain.as_ref(), (cx as u16, cy as u16));
     let mut destination = DriveCoord { x, y, z };
     if category == EntityCategory::Unit {
         locomotor_mark_all_occupation_bits(
             &mut sim.substrate,
             &mut sim.lifecycle_test_events,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             id,
             false,
             rules.ares_form(),
@@ -583,10 +619,10 @@ fn arm_chrono_warp(
             sim.playfield_bounds(),
             sim.playfield_size_height(),
             &mut sim.substrate,
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            sim.overlay_grid.as_ref(),
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            sim.map.overlay_grid.as_ref(),
             id,
             -1,
             destination,
@@ -596,8 +632,8 @@ fn arm_chrono_warp(
         sim.apply_call_follow_ups(rules, frame_effects);
         Simulation::object_raw_receiver_at(
             &mut sim.substrate,
-            &sim.path_grid,
-            &sim.resolved_terrain,
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
             id,
             destination,
             false,
@@ -627,10 +663,10 @@ fn arm_chrono_warp(
         // The object's GetCoords (vt+0x48, `0x006CCB99`).
         let here = crate::sim::movement::ground_pose::object_get_coords(
             entity,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
         );
         // Both cells' GetCoords (vt+0x48, `0x00486840`).
-        let terrain = sim.resolved_terrain.as_ref();
+        let terrain = sim.map.resolved_terrain.as_ref();
         let source =
             crate::sim::projectile::cell_ground_coord(terrain, warp.source.0, warp.source.1);
         let target =
@@ -642,7 +678,7 @@ fn arm_chrono_warp(
         };
         // `MapClass::GetCellAt(CoordStruct) @ 0x00565730`.
         destination.z = super::cell_grid::bridge_adjusted_z(
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             (destination.x / 256) as i16,
             (destination.y / 256) as i16,
             destination.z,
@@ -668,7 +704,7 @@ fn arm_chrono_warp(
         &sim.houses,
         &sim.ares_tunnels,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         &mut sim.lifecycle_test_events,
         id,
@@ -883,7 +919,7 @@ pub(super) fn ares_launch_warp(
         let Some(animation) = custom.map_or(Some(fallback.as_str()), Option::as_deref) else {
             continue;
         };
-        let [x, y, z] = deck_coords(sim.resolved_terrain.as_ref(), cell);
+        let [x, y, z] = deck_coords(sim.map.resolved_terrain.as_ref(), cell);
         super::spawn_super_anim(
             sim.object_placement_scope_depth(),
             &mut sim.substrate,
@@ -898,10 +934,10 @@ pub(super) fn ares_launch_warp(
             &mut sim.sound_events,
             &mut sim.projectiles,
             &mut sim.waves,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
             &mut sim.dirty_cells,
             &mut sim.alpha_shapes,
             rules,
@@ -923,7 +959,7 @@ pub(super) fn ares_launch_warp(
         &sim.substrate.occupancy,
         &sim.substrate.entities,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         range,
         source,
     ) {
@@ -1007,7 +1043,7 @@ fn ares_chronoport(
     );
     if !targeting.affects_house().intersects(relation)
         || !super::protect::techno_affected(
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             entity,
             targeting.affects_target(),
         )
@@ -1050,7 +1086,7 @@ fn ares_chronoport(
     let frame = sim.session.binary_frame();
     let in_air = crate::sim::movement::air_movement::is_high_flying(
         entity,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         Some((rules, &sim.interner)),
     );
     if entity.chrono_warp_latch()
@@ -1134,7 +1170,34 @@ fn ares_chronoport(
             .get(bunker)
             .is_some_and(|building| building.category() == EntityCategory::Structure)
     {
-        crate::sim::docking::bunker_link::clear_bunker(sim, bunker, rules);
+        crate::sim::docking::bunker_link::clear_bunker(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &mut sim.bunker_wall_events,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.map,
+            &mut sim.dirty_cells,
+            &sim.power_states,
+            &sim.ares_tunnels,
+            &mut sim.alpha_shapes,
+            bunker,
+            rules,
+        );
     } else if category == EntityCategory::Structure
         && sim
             .substrate
@@ -1152,10 +1215,10 @@ fn ares_chronoport(
             &sim.house_alliances,
             &mut sim.lifecycle_test_events,
             &sim.houses,
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            sim.overlay_grid.as_ref(),
+            &sim.map.path_grid,
+            &sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            sim.map.overlay_grid.as_ref(),
             &sim.ares_tunnels,
             sim.session.binary_frame(),
             id,
@@ -1174,7 +1237,7 @@ fn ares_chronoport(
             &sim.houses,
             &sim.ares_tunnels,
             &sim.terrain_objects,
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
             &mut sim.lifecycle_test_events,
             id,
@@ -1184,12 +1247,25 @@ fn ares_chronoport(
     }
     if chrono.kill_cargo {
         let context = crate::sim::world::UninitContext::new(rules).with_effects(frame_effects);
-        sim.ares_kill_cargo(id, context);
+        ares_kill_cargo(&mut sim.substrate.call_follow_ups, id, context);
+        sim.apply_call_follow_ups(rules, frame_effects);
     }
     if category == EntityCategory::Structure {
-        if let Some(building) =
-            ares_begin_building_chronoshift(sim, rules, warp, id, is_vehicle, frame_effects)
-        {
+        sim.stop_all_targeting_target(TargetKind::Entity(id), rules, frame_effects);
+        if let Some(building) = ares_begin_building_chronoshift(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.object_placement_scope,
+            &mut sim.projectiles,
+            &mut sim.houses,
+            &sim.map,
+            &mut sim.power_states,
+            rules,
+            warp,
+            id,
+            is_vehicle,
+        ) {
             buildings.push(building);
         }
         return;
@@ -1250,34 +1326,51 @@ impl AresChronoWarps {
     }
 }
 
-/// The lambda's Building arm (Ares 3.0 `1006F4D0`): the building becomes
-/// untargetable (the detach sweep `0x0070D4A0`), every Bullet aimed at it
+/// The lambda's Building arm (Ares 3.0 `1006F4D0`) after the caller made the
+/// building untargetable (the detach sweep `0x0070D4A0`,
+/// [`Simulation::stop_all_targeting_target`]): every Bullet aimed at it
 /// loses its target (`0x00468430`), it counts as warped out (`+0x270`, with
 /// BuildingExt `AboutToChronoshift`), its owner rechecks tech tree and
 /// power, and its temporal goes offline (`0x004521C0`: the online latch
 /// and slot anims). The redraw (`UpdatePlacement(Redraw)`) is presentation.
 /// Its target is its cell moved by the target's offset from the source.
 fn ares_begin_building_chronoshift(
-    sim: &mut Simulation,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    object_placement_scope: &ObjectPlacementScope,
+    projectiles: &mut ProjectileStore,
+    houses: &mut Houses,
+    map: &WorldMap,
+    power_states: &mut PowerStates,
     rules: &RuleSet,
     warp: &AresChronoWarp,
     id: u64,
     is_vehicle: bool,
-    frame_effects: &mut FrameEffects<'_>,
 ) -> Option<AresChronoWarpBuilding> {
-    sim.stop_all_targeting_on_detach(id, rules, frame_effects);
-    sim.lose_projectile_targets(id, rules);
-    let entity = sim.substrate.entities.get_mut(id)?;
+    lose_projectile_targets(
+        &substrate.entities,
+        &substrate.spotlights,
+        &substrate.particle_systems,
+        interner,
+        terrain_objects,
+        object_placement_scope.depth(),
+        projectiles,
+        map.resolved_terrain.as_ref(),
+        map.smudge_grid.as_ref(),
+        id,
+        rules,
+    );
+    let entity = substrate.entities.get_mut(id)?;
     entity.begin_ares_chronoshift();
     let owner = entity.owner();
     let (rx, ry) = (entity.position.rx() as i16, entity.position.ry() as i16);
-    sim.houses.request_house_tech_tree_recheck(owner);
-    Simulation::invalidate_house_power(&sim.houses, &mut sim.power_states, owner, false);
-    sim.substrate
-        .set_building_online_for_temporal(id, false, rules.ares_form());
-    let entity = sim.substrate.entities.get(id)?;
+    houses.request_house_tech_tree_recheck(owner);
+    Simulation::invalidate_house_power(houses, power_states, owner, false);
+    substrate.set_building_online_for_temporal(id, false, rules.ares_form());
+    let entity = substrate.entities.get(id)?;
     let origin =
-        crate::sim::movement::ground_pose::object_location(entity, sim.resolved_terrain.as_ref());
+        crate::sim::movement::ground_pose::object_location(entity, map.resolved_terrain.as_ref());
     let target = (
         rx.wrapping_sub(warp.source.0 as i16)
             .wrapping_add(warp.target.0 as i16),
@@ -1429,8 +1522,8 @@ fn ares_chrono_warp_put_back(
                 &sim.session,
                 &sim.debug_tools,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
-                sim.overlay_grid.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
+                sim.map.overlay_grid.as_ref(),
                 rules,
                 overlay_registry,
                 object,
@@ -1443,7 +1536,7 @@ fn ares_chrono_warp_put_back(
             continue;
         }
         let [x, y, z] = deck_coords(
-            sim.resolved_terrain.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
             (cell.0 as u16, cell.1 as u16),
         );
         if sim
@@ -1464,7 +1557,8 @@ fn ares_chrono_warp_put_back(
     }
     if !success {
         let [x, y, z] = item.origin;
-        sim.with_object_placement_scope(|sim| {
+        let bracket = sim.object_placement_scope.open();
+        {
             let _ = sim.reveal_constructed_object_at_coord_with_overlay_context(
                 id,
                 DriveCoord { x, y, z },
@@ -1483,7 +1577,8 @@ fn ares_chrono_warp_put_back(
                 overlay_registry,
                 frame_effects,
             );
-        });
+        }
+        sim.object_placement_scope.close(bracket);
     }
     let Some(entity) = sim.substrate.entities.get_mut(id) else {
         return;
@@ -1556,8 +1651,10 @@ fn ares_arm_chrono_warp(
     if entity.locomotor.is_none() {
         return;
     }
-    let here =
-        crate::sim::movement::ground_pose::object_get_coords(entity, sim.resolved_terrain.as_ref());
+    let here = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        sim.map.resolved_terrain.as_ref(),
+    );
     let (dx, dy) = (
         i32::from(warp.target.0 as i16) - i32::from(warp.source.0 as i16),
         i32::from(warp.target.1 as i16) - i32::from(warp.source.1 as i16),
@@ -1571,13 +1668,17 @@ fn ares_arm_chrono_warp(
         y: here.y.wrapping_add(dy.wrapping_mul(256)),
         z: here.z,
     };
-    destination.z =
-        super::cell_grid::bridge_adjusted_z(sim.resolved_terrain.as_ref(), cx, cy, destination.z);
+    destination.z = super::cell_grid::bridge_adjusted_z(
+        sim.map.resolved_terrain.as_ref(),
+        cx,
+        cy,
+        destination.z,
+    );
     locomotor_mark_all_occupation_bits(
         &mut sim.substrate,
         &mut sim.lifecycle_test_events,
-        &sim.path_grid,
-        &sim.resolved_terrain,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
         id,
         false,
         rules.ares_form(),
@@ -1586,10 +1687,10 @@ fn ares_arm_chrono_warp(
         sim.playfield_bounds(),
         sim.playfield_size_height(),
         &mut sim.substrate,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        sim.overlay_grid.as_ref(),
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        sim.map.overlay_grid.as_ref(),
         id,
         -1,
         here,
@@ -1599,8 +1700,8 @@ fn ares_arm_chrono_warp(
     sim.apply_call_follow_ups(rules, frame_effects);
     Simulation::object_raw_receiver_at(
         &mut sim.substrate,
-        &sim.path_grid,
-        &sim.resolved_terrain,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
         id,
         here,
         false,
@@ -1639,7 +1740,7 @@ fn ares_arm_chrono_warp(
         &sim.houses,
         &sim.ares_tunnels,
         &sim.terrain_objects,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         sim.session.binary_frame(),
         &mut sim.lifecycle_test_events,
         id,

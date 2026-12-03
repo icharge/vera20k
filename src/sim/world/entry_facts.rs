@@ -74,7 +74,7 @@ pub(crate) struct EntryFacts {
 }
 
 /// A copy starts empty. The facts belong to the batch in flight, and the one
-/// copy of a world, the presentation frame (docs/sim-thread.md), never
+/// copy of a world, the presentation frame (docs/en/sim-thread.md), never
 /// searches; a batch rebuilds them from its first ask.
 impl Clone for EntryFacts {
     fn clone(&self) -> Self {
@@ -554,21 +554,6 @@ impl EntryFacts {
         facts.reset(cells, entities.slot_count());
         facts.reset_chains(cells);
         facts
-    }
-}
-
-#[cfg(test)]
-impl EntryFacts {
-    /// Whether no ask has kept a fact since the last reset.
-    pub(crate) fn is_empty(&self) -> bool {
-        [
-            &self.cells_claimed,
-            &self.plain_kept,
-            &self.blockers_claimed,
-            &self.chains_kept,
-        ]
-        .iter()
-        .all(|kept| kept.0.iter().all(|word| word.load(Ordering::Relaxed) == 0))
     }
 }
 

@@ -437,15 +437,16 @@ pub(crate) fn pickup_crate(
     // 481A00 retains its caller's ESI Cell through synchronous effects. Carry
     // identity, not an early coordinate: nested map misses can restamp Dummy.
     let receiver = sim
+        .map
         .resolved_terrain
         .as_ref()
         .map(|terrain| NativeCellQuery::canonical(terrain).lookup(cell));
     let (overlay_id, _) = read_crate_mark_fields(
         sim.playfield_bounds(),
         sim.playfield_size_height(),
-        sim.resolved_terrain.as_ref(),
-        &sim.shared_cell_dummy,
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
+        sim.map.overlay_grid.as_ref(),
         cell,
     );
     let Some(overlay_id) = overlay_id else {
@@ -491,12 +492,11 @@ pub(crate) fn pickup_crate(
         // Wasm module triggers on event 50 (RFC 0001 appendix 4.1), at the
         // pickup the Scenario byte records.
         sim.raise_module_global_stock_event(
-            rules,
-            frame_effects,
             50,
             None,
             crate::sim::trigger_runtime::StockInput::NONE,
         );
+        sim.apply_call_follow_ups(rules, frame_effects);
     }
     //481AC8/481B3D..481B90 reread Cell data/images;4824A7..4824CE
     //reread the actor's House. A synchronous Tag can change all three.
@@ -507,9 +507,9 @@ pub(crate) fn pickup_crate(
     let (overlay_id, stored_selection) = read_crate_mark_fields(
         sim.playfield_bounds(),
         sim.playfield_size_height(),
-        sim.resolved_terrain.as_ref(),
-        &sim.shared_cell_dummy,
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
+        sim.map.overlay_grid.as_ref(),
         cell,
     );
     //A callback leaving no OverlayType has no supported native lookup
@@ -530,7 +530,7 @@ pub(crate) fn pickup_crate(
             powerup = POWERUP_UNIT;
             preempted = true;
         }
-        let land = crate_land_type(sim.resolved_terrain.as_ref(), cell);
+        let land = crate_land_type(sim.map.resolved_terrain.as_ref(), cell);
         powerup = multiplayer_eligible_slot(
             &sim.substrate.entities,
             &sim.interner,
@@ -549,18 +549,42 @@ pub(crate) fn pickup_crate(
         sim.playfield_size_height(),
         &sim.session,
         &mut sim.scenario_rng,
-        sim.resolved_terrain.as_ref(),
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.crate_authority,
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.crate_authority,
         rules,
         registry,
         cell,
     );
     if policy.uses_match_crates() && sim.session.game_options().crates {
-        if let Err(error) =
-            place_one_random_crate(sim, rules, registry, ForcedPostPrecheckFailure::None)
-        {
+        if let Err(error) = place_one_random_crate(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.object_placement_scope,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.load_objects,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.lighting_sources,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.map,
+            &mut sim.dirty_cells,
+            &mut sim.alpha_shapes,
+            rules,
+            registry,
+            ForcedPostPrecheckFailure::None,
+        ) {
             // The bool pickup receiver has no fallible continuation. Native
             // would fault in the replacement's invalid Image/Mark chain;
             // refuse the remaining pickup effect while keeping prior writes.
@@ -577,7 +601,7 @@ pub(crate) fn pickup_crate(
         return true;
     }
     let magnitude = rules.powerups.magnitudes[powerup];
-    let center = crate_center(sim.resolved_terrain.as_ref(), cell, receiver);
+    let center = crate_center(sim.map.resolved_terrain.as_ref(), cell, receiver);
     let radius = rules.crate_rules.radius;
     let general = &rules.general;
     // The slot whose anim the tail spawns: the Unit arm's failure rewrites it
@@ -611,10 +635,10 @@ pub(crate) fn pickup_crate(
                     &mut sim.sound_events,
                     &mut sim.projectiles,
                     &mut sim.waves,
-                    &mut sim.resolved_terrain,
-                    &sim.shared_cell_dummy,
-                    &mut sim.overlay_grid,
-                    &mut sim.smudge_grid,
+                    &mut sim.map.resolved_terrain,
+                    &sim.map.shared_cell_dummy,
+                    &mut sim.map.overlay_grid,
+                    &mut sim.map.smudge_grid,
                     &mut sim.dirty_cells,
                     &mut sim.alpha_shapes,
                     rules,
@@ -659,10 +683,10 @@ pub(crate) fn pickup_crate(
                         &mut sim.sound_events,
                         &mut sim.projectiles,
                         &mut sim.waves,
-                        &mut sim.resolved_terrain,
-                        &sim.shared_cell_dummy,
-                        &mut sim.overlay_grid,
-                        &mut sim.smudge_grid,
+                        &mut sim.map.resolved_terrain,
+                        &sim.map.shared_cell_dummy,
+                        &mut sim.map.overlay_grid,
+                        &mut sim.map.smudge_grid,
                         &mut sim.dirty_cells,
                         &mut sim.alpha_shapes,
                         rules,
@@ -705,7 +729,7 @@ pub(crate) fn pickup_crate(
                 }
                 // 4824EF..482529 samples retained ESI after amount/credits;
                 // the independent 483307..483334 animation query follows sound.
-                let center = crate_center(sim.resolved_terrain.as_ref(), cell, receiver);
+                let center = crate_center(sim.map.resolved_terrain.as_ref(), cell, receiver);
                 play_crate_sound(
                     &mut sim.sound_events,
                     rules,
@@ -727,7 +751,18 @@ pub(crate) fn pickup_crate(
                 // PickupCrate482C13 plays before the first healing receiver
                 // at482C8C, including that receiver's sound/RNG effects.
                 frame_effects.flush_sound(|| sim.client_world(), rules);
-                effects::apply_heal_base_crate(sim, rules, Some(registry), actor_id, frame_effects);
+                // The live Logic loop `0x00482C18..0x00482C9C`: each receiver
+                // finishes before the walk reads the next slot.
+                let mut walk = effects::HealBaseWalk::new(&mut sim.interner, rules);
+                while let Some(event) = walk.next(
+                    sim.logic_order(),
+                    &sim.substrate.entities,
+                    &sim.interner,
+                    rules,
+                    actor_id,
+                ) {
+                    sim.commit_direct_damage_receiver(rules, Some(registry), event, frame_effects);
+                }
             }
             POWERUP_DARKNESS => {
                 sim.reset_shroud_for_owner(owner, rules);
@@ -872,10 +907,10 @@ pub(crate) fn pickup_crate(
                     &mut sim.sound_events,
                     &mut sim.projectiles,
                     &mut sim.waves,
-                    &mut sim.resolved_terrain,
-                    &sim.shared_cell_dummy,
-                    &mut sim.overlay_grid,
-                    &mut sim.smudge_grid,
+                    &mut sim.map.resolved_terrain,
+                    &sim.map.shared_cell_dummy,
+                    &mut sim.map.overlay_grid,
+                    &mut sim.map.smudge_grid,
                     &mut sim.dirty_cells,
                     &mut sim.alpha_shapes,
                     rules,
@@ -900,7 +935,7 @@ pub(crate) fn pickup_crate(
                 effects::apply_gas_crate(
                     &mut sim.substrate.call_follow_ups,
                     &mut sim.interner,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                     rules,
                     cell,
                     magnitude,
@@ -908,9 +943,34 @@ pub(crate) fn pickup_crate(
                 sim.apply_call_follow_ups(rules, frame_effects);
             }
             POWERUP_TIBERIUM => {
-                if let Err(error) =
-                    effects::apply_tiberium_crate(sim, rules, registry, cell, center)
-                {
+                if let Err(error) = effects::apply_tiberium_crate(
+                    sim.playfield_bounds(),
+                    sim.playfield_size_height(),
+                    sim.object_placement_scope_depth(),
+                    &mut sim.substrate,
+                    &mut sim.interner,
+                    &mut sim.terrain_objects,
+                    &sim.ore_growth_config,
+                    &mut sim.ore_growth_state,
+                    &sim.session,
+                    &sim.debug_tools,
+                    &mut sim.scenario_rng,
+                    &mut sim.native_unique_ids,
+                    &mut sim.load_objects,
+                    &mut sim.lifecycle_test_events,
+                    &mut sim.sound_events,
+                    &mut sim.lighting_sources,
+                    &mut sim.projectiles,
+                    &mut sim.waves,
+                    &sim.houses,
+                    &mut sim.map,
+                    &mut sim.dirty_cells,
+                    &mut sim.alpha_shapes,
+                    rules,
+                    registry,
+                    cell,
+                    center,
+                ) {
                     // Native-invalid Image: stop this pickup arm after its
                     // preceding writes, with no later placement/animation draw.
                     log::error!("Tiberium crate failed: {error}");
@@ -934,10 +994,10 @@ pub(crate) fn pickup_crate(
         &mut sim.sound_events,
         &mut sim.projectiles,
         &mut sim.waves,
-        &mut sim.resolved_terrain,
-        &sim.shared_cell_dummy,
-        &mut sim.overlay_grid,
-        &mut sim.smudge_grid,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
         &mut sim.dirty_cells,
         &mut sim.alpha_shapes,
         rules,

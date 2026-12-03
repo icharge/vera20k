@@ -9,6 +9,7 @@ use crate::rules::object_type::{ObjectCategory, ObjectType};
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::command::CommandRefusal;
+use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::intern::{InternKey, InternedId};
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::world::FrameEffects;
@@ -61,6 +62,7 @@ pub fn placement_preview_for_owner_with_overlays(
     // One fork covers admission, ground/shroud reads and wall filler queries;
     // none of the cursor's nested lookups may stamp simulation's live Dummy.
     let native_cells = sim
+        .map
         .resolved_terrain
         .as_ref()
         .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
@@ -77,8 +79,8 @@ pub fn placement_preview_for_owner_with_overlays(
         &sim.debug_tools,
         &sim.house_alliances,
         &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
         rules,
         owner,
         type_id,
@@ -168,8 +170,8 @@ pub fn placement_preview_for_owner_with_overlays(
                         &sim.session,
                         &sim.debug_tools,
                         &sim.houses,
-                        sim.resolved_terrain.as_ref(),
-                        sim.overlay_grid.as_ref(),
+                        sim.map.resolved_terrain.as_ref(),
+                        sim.map.overlay_grid.as_ref(),
                         rules,
                         overlay_registry,
                         query.lookup((cx as i16, cy as i16)),
@@ -194,6 +196,7 @@ pub fn placement_preview_for_owner_with_overlays(
     let local_owner =
         sim.session.current_house().is_some() && sim.session.current_house() == owner_id;
     let replaces_tile = sim
+        .map
         .resolved_terrain
         .as_ref()
         .is_some_and(|terrain| crate::sim::build_site::resolved_to_tile(terrain, obj));
@@ -220,8 +223,8 @@ pub fn placement_preview_for_owner_with_overlays(
                     &sim.session,
                     &sim.debug_tools,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     obj,
                     (rx, ry),
                     owner_id,
@@ -249,8 +252,8 @@ pub fn placement_preview_for_owner_with_overlays(
                     &sim.session,
                     &sim.debug_tools,
                     &sim.houses,
-                    sim.resolved_terrain.as_ref(),
-                    sim.overlay_grid.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
+                    sim.map.overlay_grid.as_ref(),
                     rules,
                     registry,
                     obj,
@@ -472,6 +475,17 @@ pub(crate) fn place_production_with_overlays<'k>(
         let Some(producer) = producer else {
             return Err(CommandRefusal::CannotPlace);
         };
+        // NPatch item 49 (#2954): the same construction hold as the exit
+        // owner, applied before the selector's accept/refund tail so a
+        // manual PLACE keeps the finished object held instead of releasing it.
+        if super::production_queue::npatch_holds_unfinished_factory(
+            &sim.substrate.entities,
+            &sim.interner,
+            rules,
+            producer,
+        ) {
+            return Err(CommandRefusal::CannotPlace);
+        }
         let exit = super::production_queue::exit_produced_object(
             sim,
             rules,
@@ -501,7 +515,7 @@ pub(crate) fn place_production_with_overlays<'k>(
             {
                 let coords = crate::sim::movement::ground_pose::object_get_coords(
                     factory_entity,
-                    sim.resolved_terrain.as_ref(),
+                    sim.map.resolved_terrain.as_ref(),
                 );
                 sim.sound_events
                     .emit(crate::sim::world::SimSoundEvent::UnitComplete {
@@ -530,11 +544,15 @@ pub(crate) fn place_production_with_overlays<'k>(
         } else {
             // Exit0 or Exit1 with producer+524zero: the original selector
             // decides whether Abandon refunds/disposes the held object.
-            super::factory_lifecycle::refund_failed_delivery(
+            // HousePlace4FB663 forwards it after terminal mobile failure; a
+            // matching finished object refunds its whole Cost_Of and may
+            // start a successor.
+            let _ = super::cancel_production_for_owner(
                 sim,
                 rules,
                 owner_id,
                 cancellation,
+                false,
                 effects,
             );
         }
@@ -606,8 +624,8 @@ pub(crate) fn place_production_with_overlays<'k>(
             &sim.debug_tools,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             rules,
             sim.interner.key_name(owner),
             Some(obj),
@@ -628,7 +646,7 @@ pub(crate) fn place_production_with_overlays<'k>(
                 &mut sim.lifecycle_test_events,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.ares_tunnels,
                 sim.session.binary_frame(),
                 rules,
@@ -647,7 +665,7 @@ pub(crate) fn place_production_with_overlays<'k>(
                 &mut sim.lifecycle_test_events,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.ares_tunnels,
                 sim.session.binary_frame(),
                 rules,
@@ -683,7 +701,7 @@ pub(crate) fn place_production_with_overlays<'k>(
                 &mut sim.lifecycle_test_events,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.ares_tunnels,
                 sim.session.binary_frame(),
                 rules,
@@ -701,7 +719,7 @@ pub(crate) fn place_production_with_overlays<'k>(
         held.entity_id()
     } else {
         let foundation = &obj.foundation;
-        let z: u8 = terrain_cell_level(sim.resolved_terrain.as_ref(), rx, ry).unwrap_or(0);
+        let z: u8 = terrain_cell_level(sim.map.resolved_terrain.as_ref(), rx, ry).unwrap_or(0);
         log::info!(
             "Placing building {} at ({},{}) z={} foundation={}",
             sim.interner.resolve(type_id),
@@ -726,8 +744,8 @@ pub(crate) fn place_production_with_overlays<'k>(
             &sim.debug_tools,
             &sim.house_alliances,
             &sim.houses,
-            sim.resolved_terrain.as_ref(),
-            sim.overlay_grid.as_ref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             rules,
             sim.interner.key_name(owner),
             Some(obj),
@@ -748,7 +766,7 @@ pub(crate) fn place_production_with_overlays<'k>(
                 &mut sim.lifecycle_test_events,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.ares_tunnels,
                 sim.session.binary_frame(),
                 rules,
@@ -778,7 +796,7 @@ pub(crate) fn place_production_with_overlays<'k>(
                 &mut sim.lifecycle_test_events,
                 &mut sim.sound_events,
                 &sim.houses,
-                sim.resolved_terrain.as_ref(),
+                sim.map.resolved_terrain.as_ref(),
                 &sim.ares_tunnels,
                 sim.session.binary_frame(),
                 rules,
@@ -813,7 +831,7 @@ pub(crate) fn place_production_with_overlays<'k>(
             );
         }
         // The placed building's Unlimbo queued Construction
-        // (`Simulation::building_enter_idle_mode`); the HELLO above kept its
+        // (`crate::sim::world::world_spawn::building_enter_idle_mode`); the HELLO above kept its
         // cell-put discovery from opening it. A computer house's yard places its
         // own through `sim::ai_base_building::exit_building`.
         // Shared Building Unlimbo requested the owner's native1FC House tail.
@@ -846,12 +864,9 @@ pub(crate) fn place_production_with_overlays<'k>(
         rules,
         effects,
     );
-    held.abandon_after_placement(
-        sim,
-        rules,
-        selection.expect("tactical PLACE has a selector"),
-        effects,
-    );
+    let (abandon_owner, abandon) =
+        held.abandon_after_placement(selection.expect("tactical PLACE has a selector"));
+    let _ = super::cancel_production_for_owner(sim, rules, abandon_owner, abandon, false, effects);
     // `0x004FB2CC..0x004FB314`: BuildingSlam follows every successful
     // Unlimbo, before the yard's FirstContact BREAK, whatever the release.
     sim.sound_events
@@ -880,7 +895,7 @@ pub(crate) fn place_production_with_overlays<'k>(
         object,
     );
     // Wasm module `Birth` (RFC 0001 appendix 4.3), the yard as producer.
-    sim.raise_module_birth(rules, effects, new_sid, Some(yard));
+    sim.raise_module_event(rules, effects, ModuleEvent::birth(new_sid, Some(yard)));
     Ok(())
 }
 

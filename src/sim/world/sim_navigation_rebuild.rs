@@ -96,8 +96,8 @@ impl Simulation {
         rebuild_caches_after_load(
             &mut self.interner,
             &self.terrain_objects,
-            &mut self.resolved_terrain,
-            &self.shared_cell_dummy,
+            &mut self.map.resolved_terrain,
+            &self.map.shared_cell_dummy,
             &mut self.bridge_explosions,
             &mut self.metallic_debris,
             &mut self.terrain_speed_config,
@@ -176,7 +176,7 @@ impl Simulation {
             &mut self.terrain_objects,
             &mut self.projectiles,
             &mut self.waves,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
         )
     }
 }
@@ -271,14 +271,14 @@ pub fn rebuild_logic_membership(
 impl Simulation {
     /// Borrow the current canonical dynamic navigation projection.
     pub fn path_grid(&self) -> Option<&PathGrid> {
-        self.path_grid.as_deref()
+        self.map.path_grid.as_deref()
     }
 
     /// Clone the current projection's `Arc` only to split borrows at a point
     /// of use (the grid read alongside a `&mut self` call). Take it where the
     /// grid is read, never to carry a view across a republish.
     pub fn path_grid_snapshot(&self) -> Option<Arc<PathGrid>> {
-        path_grid_snapshot(&self.path_grid)
+        path_grid_snapshot(&self.map.path_grid)
     }
 }
 
@@ -299,12 +299,12 @@ impl Simulation {
             self.playfield_bounds(),
             &self.substrate.entities,
             &self.interner,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.structure_navigation_cells,
-            self.resolved_terrain.as_ref(),
-            self.bridge_state.as_ref(),
-            self.overlay_grid.as_ref(),
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &mut self.map.structure_navigation_cells,
+            self.map.resolved_terrain.as_ref(),
+            self.map.bridge_state.as_ref(),
+            self.map.overlay_grid.as_ref(),
             rules,
         )
     }
@@ -532,12 +532,12 @@ impl Simulation {
             self.playfield_bounds(),
             &self.substrate.entities,
             &self.interner,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.structure_navigation_cells,
-            self.resolved_terrain.as_ref(),
-            self.bridge_state.as_ref(),
-            self.overlay_grid.as_ref(),
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &mut self.map.structure_navigation_cells,
+            self.map.resolved_terrain.as_ref(),
+            self.map.bridge_state.as_ref(),
+            self.map.overlay_grid.as_ref(),
             rules,
             cells,
         )
@@ -587,7 +587,7 @@ pub(crate) fn publish_recalculated_cells(
     );
 }
 
-/// [`Self::publish_recalculated_cells`] with structure presence already
+/// [`publish_recalculated_cells`] with structure presence already
 /// scanned. A cache that cannot take one cell (mis-sized during a load
 /// transition) is rebuilt whole rather than left stale.
 fn publish_recalculated_cells_with_presence(
@@ -654,11 +654,11 @@ impl Simulation {
     pub fn rebuild_zone_grid(&mut self, path_grid: &PathGrid) {
         rebuild_zone_grid(
             self.playfield_bounds(),
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            self.resolved_terrain.as_ref(),
-            self.bridge_state.as_ref(),
-            self.overlay_grid.as_ref(),
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            self.map.resolved_terrain.as_ref(),
+            self.map.bridge_state.as_ref(),
+            self.map.overlay_grid.as_ref(),
             path_grid,
         )
     }
@@ -833,36 +833,6 @@ pub(super) fn finish_terrain_navigation_changes(
     }
 }
 
-impl Simulation {
-    /// One Recalc'd cell's navigation publication, then
-    /// AssignOrphanedCellZone (`0x0056D460`) and the local graph update
-    /// (`0x00584550`): the per-cell tail `TerrainClass::Limbo` and
-    /// `BuildingClass::AfterDestruction` share. `blocked` is the structure
-    /// presence already scanned for the caller's cells, or calculated here for
-    /// a single native caller such as Anim::Start424EE8/424EF3.
-    pub(crate) fn publish_cell_and_assign_orphaned_zone(
-        &mut self,
-        rules: &RuleSet,
-        cell: (u16, u16),
-        blocked: Option<&BTreeSet<(u16, u16)>>,
-    ) {
-        publish_cell_and_assign_orphaned_zone(
-            self.playfield_bounds(),
-            &self.substrate.entities,
-            &self.interner,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.structure_navigation_cells,
-            self.resolved_terrain.as_ref(),
-            self.bridge_state.as_ref(),
-            self.overlay_grid.as_ref(),
-            rules,
-            cell,
-            blocked,
-        )
-    }
-}
-
 /// One Recalc'd cell's navigation publication, then
 /// AssignOrphanedCellZone (`0x0056D460`) and the local graph update
 /// (`0x00584550`): the per-cell tail `TerrainClass::Limbo` and
@@ -938,11 +908,11 @@ impl Simulation {
         apply_wall_damage(
             self.playfield_bounds(),
             &mut self.scenario_rng,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.resolved_terrain,
-            self.bridge_state.as_ref(),
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &mut self.map.resolved_terrain,
+            self.map.bridge_state.as_ref(),
+            &mut self.map.overlay_grid,
             &mut self.dirty_cells,
             target,
             damage,

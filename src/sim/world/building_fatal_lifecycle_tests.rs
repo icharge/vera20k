@@ -22,6 +22,7 @@ use crate::sim::power_system::{self, PowerState};
 use crate::sim::rng::SimRng;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::sim_navigation_rebuild::rebuild_dynamic_navigation;
+use crate::sim::world::world_spawn::construct_object_limbo_at_height;
 use crate::util::save_codec;
 use serde_json::{Value, json};
 
@@ -192,7 +193,7 @@ impl Fixture {
             );
             let lookup =
                 crate::map::theater::parse_tileset_ini(theater_text.as_bytes(), "tem").unwrap();
-            let terrain = sim.resolved_terrain.as_mut().unwrap();
+            let terrain = sim.map.resolved_terrain.as_mut().unwrap();
             for y in 0..terrain.height() {
                 for x in 0..terrain.width() {
                     let cell = terrain.cell_mut_for_test(x, y).unwrap();
@@ -208,7 +209,7 @@ impl Fixture {
             rules.smudge_types = crate::rules::smudge_type::SmudgeTypeRegistry::default();
             assert_eq!(rules.smudge_types.iter_with_id().count(), 0);
         }
-        *sim.smudge_grid = Some(crate::sim::smudge_grid::SmudgeGrid::new(33, 33));
+        *sim.map.smudge_grid = Some(crate::sim::smudge_grid::SmudgeGrid::new(33, 33));
         let mut sound_text = String::from("[SoundList]\n");
         for sound in corpus["selected_sounds"].as_array().unwrap() {
             sound_text.push_str(&format!(
@@ -265,12 +266,12 @@ impl Fixture {
             sim.playfield_bounds(),
             &sim.substrate.entities,
             &sim.interner,
-            &mut sim.zone_grid,
-            &mut sim.path_grid,
-            &mut sim.structure_navigation_cells,
-            sim.resolved_terrain.as_ref(),
-            sim.bridge_state.as_ref(),
-            sim.overlay_grid.as_ref(),
+            &mut sim.map.zone_grid,
+            &mut sim.map.path_grid,
+            &mut sim.map.structure_navigation_cells,
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.bridge_state.as_ref(),
+            sim.map.overlay_grid.as_ref(),
             &rules
         ));
         // Both native routes retain the real full-constructor ID1.
@@ -369,10 +370,10 @@ impl Fixture {
             &mut sim.projectiles,
             &mut sim.waves,
             &mut sim.expiry_listeners,
-            &mut sim.resolved_terrain,
-            &sim.shared_cell_dummy,
-            &mut sim.overlay_grid,
-            &mut sim.smudge_grid,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
             &mut sim.dirty_cells,
             &sim.power_states,
             &mut sim.alpha_shapes,
@@ -844,7 +845,7 @@ impl Fixture {
             "{boundary}: pending retirement"
         );
         assert!(
-            !object_placement_scope_active(*self.sim.object_placement_scope_depth),
+            !object_placement_scope_active(self.sim.object_placement_scope.depth()),
             "{boundary}: escape bracket cleared"
         );
         assert_eq!(
@@ -1095,6 +1096,7 @@ impl Fixture {
             .or_else(|| self.sim.projectiles.get(id).map(|p| p.native_unique_id()))
             .or_else(|| {
                 self.sim
+                    .map
                     .smudge_grid
                     .as_ref()?
                     .object(id)
@@ -1114,14 +1116,14 @@ impl Fixture {
         for (&id, _) in self.sim.projectiles.iter() {
             ids.insert(id, self.native_id(id));
         }
-        for (id, _) in self.sim.smudge_grid.as_ref().unwrap().objects() {
+        for (id, _) in self.sim.map.smudge_grid.as_ref().unwrap().objects() {
             ids.insert(id, self.native_id(id));
         }
         ids
     }
 
     fn assert_stock_marks(&self, native: &Value) {
-        let grid = self.sim.smudge_grid.as_ref().unwrap();
+        let grid = self.sim.map.smudge_grid.as_ref().unwrap();
         let mut actual: Vec<_> = grid
             .iter_occupied()
             .map(|(x, y, cell)| {
@@ -1192,19 +1194,25 @@ impl Fixture {
         assert_eq!(xyz.z, 0, "selected normal-PUT fixture is flat level zero");
         // The constructor itself has no coordinate argument; the shared held
         // owner resets Location to its native zero prior before this Unlimbo.
-        let id = self
-            .sim
-            .construct_object_limbo_at_height(
-                type_name,
-                &owner,
-                rx,
-                ry,
-                facing,
-                0,
-                &self.rules,
-                &mut crate::sim::world::FrameEffects::default(),
-            )
-            .unwrap();
+        let id = construct_object_limbo_at_height(
+            &mut self.sim.substrate,
+            &mut self.sim.interner,
+            &self.sim.session,
+            &self.sim.object_placement_scope,
+            &mut self.sim.scenario_rng,
+            &mut self.sim.native_unique_ids,
+            &mut self.sim.houses,
+            &mut self.sim.planning,
+            type_name,
+            &owner,
+            rx,
+            ry,
+            facing,
+            0,
+            &self.rules,
+            &mut crate::sim::world::FrameEffects::default(),
+        )
+        .unwrap();
         assert_eq!(self.native_id(id), int(&native["constructor"]["native_id"]));
         assert_eq!(
             self.sim.substrate.entities.get(id).unwrap().owner(),
@@ -1334,7 +1342,7 @@ impl Fixture {
         );
         self.assert_stock_marks(&native["stock"]);
         assert_eq!(
-            self.sim.smudge_grid.as_ref().unwrap().object_count(),
+            self.sim.map.smudge_grid.as_ref().unwrap().object_count(),
             native["stock"]["smudge_object_count"].as_u64().unwrap() as usize,
             "{boundary}: transient Smudge count"
         );
@@ -1389,7 +1397,7 @@ impl Fixture {
         assert_eq!(door_phase, crate::sim::door::DoorPhase::Opening);
         let door_timer = actor.door_timer_fields();
         let mission = actor.mission.clone();
-        let grid = self.sim.smudge_grid.as_ref().unwrap();
+        let grid = self.sim.map.smudge_grid.as_ref().unwrap();
         assert_eq!(grid.object_count(), constructors.len());
         for ((id, object), native) in grid.objects().zip(constructors) {
             let expected = &native["constructed_object"];
@@ -1428,7 +1436,7 @@ impl Fixture {
         // lifetime authority and its hash contribution without overriding that
         // existing load behavior or claiming unchanged whole-world execution.
         assert_eq!(
-            save_codec::serialize(restored.smudge_grid.as_ref().unwrap()).unwrap(),
+            save_codec::serialize(restored.map.smudge_grid.as_ref().unwrap()).unwrap(),
             save_codec::serialize(grid).unwrap()
         );
         assert_eq!(
@@ -1443,6 +1451,7 @@ impl Fixture {
         grid.fold_objects(&mut original_hash);
         let mut restored_hash = std::collections::hash_map::DefaultHasher::new();
         restored
+            .map
             .smudge_grid
             .as_ref()
             .unwrap()
@@ -1495,10 +1504,11 @@ impl Fixture {
             door_timer,
             "Door clock survives cleanup"
         );
-        assert_eq!(restored.smudge_grid.as_ref().unwrap().object_count(), 0);
+        assert_eq!(restored.map.smudge_grid.as_ref().unwrap().object_count(), 0);
         assert!(restored.substrate.pending_delete.is_empty());
         assert_eq!(
             restored
+                .map
                 .smudge_grid
                 .as_ref()
                 .unwrap()
@@ -1584,7 +1594,7 @@ impl Fixture {
                 );
             }
         }
-        let grid = self.sim.smudge_grid.as_ref().unwrap();
+        let grid = self.sim.map.smudge_grid.as_ref().unwrap();
         assert_eq!(
             grid.object_count(),
             int(&stock["final"]["smudge_object_count"]) as usize

@@ -20,6 +20,7 @@ use crate::sim::world::load_object_lifecycle::LoadOverlayHandle;
 use crate::sim::world::sim_construction::intern_rule_type_ids;
 use crate::sim::world::sim_construction::resolve_type_handles;
 use crate::sim::world::substrate::DeferredDeleteTicket;
+use crate::sim::world::world_spawn::construct_object_limbo_at_height;
 use serde_json::Value;
 
 fn int(value: &Value) -> i32 {
@@ -96,7 +97,7 @@ impl Scene {
                 int(&bounds[3]),
             ),
         );
-        let terrain = sim.resolved_terrain.as_mut().unwrap();
+        let terrain = sim.map.resolved_terrain.as_mut().unwrap();
         terrain.set_land_speed_rules_for_test(&rules.terrain_rules);
         let clear = rules.terrain_rules.semantics_for_land_type(0).unwrap();
         for cell in terrain.cells_mut_for_test() {
@@ -141,18 +142,25 @@ impl Scene {
     }
 
     fn construct(&mut self, coord: (u16, u16)) -> u64 {
-        self.sim
-            .construct_object_limbo_at_height(
-                "GAWALL",
-                "Americans",
-                coord.0,
-                coord.1,
-                0,
-                0,
-                &self.rules,
-                &mut FrameEffects::default(),
-            )
-            .unwrap()
+        construct_object_limbo_at_height(
+            &mut self.sim.substrate,
+            &mut self.sim.interner,
+            &self.sim.session,
+            &self.sim.object_placement_scope,
+            &mut self.sim.scenario_rng,
+            &mut self.sim.native_unique_ids,
+            &mut self.sim.houses,
+            &mut self.sim.planning,
+            "GAWALL",
+            "Americans",
+            coord.0,
+            coord.1,
+            0,
+            0,
+            &self.rules,
+            &mut FrameEffects::default(),
+        )
+        .unwrap()
     }
 
     fn reveal(&mut self, id: u64, coord: (u16, u16)) -> Option<u64> {
@@ -343,8 +351,8 @@ impl Scene {
                 );
             }
         }
-        let grid = self.sim.overlay_grid.as_ref().unwrap();
-        let terrain = self.sim.resolved_terrain.as_ref().unwrap();
+        let grid = self.sim.map.overlay_grid.as_ref().unwrap();
+        let terrain = self.sim.map.resolved_terrain.as_ref().unwrap();
         let field = |name: &str| {
             corpus["patch_fields"]
                 .as_array()
@@ -450,6 +458,7 @@ impl Scene {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn native_whole_wall_autofill_constructs_retires_and_keeps_the_refused_middle() {
     let corpus =
         crate::test_fixture::json("tools/spatial_oracle/building_death_anims_wall_autofill.json");
@@ -496,6 +505,7 @@ fn native_whole_wall_autofill_constructs_retires_and_keeps_the_refused_middle() 
                 .unwrap();
             let cell = scene
                 .sim
+                .map
                 .resolved_terrain
                 .as_mut()
                 .unwrap()

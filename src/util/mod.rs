@@ -14,6 +14,7 @@ pub mod ares_launch;
 pub mod archive_names;
 pub mod base64;
 pub mod android_ime;
+pub mod android_memory;
 pub mod kratos_launch;
 pub mod npatch_launch;
 #[cfg(target_os = "android")]
@@ -63,7 +64,6 @@ pub mod rect;
 pub mod retail_pointer_sort;
 pub mod retail_trig;
 pub mod save_codec;
-pub mod save_storage;
 pub(crate) mod sha1;
 pub mod sha256;
 pub mod synced;

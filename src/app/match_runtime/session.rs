@@ -100,7 +100,7 @@ enum ModeHolder {
     World,
 }
 
-/// Also each row of the online options' `vacancies` (docs/lobby-protocol.md),
+/// Also each row of the online options' `vacancies` (docs/en/lobby-protocol.md),
 /// whose lobby refuses any other value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,7 +196,7 @@ pub(crate) struct PeerChoicesChange {
 
 /// Decoded full-options fields5E4F97..5E513F. Filename remains solely in
 /// the launch; player_capacity is rawA8BB0C, not effective831700 row capacity.
-/// Online it is the options' `map_metadata` (docs/lobby-protocol.md), whose
+/// Online it is the options' `map_metadata` (docs/en/lobby-protocol.md), whose
 /// lobby refuses any other key.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NetworkMapMetadata {
@@ -450,6 +450,11 @@ pub(crate) struct MatchSession {
     /// FF Resume's two event limiters (`0xA8EE40` latency, `0xA8EE30`
     /// speed): function statics that outlive every menu and match.
     pause_event_limiters: PauseEventLimiters,
+    /// Number of matches finished this session — the score screen's `Game: n`.
+    /// gamemd increments the same counter as it tears the scenario down.
+    finished_games: u32,
+    /// Process-lifetime monotonic identity source; zero is permanently reserved.
+    next_match_correlation: u64,
 }
 
 /// One native wall-clock countdown `{start, clock, duration}` in 16 ms
@@ -516,11 +521,34 @@ impl Default for MatchSession {
             latency_fudge: 0,
             staged_tiberium: crate::sim::scenario_session::TiberiumFlags::COLD,
             pause_event_limiters: PauseEventLimiters::default(),
+            finished_games: 0,
+            next_match_correlation: 1,
         }
     }
 }
 
 impl MatchSession {
+    /// A match finished: count it for the score screen's `Game: n`.
+    pub(crate) fn finish_game(&mut self) {
+        self.finished_games = self.finished_games.saturating_add(1);
+    }
+
+    /// The score screen's `Game: n`: the matches finished this session.
+    pub(crate) fn finished_games(&self) -> u32 {
+        self.finished_games
+    }
+
+    /// The next match's process-lifetime identity
+    /// ([`crate::app::match_bootstrap::allocate_match_correlation`]).
+    pub(crate) fn next_match_correlation(
+        &mut self,
+    ) -> Result<
+        crate::app::match_bootstrap::MatchCorrelationId,
+        crate::app::match_bootstrap::MatchCorrelationError,
+    > {
+        crate::app::match_bootstrap::allocate_match_correlation(&mut self.next_match_correlation)
+    }
+
     pub(crate) fn staged_tiberium(&self) -> crate::sim::scenario_session::TiberiumFlags {
         self.staged_tiberium
     }

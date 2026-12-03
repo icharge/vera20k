@@ -274,7 +274,7 @@ const URGENT_LIMIT_FROM: usize = 8;
 /// What a pass's code-2 re-paths may expand, by re-path turn: urgency 2's,
 /// then urgency 1's.
 #[derive(Clone, Copy, Debug)]
-struct RepathBounds {
+pub(crate) struct RepathBounds {
     /// The expansions one urgency-2 re-path makes before the pass stops it
     /// with no answer, in a turn of at least `limit_from` of them.
     limit: u64,
@@ -286,7 +286,7 @@ struct RepathBounds {
 
 impl RepathBounds {
     /// The bounds of every pass.
-    const PASS: Self = Self {
+    pub(crate) const PASS: Self = Self {
         limit: URGENT_SEARCH_STEPS,
         limit_from: URGENT_LIMIT_FROM,
         pass: REPATH_STEPS_PER_PASS,
@@ -908,9 +908,12 @@ pub(super) fn take_batched_search(
 impl Simulation {
     /// The start of the live object pass: search for the Foots registered
     /// last frame, at most [`SEARCHES_PER_PASS`] of them besides their code-2
-    /// re-paths, which take a turn per urgency within its
-    /// [`REPATH_STEPS_PER_PASS`], an urgency-2 one in a turn of
+    /// re-paths, which take a turn per urgency within `bounds`, each at
+    /// least 1. The pass's are [`RepathBounds::PASS`]: each turn within its
+    /// [`REPATH_STEPS_PER_PASS`], an urgency-2 re-path in a turn of
     /// [`URGENT_LIMIT_FROM`] or more stopping at [`URGENT_SEARCH_STEPS`].
+    /// The pass ([`Self::answer_batched_work`]) holds the PATHFINDING profile
+    /// area around this call alone.
     ///
     /// `beside` is other work of the pass, a count of indices and the answer
     /// for one of them in the world the searches read: the pass answers it
@@ -918,18 +921,7 @@ impl Simulation {
     /// ([`crate::sim::parallel::map_in_order_then_filter_map_indices`]), so
     /// it does not wait for the slowest search. Returns its answers in index
     /// order, or `None` when the pass had no search to run and asked none.
-    pub(crate) fn answer_batched_path_searches<B: Send>(
-        &mut self,
-        rules: &RuleSet,
-        beside: (usize, impl Fn(&Simulation, usize) -> Option<B> + Sync),
-    ) -> Option<Vec<B>> {
-        let _area = crate::sim::frame_profile::area(crate::sim::frame_profile::phase::PATHFINDING);
-        self.answer_path_searches_within(rules, RepathBounds::PASS, beside)
-    }
-
-    /// [`Self::answer_batched_path_searches`] within `bounds`, each at
-    /// least 1.
-    fn answer_path_searches_within<B: Send>(
+    pub(crate) fn answer_path_searches_within<B: Send>(
         &mut self,
         rules: &RuleSet,
         bounds: RepathBounds,
@@ -998,8 +990,10 @@ impl Simulation {
         turn.extend(others);
         let searched = turn.len();
         let (turns, expanded, repaths_made, largest_search, beside) =
-            match path_grid_snapshot(&self.path_grid) {
-                Some(grid) if self.overlay_grid.is_some() && self.resolved_terrain.is_some() => {
+            match path_grid_snapshot(&self.map.path_grid) {
+                Some(grid)
+                    if self.map.overlay_grid.is_some() && self.map.resolved_terrain.is_some() =>
+                {
                     self.search_batch(&turn, repaths, bounds, rules, &grid, beside)
                 }
                 _ => (Vec::new(), 0, [0; 2], 0, None),
@@ -1140,7 +1134,7 @@ impl Simulation {
     /// order, `repaths` registrations each, within `bounds`. Returns its
     /// turns, the cells every search expanded, each re-path turn's share of
     /// them, the most one search expanded, and `beside`'s answers
-    /// ([`Self::answer_batched_path_searches`]).
+    /// ([`Self::answer_path_searches_within`]).
     fn search_batch<B: Send>(
         &mut self,
         turn: &[(u64, WaitingRequest)],
@@ -1156,9 +1150,9 @@ impl Simulation {
         self.movement_pass_cache.blocker_plane(
             &mut self.substrate.entities,
             grid,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.terrain_objects,
-            self.overlay_grid.as_ref(),
+            self.map.overlay_grid.as_ref(),
             &self.interner,
             rules,
         );
@@ -1167,13 +1161,14 @@ impl Simulation {
         empty_entry_facts(
             &self.substrate.entities,
             &mut self.path_batch,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             true,
         );
         let sim = &*self;
         let counts = sim.movement_pass_cache.current_blocker_plane();
         let facts = entry_facts(&sim.path_batch).expect("batching is on");
         let dummy = sim
+            .map
             .resolved_terrain
             .as_ref()
             .expect("checked by the caller")
@@ -1223,10 +1218,10 @@ impl Simulation {
                         &sim.house_alliances,
                         &sim.team_script_vm,
                         &sim.houses,
-                        sim.zone_grid.as_ref(),
-                        sim.path_grid.as_deref(),
-                        sim.resolved_terrain.as_ref(),
-                        sim.overlay_grid.as_ref(),
+                        sim.map.zone_grid.as_ref(),
+                        sim.map.path_grid.as_deref(),
+                        sim.map.resolved_terrain.as_ref(),
+                        sim.map.overlay_grid.as_ref(),
                         &sim.ares_firestorm,
                         id,
                         request,

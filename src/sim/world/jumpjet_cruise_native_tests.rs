@@ -25,17 +25,21 @@ use crate::sim::components::{DriveCoord, NavTargetRef};
 use crate::sim::house_state::HouseState;
 use crate::sim::mission::state::MissionTestFixture;
 use crate::sim::mission::{MissionDispatchTimer, MissionId};
+use crate::sim::movement::air_movement::AirMovementTickStats;
 use crate::sim::movement::facing_class::FacingClass;
 use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::ground_pose::position_world_coord;
 use crate::sim::movement::jumpjet_movement::jumpjet_flight;
 use crate::sim::movement::jumpjet_movement::jumpjet_move_to;
+use crate::sim::movement::jumpjet_movement::reinstall_jumpjet_runtime;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::snapshot::GameSnapshot;
 use crate::sim::timer::CdTimer;
+use crate::sim::world::FrameAdvanceError;
 use crate::sim::world::Simulation;
+use crate::sim::world::jumpjet_cruise::jumpjet_cruise_runtime;
 use crate::sim::world::sim_construction::intern_rule_type_ids;
 use crate::sim::world::sim_construction::resolve_type_handles;
 use crate::sim::world::sim_navigation_rebuild::rebuild_caches_after_load;
@@ -185,10 +189,10 @@ fn supplied_world(
     // Native supplies no IsoTile registrations or TMPs. Mark's Recalc47D2B0
     // therefore takes the Clear fallback through the selected retail rules.
     crate::map::resolved_terrain::install_no_registered_tiles_test_catalog(
-        sim.resolved_terrain.as_mut().unwrap(),
+        sim.map.resolved_terrain.as_mut().unwrap(),
         terrain_rules,
     );
-    *sim.overlay_grid = Some(OverlayGrid::new(allocation.0, allocation.1));
+    *sim.map.overlay_grid = Some(OverlayGrid::new(allocation.0, allocation.1));
     let land = signed(&world["default_land_type"]) as u8;
     let semantics = terrain_rules
         .semantics_for_land_type(land)
@@ -196,6 +200,7 @@ fn supplied_world(
     for y in 0..allocation.1 {
         for x in 0..allocation.0 {
             let terrain = sim
+                .map
                 .resolved_terrain
                 .as_mut()
                 .unwrap()
@@ -215,6 +220,7 @@ fn supplied_world(
             .semantics_for_land_type(land)
             .expect("native override land has selected retail semantics");
         let terrain = sim
+            .map
             .resolved_terrain
             .as_mut()
             .unwrap()
@@ -342,11 +348,11 @@ fn supplied_world(
         &sim.fog,
         &mut sim.lifecycle_test_events,
         &mut sim.houses,
-        &mut sim.zone_grid,
-        &mut sim.path_grid,
-        &sim.structure_navigation_cells,
-        &mut sim.resolved_terrain,
-        &mut sim.overlay_grid,
+        &mut sim.map.zone_grid,
+        &mut sim.map.path_grid,
+        &sim.map.structure_navigation_cells,
+        &mut sim.map.resolved_terrain,
+        &mut sim.map.overlay_grid,
         &mut sim.power_states,
         &sim.trigger_runtime,
         id,
@@ -736,6 +742,29 @@ fn assert_world_boundary(
     }
 }
 
+/// Process54AEC0 as the air movement visit runs it
+/// (`Simulation::tick_air_movement_with_cell_lists_one`): the admission's
+/// working copy, [`super::cruise_process`], then the copy back, on an error
+/// too. `None` when the admission refuses.
+fn cruise_process_visit(
+    sim: &mut Simulation,
+    id: u64,
+    rules: &RuleSet,
+) -> Result<Option<AirMovementTickStats>, FrameAdvanceError> {
+    let Some(mut runtime) = jumpjet_cruise_runtime(&sim.substrate.entities, id) else {
+        return Ok(None);
+    };
+    let stats = super::cruise_process(
+        sim,
+        &mut runtime,
+        id,
+        rules,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    reinstall_jumpjet_runtime(&mut sim.substrate.entities, id, runtime);
+    stats.map(Some)
+}
+
 /// Replay the caller selected by the native fixture. Supplemental writes are
 /// declared inputs between calls, never inferred from the following state.
 fn execute_step(
@@ -782,10 +811,10 @@ fn execute_step(
                 &sim.terrain_objects,
                 &mut sim.scenario_rng,
                 &sim.houses,
-                sim.zone_grid.as_ref(),
-                &sim.path_grid,
-                &sim.resolved_terrain,
-                sim.overlay_grid.as_ref(),
+                sim.map.zone_grid.as_ref(),
+                &sim.map.path_grid,
+                &sim.map.resolved_terrain,
+                sim.map.overlay_grid.as_ref(),
                 sim.session.binary_frame(),
                 actor,
                 request,
@@ -851,13 +880,7 @@ fn execute_step(
             .unwrap();
         }
         process if process.starts_with("process_") => {
-            sim.tick_jumpjet_cruise_one(
-                actor,
-                rules,
-                &mut crate::sim::world::FrameEffects::default(),
-            )
-            .unwrap()
-            .unwrap();
+            cruise_process_visit(sim, actor, rules).unwrap().unwrap();
         }
         unknown => panic!("unrepresented native command {unknown}"),
     }
@@ -923,13 +946,9 @@ fn stock_shad_state1_scatter_publishes_before_following_translate() {
             );
         } else {
             assert!(
-                sim.tick_jumpjet_cruise_one(
-                    id,
-                    &retail.rules,
-                    &mut crate::sim::world::FrameEffects::default(),
-                )
-                .unwrap()
-                .is_some()
+                cruise_process_visit(&mut sim, id, &retail.rules)
+                    .unwrap()
+                    .is_some()
             );
         }
         assert_motion_boundary(&sim, id, control, after);
@@ -956,6 +975,7 @@ fn stock_shad_state1_scatter_publishes_before_following_translate() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn stock_shad_arrival_free_slot_and_stop_match_complete_native_histories() {
     let Some(retail) = retail_battle_rules_for_map("XMP03T4.MAP") else {
         return;
@@ -980,6 +1000,7 @@ fn stock_shad_arrival_free_slot_and_stop_match_complete_native_histories() {
 /// handler before two complete Process calls. They do not demonstrate that a
 /// full scenario/object turn produces each retained prestate.
 #[test]
+#[ignore = "slow; CI runs it"]
 fn retained_shad_state1_state3_and_water_landing_match_native_callbacks() {
     let Some(retail) = retail_battle_rules_for_map("XMP03T4.MAP") else {
         return;
@@ -1005,6 +1026,7 @@ fn retained_shad_state1_state3_and_water_landing_match_native_callbacks() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn native_scatter_result_survives_snapshot_and_continues_through_touchdown() {
     let Some(retail) = retail_battle_rules_for_map("XMP03T4.MAP") else {
         return;
@@ -1041,8 +1063,8 @@ fn native_scatter_result_survives_snapshot_and_continues_through_touchdown() {
         &mut restored.session,
         &mut restored.main_rng,
         &mut restored.mapgen_rng,
-        &mut restored.resolved_terrain,
-        &mut restored.shared_cell_dummy,
+        &mut restored.map.resolved_terrain,
+        &mut restored.map.shared_cell_dummy,
         crate::sim::world::SnapshotProcessState::Live(&sim),
     );
     let native_seed0_hex =
@@ -1087,12 +1109,12 @@ fn native_scatter_result_survives_snapshot_and_continues_through_touchdown() {
     rebuild_caches_after_load(
         &mut restored.interner,
         &restored.terrain_objects,
-        &mut restored.resolved_terrain,
-        &restored.shared_cell_dummy,
+        &mut restored.map.resolved_terrain,
+        &restored.map.shared_cell_dummy,
         &mut restored.bridge_explosions,
         &mut restored.metallic_debris,
         &mut restored.terrain_speed_config,
-        sim.resolved_terrain.as_ref().unwrap().clone(),
+        sim.map.resolved_terrain.as_ref().unwrap().clone(),
         (*sim.terrain_speed_config).clone(),
         &retail.rules,
     );

@@ -144,6 +144,7 @@ fn an_unloading_factory_selects_its_door_or_roof_art() {
 }
 
 #[test]
+#[ignore = "slow; CI runs it"]
 fn disk_unload_keeps_roof_art_after_contact_release() {
     let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
         return;
@@ -234,6 +235,7 @@ fn the_under_door_draws_its_damage_frame_and_shadow_after_the_bib() {
                 state: DrawState::default(),
                 native_visual_state: 0,
             },
+            crate::render::locomotor_visual::HighTerrainLift::Native,
         );
         assert_eq!(pieces.len(), 2, "health {health}");
         assert!(
@@ -323,6 +325,7 @@ fn a_damaged_factory_draws_its_damaged_bib_and_its_shadow() {
             crate::render::palette_light::PaletteLight::default(),
             0,
             DrawState::default(),
+            crate::render::locomotor_visual::HighTerrainLift::Native,
         );
         assert_eq!(
             pieces

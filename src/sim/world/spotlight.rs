@@ -284,7 +284,7 @@ impl Simulation {
             &self.substrate.spotlights,
             &self.interner,
             &self.fog,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &self.power_states,
             self.session.binary_frame(),
             id,
@@ -415,7 +415,7 @@ impl Simulation {
 }
 
 /// Every stored spotlight's id, ascending: what
-/// [`Self::building_spotlight`] answers.
+/// [`building_spotlight`] answers.
 pub fn spotlight_ids(
     spotlights: &crate::sim::world::spotlight::SpotlightStore,
 ) -> impl Iterator<Item = u64> + '_ {
@@ -495,14 +495,14 @@ impl Simulation {
             &mut self.substrate,
             &self.interner,
             &mut self.terrain_objects,
-            *self.object_placement_scope_depth,
+            self.object_placement_scope.depth(),
             &mut self.native_unique_ids,
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
             &mut self.waves,
-            self.resolved_terrain.as_ref(),
-            &self.shared_cell_dummy,
-            self.smudge_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
+            self.map.smudge_grid.as_ref(),
             self.session.binary_frame(),
             parent_id,
             rules,
@@ -624,47 +624,78 @@ impl Simulation {
         }
     }
     /// The direct delete of a parent's light: Ares' Deactivate and type
-    /// conversion, and a parent destroyed without its Limbo.
+    /// conversion, and a parent destroyed without its Limbo. The light's
+    /// destructor (BuildingLightClass::ScalarDeletingDestructor @
+    /// 0x004370C0) announces its expiry, then finishes.
     pub(crate) fn destroy_spotlight_for_parent(&mut self, parent: u64, context: UninitContext<'_>) {
         if let Some(id) = self
             .substrate
             .entities
             .get_mut_if(parent, |e| e.building.building_light.light().is_some())
             .and_then(|e| e.building.building_light.take())
+            && let Some(light_parent) = spotlight_parent(&self.substrate.spotlights, id)
         {
-            self.destroy_spotlight(id, context);
+            self.notify_pointer_expired(id, context);
+            finish_spotlight_destruction(
+                &mut self.substrate,
+                &mut self.terrain_objects,
+                &mut self.projectiles,
+                &mut self.waves,
+                self.map.smudge_grid.as_ref(),
+                id,
+                light_parent,
+            );
         }
     }
-    /// BuildingLightClass::ScalarDeletingDestructor @ 0x004370C0 (it inlines
-    /// the unreferenced Destructor @ 0x00435B50): Limbo and Logic unregister
-    /// (nothing for a light UnInit already limboed), removal from the 8B4190
-    /// vector, then ObjectClass's destructor. The drain calls it for a dead
-    /// queued light (0x00725D7A).
-    pub(super) fn destroy_spotlight(&mut self, id: u64, context: UninitContext<'_>) {
-        let Some(parent) = self.substrate.spotlights.get(id).map(|s| s.parent) else {
-            return;
-        };
-        self.notify_pointer_expired(id, context);
-        conceal_spotlight_logic(
-            &mut self.substrate,
-            &mut self.terrain_objects,
-            &mut self.projectiles,
-            &mut self.waves,
-            self.smudge_grid.as_ref(),
-            id,
-        );
-        self.substrate.spotlights.objects.remove(&id);
-        self.substrate.spotlights.order.retain(|&p| p != id);
-        self.substrate
-            .pending_delete
-            .remove(super::substrate::DeferredDeleteTicket::Object(id));
-        // Ares BuildingLightClass_SDDTOR (1004EBE0, hook 0x4370C0) clears
-        // TechnoExt::Spotlight; BuildingLightClass_CTOR (1004EA20, hook
-        // 0x435820) set it. The parent's one owned pointer is both fields.
-        if let Some(parent) = parent.and_then(|p| self.substrate.entities.get_mut(p)) {
-            if parent.building.building_light.light() == Some(id) {
-                parent.building.building_light.take();
-            }
+}
+
+/// The start of BuildingLightClass::ScalarDeletingDestructor @ 0x004370C0:
+/// the light's parent, read before its expiry announcement, or `None` (no
+/// destructor runs) when no light `id` is stored. The caller announces the
+/// expiry ([`Simulation::notify_pointer_expired`]), then finishes
+/// ([`finish_spotlight_destruction`]) with the answered parent.
+#[must_use = "a stored light owes notify_pointer_expired, then finish_spotlight_destruction"]
+pub(super) fn spotlight_parent(
+    spotlights: &crate::sim::world::spotlight::SpotlightStore,
+    id: u64,
+) -> Option<Option<u64>> {
+    spotlights.get(id).map(|s| s.parent)
+}
+
+/// The rest of BuildingLightClass::ScalarDeletingDestructor @ 0x004370C0 (it
+/// inlines the unreferenced Destructor @ 0x00435B50), after the expiry
+/// announcement its caller made: Limbo and Logic unregister (nothing for a
+/// light UnInit already limboed), removal from the 8B4190 vector, then
+/// ObjectClass's destructor. `parent` is the light's parent from before the
+/// announcement ([`spotlight_parent`]).
+pub(super) fn finish_spotlight_destruction(
+    substrate: &mut crate::sim::world::ObjectSubstrate,
+    terrain_objects: &mut TerrainObjectStore,
+    projectiles: &mut ProjectileStore,
+    waves: &mut WaveStore,
+    smudge_grid: Option<&SmudgeGrid>,
+    id: u64,
+    parent: Option<u64>,
+) {
+    conceal_spotlight_logic(
+        substrate,
+        terrain_objects,
+        projectiles,
+        waves,
+        smudge_grid,
+        id,
+    );
+    substrate.spotlights.objects.remove(&id);
+    substrate.spotlights.order.retain(|&p| p != id);
+    substrate
+        .pending_delete
+        .remove(super::substrate::DeferredDeleteTicket::Object(id));
+    // Ares BuildingLightClass_SDDTOR (1004EBE0, hook 0x4370C0) clears
+    // TechnoExt::Spotlight; BuildingLightClass_CTOR (1004EA20, hook
+    // 0x435820) set it. The parent's one owned pointer is both fields.
+    if let Some(parent) = parent.and_then(|p| substrate.entities.get_mut(p)) {
+        if parent.building.building_light.light() == Some(id) {
+            parent.building.building_light.take();
         }
     }
 }
@@ -809,7 +840,7 @@ impl Simulation {
         };
         let parent_id = parent.stable_id();
         let parent_raw = raw(parent);
-        let parent_coord = coords(parent, self.resolved_terrain.as_ref());
+        let parent_coord = coords(parent, self.map.resolved_terrain.as_ref());
         let owner = parent.owner();
         let params = rules.general.spotlight;
         let mut lost_target = false;
@@ -878,7 +909,7 @@ impl Simulation {
                     .filter(|t| {
                         crate::util::native_x87::distance_3d_leptons(
                             parent_coord,
-                            coords(t, self.resolved_terrain.as_ref()),
+                            coords(t, self.map.resolved_terrain.as_ref()),
                         ) < params.movement_radius
                     })
                 {
@@ -917,8 +948,8 @@ impl Simulation {
                 &mut self.substrate.spotlights,
                 &self.interner,
                 &self.house_alliances,
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
                 id,
                 1,
             );
@@ -934,8 +965,8 @@ impl Simulation {
                 &self.substrate.entities,
                 &self.interner,
                 &self.house_alliances,
-                self.resolved_terrain.as_ref(),
-                &self.shared_cell_dummy,
+                self.map.resolved_terrain.as_ref(),
+                &self.map.shared_cell_dummy,
                 coord,
                 owner,
             )
@@ -945,7 +976,7 @@ impl Simulation {
                     coord,
                     coords(
                         self.substrate.entities.get(candidate).unwrap(),
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                     ),
                 ) < threshold
             });

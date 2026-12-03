@@ -17,6 +17,7 @@ use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::sim::anim_class::destroy_anim;
 use crate::sim::anim_class::presentation_anim_orphaned;
 use crate::sim::ares_make_stuff_up::ares_make_stuff_up_logic;
+use crate::sim::building_power::ares_refresh_temporal_factories;
 use crate::sim::combat::CombatLightRequest;
 use crate::sim::combat::ScreenShakeUpdate;
 use crate::sim::light_sources::LightingSources;
@@ -42,6 +43,7 @@ use crate::sim::world::sim_frame_upkeep::refresh_fog;
 use crate::sim::world::sim_frame_upkeep::spawn_wakes_for_frame;
 use crate::sim::world::sim_map_services::natural_outcome_exit_ready;
 use crate::sim::world::sim_map_services::termination_frame_requested;
+use crate::sim::world::sim_map_services::tick_ore_growth_rungs;
 use crate::sim::world::sim_map_services::tick_scenario_lighting_transition;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_map_services::trace_house_ai_activation_order;
@@ -308,8 +310,15 @@ impl Simulation {
             self.substrate.call_follow_ups.is_empty(),
             "a call's follow-up was left between frames"
         );
+        // Nor a placement scope a step opened (`0xA8E7AC` is balanced
+        // around every native bracket).
+        debug_assert_eq!(
+            self.object_placement_scope.depth(),
+            0,
+            "a placement scope was left open between frames"
+        );
         // The disabled path reads no clock and does not construct a ledger.
-        let mut frame_clock = self
+        let frame_clock = self
             .frame_profiling
             .then(crate::sim::frame_profile::FrameClock::start);
         #[cfg(feature = "debug-tools")]
@@ -333,7 +342,7 @@ impl Simulation {
         // mid-tick raw-store consumers (vision, power, production, movement,
         // miner, aircraft, …) are dying-gated, so a corpse is excluded until
         // that drain.
-        let mut frame = FrameCompletion {
+        let frame = FrameCompletion {
             commands: Vec::new(),
             execute_tick: self.session.tick().saturating_add(1),
             executed_commands: 0,
@@ -347,32 +356,71 @@ impl Simulation {
             lane,
             poll_triggers,
         };
-        for step in LOGIC_STEPS {
-            enter_frame_step(&mut self.revision, &mut self.frame_step_trace, step);
-            match frame_clock.as_mut() {
-                Some(clock) if step == FrameStep::LogicVector => clock.split_object_pass(|| {
-                    self.run_logic_step(step, &mut inputs, request, &mut frame)
-                })?,
-                _ => self.run_logic_step(step, &mut inputs, request, &mut frame)?,
+        self.run_logic_suffix(&mut inputs, request, frame, 0, None, frame_clock)
+    }
+
+    fn run_logic_suffix(
+        &mut self,
+        inputs: &mut FrameInputs<'_>,
+        request: LogicRequest<'_>,
+        mut frame: FrameCompletion,
+        first_step: usize,
+        finishing_step: Option<bool>,
+        mut frame_clock: Option<crate::sim::frame_profile::FrameClock>,
+    ) -> Result<MasterFrameOutput, FrameAdvanceError> {
+        for (logic_step, &step) in LOGIC_STEPS.iter().enumerate().skip(first_step) {
+            let mut finish_trigger_modules = step == FrameStep::Triggers;
+            if let Some(resume_modules) = finishing_step.filter(|_| logic_step == first_step) {
+                finish_trigger_modules = resume_modules;
+            } else {
+                enter_frame_step(&mut self.revision, &mut self.frame_step_trace, step);
+                match frame_clock.as_mut() {
+                    Some(clock) if step == FrameStep::LogicVector => {
+                        clock.split_object_pass(|| {
+                            self.run_logic_step(step, inputs, request, &mut frame)
+                        })?
+                    }
+                    _ => self.run_logic_step(step, inputs, request, &mut frame)?,
+                }
             }
-            // What the step's anims and discoveries left for the world lands
-            // at the step's end ([`Self::apply_world_follow_ups`]).
-            if has_world_follow_ups(&self.substrate.anims, &self.substrate.discovery_follow_ups) {
+            if !self.trigger_movie_waiting() && finish_trigger_modules {
+                finish_trigger_modules = false;
+                // The module phase follows the native Trigger poll, including
+                // a poll that continues on return from Play_Movie.
+                if !self.ext_modules.is_empty() {
+                    self.run_ext_module_phase(
+                        inputs.rules,
+                        inputs.overlay_registry,
+                        &mut inputs.effects,
+                    );
+                }
+            }
+            if !self.trigger_movie_waiting()
+                && has_world_follow_ups(&self.substrate.anims, &self.substrate.discovery_follow_ups)
+            {
                 self.apply_world_follow_ups(inputs.rules, &mut inputs.effects);
+            }
+            if self.trigger_movie_waiting() {
+                let resume = TriggerMovieResume::Logic {
+                    step: logic_step,
+                    finish_trigger_modules,
+                };
+                return Ok(self.complete_or_suspend_frame(
+                    frame,
+                    FrameTailResult::TriggerMovie(resume),
+                    inputs,
+                    frame_clock,
+                ));
             }
             if let (Some(clock), Some(slot)) = (frame_clock.as_mut(), step.profile_slot()) {
                 clock.stamp(slot);
             }
         }
-        let tail_result = self.run_late_region(&mut inputs, &mut frame, None)?;
+        let tail_result = self.run_late_region(inputs, &mut frame, None)?;
         if let Some(clock) = frame_clock.as_mut() {
             clock.stamp(crate::sim::frame_profile::phase::LATE_AI);
         }
-        frame.bridge_state_changed |= self
-            .trigger_effects
-            .iter()
-            .any(|effect| matches!(effect, TriggerEffect::BridgeStateChanged));
-        Ok(self.complete_or_suspend_frame(frame, tail_result, &mut inputs, frame_clock))
+        Ok(self.complete_or_suspend_frame(frame, tail_result, inputs, frame_clock))
     }
 
     /// Run one step before the tail. Each arm calls the step's owner.
@@ -420,18 +468,13 @@ impl Simulation {
                         &mut self.substrate.anims,
                         &self.interner,
                         &mut self.scenario_rng,
-                        self.resolved_terrain.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
                         self.session.binary_frame(),
                         rules,
                     );
                 }
                 if request.poll_triggers {
                     self.poll_triggers_for_master_frame(rules, overlay_registry, effects);
-                }
-                // The Wasm module phase (RFC 0001 section 5; its place in the
-                // frame is open question 8). Without modules it does nothing.
-                if !self.ext_modules.is_empty() {
-                    self.run_ext_module_phase(rules, overlay_registry, effects);
                 }
             }
             FrameStep::Shroud => {
@@ -449,8 +492,8 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.houses,
                     &mut self.reveal_viewers,
-                    &self.path_grid,
-                    &self.resolved_terrain,
+                    &self.map.path_grid,
+                    &self.map.resolved_terrain,
                     &mut self.dirty_cells,
                     &mut self.power_states,
                     &self.trigger_runtime,
@@ -477,9 +520,9 @@ impl Simulation {
                     &mut self.lifecycle_outputs,
                     &mut self.houses,
                     &mut self.reveal_viewers,
-                    &self.path_grid,
-                    &self.resolved_terrain,
-                    &mut self.native_allocated_cell_cursor,
+                    &self.map.path_grid,
+                    &self.map.resolved_terrain,
+                    &mut self.map.native_allocated_cell_cursor,
                     &mut self.dirty_cells,
                     &mut self.power_states,
                     &self.trigger_runtime,
@@ -502,18 +545,43 @@ impl Simulation {
                 &mut self.session,
                 &mut self.scenario_rng,
                 &mut self.navigation_requests,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &mut self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                &mut self.dynamic_terrain_cells,
-                self.bridge_state.as_ref(),
-                &mut self.overlay_grid,
+                &mut self.map.zone_grid,
+                &mut self.map.path_grid,
+                &mut self.map.structure_navigation_cells,
+                &mut self.map.resolved_terrain,
+                &mut self.map.dynamic_terrain_cells,
+                self.map.bridge_state.as_ref(),
+                &mut self.map.overlay_grid,
                 &mut self.dirty_cells,
                 rules,
                 overlay_registry,
             ),
-            FrameStep::OreGrowth => self.tick_ore_growth_rungs(rules, overlay_registry)?,
+            FrameStep::OreGrowth => tick_ore_growth_rungs(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &mut self.terrain_objects,
+                &self.ore_growth_config,
+                &mut self.ore_growth_state,
+                &self.session,
+                &self.debug_tools,
+                &mut self.scenario_rng,
+                &mut self.native_unique_ids,
+                &mut self.load_objects,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &mut self.lighting_sources,
+                &mut self.projectiles,
+                &mut self.waves,
+                &self.houses,
+                &mut self.map,
+                &mut self.dirty_cells,
+                &mut self.alpha_shapes,
+                rules,
+                overlay_registry,
+            )?,
             FrameStep::IceSolidify => solidify_ice(
                 self.playfield_bounds(),
                 &self.substrate.entities,
@@ -521,14 +589,14 @@ impl Simulation {
                 &self.session,
                 &mut self.scenario_rng,
                 &mut self.navigation_requests,
-                &mut self.zone_grid,
-                &mut self.path_grid,
-                &mut self.structure_navigation_cells,
-                &mut self.resolved_terrain,
-                &mut self.dynamic_terrain_cells,
-                &mut self.ice_cracks,
-                self.bridge_state.as_ref(),
-                &mut self.overlay_grid,
+                &mut self.map.zone_grid,
+                &mut self.map.path_grid,
+                &mut self.map.structure_navigation_cells,
+                &mut self.map.resolved_terrain,
+                &mut self.map.dynamic_terrain_cells,
+                &mut self.map.ice_cracks,
+                self.map.bridge_state.as_ref(),
+                &mut self.map.overlay_grid,
                 &mut self.dirty_cells,
                 rules,
                 overlay_registry,
@@ -538,7 +606,7 @@ impl Simulation {
                 &self.interner,
                 &mut self.substrate,
                 &self.houses,
-                &self.resolved_terrain,
+                &self.map.resolved_terrain,
                 &mut self.bombs,
                 &mut self.sound_events,
                 rules,
@@ -568,7 +636,7 @@ impl Simulation {
                 self.radiation.tick_decay(
                     self.session.binary_frame(),
                     rules,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                     &mut self.lighting_sources,
                 );
                 // `LightSourceClass::UpdateLightConverts @ 0x00554D50`
@@ -623,10 +691,10 @@ impl Simulation {
                 &mut self.projectiles,
                 &mut self.waves,
                 &self.houses,
-                &mut self.resolved_terrain,
-                &self.shared_cell_dummy,
-                &mut self.overlay_grid,
-                &mut self.smudge_grid,
+                &mut self.map.resolved_terrain,
+                &self.map.shared_cell_dummy,
+                &mut self.map.overlay_grid,
+                &mut self.map.smudge_grid,
                 &mut self.dirty_cells,
                 &mut self.alpha_shapes,
                 rules,
@@ -653,8 +721,8 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.houses,
                     &mut self.reveal_viewers,
-                    &self.path_grid,
-                    self.resolved_terrain.as_ref(),
+                    &self.map.path_grid,
+                    self.map.resolved_terrain.as_ref(),
                     &mut self.dirty_cells,
                     &mut self.power_states,
                     &self.trigger_runtime,
@@ -691,18 +759,18 @@ impl Simulation {
                     self.playfield_bounds(),
                     &self.substrate.entities,
                     &self.interner,
-                    *self.object_placement_scope_depth,
-                    &mut self.zone_grid,
-                    &mut self.path_grid,
-                    &mut self.structure_navigation_cells,
-                    self.resolved_terrain.as_ref(),
-                    self.bridge_state.as_ref(),
-                    &mut self.overlay_grid,
+                    self.object_placement_scope.depth(),
+                    &mut self.map.zone_grid,
+                    &mut self.map.path_grid,
+                    &mut self.map.structure_navigation_cells,
+                    self.map.resolved_terrain.as_ref(),
+                    self.map.bridge_state.as_ref(),
+                    &mut self.map.overlay_grid,
                     &mut self.dirty_cells,
                     rules,
                     &[],
                 );
-                Self::flush_smudge_dirty(&mut self.smudge_grid, &mut self.dirty_cells);
+                Self::flush_smudge_dirty(&mut self.map.smudge_grid, &mut self.dirty_cells);
                 // Retaliation is not a step: every receiver issues its Mission
                 // Override inline (`TechnoClass::ReceiveDamage 0x00702A43`),
                 // and passengers board in their class PerCellProcess.
@@ -750,10 +818,10 @@ impl Simulation {
                                 &mut self.projectiles,
                                 &mut self.waves,
                                 &mut self.expiry_listeners,
-                                &mut self.resolved_terrain,
-                                &self.shared_cell_dummy,
-                                &mut self.overlay_grid,
-                                &mut self.smudge_grid,
+                                &mut self.map.resolved_terrain,
+                                &self.map.shared_cell_dummy,
+                                &mut self.map.overlay_grid,
+                                &mut self.map.smudge_grid,
                                 &mut self.dirty_cells,
                                 &self.power_states,
                                 &mut self.alpha_shapes,
@@ -800,15 +868,15 @@ impl Simulation {
                     &mut self.lifecycle_test_events,
                     &mut self.lighting_sources,
                     &mut self.houses,
-                    &mut self.zone_grid,
-                    &mut self.path_grid,
-                    &mut self.structure_navigation_cells,
-                    &mut self.resolved_terrain,
-                    &mut self.dynamic_terrain_cells,
-                    &mut self.terrain_dent,
-                    self.bridge_state.as_ref(),
-                    &mut self.overlay_grid,
-                    &mut self.smudge_grid,
+                    &mut self.map.zone_grid,
+                    &mut self.map.path_grid,
+                    &mut self.map.structure_navigation_cells,
+                    &mut self.map.resolved_terrain,
+                    &mut self.map.dynamic_terrain_cells,
+                    &mut self.map.terrain_dent,
+                    self.map.bridge_state.as_ref(),
+                    &mut self.map.overlay_grid,
+                    &mut self.map.smudge_grid,
                     &mut self.dirty_cells,
                     &mut self.power_states,
                     &self.trigger_runtime,
@@ -825,16 +893,40 @@ impl Simulation {
                 // registry, and `crate_regen_rung_runs_in_every_production_frame`
                 // pins that.
                 if let Some(overlay_registry) = overlay_registry {
-                    let regen =
-                        crate::sim::crates::tick_crate_regeneration(self, rules, overlay_registry)
-                            .map_err(|error| {
-                                FrameAdvanceError::new(
-                                    self.session.tick(),
-                                    self.session.binary_frame(),
-                                    0,
-                                    error.to_string(),
-                                )
-                            })?;
+                    let regen = crate::sim::crates::tick_crate_regeneration(
+                        self.playfield_bounds(),
+                        self.playfield_size_height(),
+                        &mut self.substrate,
+                        &mut self.interner,
+                        &mut self.terrain_objects,
+                        &self.ore_growth_config,
+                        &mut self.ore_growth_state,
+                        &self.session,
+                        &self.debug_tools,
+                        &mut self.object_placement_scope,
+                        &mut self.scenario_rng,
+                        &mut self.native_unique_ids,
+                        &mut self.load_objects,
+                        &mut self.lifecycle_test_events,
+                        &mut self.sound_events,
+                        &mut self.lighting_sources,
+                        &mut self.projectiles,
+                        &mut self.waves,
+                        &self.houses,
+                        &mut self.map,
+                        &mut self.dirty_cells,
+                        &mut self.alpha_shapes,
+                        rules,
+                        overlay_registry,
+                    )
+                    .map_err(|error| {
+                        FrameAdvanceError::new(
+                            self.session.tick(),
+                            self.session.binary_frame(),
+                            0,
+                            error.to_string(),
+                        )
+                    })?;
                     if regen.visible != 0 {
                         // Native Mark mutates live CellClass land/zone/bridge
                         // state synchronously. Rust's BridgeRuntimeState
@@ -851,8 +943,8 @@ impl Simulation {
                         frame.bridge_state_changed |= refresh_bridge_runtime_after_crate_mark(
                             self.playfield_bounds(),
                             self.playfield_size_height(),
-                            self.resolved_terrain.as_ref(),
-                            &mut self.bridge_state,
+                            self.map.resolved_terrain.as_ref(),
+                            &mut self.map.bridge_state,
                         );
                     }
                 }
@@ -872,7 +964,10 @@ impl Simulation {
                 // object's repair. The tank-bunker install runs in the
                 // bunker's Repair mission.
                 if rules.ares() {
-                    self.ares_refresh_temporal_factories(rules, effects);
+                    ares_refresh_temporal_factories(&mut self.substrate, &self.interner, rules);
+                    // The queue refreshes it left (BuildingExt::
+                    // UpdateFactoryQueues `10013250`), before the sweep.
+                    self.apply_call_follow_ups(rules, effects);
                 }
                 production::step_factories(
                     &mut self.production,
@@ -935,6 +1030,11 @@ impl Simulation {
             cursor,
         ) {
             Ok(generated) => generated,
+            Err(cursor) if self.trigger_movie_waiting() => {
+                return Ok(FrameTailResult::TriggerMovie(
+                    TriggerMovieResume::HouseOutcome(cursor),
+                ));
+            }
             Err(cursor) => return Ok(FrameTailResult::OutcomeWait(cursor)),
         };
         issue_generated_frame_commands(
@@ -948,6 +1048,19 @@ impl Simulation {
             *self.replaying_recorded_commands,
             generated,
         );
+        if self.trigger_movie_waiting() {
+            return Ok(FrameTailResult::TriggerMovie(
+                TriggerMovieResume::BeforeQueue,
+            ));
+        }
+        self.run_late_queue(inputs, frame)
+    }
+
+    fn run_late_queue(
+        &mut self,
+        inputs: &mut FrameInputs<'_>,
+        frame: &mut FrameCompletion,
+    ) -> Result<FrameTailResult, FrameAdvanceError> {
         // MainTick55DD9B -> PlanMgr637550 publishes Logic-generated plan
         // events before Queue_AI's CRC and network exchange, even if it waits.
         publish_planning_commands(
@@ -987,7 +1100,7 @@ impl Simulation {
                     &self.projectiles,
                     &self.waves,
                     &self.houses,
-                    self.smudge_grid.as_ref(),
+                    self.map.smudge_grid.as_ref(),
                     &self.trigger_runtime,
                     &self.ext_modules,
                     self.session.binary_frame(),
@@ -1004,7 +1117,9 @@ impl Simulation {
                     format!("multiplayer checksum: {error}"),
                 )
             })?;
-            effects.record_frame_checksum(sync.frame, checksum.value);
+            inputs
+                .effects
+                .record_frame_checksum(sync.frame, checksum.value);
             Some(NetworkQueueContext {
                 frame: sync.frame,
                 checksum: checksum.value,
@@ -1141,25 +1256,21 @@ impl Simulation {
                 failure.expect("checksum failure"),
             ));
         }
-        Ok(FrameTailResult::Complete(
-            self.commit_frame_tail(inputs, frame.execute_tick),
-        ))
+        if self.trigger_movie_waiting() {
+            return Ok(FrameTailResult::TriggerMovie(
+                TriggerMovieResume::BeforeCommit,
+            ));
+        }
+        Ok(self.commit_frame_tail(inputs, frame.execute_tick))
     }
 
     /// MainTick55DE7E..55DEA4 is also reached after a CRC modal returns.
     /// Independent victory/defeat/restart/EXIT flags still skip this tail.
-    pub(super) fn commit_frame_tail(
+    fn commit_frame_tail(
         &mut self,
         inputs: &mut FrameInputs<'_>,
         execute_tick: u64,
-    ) -> bool {
-        let FrameInputs {
-            rules,
-            overlay_registry: _,
-            tick_ms,
-            ref mut effects,
-            ..
-        } = *inputs;
+    ) -> FrameTailResult {
         // MainTick55DE45 -> PlanMgr637550 publishes command-generated plans
         // after Queue_AI, using any TIMING change it just applied. Native
         // publishes before checking the terminal flags55DE4F..55DE71 too.
@@ -1175,14 +1286,14 @@ impl Simulation {
         // frame commit, pacing tail, and pending-delete drain are all skipped
         // on that same terminating call.
         if termination_frame_requested(&self.session, *self.quit_requested, *self.connection_lost) {
-            return false;
+            return FrameTailResult::Complete(false);
         }
 
         // Commit the wrapping native frame LATE, after every phase has observed
         // frame N. Stored-start timer consumers therefore capture N, and the
         // next admitted advance begins on N+1. The host's step paces the frame
         // and never sets the session clock, which counts native frames.
-        self.session.commit_native_frame(tick_ms);
+        self.session.commit_native_frame(inputs.tick_ms);
         enter_frame_step(
             &mut self.revision,
             &mut self.frame_step_trace,
@@ -1213,14 +1324,31 @@ impl Simulation {
             &mut self.frame_step_trace,
             FrameStep::PendingDelete,
         );
-        self.process_pending_delete_with(rules, effects, 1, self.session.started());
+        self.finish_pending_delete_frame(inputs, execute_tick, None)
+    }
+
+    fn finish_pending_delete_frame(
+        &mut self,
+        inputs: &mut FrameInputs<'_>,
+        execute_tick: u64,
+        resume: Option<usize>,
+    ) -> FrameTailResult {
+        if let Some(next) = self.drain_pending_delete_from(
+            inputs.rules,
+            &mut inputs.effects,
+            1,
+            self.session.started(),
+            resume,
+        ) {
+            return FrameTailResult::TriggerMovie(TriggerMovieResume::PendingDelete(next));
+        }
 
         // MainTick55DEA4 follows Frame++ and ProcessPendingDelete725C70.
         // Network waits and terminal transitions never enter this tail.
         prune_invalid_planning_nodes(
             &self.substrate.entities,
             &self.terrain_objects,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             &mut self.planning,
         );
 
@@ -1239,7 +1367,7 @@ impl Simulation {
         // The separate Rust session tick has no direct native field; preserve
         // its existing post-debug-validation relation.
         self.session.complete_tick(execute_tick);
-        true
+        FrameTailResult::Complete(true)
     }
 
     /// Fixture-only frame adapter (F09): unit tests drive one Main_Tick-shaped
@@ -1258,7 +1386,7 @@ impl Simulation {
         overlay_registry: Option<&OverlayTypeRegistry>,
         tick_ms: u32,
     ) -> TickResult {
-        install_fixture_path_grid(&mut self.path_grid, path_grid);
+        install_fixture_path_grid(&mut self.map.path_grid, path_grid);
         self.advance_master_frame(
             commands,
             rules.unwrap_or(RuleSet::empty_for_test()),
@@ -1297,19 +1425,6 @@ impl Simulation {
         )
     }
 
-    /// Exercise a frame whose fixture deliberately withholds overlay types.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn advance_app_frame_without_overlay_types_for_test(
-        &mut self,
-        commands: &[CommandEnvelope],
-        rules: &RuleSet,
-        tick_ms: u32,
-        lane: TickLane,
-        effects: &mut FrameEffects<'_>,
-    ) -> Result<SimFrameOutput, FrameAdvanceError> {
-        self.advance_and_collect_frame(commands, rules, None, tick_ms, lane, effects)
-    }
-
     fn advance_and_collect_frame(
         &mut self,
         commands: &[CommandEnvelope],
@@ -1328,10 +1443,20 @@ impl Simulation {
             true,
             effects,
         );
-        // A failed frame must not carry a previous caller's derived interest
-        // into a later headless, replay or ordinary presentation frame.
-        self.unit_voice_visit_interest.clear();
-        Ok(collect_frame_output(
+        if !self.trigger_movie_waiting() {
+            // Derived interest normally lasts one visit, including any
+            // remainder of Logic that plays after a fullscreen movie.
+            self.unit_voice_visit_interest.clear();
+        }
+        Ok(self.collect_frame(frame?, effects))
+    }
+
+    fn collect_frame(
+        &mut self,
+        frame: MasterFrameOutput,
+        effects: &mut FrameEffects<'_>,
+    ) -> SimFrameOutput {
+        collect_frame_output(
             &mut self.lifecycle_outputs,
             &mut self.frame_overlay_updates,
             &mut self.frame_overlay_removals,
@@ -1342,9 +1467,94 @@ impl Simulation {
             &mut self.combat_light_requests,
             &mut self.screen_shake_updates,
             &mut self.frame_sync_checksum,
-            frame?,
+            frame,
             effects,
-        ))
+        )
+    }
+
+    pub fn resume_after_trigger_movie(
+        &mut self,
+        rules: &RuleSet,
+        effects: &mut FrameEffects<'_>,
+    ) -> Result<SimFrameOutput, FrameAdvanceError> {
+        if !self.trigger_movie_waiting() {
+            return Err(FrameAdvanceError::new(
+                self.session.tick(),
+                self.session.binary_frame(),
+                0,
+                "no trigger movie frame is pending".to_owned(),
+            ));
+        }
+        let Some(FrameContinuation::TriggerMovie(pending)) = self.frame_continuation.take() else {
+            unreachable!("a playing trigger movie has a suspended Logic frame");
+        };
+        let mut inputs = FrameInputs::bound(rules, pending.tick_ms, effects.reborrow());
+        inputs.tube_turns = pending.tube_turns;
+        self.resume_trigger_movie_actions(rules, inputs.overlay_registry, &mut inputs.effects);
+        // Logic steps drain their own discoveries and anims. A movie in the
+        // tail may create more when its remaining actions run (e.g. reveal
+        // a tagged unit). Deliver those at this boundary, before committing.
+        if !matches!(pending.resume, TriggerMovieResume::Logic { .. })
+            && !self.trigger_movie_waiting()
+            && has_world_follow_ups(&self.substrate.anims, &self.substrate.discovery_follow_ups)
+        {
+            self.apply_world_follow_ups(rules, &mut inputs.effects);
+        }
+        let mut frame = pending.frame;
+        let outcome = if self.trigger_movie_waiting() {
+            Ok(self.complete_or_suspend_frame(
+                frame,
+                FrameTailResult::TriggerMovie(pending.resume),
+                &mut inputs,
+                None,
+            ))
+        } else {
+            match pending.resume {
+                TriggerMovieResume::Logic {
+                    step,
+                    finish_trigger_modules,
+                } => {
+                    let request = LogicRequest {
+                        ingress: &[],
+                        lane: TickLane::Ordinary,
+                        poll_triggers: true,
+                    };
+                    self.run_logic_suffix(
+                        &mut inputs,
+                        request,
+                        frame,
+                        step,
+                        Some(finish_trigger_modules),
+                        None,
+                    )
+                }
+                late => {
+                    let tail = match late {
+                        TriggerMovieResume::HouseOutcome(cursor) => {
+                            self.run_late_region(&mut inputs, &mut frame, Some(cursor))?
+                        }
+                        TriggerMovieResume::BeforeQueue => {
+                            self.run_late_queue(&mut inputs, &mut frame)?
+                        }
+                        TriggerMovieResume::BeforeCommit => {
+                            self.commit_frame_tail(&mut inputs, frame.execute_tick)
+                        }
+                        TriggerMovieResume::PendingDelete(index) => self
+                            .finish_pending_delete_frame(
+                                &mut inputs,
+                                frame.execute_tick,
+                                Some(index),
+                            ),
+                        TriggerMovieResume::Logic { .. } => unreachable!(),
+                    };
+                    Ok(self.complete_or_suspend_frame(frame, tail, &mut inputs, None))
+                }
+            }
+        };
+        if !self.trigger_movie_waiting() {
+            self.unit_voice_visit_interest.clear();
+        }
+        Ok(self.collect_frame(outcome?, &mut inputs.effects))
     }
 
     /// HouseClass::Update4F860F/4F8736 has not yet published its request.
@@ -1593,8 +1803,8 @@ impl Simulation {
         frame: FrameCompletion,
         inputs: &mut FrameInputs<'_>,
     ) -> SimFrameOutput {
-        let committed = self.commit_frame_tail(inputs, frame.execute_tick);
-        let mut frame = self.finish_master_frame(frame, committed, inputs, None);
+        let tail = self.commit_frame_tail(inputs, frame.execute_tick);
+        let mut frame = self.complete_or_suspend_frame(frame, tail, inputs, None);
         // This is the terminal match frame even when its native commit ran.
         frame.tick.state_hash = Some(self.state_hash());
         self.unit_voice_visit_interest.clear();
@@ -1681,8 +1891,10 @@ fn collect_frame_output(
         network_failure,
         network_waiting,
         outcome_waiting,
+        trigger_movie_waiting,
     } = frame;
-    let lighting_events = if outcome_waiting {
+    let logic_waiting = outcome_waiting || trigger_movie_waiting;
+    let lighting_events = if logic_waiting {
         Vec::new()
     } else {
         lighting_sources.take_pending()
@@ -1704,27 +1916,27 @@ fn collect_frame_output(
     // a possible later frame wait. They are already-observed process
     // presentation effects, so hand them off even when Logic suspends.
     let screen_shake_updates = screen_shake_updates_owner.take();
-    let lifecycle_outputs = if outcome_waiting {
+    let lifecycle_outputs = if logic_waiting {
         Vec::new()
     } else {
         frame_channel.take()
     };
-    let multiplayer_checksum = if outcome_waiting {
+    let multiplayer_checksum = if logic_waiting {
         None
     } else {
         frame_sync_checksum_slot.take()
     };
-    let overlay_updates = if outcome_waiting {
+    let overlay_updates = if logic_waiting {
         Vec::new()
     } else {
         std::mem::take(&mut *frame_overlay_updates)
     };
-    let overlay_removals = if outcome_waiting {
+    let overlay_removals = if logic_waiting {
         Vec::new()
     } else {
         std::mem::take(&mut *frame_overlay_removals)
     };
-    let fire_events = if outcome_waiting {
+    let fire_events = if logic_waiting {
         Vec::new()
     } else {
         fire_events_owner.take()
@@ -1735,6 +1947,7 @@ fn collect_frame_output(
     SimFrameOutput {
         network_waiting,
         outcome_waiting,
+        trigger_movie_waiting,
         network_failure,
         admitted_commands,
         tick,
@@ -1761,6 +1974,10 @@ impl Simulation {
         frame_clock: Option<crate::sim::frame_profile::FrameClock>,
     ) -> MasterFrameOutput {
         let tick_ms = inputs.tick_ms;
+        frame.bridge_state_changed |= self
+            .trigger_effects
+            .iter()
+            .any(|effect| matches!(effect, TriggerEffect::BridgeStateChanged));
         // An owner change outside the object pass (a MindControl shot)
         // reaches the tick's report too.
         frame.ownership_changed |= std::mem::take(&mut *self.ownership_changed_since_output);
@@ -1778,6 +1995,7 @@ impl Simulation {
                 ownership_changed: frame.ownership_changed,
                 bridge_state_changed: frame.bridge_state_changed,
             };
+            let trigger_movie_waiting = matches!(result, FrameTailResult::TriggerMovie(_));
             let (network_failure, network_waiting, outcome_waiting) = match result {
                 FrameTailResult::Checksum(failure) => {
                     *self.frame_continuation =
@@ -1816,6 +2034,17 @@ impl Simulation {
                         }));
                     (None, false, true)
                 }
+                FrameTailResult::TriggerMovie(resume) => {
+                    *self.frame_continuation = Some(FrameContinuation::TriggerMovie(
+                        super::TriggerMovieContinuation {
+                            resume,
+                            tick_ms,
+                            tube_turns: std::mem::take(&mut inputs.tube_turns),
+                            frame,
+                        },
+                    ));
+                    (None, false, false)
+                }
                 FrameTailResult::Complete(_) => unreachable!(),
             };
             return MasterFrameOutput {
@@ -1824,6 +2053,7 @@ impl Simulation {
                 network_failure,
                 network_waiting,
                 outcome_waiting,
+                trigger_movie_waiting,
             };
         };
         self.finish_master_frame(frame, frame_committed, inputs, frame_clock)
@@ -1873,12 +2103,12 @@ impl Simulation {
             &self.substrate.entities,
             &self.interner,
             &mut self.frame_overlay_removals,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.structure_navigation_cells,
-            &mut self.resolved_terrain,
-            self.bridge_state.as_ref(),
-            &mut self.overlay_grid,
+            &mut self.map.zone_grid,
+            &mut self.map.path_grid,
+            &mut self.map.structure_navigation_cells,
+            &mut self.map.resolved_terrain,
+            self.map.bridge_state.as_ref(),
+            &mut self.map.overlay_grid,
             rules,
             overlay_registry,
             bridge_state_changed || navigation.land,
@@ -1896,14 +2126,14 @@ impl Simulation {
             &self.terrain_objects,
             &self.projectiles,
             &self.waves,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
         );
         #[cfg(debug_assertions)]
         debug_assert_lifecycle_consistent(
             &self.substrate.occupancy,
             &self.substrate.entities,
             &self.substrate.pending_delete,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         );
         #[cfg(debug_assertions)]
         debug_assert_factory_invariants(&self.production, self.session.tick());
@@ -1942,14 +2172,14 @@ impl Simulation {
             &self.terrain_objects,
             &self.projectiles,
             &self.waves,
-            self.smudge_grid.as_ref(),
+            self.map.smudge_grid.as_ref(),
         );
         #[cfg(debug_assertions)]
         debug_assert_lifecycle_consistent(
             &self.substrate.occupancy,
             &self.substrate.entities,
             &self.substrate.pending_delete,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
         );
         profile_phase!(DEBUG_ASSERTS);
         // Native GameExit mode-0 victory/defeat branches skip both
@@ -1983,6 +2213,7 @@ impl Simulation {
             network_failure: None,
             network_waiting: false,
             outcome_waiting: false,
+            trigger_movie_waiting: false,
             admitted_commands: commands,
             tick: TickResult {
                 tick: self.session.tick(),

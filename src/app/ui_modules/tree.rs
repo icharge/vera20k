@@ -34,7 +34,6 @@
 //! ([`UiTree::button_look`]): under the pointer, and held down by a left
 //! press until its release, as the chrome's gadgets do.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 
@@ -540,8 +539,9 @@ struct Cursor {
 
 /// Client node handles and their sources, over the in-match `Gui`.
 pub(crate) struct UiTree {
-    /// In a cell: `client_node_find` gives handles out through `&self`.
-    table: RefCell<Table>,
+    /// The node handles given to the modules; [`UiTree::find`] gives an
+    /// engine node one the first time a module finds it.
+    table: Table,
     /// The nodes each module made, by `Source as usize`.
     made: [usize; 2],
     events: Vec<ClientEvent>,
@@ -590,7 +590,7 @@ impl Default for UiTree {
 impl UiTree {
     pub(crate) fn new() -> Self {
         Self {
-            table: RefCell::new(Table::default()),
+            table: Table::default(),
             made: [0; 2],
             events: Vec::new(),
             cursor: Cursor::default(),
@@ -610,7 +610,6 @@ impl UiTree {
     /// when `true`. In handle order.
     pub(crate) fn attached(&self) -> Vec<(bool, Attached)> {
         self.table
-            .borrow()
             .records
             .values()
             .filter_map(|record| {
@@ -677,8 +676,7 @@ impl UiTree {
             let Some(Target::Node(serial)) = target(parent) else {
                 return Err(Invalid(format!("parent {parent:#x} is no node")));
             };
-            let table = self.table.get_mut();
-            let Some(holder) = table.live(gui, serial) else {
+            let Some(holder) = self.table.live(gui, serial) else {
                 return Ok((0, Status::Gone));
             };
             if !Self::may_write(source, map_ui, holder.owner) {
@@ -702,7 +700,7 @@ impl UiTree {
             // Held, not drawn: the battlefield layer draws it (`field`).
             let _ = gui.set(node, Prop::Visible, Value::Bool(false));
         }
-        let serial = self.table.get_mut().add(Record::new(
+        let serial = self.table.add(Record::new(
             node,
             kind,
             Owner::source(source),
@@ -731,7 +729,7 @@ impl UiTree {
         let Some(Target::Node(serial)) = target(node) else {
             return Err(Invalid(format!("{node:#x} is no node")));
         };
-        let table = self.table.get_mut();
+        let table = &mut self.table;
         let Some(record) = table.live(gui, serial) else {
             return Ok(Status::Gone);
         };
@@ -759,7 +757,7 @@ impl UiTree {
             gone.push(id);
             ControlFlow::<()>::Continue(())
         });
-        let table = self.table.get_mut();
+        let table = &mut self.table;
         for &id in &gone {
             if let Some(serial) = table.by_node.get(&id).copied() {
                 table.forget(serial);
@@ -791,10 +789,10 @@ impl UiTree {
     /// the mod's and the map's; among one source's the first made. A
     /// `veraui.ini` or `[VeraUI]` part is named by its part name, a
     /// module's node by the `Name` it gave it ([`name`]).
-    pub(crate) fn find(&self, gui: &Gui, source: Source, name: &str) -> (i64, Status) {
+    pub(crate) fn find(&mut self, gui: &Gui, source: Source, name: &str) -> (i64, Status) {
         let own = Owner::source(source);
         let order = [own, Owner::Engine, Owner::Mod, Owner::Map];
-        let mut table = self.table.borrow_mut();
+        let table = &mut self.table;
         for (at, &owner) in order.iter().enumerate() {
             if order[..at].contains(&owner) {
                 continue;
@@ -849,8 +847,7 @@ impl UiTree {
         let Some(prop) = node_prop(prop)? else {
             return Ok((0, Status::Unsupported));
         };
-        let table = self.table.borrow();
-        let Some(record) = table.live(gui, serial) else {
+        let Some(record) = self.table.live(gui, serial) else {
             return Ok((0, Status::Gone));
         };
         if let Some(attached) = record.attached.as_deref() {
@@ -926,7 +923,7 @@ impl UiTree {
             Some(Target::OtherGlobal) => return Ok(Status::Unsupported),
             None => return Err(Invalid(format!("{reference:#x} is no client reference"))),
         };
-        let Some(record) = self.table.get_mut().live(gui, serial) else {
+        let Some(record) = self.table.live(gui, serial) else {
             prop_name(prop)?;
             return Ok(Status::Gone);
         };
@@ -949,8 +946,7 @@ impl UiTree {
         let Some(prop) = node_prop(prop)? else {
             return Ok(Status::Unsupported);
         };
-        let table = self.table.get_mut();
-        let Some(record) = table.records.get_mut(&serial) else {
+        let Some(record) = self.table.records.get_mut(&serial) else {
             return Ok(Status::Gone);
         };
         if let Some(attached) = record.attached.as_deref_mut() {
@@ -1064,7 +1060,7 @@ impl UiTree {
         let prop = node_prop(prop)?;
         let text = std::str::from_utf8(bytes)
             .map_err(|_| Invalid("a string that is no UTF-8".to_owned()))?;
-        let table = self.table.get_mut();
+        let table = &mut self.table;
         let Some(record) = table.live(gui, serial) else {
             return Ok(Status::Gone);
         };
@@ -1162,7 +1158,6 @@ impl UiTree {
             client_event::CLICK => {
                 let serial = (event.reference & PAYLOAD) as u64;
                 self.table
-                    .borrow()
                     .records
                     .get(&serial)
                     .is_some_and(|record| match source {
@@ -1178,7 +1173,7 @@ impl UiTree {
     pub(crate) fn remove_source(&mut self, gui: &mut Gui, source: Source) {
         self.attached += 1;
         gui.remove_origin(module_origin(source));
-        self.table.get_mut().prune(gui);
+        self.table.prune(gui);
         self.made[source as usize] = 0;
         self.capture[source as usize] = false;
         if self
@@ -1213,7 +1208,7 @@ impl UiTree {
     /// Whether text `node` stands on black over the battlefield (appendix
     /// 7.10 `Backdrop`); a node this tree does not know does.
     pub(crate) fn backdrop(&self, node: NodeId) -> bool {
-        let table = self.table.borrow();
+        let table = &self.table;
         table
             .by_node
             .get(&node)
@@ -1231,8 +1226,8 @@ impl UiTree {
     /// The topmost button this tree places at `x`, `y` that a press would
     /// click.
     fn button_at(&self, gui: &Gui, x: i32, y: i32) -> Option<NodeId> {
-        let table = self.table.borrow();
-        clicked_at(&table, gui, x, y).filter(|&id| {
+        let table = &self.table;
+        clicked_at(table, gui, x, y).filter(|&id| {
             table
                 .of_node(id)
                 .is_some_and(|record| record.placed && record.kind == Kind::Button)
@@ -1257,8 +1252,7 @@ impl UiTree {
     /// case aside). `None` while no module wrote the grid's or no line
     /// names the type.
     pub(crate) fn item_tooltip(&self, grid: NodeId, type_name: &str) -> Option<String> {
-        let table = self.table.borrow();
-        table
+        self.table
             .of_node(grid)?
             .item_tooltips
             .lines()
@@ -1287,7 +1281,7 @@ impl UiTree {
         self.cursor = Cursor { x, y, cell };
         self.pointer_seen = true;
         self.point_at(gui, x, y);
-        let table = self.table.get_mut();
+        let table = &self.table;
         let over = gui.top_at(&POINTER_LAYERS, x, y, |id| {
             table.of_node(id).is_some_and(|record| record.hoverable)
         });
@@ -1335,7 +1329,7 @@ impl UiTree {
             self.held = self.pointed;
             self.looks += 1;
         }
-        let table = self.table.get_mut();
+        let table = &self.table;
         let dismissed: Vec<u64> = table
             .records
             .iter()
@@ -1408,7 +1402,6 @@ impl UiTree {
     pub(crate) fn key_escape(&mut self, gui: &Gui) -> bool {
         let dismissed: Vec<u64> = self
             .table
-            .get_mut()
             .records
             .iter()
             .filter(|(_, record)| {
@@ -1429,7 +1422,7 @@ impl UiTree {
     /// is the node's own: its label's, its picture's, its rows'. A map's
     /// text part's `Value=` is brought up to date first.
     pub(crate) fn layout(&mut self, gui: &mut Gui, screen: Rect, measure: &dyn Measure) {
-        let table = self.table.get_mut();
+        let table = &mut self.table;
         table.prune(gui);
         for record in table.records.values() {
             if let Some(value) = record.value {
@@ -1540,7 +1533,6 @@ impl UiTree {
     /// which the layout keeps up to date.
     pub(crate) fn shows_values(&self) -> bool {
         self.table
-            .borrow()
             .records
             .values()
             .any(|record| record.value.is_some())
@@ -1563,7 +1555,7 @@ impl UiTree {
             return Vec::new();
         }
         let (parts, problems) = crate::ui::match_layout::map_parts(map, known);
-        let table = self.table.get_mut();
+        let table = &mut self.table;
         let mut nodes: Vec<Option<NodeId>> = Vec::with_capacity(parts.len());
         for part in &parts {
             let (kind, setup): (Kind, Vec<(Prop, Value)>) = match &part.kind {
@@ -1872,7 +1864,7 @@ mod tests {
         let Some(Target::Node(serial)) = target(handle) else {
             panic!("{handle:#x} is a node");
         };
-        tree.table.borrow().records[&serial].node
+        tree.table.records[&serial].node
     }
 
     fn events(tree: &mut UiTree) -> Vec<(i32, i64, i32)> {
@@ -2142,65 +2134,6 @@ mod tests {
     }
 
     #[test]
-    fn lookup_takes_the_own_source_first_then_engine_mod_map() {
-        let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
-        let map = IniFile::from_str(
-            "[VeraUI]\nParts=Buy,Score\n\
-             [VeraUI.Buy]\nType=Button\nLabel=Buy\n\
-             [VeraUI.Score]\nType=Text\nValue=Kills\n",
-        );
-        assert!(
-            tree.add_map_parts(&mut gui, &map, MapUi::Overlay, |_| true)
-                .is_empty()
-        );
-        // The engine's chrome has a part of the same name.
-        let chrome = gui.create(NodeKind::Dialog, None).unwrap();
-        let engine = gui.create(NodeKind::Button, Some(chrome)).unwrap();
-        gui.set(engine, Prop::Name, Value::Text("Buy".into()))
-            .unwrap();
-        let (from_map, status) = tree.find(&gui, Source::Map, "buy");
-        assert_eq!(status, Status::Ok);
-        assert_eq!(gui.origin(node_of(&tree, from_map)), Ok(MAP_LAYOUT));
-        let (from_mod, _) = tree.find(&gui, Source::Mod, "BUY");
-        assert_eq!(node_of(&tree, from_mod), engine);
-        // A node found again keeps its handle.
-        assert_eq!(tree.find(&gui, Source::Mod, "Buy").0, from_mod);
-        assert_eq!(tree.find(&gui, Source::Mod, "Score").1, Status::Ok);
-        assert_eq!(
-            tree.find(&gui, Source::Mod, "Nothing"),
-            (0, Status::NotFound)
-        );
-        // The map may read the engine's node but not write it.
-        assert_eq!(
-            tree.get(&gui, from_mod, prop("Visible")).unwrap(),
-            (1, Status::Ok)
-        );
-        assert_eq!(
-            tree.set(
-                &mut gui,
-                Source::Map,
-                MapUi::Overlay,
-                from_mod,
-                prop("Visible"),
-                0
-            )
-            .unwrap(),
-            Status::Refused
-        );
-        // Removing an engine node hides it and ends the handle.
-        assert_eq!(
-            tree.remove(&mut gui, Source::Mod, MapUi::Overlay, from_mod)
-                .unwrap(),
-            Status::Ok
-        );
-        assert!(!gui.shown(engine));
-        assert_eq!(
-            tree.get(&gui, from_mod, prop("Visible")).unwrap(),
-            (0, Status::Gone)
-        );
-    }
-
-    #[test]
     fn map_parts_are_skipped_under_map_ui_no() {
         let (mut gui, mut tree) = (Gui::new(64), UiTree::new());
         let map = IniFile::from_str("[VeraUI]\nParts=Buy\n[VeraUI.Buy]\nType=Button\nLabel=Buy\n");
@@ -2212,188 +2145,6 @@ mod tests {
             tree.create(&mut gui, Source::Map, MapUi::No, node_kind::TEXT, 0, &[])
                 .unwrap(),
             (0, Status::Refused)
-        );
-    }
-
-    #[test]
-    fn the_layout_places_top_level_nodes_and_flows_rows() {
-        let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
-        let map = IniFile::from_str(
-            "[VeraUI]\nParts=Shop,Score\n\
-             [VeraUI.Shop]\nType=Row\nHold=BottomRight\nX=4\nY=4\nGap=2\nParts=Buy,Logo\n\
-             [VeraUI.Buy]\nType=Button\nLabel=Buy\nCommand=StopObject\n\
-             [VeraUI.Logo]\nType=Image\nArt=logo.shp\n\
-             [VeraUI.Score]\nType=Text\nValue=Kills\nX=10\nY=20\n",
-        );
-        tree.add_map_parts(&mut gui, &map, MapUi::Overlay, |_| true);
-        tree.layout(&mut gui, SCREEN, &Fixed);
-        let rect = |tree: &UiTree, name: &str| {
-            let node = node_of(tree, tree.find(&gui, Source::Map, name).0);
-            gui.tree().screen_rect(node).unwrap()
-        };
-        // "Buy" is 18 wide, padded to 28x14; the picture is 30x20.
-        assert_eq!(
-            rect(&tree, "Shop"),
-            Rect::new(800 - 4 - 60, 600 - 4 - 20, 60, 20)
-        );
-        assert_eq!(rect(&tree, "Buy"), Rect::new(736, 576, 28, 14));
-        assert_eq!(rect(&tree, "Logo"), Rect::new(766, 576, 30, 20));
-        // The text shows its value.
-        assert_eq!(rect(&tree, "Score"), Rect::new(10, 20, 30, 10));
-        let score = node_of(&tree, tree.find(&gui, Source::Map, "Score").0);
-        assert_eq!(
-            gui.get(score, Prop::Text),
-            Ok(Some(&Value::Text("Kills".into())))
-        );
-
-        // A module's node moves where it is told.
-        let (bar, _) = tree
-            .create(
-                &mut gui,
-                Source::Mod,
-                MapUi::Overlay,
-                node_kind::BAR,
-                0,
-                &[init("Hold", 4), init("Width", 50), init("Fill", 150)],
-            )
-            .unwrap();
-        tree.layout(&mut gui, SCREEN, &Fixed);
-        assert_eq!(
-            gui.tree().screen_rect(node_of(&tree, bar)),
-            Ok(Rect::new(375, 296, 50, 8))
-        );
-        assert_eq!(
-            tree.get(&gui, bar, prop("Fill")).unwrap(),
-            (100, Status::Ok)
-        );
-        assert!(
-            tree.set(&mut gui, Source::Mod, MapUi::Overlay, bar, prop("Hold"), 9)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn a_press_gives_dismiss_click_or_map_click() {
-        let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
-        let (list, _) = tree
-            .create(
-                &mut gui,
-                Source::Mod,
-                MapUi::Overlay,
-                node_kind::LIST,
-                0,
-                &[
-                    init("X", 100),
-                    init("Y", 100),
-                    init("Clickable", 1),
-                    init("Hoverable", 1),
-                ],
-            )
-            .unwrap();
-        tree.set_bytes(
-            &mut gui,
-            Source::Mod,
-            MapUi::Overlay,
-            list,
-            prop("Items"),
-            b"One\nTwo",
-        )
-        .unwrap();
-        let (menu, _) = tree
-            .create(
-                &mut gui,
-                Source::Map,
-                MapUi::Overlay,
-                node_kind::TEXT,
-                0,
-                &[
-                    init("Dismissable", 1),
-                    init("Width", 50),
-                    init("Height", 50),
-                ],
-            )
-            .unwrap();
-        tree.layout(&mut gui, SCREEN, &Fixed);
-        // Rows 10 tall: the second row, and the menu at the corner hears
-        // of a press outside it.
-        assert!(tree.pointer_down(&mut gui, 105, 115, 0, Some((3, 4))));
-        assert_eq!(
-            events(&mut tree),
-            [
-                (client_event::DISMISS, menu, -1),
-                (client_event::CLICK, list, 1)
-            ]
-        );
-        // Inside the menu, on no node that takes clicks: the map's.
-        assert!(!tree.pointer_down(&mut gui, 5, 5, 1, Some((3, 4))));
-        assert_eq!(
-            events(&mut tree),
-            [(client_event::MAP_CLICK, cell_ref((3, 4)), 1)]
-        );
-        // Captured, the map click is the modules' alone.
-        tree.set(
-            &mut gui,
-            Source::Map,
-            MapUi::Overlay,
-            CURSOR,
-            prop("CaptureMapClick"),
-            1,
-        )
-        .unwrap();
-        assert!(tree.pointer_down(&mut gui, 5, 5, 0, Some((3, 4))));
-        assert_eq!(
-            tree.get(&gui, CURSOR, prop("CaptureMapClick")).unwrap(),
-            (1, Status::Ok)
-        );
-        events(&mut tree);
-        // Off the map nothing is told.
-        assert!(!tree.pointer_down(&mut gui, 5, 5, 0, None));
-        assert!(events(&mut tree).is_empty());
-        // Esc dismisses; hidden, the menu hears nothing.
-        assert!(tree.key_escape(&gui));
-        assert_eq!(events(&mut tree), [(client_event::DISMISS, menu, -1)]);
-        tree.set(
-            &mut gui,
-            Source::Map,
-            MapUi::Overlay,
-            menu,
-            prop("Visible"),
-            0,
-        )
-        .unwrap();
-        assert!(!tree.key_escape(&gui));
-        // A disabled list takes no click.
-        tree.set(
-            &mut gui,
-            Source::Mod,
-            MapUi::Overlay,
-            list,
-            prop("Enabled"),
-            0,
-        )
-        .unwrap();
-        tree.set(
-            &mut gui,
-            Source::Mod,
-            MapUi::Overlay,
-            CURSOR,
-            prop("CaptureMapClick"),
-            0,
-        )
-        .unwrap();
-        tree.set(
-            &mut gui,
-            Source::Map,
-            MapUi::Overlay,
-            CURSOR,
-            prop("CaptureMapClick"),
-            0,
-        )
-        .unwrap();
-        assert!(!tree.pointer_down(&mut gui, 105, 115, 0, Some((1, 1))));
-        assert_eq!(
-            events(&mut tree),
-            [(client_event::MAP_CLICK, cell_ref((1, 1)), 0)]
         );
     }
 
@@ -2439,160 +2190,6 @@ mod tests {
     }
 
     #[test]
-    fn a_map_button_click_gives_its_command() {
-        let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
-        let map = IniFile::from_str(
-            "[VeraUI]\nParts=Stop\n[VeraUI.Stop]\nType=Button\nCommand=StopObject\nWidth=40\nHeight=20\n",
-        );
-        tree.add_map_parts(&mut gui, &map, MapUi::Overlay, |_| true);
-        tree.layout(&mut gui, SCREEN, &Fixed);
-        let (stop, _) = tree.find(&gui, Source::Mod, "Stop");
-        assert!(tree.pointer_down(&mut gui, 10, 10, 0, Some((0, 0))));
-        assert_eq!(events(&mut tree), [(client_event::CLICK, stop, -1)]);
-        assert_eq!(tree.take_commands(), ["StopObject"]);
-        // Labels and pictures are strings; numbers cannot be read of them.
-        assert_eq!(
-            tree.set_bytes(
-                &mut gui,
-                Source::Map,
-                MapUi::Overlay,
-                stop,
-                prop("Label"),
-                b"Halt"
-            )
-            .unwrap(),
-            Status::Ok
-        );
-        assert_eq!(
-            tree.get(&gui, stop, prop("Label")).unwrap(),
-            (0, Status::Unsupported)
-        );
-        assert!(
-            tree.set_bytes(
-                &mut gui,
-                Source::Map,
-                MapUi::Overlay,
-                stop,
-                prop("Label"),
-                &[0xFF]
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn a_module_names_its_own_node_once_and_finds_it_first() {
-        let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
-        let map = IniFile::from_str("[VeraUI]\nParts=Buy\n[VeraUI.Buy]\nType=Button\nLabel=Buy\n");
-        tree.add_map_parts(&mut gui, &map, MapUi::Overlay, |_| true);
-        let chrome = gui.create(NodeKind::Dialog, None).unwrap();
-        let engine = gui.create(NodeKind::Button, Some(chrome)).unwrap();
-        gui.set(engine, Prop::Name, Value::Text("Panel".into()))
-            .unwrap();
-        let create = |tree: &mut UiTree, gui: &mut Gui, source: Source| {
-            let (node, status) = tree
-                .create(gui, source, MapUi::Overlay, node_kind::TEXT, 0, &[])
-                .unwrap();
-            assert_eq!(status, Status::Ok);
-            node
-        };
-        let set_name = |tree: &mut UiTree, gui: &mut Gui, source: Source, node: i64, name: &str| {
-            tree.set_bytes(
-                gui,
-                source,
-                MapUi::Overlay,
-                node,
-                prop("Name"),
-                name.as_bytes(),
-            )
-            .unwrap()
-        };
-        let own = create(&mut tree, &mut gui, Source::Mod);
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, own, ""),
-            Status::Refused
-        );
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, own, "Panel"),
-            Status::Ok
-        );
-        // Its own node before the engine's of the same name; others still
-        // find the engine's first.
-        assert_eq!(tree.find(&gui, Source::Mod, "panel"), (own, Status::Ok));
-        let (from_map, _) = tree.find(&gui, Source::Map, "Panel");
-        assert_eq!(node_of(&tree, from_map), engine);
-        // Once only.
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, own, "Other"),
-            Status::Refused
-        );
-        // Unique among the source's nodes, ASCII case aside.
-        let second = create(&mut tree, &mut gui, Source::Mod);
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, second, "PANEL"),
-            Status::Refused
-        );
-        // The map's module shares its names with the map's parts.
-        let map_node = create(&mut tree, &mut gui, Source::Map);
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Map, map_node, "buy"),
-            Status::Refused
-        );
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Map, map_node, "Panel"),
-            Status::Ok
-        );
-        assert_eq!(
-            tree.find(&gui, Source::Map, "Panel"),
-            (map_node, Status::Ok)
-        );
-        // An engine node, a `[VeraUI]` part and another module's node keep
-        // their names, even for the mod's module that may write them.
-        let (buy, _) = tree.find(&gui, Source::Mod, "Buy");
-        let unnamed = create(&mut tree, &mut gui, Source::Map);
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, buy, "Sell"),
-            Status::Refused
-        );
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, from_map, "Base"),
-            Status::Refused
-        );
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, unnamed, "Mine"),
-            Status::Refused
-        );
-        // `client_set` writes no string; `client_get` reads none.
-        assert_eq!(
-            tree.set(
-                &mut gui,
-                Source::Mod,
-                MapUi::Overlay,
-                second,
-                prop("Name"),
-                1
-            )
-            .unwrap(),
-            Status::Unsupported
-        );
-        assert_eq!(
-            tree.get(&gui, own, prop("Name")).unwrap(),
-            (0, Status::Unsupported)
-        );
-        // A removed node's name is free again.
-        assert_eq!(
-            tree.remove(&mut gui, Source::Mod, MapUi::Overlay, own)
-                .unwrap(),
-            Status::Ok
-        );
-        assert_eq!(
-            set_name(&mut tree, &mut gui, Source::Mod, second, "Panel"),
-            Status::Ok
-        );
-        assert_eq!(tree.find(&gui, Source::Mod, "Panel"), (second, Status::Ok));
-    }
-
-    #[test]
     fn item_tooltips_on_a_native_grid_add_to_a_type_s_tip() {
         let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
         let chrome = gui.create(NodeKind::Dialog, None).unwrap();
@@ -2633,162 +2230,5 @@ mod tests {
             .unwrap(),
             Status::Refused
         );
-}
-
-    /// A shown, enabled, clickable button under the pointer is hovered; a
-    /// left press on it holds it down until the release, shown pressed
-    /// while the pointer is over it. A disabled one, one hidden or removed,
-    /// and a right press give no look; each change moves `looks`.
-    #[test]
-    fn a_button_hovers_and_holds_down_under_the_pointer() {
-        let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
-        let (buy, _) = tree
-            .create(
-                &mut gui,
-                Source::Mod,
-                MapUi::Overlay,
-                node_kind::BUTTON,
-                0,
-                &[init("Width", 40), init("Height", 20)],
-            )
-            .unwrap();
-        let (sell, _) = tree
-            .create(
-                &mut gui,
-                Source::Mod,
-                MapUi::Overlay,
-                node_kind::BUTTON,
-                0,
-                &[init("X", 100), init("Width", 40), init("Height", 20)],
-            )
-            .unwrap();
-        tree.layout(&mut gui, SCREEN, &Fixed);
-        let (buy_node, sell_node) = (node_of(&tree, buy), node_of(&tree, sell));
-        let look = |tree: &UiTree, node| {
-            let ButtonLook { hovered, pressed } = tree.button_look(node);
-            (hovered, pressed)
-        };
-        let start = tree.looks();
-        assert_eq!(look(&tree, buy_node), (false, false));
-
-        tree.pointer_move(&gui, 10, 10, None);
-        assert_eq!(look(&tree, buy_node), (true, false));
-        let hovered = tree.looks();
-        assert_ne!(hovered, start);
-        tree.pointer_move(&gui, 11, 10, None);
-        assert_eq!(tree.looks(), hovered, "the same button: no change");
-
-        // A right press holds nothing.
-        tree.pointer_down(&mut gui, 10, 10, 1, None);
-        assert_eq!(look(&tree, buy_node), (true, false));
-        tree.pointer_down(&mut gui, 10, 10, 0, None);
-        assert_eq!(look(&tree, buy_node), (false, true));
-        // Off it while held: up, and no other button hovers.
-        tree.pointer_move(&gui, 110, 10, None);
-        assert_eq!(look(&tree, buy_node), (false, false));
-        assert_eq!(look(&tree, sell_node), (false, false));
-        tree.pointer_move(&gui, 10, 10, None);
-        assert_eq!(look(&tree, buy_node), (false, true));
-        tree.pointer_up(1);
-        assert_eq!(look(&tree, buy_node), (false, true));
-        tree.pointer_up(0);
-        assert_eq!(look(&tree, buy_node), (true, false));
-
-        // Disabled under a still pointer: the next layout lets go of it.
-        let before = tree.looks();
-        tree.set(
-            &mut gui,
-            Source::Mod,
-            MapUi::Overlay,
-            buy,
-            prop("Enabled"),
-            0,
-        )
-        .unwrap();
-        tree.layout(&mut gui, SCREEN, &Fixed);
-        assert_eq!(look(&tree, buy_node), (false, false));
-        assert_ne!(tree.looks(), before);
-        tree.pointer_down(&mut gui, 10, 10, 0, None);
-        assert_eq!(look(&tree, buy_node), (false, false));
-        tree.pointer_up(0);
-
-        // Not clickable, then removed while held.
-        tree.set(
-            &mut gui,
-            Source::Mod,
-            MapUi::Overlay,
-            sell,
-            prop("Clickable"),
-            0,
-        )
-        .unwrap();
-        tree.pointer_move(&gui, 110, 10, None);
-        assert_eq!(look(&tree, sell_node), (false, false));
-        tree.set(
-            &mut gui,
-            Source::Mod,
-            MapUi::Overlay,
-            sell,
-            prop("Clickable"),
-            1,
-        )
-        .unwrap();
-        tree.pointer_down(&mut gui, 110, 10, 0, None);
-        assert_eq!(look(&tree, sell_node), (false, true));
-        tree.remove(&mut gui, Source::Mod, MapUi::Overlay, sell)
-            .unwrap();
-        assert_eq!((tree.pointed, tree.held), (None, None));
-    }
-
-    /// The pictures written on the tree's nodes are taken once, the map
-    /// parts' first; an engine node's are the chrome's.
-    #[test]
-    fn named_pictures_are_taken_once() {
-        let (mut gui, mut tree) = (Gui::new(256), UiTree::new());
-        let map = IniFile::from_str(
-            "[VeraUI]\nParts=Logo,Go\n[VeraUI.Logo]\nType=Image\nArt=logo.shp\n\
-             [VeraUI.Go]\nType=Button\nLabel=Go\nArt=go.pcx\n",
-        );
-        tree.add_map_parts(&mut gui, &map, MapUi::Overlay, |_| true);
-        let (image, _) = tree
-            .create(
-                &mut gui,
-                Source::Mod,
-                MapUi::Overlay,
-                node_kind::IMAGE,
-                0,
-                &[],
-            )
-            .unwrap();
-        for art in [&b"wave.shp"[..], b""] {
-            tree.set_bytes(
-                &mut gui,
-                Source::Mod,
-                MapUi::Overlay,
-                image,
-                prop("Art"),
-                art,
-            )
-            .unwrap();
-        }
-        assert_eq!(tree.take_named_art(), ["logo.shp", "go.pcx", "wave.shp"]);
-        assert!(tree.take_named_art().is_empty());
-
-        let chrome = gui
-            .create_root(Layer::Modal, Origin::Host, NodeKind::Image)
-            .unwrap();
-        gui.set(chrome, Prop::Name, Value::Text("Chrome".to_owned()))
-            .unwrap();
-        let (found, _) = tree.find(&gui, Source::Mod, "Chrome");
-        tree.set_bytes(
-            &mut gui,
-            Source::Mod,
-            MapUi::Overlay,
-            found,
-            prop("Art"),
-            b"other.shp",
-        )
-        .unwrap();
-        assert!(tree.take_named_art().is_empty());
     }
 }

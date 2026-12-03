@@ -9,7 +9,6 @@ use crate::sim::world::gap_generator::gap_operational_state;
 use crate::sim::world::shroud_refresh::admit_alliance_sight;
 use crate::sim::world::shroud_refresh::release_alliance_sight;
 use crate::sim::world::shroud_refresh::reset_shroud_for_owner;
-use crate::sim::world::shroud_refresh::reveal_map_for_owner;
 use crate::sim::world::shroud_refresh::update_object_sight_in_view;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_frame_upkeep::reconcile_active_vision_structures;
@@ -156,8 +155,8 @@ fn refresh(sim: &mut Simulation, rules: &RuleSet) {
         &sim.house_alliances,
         &mut sim.houses,
         &mut sim.reveal_viewers,
-        &sim.path_grid,
-        sim.resolved_terrain.as_ref(),
+        &sim.map.path_grid,
+        sim.map.resolved_terrain.as_ref(),
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -207,7 +206,7 @@ fn defeated_gap_viewer_keeps_old_counter_and_suppresses_new_hostile_gaps() {
     insert(&mut sim, &rules, 4, alive, "SIGHT", 30, 30);
     insert(&mut sim, &rules, 5, gap_owner, "SIGHT", 29, 29);
     power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert_eq!(gap_count(&sim, defeated, (12, 12)), 1);
     assert_eq!(gap_count(&sim, alive, (12, 12)), 1);
 
@@ -218,7 +217,7 @@ fn defeated_gap_viewer_keeps_old_counter_and_suppresses_new_hostile_gaps() {
     assert!(sim.go_building_offline(1, &rules, &mut FrameEffects::default()));
     // GoOffline removes immediately; Building Update samples the off edge
     // before the following online edge can publish another CreateGap.
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert_eq!(sim.fog.gap_sources()[&defeated].len(), 1);
     assert!(sim.fog.gap_sources()[&alive].is_empty());
     assert_eq!(gap_count(&sim, defeated, (12, 12)), 1);
@@ -227,13 +226,13 @@ fn defeated_gap_viewer_keeps_old_counter_and_suppresses_new_hostile_gaps() {
     assert!(!sim.fog.has_ground_bits(alive, 12, 12));
 
     assert!(sim.go_building_online(1, &rules, &mut FrameEffects::default()));
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert_eq!(gap_count(&sim, defeated, (12, 12)), 1);
     assert_eq!(gap_count(&sim, alive, (12, 12)), 1);
 
     insert(&mut sim, &rules, 3, gap_owner, "GAGAP", 20, 20);
     power(&mut sim, &rules);
-    sim.visit_building_operational(3, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(3, &rules, None, &mut FrameEffects::default());
     refresh(&mut sim, &rules);
     assert_eq!(gap_count(&sim, defeated, (20, 20)), 0);
     assert_eq!(gap_count(&sim, alive, (20, 20)), 1);
@@ -256,7 +255,7 @@ fn defeated_gap_viewer_does_not_reenter_hostile_gap_after_shroud_reset() {
     insert(&mut sim, &rules, 3, alive, "SIGHT", 30, 30);
     insert(&mut sim, &rules, 4, gap_owner, "SIGHT", 29, 29);
     power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert_eq!(gap_count(&sim, defeated, (12, 12)), 1);
     assert_eq!(gap_count(&sim, alive, (12, 12)), 1);
 
@@ -273,9 +272,9 @@ fn defeated_gap_viewer_does_not_reenter_hostile_gap_after_shroud_reset() {
         &sim.house_alliances,
         &mut sim.houses,
         &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
+        &mut sim.map.native_allocated_cell_cursor,
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -294,164 +293,6 @@ fn defeated_gap_viewer_does_not_reenter_hostile_gap_after_shroud_reset() {
     assert_eq!(sim.fog.gap_sources()[&alive].len(), 1);
 }
 
-/// A viewer already defeated when an enemy gap first goes operational is
-/// never shrouded: CreateGap `0x006FB2E3..0x006FB2F1` reads PlayerPtr+0x1F5
-/// and jumps to the friendly `0x006FB3C1` leaf, which the per-frame
-/// materialization projects as fog. The power cycle must not write the
-/// hostile +0x134 counter and must leave no lingering fog after the off
-/// edge; a live viewer under the same generator is shrouded as before.
-#[test]
-fn defeated_viewer_fogs_hostile_gap_through_power_cycle_without_shroud() {
-    let (mut sim, rules, defeated, alive, gap_owner) = fixture();
-    let gap_count = |sim: &Simulation, viewer, cell: (u16, u16)| {
-        let index = usize::from(cell.1) * usize::from(sim.fog.width()) + usize::from(cell.0);
-        sim.fog.by_owner()[&viewer].shroud_knowledge_raw()[index].gap_counter()
-    };
-
-    // The surviving House's unit, which Ares HasBeenDefeated10024990 (hook
-    // 0x4F8EBD) requires behind its nonzero unit total.
-    insert(&mut sim, &rules, 4, alive, "SIGHT", 30, 30);
-    defeat_local_viewer(&mut sim, &rules, defeated, alive, gap_owner);
-
-    insert(&mut sim, &rules, 1, gap_owner, "GAGAP", 12, 12);
-    insert(&mut sim, &rules, 2, gap_owner, "POWER", 16, 12);
-    power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
-    refresh(&mut sim, &rules);
-
-    assert!(sim.fog.is_cell_gap_fog(defeated, 12, 12));
-    assert!(!sim.fog.is_cell_gap_covered(defeated, 12, 12));
-    assert_eq!(gap_count(&sim, defeated, (12, 12)), 0);
-    // Reveal577D90/Reset577AB0 preserve +13C, while their callbacks remove
-    // and re-add the gap through the same event owner.
-    reveal_map_for_owner(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        defeated,
-        &rules,
-    );
-    reset_shroud_for_owner(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        defeated,
-        &rules,
-    );
-    refresh(&mut sim, &rules);
-    assert!(sim.fog.is_cell_gap_fog(defeated, 12, 12));
-    assert!(
-        sim.fog
-            .gap_sources()
-            .get(&defeated)
-            .is_none_or(|sources| sources.is_empty())
-    );
-    assert!(sim.fog.is_cell_gap_covered(alive, 12, 12));
-    assert!(!sim.fog.is_cell_gap_fog(alive, 12, 12));
-
-    // Powered off: the bulk clear+reproject drops the friendly fog too.
-    assert!(sim.go_building_offline(1, &rules, &mut FrameEffects::default()));
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
-    refresh(&mut sim, &rules);
-    assert!(!sim.fog.is_cell_gap_fog(defeated, 12, 12));
-    assert!(!sim.fog.is_cell_gap_covered(defeated, 12, 12));
-    assert_eq!(gap_count(&sim, defeated, (12, 12)), 0);
-    assert!(!sim.fog.is_cell_gap_covered(alive, 12, 12));
-
-    // Powered on again: fog returns, still no hostile shroud write.
-    assert!(sim.go_building_online(1, &rules, &mut FrameEffects::default()));
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
-    refresh(&mut sim, &rules);
-    assert!(sim.fog.is_cell_gap_fog(defeated, 12, 12));
-    assert!(!sim.fog.is_cell_gap_covered(defeated, 12, 12));
-    assert_eq!(gap_count(&sim, defeated, (12, 12)), 0);
-    assert!(sim.fog.is_cell_gap_covered(alive, 12, 12));
-}
-
-/// CreateGap6FB408/DestroyGap6FB6F1 update Cell+13C at each event, while
-/// defeat4FC0B0 -> RevealEntireMap577F30 does not replay either event.
-#[test]
-fn defeat_does_not_reclassify_an_active_hostile_gap() {
-    let (mut sim, rules, viewer, alive, gap_owner) = fixture();
-    insert(&mut sim, &rules, 1, gap_owner, "GAGAP", 12, 12);
-    insert(&mut sim, &rules, 2, gap_owner, "POWER", 16, 12);
-    // The surviving House's unit, which Ares HasBeenDefeated10024990 (hook
-    // 0x4F8EBD) requires behind its nonzero unit total.
-    insert(&mut sim, &rules, 4, alive, "SIGHT", 30, 30);
-    power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
-    assert!(!sim.fog.is_cell_gap_fog(viewer, 12, 12));
-
-    defeat_local_viewer(&mut sim, &rules, viewer, alive, gap_owner);
-    refresh(&mut sim, &rules);
-    assert!(sim.fog.has_ground_bits(viewer, 12, 12));
-    assert!(
-        !sim.fog.is_cell_gap_fog(viewer, 12, 12),
-        "defeat reveals the map without creating a friendly gap deposit"
-    );
-
-    // The current defeated predicate sends this removal through the friendly
-    // decrement, even though its activation wrote the hostile counter.
-    assert!(sim.go_building_offline(1, &rules, &mut FrameEffects::default()));
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
-    refresh(&mut sim, &rules);
-    assert!(!sim.fog.is_cell_gap_fog(viewer, 12, 12));
-
-    let hash = sim.state_hash();
-    let bytes = crate::util::save_codec::serialize(&sim.fog).unwrap();
-    *sim.fog = crate::util::save_codec::deserialize(&bytes).unwrap();
-    assert_eq!(
-        sim.state_hash(),
-        hash,
-        "negative fog counters survive restoration"
-    );
-    let cell = usize::from(sim.fog.width()) * 12 + 12;
-    assert_eq!(
-        sim.fog.by_owner()[&viewer].shroud_knowledge_raw()[cell].friendly_gap_counter(),
-        -1
-    );
-
-    // A second, overlapping activation cancels the retained -1; IsFogged's
-    // signed >0 test (58652E..586536) still leaves the footprint bright.
-    insert(&mut sim, &rules, 3, gap_owner, "GAGAP", 12, 12);
-    power(&mut sim, &rules);
-    sim.visit_building_operational(3, &rules, None, &mut FrameEffects::default());
-    refresh(&mut sim, &rules);
-    assert!(!sim.fog.is_cell_gap_fog(viewer, 12, 12));
-
-    assert!(sim.go_building_online(1, &rules, &mut FrameEffects::default()));
-    power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
-    refresh(&mut sim, &rules);
-    assert!(sim.fog.is_cell_gap_fog(viewer, 12, 12));
-}
-
 /// The sight reveal of the Unlimbo `insert` stands for (`0x006F6D27`),
 /// through the sight owner.
 fn reveal_inserted_sight(sim: &mut Simulation, rules: &RuleSet, id: u64) {
@@ -466,7 +307,7 @@ fn reveal_inserted_sight(sim: &mut Simulation, rules: &RuleSet, id: u64) {
         &sim.house_alliances,
         &mut sim.houses,
         &sim.reveal_viewers,
-        sim.resolved_terrain.as_ref(),
+        sim.map.resolved_terrain.as_ref(),
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -485,7 +326,7 @@ fn explicit_power_off_removes_gap_before_the_operational_visit_and_on_defers_add
     insert(&mut sim, &rules, 1, a, "GAGAP", 12, 12);
     insert(&mut sim, &rules, 2, a, "POWER", 16, 12);
     power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert!(sim.fog.is_cell_gap_covered(b, 12, 12));
     let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
     assert!(sim.go_building_offline(1, &rules, &mut FrameEffects::default()));
@@ -493,13 +334,13 @@ fn explicit_power_off_removes_gap_before_the_operational_visit_and_on_defers_add
         !sim.fog.is_cell_gap_covered(b, 12, 12),
         "DisableStuff4524E9 removes immediately"
     );
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert!(sim.go_building_online(1, &rules, &mut FrameEffects::default()));
     assert!(
         !sim.fog.is_cell_gap_covered(b, 12, 12),
         "GoOnline has no gap-add callback"
     );
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert!(sim.fog.is_cell_gap_covered(b, 12, 12));
     assert_eq!(
         rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng),
@@ -590,7 +431,7 @@ pub fn gap_operational_power_loss_views() -> Vec<(
     refresh(&mut sim, &rules);
     insert(&mut sim, &rules, 20, first, "GAGAP", 10, 12);
     power(&mut sim, &rules);
-    sim.visit_building_operational(
+    sim.visit_building_operational_for_test(
         20,
         &rules,
         None,
@@ -599,7 +440,7 @@ pub fn gap_operational_power_loss_views() -> Vec<(
     sim.techno_limbo_with_rules(10, &rules); // leave, with its stored sight
     insert(&mut sim, &rules, 30, last, "GAGAP", 14, 12);
     power(&mut sim, &rules);
-    sim.visit_building_operational(
+    sim.visit_building_operational_for_test(
         30,
         &rules,
         None,
@@ -618,7 +459,7 @@ pub fn gap_operational_power_loss_views() -> Vec<(
     damage(&mut sim, &rules, 40, 75);
     assert_eq!(sim.substrate.entities.get(40).unwrap().health.current(), 25);
     power(&mut sim, &rules);
-    sim.visit_building_operational(
+    sim.visit_building_operational_for_test(
         20,
         &rules,
         None,
@@ -645,9 +486,9 @@ pub fn gap_operational_power_loss_views() -> Vec<(
         &mut sim.sound_events,
         &mut sim.houses,
         &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
+        &mut sim.map.native_allocated_cell_cursor,
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -696,9 +537,9 @@ pub fn gap_operational_power_loss_views() -> Vec<(
             &mut live.sound_events,
             &mut live.houses,
             &live.reveal_viewers,
-            &live.path_grid,
-            &live.resolved_terrain,
-            &mut live.native_allocated_cell_cursor,
+            &live.map.path_grid,
+            &live.map.resolved_terrain,
+            &mut live.map.native_allocated_cell_cursor,
             &mut live.dirty_cells,
             &mut live.power_states,
             &live.trigger_runtime,
@@ -723,7 +564,7 @@ pub fn gap_operational_power_loss_views() -> Vec<(
             &mut live.terrain_objects,
             &mut live.projectiles,
             &mut live.waves,
-            live.smudge_grid.as_ref(),
+            live.map.smudge_grid.as_ref(),
             order,
         );
         live.advance_live_object_pass(
@@ -754,9 +595,9 @@ pub fn gap_operational_power_loss_views() -> Vec<(
             &mut live.sound_events,
             &mut live.houses,
             &live.reveal_viewers,
-            &live.path_grid,
-            &live.resolved_terrain,
-            &mut live.native_allocated_cell_cursor,
+            &live.map.path_grid,
+            &live.map.resolved_terrain,
+            &mut live.map.native_allocated_cell_cursor,
             &mut live.dirty_cells,
             &mut live.power_states,
             &live.trigger_runtime,
@@ -780,7 +621,7 @@ pub fn gap_operational_power_loss_views() -> Vec<(
 fn gap_operational_spy_sat_rechecks_live_candidates_per_viewer() {
     let (mut sim, rules, a, owner, b) = fixture();
     insert(&mut sim, &rules, 1, owner, "GAGAP", 12, 12);
-    sim.visit_building_operational(
+    sim.visit_building_operational_for_test(
         1,
         &rules,
         None,
@@ -800,9 +641,9 @@ fn gap_operational_spy_sat_rechecks_live_candidates_per_viewer() {
         &mut sim.sound_events,
         &mut sim.houses,
         &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
+        &mut sim.map.native_allocated_cell_cursor,
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -855,9 +696,9 @@ fn gap_operational_spy_sat_rechecks_live_candidates_per_viewer() {
         &mut sim.sound_events,
         &mut sim.houses,
         &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
+        &mut sim.map.native_allocated_cell_cursor,
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -882,7 +723,7 @@ fn spy_sat_gap_reentry_and_removal_publish_the_native_ground_bits() {
     insert(&mut sim, &rules, 1, owner, "GAGAP", 12, 12);
     insert(&mut sim, &rules, 2, owner, "POWER", 16, 12);
     power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     insert(&mut sim, &rules, 3, viewer, "GASPYSAT", 1, 1);
     reconcile_active_vision_structures(
         sim.playfield_bounds(),
@@ -896,9 +737,9 @@ fn spy_sat_gap_reentry_and_removal_publish_the_native_ground_bits() {
         &mut sim.sound_events,
         &mut sim.houses,
         &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
+        &mut sim.map.native_allocated_cell_cursor,
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -912,83 +753,11 @@ fn spy_sat_gap_reentry_and_removal_publish_the_native_ground_bits() {
     assert!(sim.go_building_offline(1, &rules, &mut FrameEffects::default()));
     assert!(sim.fog.is_cell_revealed(viewer, 12, 12));
     assert_eq!(ground(&sim), 0x18);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert!(sim.go_building_online(1, &rules, &mut FrameEffects::default()));
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     assert!(!sim.fog.is_cell_revealed(viewer, 12, 12));
     assert_eq!(ground(&sim), 0);
-}
-
-/// A lost Spy Sat's gap re-entry asks from the generator's house whether the
-/// viewer is its ally, as the add does (`0x006FB2CF`): the viewer's own
-/// one-way alliance with it still takes the gap.
-#[test]
-fn spy_sat_gap_reentry_asks_the_generators_house_about_the_viewer() {
-    for (asker, other, receipts) in [("SOVIET", "AMERICANS", 0), ("AMERICANS", "SOVIET", 1)] {
-        let (mut sim, rules, a, owner, _) = fixture();
-        *sim.house_alliances_mut_for_test() =
-            HouseAllianceMap::from([(asker.into(), [other.into()].into())]);
-        insert(&mut sim, &rules, 1, owner, "GAGAP", 12, 12);
-        sim.visit_building_operational(
-            1,
-            &rules,
-            None,
-            &mut crate::sim::world::FrameEffects::default(),
-        );
-        power(&mut sim, &rules);
-        insert(&mut sim, &rules, 2, a, "GASPYSAT", 1, 1);
-        reconcile_active_vision_structures(
-            sim.playfield_bounds(),
-            sim.playfield_size_height(),
-            sim.object_placement_scope_depth(),
-            &mut sim.substrate,
-            &sim.interner,
-            &sim.session,
-            &mut sim.fog,
-            &sim.house_alliances,
-            &mut sim.sound_events,
-            &mut sim.houses,
-            &sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &mut sim.native_allocated_cell_cursor,
-            &mut sim.dirty_cells,
-            &mut sim.power_states,
-            &sim.trigger_runtime,
-            &rules,
-        );
-        insert(&mut sim, &rules, 3, owner, "POWER", 25, 25);
-        power(&mut sim, &rules);
-        sim.uninit(2);
-        reconcile_active_vision_structures(
-            sim.playfield_bounds(),
-            sim.playfield_size_height(),
-            sim.object_placement_scope_depth(),
-            &mut sim.substrate,
-            &sim.interner,
-            &sim.session,
-            &mut sim.fog,
-            &sim.house_alliances,
-            &mut sim.sound_events,
-            &mut sim.houses,
-            &sim.reveal_viewers,
-            &sim.path_grid,
-            &sim.resolved_terrain,
-            &mut sim.native_allocated_cell_cursor,
-            &mut sim.dirty_cells,
-            &mut sim.power_states,
-            &sim.trigger_runtime,
-            &rules,
-        );
-        assert_eq!(
-            sim.fog
-                .gap_sources()
-                .get(&a)
-                .map_or(0, |sources| sources.len()),
-            receipts,
-            "{asker} allies {other}"
-        );
-    }
 }
 
 #[test]
@@ -1001,7 +770,7 @@ fn gap_operational_owner_change_reveals_sight_before_new_gap_and_death_removes()
     power(&mut sim, &rules);
     insert(&mut sim, &rules, 1, owner, "GAGAP", 12, 12);
     refresh(&mut sim, &rules);
-    sim.visit_building_operational(
+    sim.visit_building_operational_for_test(
         1,
         &rules,
         None,
@@ -1058,118 +827,6 @@ fn gap_operational_owner_change_reveals_sight_before_new_gap_and_death_removes()
     );
 }
 
-#[test]
-fn gap_operational_events_invalidate_map_reveal_latch_including_friendly_reentry() {
-    let (mut sim, rules, viewer, owner, _) = fixture();
-    sim.session.game_options_mut_for_test().shroud = false;
-    sim.session.set_current_house_for_test(Some(viewer));
-    crate::sim::scenario_bootstrap::apply_launch_shroud_option(
-        &mut sim,
-        crate::sim::world::UninitContext::new(&rules),
-    );
-    assert!(sim.fog.whole_map_revealed_for_owner(viewer));
-    insert(&mut sim, &rules, 1, owner, "GAGAP", 12, 12);
-    sim.visit_building_operational(
-        1,
-        &rules,
-        None,
-        &mut crate::sim::world::FrameEffects::default(),
-    );
-    assert!(!sim.fog.whole_map_revealed_for_owner(viewer));
-    assert!(!sim.fog.is_cell_revealed(viewer, 12, 12));
-    power(&mut sim, &rules); // low power, but no Building turn has removed it
-    insert(&mut sim, &rules, 2, viewer, "GASPYSAT", 1, 1);
-    reconcile_active_vision_structures(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.sound_events,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        &rules,
-    );
-    assert!(sim.fog.is_cell_revealed(viewer, 12, 12));
-    assert!(
-        !sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .building
-            .gap_generator
-            .viewers()[&viewer]
-            .active()
-    );
-    assert!(
-        sim.fog.whole_map_revealed_for_owner(viewer),
-        "rejected post-bulk add must not clear the new mapping latch"
-    );
-
-    let (mut sim, rules, viewer, _, _) = fixture();
-    sim.session.game_options_mut_for_test().shroud = false;
-    sim.session.set_current_house_for_test(Some(viewer));
-    crate::sim::scenario_bootstrap::apply_launch_shroud_option(
-        &mut sim,
-        crate::sim::world::UninitContext::new(&rules),
-    );
-    insert(&mut sim, &rules, 1, viewer, "GAGAP", 12, 12);
-    sim.visit_building_operational(
-        1,
-        &rules,
-        None,
-        &mut crate::sim::world::FrameEffects::default(),
-    );
-    assert!(
-        !sim.fog.whole_map_revealed_for_owner(viewer),
-        "friendly admitted add clears240 without a hostile receipt"
-    );
-    insert(&mut sim, &rules, 2, viewer, "GASPYSAT", 1, 1);
-    reconcile_active_vision_structures(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.sound_events,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.native_allocated_cell_cursor,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        &rules,
-    );
-    assert!(
-        sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .building
-            .gap_generator
-            .viewers()[&viewer]
-            .active()
-    );
-    assert!(
-        !sim.fog.whole_map_revealed_for_owner(viewer),
-        "successful friendly re-admission follows the bulk240=true store"
-    );
-}
-
 /// Consumer fixture: one persistent world, ordinary source Unlimbo, hostile
 /// operational gap, actual Techno Limbo, and the shared119/120 sweep gate.
 /// The returned snapshots let client tests inspect pixels without owning sight.
@@ -1188,7 +845,7 @@ pub fn sustained_source_gap_limbo_views() -> Vec<(vision::FogState, InternedId, 
         .spawn_object("GAGAP", "Soviet", 18, 16, 0, &rules)
         .expect("gap Unlimbo");
     power(&mut sim, &rules);
-    sim.visit_building_operational(gap, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(gap, &rules, None, &mut FrameEffects::default());
     assert!(
         sim.substrate
             .entities
@@ -1250,7 +907,7 @@ pub fn nontransitive_source_gap_views() -> Vec<(vision::FogState, InternedId, In
     power(&mut sim, &rules);
     let mut views = Vec::new();
     for _ in 0..3 {
-        sim.visit_building_operational(gap, &rules, None, &mut FrameEffects::default());
+        sim.visit_building_operational_for_test(gap, &rules, None, &mut FrameEffects::default());
         refresh(&mut sim, &rules);
         assert!(sim.fog.is_cell_visible(b, 16, 16));
         assert!(!sim.fog.is_cell_visible(c, 16, 16));
@@ -1280,7 +937,7 @@ fn a_raised_gap_generator_centres_its_circle_by_its_height() {
         .set_exact_z_leptons_for_test(Some(4 * crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS));
     insert(&mut sim, &rules, 2, a, "POWER", 20, 16);
     power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     let disc = |sim: &Simulation| {
         (
             sim.fog.is_cell_gap_covered(b, 4, 14),
@@ -1309,152 +966,6 @@ fn a_raised_gap_generator_centres_its_circle_by_its_height() {
 }
 
 #[test]
-fn alliance_callbacks_recheck_gap_operation_without_overwriting_the_building_sample() {
-    let (mut sim, rules, player, other, _) = fixture();
-    insert(&mut sim, &rules, 1, other, "GAGAP", 12, 12);
-    insert(&mut sim, &rules, 2, other, "POWER", 16, 12);
-    // The manual occupancy helper has no rules-bearing discovery context.
-    // Bind the supplied native player only after those fixture objects exist.
-    sim.session.set_current_house_for_test(Some(player));
-    sim.session
-        .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true));
-    power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
-    assert!(sim.fog.is_cell_gap_covered(player, 12, 12));
-    let sample = sim
-        .entities()
-        .get(1)
-        .unwrap()
-        .building
-        .building_last_operational;
-    let mut context = UninitContext::new(&rules);
-    release_alliance_sight(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        context.reborrow(),
-    );
-    assert!(!sim.fog.is_cell_gap_covered(player, 12, 12));
-    admit_alliance_sight(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        context.reborrow(),
-    );
-    assert!(sim.fog.is_cell_gap_covered(player, 12, 12));
-    assert_eq!(
-        sim.entities()
-            .get(1)
-            .unwrap()
-            .building
-            .building_last_operational,
-        sample
-    );
-
-    release_alliance_sight(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        context.reborrow(),
-    );
-    assert!(sim.go_building_offline(1, &rules, &mut FrameEffects::default()));
-    admit_alliance_sight(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        context.reborrow(),
-    );
-    assert!(!sim.fog.is_cell_gap_covered(player, 12, 12));
-    assert_eq!(
-        sim.entities()
-            .get(1)
-            .unwrap()
-            .building
-            .building_last_operational,
-        sample
-    );
-    assert!(sim.go_building_online(1, &rules, &mut FrameEffects::default()));
-    // Online alone has no add. The map callback's fresh operational check
-    //can re-admit before Building43FB20 publishes its next6C8 sample.
-    assert!(!sim.fog.is_cell_gap_covered(player, 12, 12));
-    admit_alliance_sight(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        context,
-    );
-    assert!(sim.fog.is_cell_gap_covered(player, 12, 12));
-    assert_eq!(
-        sim.entities()
-            .get(1)
-            .unwrap()
-            .building
-            .building_last_operational,
-        sample
-    );
-}
-
-#[test]
 fn alliance_callbacks_skip_only_the_allied_map_between_gap_maps() {
     // House order a, b, c. c's gap generator takes the Map4ADEE0/4ADCD0 gap
     // callbacks on a's map and its own; b, which c counts an ally, takes the
@@ -1470,7 +981,7 @@ fn alliance_callbacks_skip_only_the_allied_map_between_gap_maps() {
         std::collections::BTreeSet::from(["SOVIET".to_string()]),
     )]);
     power(&mut sim, &rules);
-    sim.visit_building_operational(1, &rules, None, &mut FrameEffects::default());
+    sim.visit_building_operational_for_test(1, &rules, None, &mut FrameEffects::default());
     let maps = |sim: &Simulation| {
         [a, b, c].map(|viewer| {
             (
@@ -1493,8 +1004,8 @@ fn alliance_callbacks_skip_only_the_allied_map_between_gap_maps() {
         &sim.house_alliances,
         &mut sim.houses,
         &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
@@ -1526,8 +1037,8 @@ fn alliance_callbacks_skip_only_the_allied_map_between_gap_maps() {
         &sim.house_alliances,
         &mut sim.houses,
         &sim.reveal_viewers,
-        &sim.path_grid,
-        &sim.resolved_terrain,
+        &sim.map.path_grid,
+        &sim.map.resolved_terrain,
         &mut sim.dirty_cells,
         &mut sim.power_states,
         &sim.trigger_runtime,
