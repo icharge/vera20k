@@ -37,6 +37,7 @@ const PRESETS: { name: string; values: Partial<LabLighting> | null }[] = [
 let report: LightingLabReport | null = null;
 let send: ((command: LightingCommand) => void) | null = null;
 let pending: number | null = null;
+let pendingLights: number | null = null;
 
 function el<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -64,13 +65,22 @@ function label(spec: (typeof KEYS)[number], value: number): string {
   return `${spec.label} ${(value / spec.scale).toFixed(spec.scale === 100 ? 2 : 3)}`;
 }
 
-/** Slider drags send at most every 80 ms; the engine relights once a pass. */
+/** A slider drag sends its last value 150 ms after it stops moving: the
+ *  server closes a session that sends more than 16 commands a second. */
 function sendLighting(values: LabLighting | null): void {
   if (pending !== null) window.clearTimeout(pending);
   pending = window.setTimeout(() => {
     pending = null;
     send?.({ cmd: "set_lighting", lighting: values });
-  }, 80);
+  }, 150);
+}
+
+function sendLights(): void {
+  if (pendingLights !== null) window.clearTimeout(pendingLights);
+  pendingLights = window.setTimeout(() => {
+    pendingLights = null;
+    send?.({ cmd: "set_dynamic_lights", lights: lights() });
+  }, 150);
 }
 
 function build(): void {
@@ -110,7 +120,7 @@ function build(): void {
     presets.append(button);
   }
   for (const id of ["lab-shader", "lab-headlights", "lab-glow", "lab-strength", "lab-shadows", "lab-sun", "lab-shadow-length"]) {
-    el<HTMLElement>(id).addEventListener("input", () => send?.({ cmd: "set_dynamic_lights", lights: lights() }));
+    el<HTMLElement>(id).addEventListener("input", sendLights);
   }
 }
 
@@ -128,7 +138,7 @@ function sync(): void {
   el<HTMLParagraphElement>("lab-source").textContent = report.lab
     ? "Lab values (the map is unchanged; Map default puts it back)"
     : "The map's own [Lighting]";
-  const held = (id: string): boolean => document.activeElement === el(id);
+  const held = (id: string): boolean => document.activeElement === el(id) || pendingLights !== null;
   if (!held("lab-shader")) el<HTMLSelectElement>("lab-shader").value = report.shader;
   if (!held("lab-headlights")) el<HTMLInputElement>("lab-headlights").value = String(report.headlights);
   if (!held("lab-glow")) el<HTMLInputElement>("lab-glow").value = String(report.glow);

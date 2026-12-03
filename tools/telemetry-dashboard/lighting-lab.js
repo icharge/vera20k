@@ -18,6 +18,7 @@ const PRESETS = [
 let report = null;
 let send = null;
 let pending = null;
+let pendingLights = null;
 function el(id) {
     return document.getElementById(id);
 }
@@ -41,14 +42,23 @@ function lights() {
 function label(spec, value) {
     return `${spec.label} ${(value / spec.scale).toFixed(spec.scale === 100 ? 2 : 3)}`;
 }
-/** Slider drags send at most every 80 ms; the engine relights once a pass. */
+/** A slider drag sends its last value 150 ms after it stops moving: the
+ *  server closes a session that sends more than 16 commands a second. */
 function sendLighting(values) {
     if (pending !== null)
         window.clearTimeout(pending);
     pending = window.setTimeout(() => {
         pending = null;
         send?.({ cmd: "set_lighting", lighting: values });
-    }, 80);
+    }, 150);
+}
+function sendLights() {
+    if (pendingLights !== null)
+        window.clearTimeout(pendingLights);
+    pendingLights = window.setTimeout(() => {
+        pendingLights = null;
+        send?.({ cmd: "set_dynamic_lights", lights: lights() });
+    }, 150);
 }
 function build() {
     const rows = el("lab-sliders");
@@ -87,7 +97,7 @@ function build() {
         presets.append(button);
     }
     for (const id of ["lab-shader", "lab-headlights", "lab-glow", "lab-strength", "lab-shadows", "lab-sun", "lab-shadow-length"]) {
-        el(id).addEventListener("input", () => send?.({ cmd: "set_dynamic_lights", lights: lights() }));
+        el(id).addEventListener("input", sendLights);
     }
 }
 /** Echo the engine's values, leaving a control the user is holding alone. */
@@ -106,7 +116,7 @@ function sync() {
     el("lab-source").textContent = report.lab
         ? "Lab values (the map is unchanged; Map default puts it back)"
         : "The map's own [Lighting]";
-    const held = (id) => document.activeElement === el(id);
+    const held = (id) => document.activeElement === el(id) || pendingLights !== null;
     if (!held("lab-shader"))
         el("lab-shader").value = report.shader;
     if (!held("lab-headlights"))
