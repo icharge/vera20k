@@ -104,7 +104,7 @@ if gh release view "$tag" --repo "$RELEASE_REPO" > /dev/null 2>&1; then
 else
   gh release create "$tag" "$work/out/$zip" "$manifest" --repo "$RELEASE_REPO" --latest=false \
     --title "YuriNET build $VERSION (VERA20K engine)" \
-    --notes "YuriNET's build of VERA20K for the YuriNET Launcher, which installs and updates it by itself. Changed from VERA20K; not an official VERA20K build. Source (GPLv3): https://github.com/$SOURCE_REPO/tree/$SHA"
+    --notes "YuriNET's build of VERA20K for the YuriNET Launcher."
 fi
 if ! gh release view vera20k --repo "$RELEASE_REPO" > /dev/null 2>&1; then
   gh release create vera20k --repo "$RELEASE_REPO" --latest=false \

@@ -235,7 +235,6 @@ jobs:
           [ ${#built[@]} -gt 0 ] || { echo "no build succeeded"; exit 1; }
           echo "publishing: ${built[*]}"
           test -n "$GH_TOKEN" || { echo "set the YURINET_RELEASE_TOKEN secret (Contents: write on $RELEASE_REPO)"; exit 1; }
-          source="https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
           tag="vera20k-v$VERSION"
           if gh release view "$tag" --repo "$RELEASE_REPO" > /dev/null 2>&1; then
             gh release upload "$tag" out/* --repo "$RELEASE_REPO" --clobber
@@ -243,7 +242,7 @@ jobs:
             gh release create "$tag" out/* \
               --repo "$RELEASE_REPO" --latest=false \
               --title "YuriNET build $VERSION (VERA20K engine)" \
-              --notes "YuriNET's build of VERA20K for the YuriNET Launcher, which installs and updates it by itself. Changed from VERA20K; not an official VERA20K build. Source (GPLv3): $source"
+              --notes "YuriNET's build of VERA20K for the YuriNET Launcher."
           fi
           # The launcher's fixed address: the newest manifests, each naming its ZIP above.
           if ! gh release view vera20k --repo "$RELEASE_REPO" > /dev/null 2>&1; then
