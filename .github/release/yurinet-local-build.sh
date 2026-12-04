@@ -2,7 +2,7 @@
 # Builds one platform of YuriNET's VERA20K on this computer and adds it to the release the
 # "YuriNET VERA20K release" workflow publishes (.github/workflows/yurinet-vera20k-release.yml):
 # the same package, ZIP and manifest, uploaded to release vera20k-v<version> in
-# icharge/yurinet-release, with its manifest also on the `vera20k` release the launcher reads.
+# icharge/yurinet-vera20k, with its manifest also on the `vera20k` release the launcher reads.
 # Meant for a platform the workflow left out or could not build (its `platforms` input), such as
 # Apple Silicon on an M-series Mac.
 #
@@ -11,7 +11,7 @@
 # platform defaults to this computer's (macos-arm64, macos-x64 or linux-x64). Run it from a
 # clean checkout of the commit the workflow built (normally yurinet/launch), so the manifest's
 # source link is right. Needs: Rust (rustup), zip, python3, and gh signed in with write access
-# to icharge/yurinet-release. Third-party notices come from cargo-about when installed, else from
+# to icharge/yurinet-vera20k. Third-party notices come from cargo-about when installed, else from
 # the newest workflow run's artifact.
 set -euo pipefail
 
@@ -20,7 +20,7 @@ PLATFORM="${2:-}"
 UPLOAD=1
 for arg in "$@"; do [ "$arg" = --no-upload ] && UPLOAD=0; done
 [ "$PLATFORM" = --no-upload ] && PLATFORM=""
-RELEASE_REPO="${RELEASE_REPO:-icharge/yurinet-release}"
+RELEASE_REPO="${RELEASE_REPO:-icharge/yurinet-vera20k}"
 SOURCE_REPO="${SOURCE_REPO:-icharge/vera20k}"
 
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] || { echo "bad version: $VERSION"; exit 1; }
