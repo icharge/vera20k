@@ -1,13 +1,13 @@
 name: YuriNET VERA20K release
 
 # Builds YuriNET's VERA20K for every platform the YuriNET Launcher downloads it on and
-# publishes them in the public downloads repository (RELEASE_REPO, icharge/yurinet-release): the
+# publishes them in the VERA20K downloads repository (RELEASE_REPO, icharge/yurinet-vera20k): the
 # ZIPs and manifests as release `vera20k-v<version>`, and the four manifests again on the
 # `vera20k` release, which always holds the newest ones. The launcher reads
 # `releases/download/vera20k/yurinet-vera20k-<platform>.json` there (YuriNET repo:
 # desktop/src-tauri/src/engine_update.rs) and installs the ZIP it names (an absolute URL into the
-# versioned release), checked by size and SHA-256. Neither release is marked latest: that is left
-# to the launcher's own installers in the same repository. Started by hand from the branch to ship
+# versioned release), checked by size and SHA-256. Neither release is marked latest; the launcher
+# never reads "latest" (its own installers live in icharge/yurinet-release). Started by hand from the branch to ship
 # (normally yurinet/launch).
 #
 # Publishing to another repository needs the secret YURINET_RELEASE_TOKEN in this fork: a
@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_REPO: icharge/yurinet-release
+  RELEASE_REPO: icharge/yurinet-vera20k
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
