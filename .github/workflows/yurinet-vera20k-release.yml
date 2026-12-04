@@ -27,6 +27,10 @@ on:
         description: 'Cargo features (empty: the shipping set; "wasm-net" to meet browser players)'
         required: false
         default: ''
+      platforms:
+        description: 'Platforms to build, comma separated (leave one out to build it elsewhere, e.g. macos-arm64 on a Mac with .github/release/yurinet-local-build.sh)'
+        required: false
+        default: 'windows-x64,linux-x64,macos-arm64,macos-x64'
 
 permissions:
   contents: read
@@ -44,6 +48,8 @@ env:
 jobs:
   notices:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
     steps:
       - name: Check the version
         shell: bash
@@ -51,6 +57,30 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] || { echo "bad version: $VERSION"; exit 1; }
+      - name: Pick the platforms
+        id: platforms
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json, os
+          # Apple Silicon builds on the Intel Mac runner (cross target, same SDK): GitHub's
+          # arm64 Mac runners left two runs' jobs unstarted for lack of capacity (2026-12).
+          every = [
+              {"os": "windows-latest", "platform": "windows-x64", "rust-target": "x86_64-pc-windows-msvc", "program": "vera20k.exe"},
+              # The oldest supported Ubuntu runner, so the build runs on older glibc too.
+              {"os": "ubuntu-22.04", "platform": "linux-x64", "rust-target": "x86_64-unknown-linux-gnu", "program": "vera20k"},
+              {"os": "macos-15-intel", "platform": "macos-arm64", "rust-target": "aarch64-apple-darwin", "program": "vera20k"},
+              {"os": "macos-15-intel", "platform": "macos-x64", "rust-target": "x86_64-apple-darwin", "program": "vera20k"},
+          ]
+          wanted = {p.strip() for p in os.environ["PLATFORMS"].split(",") if p.strip()}
+          unknown = wanted - {e["platform"] for e in every}
+          if unknown or not wanted:
+              raise SystemExit(f"unknown or no platforms: {sorted(unknown)}")
+          print("matrix=" + json.dumps({"include": [e for e in every if e["platform"] in wanted]}))
+          PYTHON
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
@@ -78,27 +108,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows-x64
-            rust-target: x86_64-pc-windows-msvc
-            program: vera20k.exe
-          # The oldest supported Ubuntu runner, so the build runs on older glibc too.
-          - os: ubuntu-22.04
-            platform: linux-x64
-            rust-target: x86_64-unknown-linux-gnu
-            program: vera20k
-          # Built on the Intel runner for Apple Silicon: GitHub's arm64 Mac runners were
-          # out of capacity (two runs cancelled unstarted, 2026-12-03/04). Same SDK, cross target.
-          - os: macos-15-intel
-            platform: macos-arm64
-            rust-target: aarch64-apple-darwin
-            program: vera20k
-          - os: macos-15-intel
-            platform: macos-x64
-            rust-target: x86_64-apple-darwin
-            program: vera20k
+      matrix: ${{ fromJSON(needs.notices.outputs.matrix) }}
     steps:
       - name: Check out with LF line endings
         if: runner.os == 'Windows'
@@ -196,7 +206,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [notices, build]
+    # Publishes every build that succeeded: a platform whose build failed or never started is
+    # left out (its players keep the build they have) and can be added later with
+    # .github/release/yurinet-local-build.sh.
+    if: ${{ !cancelled() && needs.notices.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -214,15 +228,23 @@ jobs:
         run: |
           set -euo pipefail
           ls -l out
+          built=()
           for platform in windows-x64 linux-x64 macos-arm64 macos-x64; do
-            test -f "out/yurinet-vera20k-$platform.json"
+            if [ -f "out/yurinet-vera20k-$platform.json" ]; then built+=("$platform"); fi
           done
+          [ ${#built[\]} -gt 0 ] || { echo "no build succeeded"; exit 1; }
+          echo "publishing: ${built[*]}"
           test -n "$GH_TOKEN" || { echo "set the YURINET_RELEASE_TOKEN secret (Contents: write on $RELEASE_REPO)"; exit 1; }
           source="https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
-          gh release create "vera20k-v$VERSION" out/* \
-            --repo "$RELEASE_REPO" --latest=false \
-            --title "YuriNET build $VERSION (VERA20K engine)" \
-            --notes "YuriNET's build of VERA20K for the YuriNET Launcher, which installs and updates it by itself. Changed from VERA20K; not an official VERA20K build. Source (GPLv3): $source"
+          tag="vera20k-v$VERSION"
+          if gh release view "$tag" --repo "$RELEASE_REPO" > /dev/null 2>&1; then
+            gh release upload "$tag" out/* --repo "$RELEASE_REPO" --clobber
+          else
+            gh release create "$tag" out/* \
+              --repo "$RELEASE_REPO" --latest=false \
+              --title "YuriNET build $VERSION (VERA20K engine)" \
+              --notes "YuriNET's build of VERA20K for the YuriNET Launcher, which installs and updates it by itself. Changed from VERA20K; not an official VERA20K build. Source (GPLv3): $source"
+          fi
           # The launcher's fixed address: the newest manifests, each naming its ZIP above.
           if ! gh release view vera20k --repo "$RELEASE_REPO" > /dev/null 2>&1; then
             gh release create vera20k --repo "$RELEASE_REPO" --latest=false \
