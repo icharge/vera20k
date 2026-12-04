@@ -232,7 +232,7 @@ jobs:
           for platform in windows-x64 linux-x64 macos-arm64 macos-x64; do
             if [ -f "out/yurinet-vera20k-$platform.json" ]; then built+=("$platform"); fi
           done
-          [ ${#built[\]} -gt 0 ] || { echo "no build succeeded"; exit 1; }
+          [ ${#built[@]} -gt 0 ] || { echo "no build succeeded"; exit 1; }
           echo "publishing: ${built[*]}"
           test -n "$GH_TOKEN" || { echo "set the YURINET_RELEASE_TOKEN secret (Contents: write on $RELEASE_REPO)"; exit 1; }
           source="https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
