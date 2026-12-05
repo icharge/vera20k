@@ -6,7 +6,7 @@ const test = require('node:test');
 
 const RELAY = '203.0.113.1:5000';
 
-function fixture({worker = false} = {}) {
+function fixture({worker = false, search = ''} = {}) {
   const sockets = [], timers = new Map();
   const clock = {now: 0}, workerClock = {now: 0};
   let nextTimer = 1;
@@ -32,8 +32,9 @@ function fixture({worker = false} = {}) {
     clearTimeout(id) { timers.delete(id); },
   };
   const globals = {
-    URL, WebSocket: Socket, ArrayBuffer, Uint8Array, ...timing,
+    URL, URLSearchParams, WebSocket: Socket, ArrayBuffer, Uint8Array, ...timing,
     performance: {timeOrigin: 1000, now: () => clock.now},
+    location: {search},
   };
   if (worker) {
     // The Worker runs the posted source in its own realm with its own clock;
@@ -206,4 +207,18 @@ test('a Worker owns the sockets, times arrivals on its clock and reports send ba
   assert.equal(sockets[1].url, `wss://proxy.example/game/primary/${RELAY}`);
   api.veraSocketClose(id);
   assert.equal(sockets[1].closed, true);
+});
+
+test('YURINET: the page ?gateway= origin replaces the compiled one; a bad one is ignored', () => {
+  const {api, sockets} = fixture({search: '?gateway=wss%3A%2F%2Fgateway.example.org'});
+  api.veraSocketOpen('wss://wss.vera20k.com', 'primary', RELAY, 827);
+  assert.equal(sockets[0].url, `wss://gateway.example.org/game/primary/${RELAY}`);
+  assert.equal(api.veraGatewayOverride(), 'wss://gateway.example.org');
+  for (const bad of ['ws://gateway.example.org', 'wss://gateway.example.org/x', 'https://gateway.example.org', 'nonsense']) {
+    const other = fixture({search: '?gateway=' + encodeURIComponent(bad)});
+    assert.equal(other.api.veraGatewayOverride(), null);
+    other.api.veraSocketOpen('wss://wss.vera20k.com', 'primary', RELAY, 827);
+    assert.equal(other.sockets[0].url, `wss://wss.vera20k.com/game/primary/${RELAY}`);
+  }
+  assert.equal(fixture({search: '?gateway=ws%3A%2F%2F127.0.0.1%3A8790'}).api.veraGatewayOverride(), 'ws://127.0.0.1:8790');
 });
