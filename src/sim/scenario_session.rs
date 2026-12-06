@@ -2332,7 +2332,7 @@ impl ScenarioSession {
         }
         // ScenarioClass::Compute_CRC folds StartingDropships; VERA folds the
         // whole loadout owner, and only while a map turns it on.
-        if s.dropship_loadouts.starting_dropships() != 0 {
+        if s.dropship_loadouts.enabled() {
             b"scenario-dropship-loadouts-v1".hash(hasher);
             s.dropship_loadouts.hash(hasher);
         }
@@ -2587,9 +2587,10 @@ impl ScenarioSession {
         &mut self,
         basic: &crate::map::basic::BasicSection,
         rules: &crate::rules::ruleset::RuleSet,
+        house_types: &[(InternedId, &str)],
     ) {
         self.dropship_loadouts =
-            crate::sim::dropship_loadout::DropshipLoadouts::from_basic(basic, rules);
+            crate::sim::dropship_loadout::DropshipLoadouts::from_basic(basic, rules, house_types);
     }
 
     /// Destination Basic policy, retained with the scenario across save/load.
