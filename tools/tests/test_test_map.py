@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def regenerate(entry) -> bytes:
     """Run the entry's recorded regeneration command in-process."""
     command = list(entry.regenerate)
-    size, starts, battle, airstrike, radiation = 250, None, None, False, False
+    size, starts, battle, airstrike, radiation, dropship = 250, None, None, False, False, False
     index = 0
     while index < len(command):
         if command[index] == "--size":
@@ -37,10 +37,18 @@ def regenerate(entry) -> bytes:
         elif command[index] == "--radiation":
             radiation = True
             index += 1
+        elif command[index] == "--dropship":
+            dropship = True
+            index += 1
         else:
             index += 1
     return build_map(
-        size, starts, battle=battle, airstrike=airstrike, radiation=radiation
+        size,
+        starts,
+        battle=battle,
+        airstrike=airstrike,
+        radiation=radiation,
+        dropship=dropship,
     ).encode("ascii")
 
 
