@@ -22,7 +22,8 @@
 //! alternate fire FLH space/carrier gates (`[General]` and a TechnoType's
 //! `AlternateFLH.OnTurret` and `AlternateFLH.ApplyVehicle`), and the
 //! building-provided self-heal caps, sharing switches, pip frames/offsets and
-//! a TechnoType's `SelfHealGainType`.
+//! a TechnoType's `SelfHealGainType`, and the dropship loadout's
+//! `[Basic] DropshipLoadout.*` keys (`rules::phobos_dropship_loadout`).
 //! `AllowParallelAIQueues`, which Ares reads too, turns neither switch on.
 //! Retail data holds none of these keys, so a retail game plays as gamemd.
 //!

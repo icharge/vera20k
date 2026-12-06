@@ -134,6 +134,7 @@ pub(crate) mod npatch_side_features;
 pub mod npatch_switch;
 #[cfg(feature = "phobos")]
 pub mod invulnerability_rules;
+pub mod phobos_dropship_loadout;
 pub mod phobos_parallel_ai_queues;
 pub mod phobos_switch;
 #[cfg(all(test, tests_rules_o_z, feature = "phobos"))]

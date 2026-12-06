@@ -275,6 +275,86 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) -> (bool, Option<(i16, i16)>) {
+        self.spawn_team_reinforcements_with(
+            team_type,
+            waypoint_override,
+            None,
+            rules,
+            registry,
+            effects,
+        )
+    }
+
+    /// Phobos PR 2270 action 901, Create Dropship Loadout Transport
+    /// (`TActionExt::CreateDropshipLoadoutTransport`, through Phobos's
+    /// `TActionClass_Execute` hook at `0x006DD8B0`): the TeamType's team at
+    /// its own waypoint, carrying the team House's loadout of dropship
+    /// `ship`, which stays for another call when `persistent`. Campaign and
+    /// skirmish only, while Phobos plays. VERA carries the cargo in the
+    /// TeamType's lone dropship class, as the Tiberian Sun delivery does;
+    /// Phobos's `DropshipLoadout.Carriers`, owner override and veteran
+    /// promotion of the cargo are not ported yet.
+    pub(crate) fn spawn_dropship_loadout_transport(
+        &mut self,
+        team_type: InternedId,
+        ship: i32,
+        persistent: bool,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        if !rules.phobos() || self.session.execution_topology().is_lockstep() {
+            return true;
+        }
+        let Ok(ship) = usize::try_from(ship) else {
+            return true;
+        };
+        let lone_dropship = self
+            .team_script_vm
+            .team_types
+            .get(&team_type)
+            .and_then(|definition| {
+                self.team_script_vm
+                    .task_forces
+                    .get(&definition.task_force_id)
+            })
+            .is_some_and(|task_force| match task_force.entries.as_slice() {
+                [entry] => is_loadout_dropship(*entry, &self.interner, rules),
+                _ => false,
+            });
+        if !lone_dropship {
+            return true;
+        }
+        let Some(owner) = team_type_house(
+            &self.interner,
+            &self.session,
+            &self.team_script_vm,
+            &self.houses,
+            team_type,
+            rules,
+        ) else {
+            return true;
+        };
+        let Some(cargo) = self
+            .session
+            .dropship_loadouts_mut()
+            .take_ship(owner, ship, persistent)
+        else {
+            return true;
+        };
+        self.spawn_team_reinforcements_with(team_type, -1, Some(cargo), rules, registry, effects);
+        true
+    }
+
+    fn spawn_team_reinforcements_with(
+        &mut self,
+        team_type: InternedId,
+        waypoint_override: i32,
+        forced_cargo: Option<Vec<LoadoutType>>,
+        rules: &RuleSet,
+        registry: Option<&OverlayTypeRegistry>,
+        effects: &mut FrameEffects<'_>,
+    ) -> (bool, Option<(i16, i16)>) {
         if rules.ares_form()
             && !ares_reinforcement_house_valid(
                 &self.interner,
@@ -310,7 +390,9 @@ impl Simulation {
         // 65D8E0 has no such branch: it runs only while the map's
         // StartingDropships turns the loadout on.
         let mut dropship_cargo = Vec::new();
-        if self.session.dropship_loadouts().starting_dropships() != 0
+        if let Some(cargo) = forced_cargo {
+            dropship_cargo = cargo;
+        } else if self.session.dropship_loadouts().starting_dropships() != 0
             && let Some(entry) = lone_entry
             && is_loadout_dropship(entry, &self.interner, rules)
         {
