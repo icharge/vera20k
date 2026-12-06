@@ -209,9 +209,10 @@
 //! `LaserZAdjust`), and the warhead combat-light rules
 //! (`[AudioVisual] CombatLightDetailLevel`/`CombatLightDetailLevel.CheckColored`
 //! and a WarheadType's `CombatLightDetailLevel`,
-//! `CombatLightDetailLevel.CheckColored`, `CombatLightChance` and `CLIsBlack`).
-//! `AllowParallelAIQueues`, which
-//! Ares reads too, turns neither switch on.
+//! `CombatLightDetailLevel.CheckColored`, `CombatLightChance` and `CLIsBlack`),
+//! and the dropship loadout's
+//! `[Basic] DropshipLoadout.*` keys (`rules::phobos_dropship_loadout`).
+//! `AllowParallelAIQueues`, which Ares reads too, turns neither switch on.
 //! A semantic `Locomotor=` alias is a Phobos input value rather than an INI
 //! key: the shared locomotor resolver notes `[Locomotor] Alias` when it selects
 //! one, and the resolver's owner clears the aliases again if the master switch
