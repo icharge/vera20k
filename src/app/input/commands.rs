@@ -1058,6 +1058,7 @@ pub(crate) fn schedule_command_in_sim(
                 | Command::Destruct
                 | Command::RemovePlayer { .. }
                 | Command::Ally { .. }
+                | Command::DropshipLoadout { .. }
         )
     {
         return None;
@@ -1098,6 +1099,10 @@ pub(crate) fn schedule_command_in_sim(
         }
         Command::ModuleMessage { source, data } => {
             let record = sim.encode_module_message_record(owner_id, source, &data)?;
+            CommandEnvelope::synchronized(record, execute_tick)
+        }
+        Command::DropshipLoadout { picks } => {
+            let record = sim.encode_dropship_loadout_record(owner_id, &picks)?;
             CommandEnvelope::synchronized(record, execute_tick)
         }
         Command::ExitMatch => {

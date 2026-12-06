@@ -555,6 +555,10 @@ pub const VERA_CYCLE_PRODUCER_PAYLOAD_LEN: u8 = 1;
 pub const VERA_MODULE_MESSAGE_OPCODE: u8 = 0x34;
 /// Its fixed body: source, length, then [`MODULE_MESSAGE_BYTES`] bytes.
 pub const VERA_MODULE_MESSAGE_PAYLOAD_LEN: u8 = 2 + MODULE_MESSAGE_BYTES as u8;
+/// VERA-only: one House's dropship candidate indices, issued once at start.
+pub const VERA_DROPSHIP_LOADOUT_OPCODE: u8 = 0x35;
+/// Count followed by up to fifteen indices, with zero padding.
+pub const VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN: u8 = 16;
 /// The largest message (RFC 0001 15.4).
 pub const MODULE_MESSAGE_BYTES: usize = vera20k_wasm_ext::MAX_MESSAGE_BYTES;
 
@@ -577,6 +581,7 @@ pub(crate) fn event_body_len(opcode: u8) -> Option<u8> {
         VERA_CYCLE_PRODUCER_OPCODE => Some(VERA_CYCLE_PRODUCER_PAYLOAD_LEN),
         TARGET_HOUSE_OPCODE => Some(TARGET_HOUSE_PAYLOAD_LEN),
         VERA_MODULE_MESSAGE_OPCODE => Some(VERA_MODULE_MESSAGE_PAYLOAD_LEN),
+        VERA_DROPSHIP_LOADOUT_OPCODE => Some(VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN),
         // Ares 3.0 1006A130: TrenchRedirectClick (0x60) carries 10 bytes. Only
         // a game Ares plays in raises one (`context_order`'s trench Enter).
         ARES_TRENCH_REDIRECT_OPCODE => Some(ARES_TRENCH_REDIRECT_PAYLOAD_LEN),
@@ -908,6 +913,48 @@ impl ModuleMessageRecord {
             frame: record.frame_stamp(),
             source,
             data: payload[2..2 + len].to_vec(),
+        })
+    }
+}
+
+/// One player's dropship picks, indexed into their agreed candidate list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropshipLoadoutRecord {
+    pub house_id: i8,
+    pub frame: i32,
+    pub picks: Vec<u8>,
+}
+
+impl DropshipLoadoutRecord {
+    pub fn encode(&self) -> Option<CommandRecord> {
+        if self.picks.len() > 15 {
+            return None;
+        }
+        let mut payload = [0u8; VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN as usize];
+        payload[0] = self.picks.len() as u8;
+        payload[1..1 + self.picks.len()].copy_from_slice(&self.picks);
+        CommandRecord::encode(
+            VERA_DROPSHIP_LOADOUT_OPCODE,
+            i32::from(self.house_id),
+            self.frame,
+            &payload,
+        )
+        .ok()
+    }
+
+    pub fn decode(record: &CommandRecord) -> Option<Self> {
+        if record.opcode() != VERA_DROPSHIP_LOADOUT_OPCODE {
+            return None;
+        }
+        let payload = &record.payload()[..usize::from(VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN)];
+        let count = usize::from(payload[0]);
+        if count > 15 || payload[1 + count..].iter().any(|&byte| byte != 0) {
+            return None;
+        }
+        Some(Self {
+            house_id: record.house_id(),
+            frame: record.frame_stamp(),
+            picks: payload[1..1 + count].to_vec(),
         })
     }
 }
@@ -1923,6 +1970,8 @@ pub enum Command {
     /// module's next `on_message`. Appended to preserve existing serialized
     /// variant indices.
     ModuleMessage { source: u8, data: Vec<u8> },
+    /// One ordered loadout event from the header's issuing House.
+    DropshipLoadout { picks: Vec<u8> },
 }
 
 impl Command {
@@ -1988,7 +2037,8 @@ impl Command {
             | Self::SetLatencyFudge { .. }
             | Self::SynchronizedRecord { .. }
             | Self::AssignControlGroup { .. }
-            | Self::ModuleMessage { .. } => [None, None],
+            | Self::ModuleMessage { .. }
+            | Self::DropshipLoadout { .. } => [None, None],
         };
         ids.into_iter().flatten()
     }
@@ -2046,7 +2096,8 @@ impl Command {
             | Self::OpenOptions
             | Self::SetLatencyFudge { .. }
             | Self::SynchronizedRecord { .. }
-            | Self::ModuleMessage { .. } => true,
+            | Self::ModuleMessage { .. }
+            | Self::DropshipLoadout { .. } => true,
         }
     }
 

@@ -568,7 +568,8 @@ fn resolve_command_subject<'a>(
         | Command::OpenOptions
         | Command::SetLatencyFudge { .. }
         | Command::Cheer
-        | Command::ModuleMessage { .. } => CommandSubject::Primary(PrimaryHouse),
+        | Command::ModuleMessage { .. }
+        | Command::DropshipLoadout { .. } => CommandSubject::Primary(PrimaryHouse),
         Command::SellBuilding { entity_id }
         | Command::ToggleRepair { entity_id }
         | Command::SetBuildingOnLine { entity_id, .. }

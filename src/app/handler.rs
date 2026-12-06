@@ -1986,7 +1986,9 @@ impl App {
                 if fresh_press
                     && matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter)
                 {
-                    crate::app::dropship_screen::commit(&mut state.match_state);
+                    if !crate::app::dropship_screen::commit(&mut state.match_state) {
+                        return;
+                    }
                     let source = crate::app::shell_rules::RulesSource::of(
                         state.frontend.shell_route,
                         &state.frontend.screen,
