@@ -1128,6 +1128,10 @@ impl App {
         use crate::app::frontend::skirmish_shell_render as shell;
         use crate::ui::pause_menu::InGameMenuState;
         match page {
+            ScreenPage::InGameShell(InGameMenuState::DropshipLoadout) => {
+                // Drawn by the dedicated frame branch below.
+                Ok(())
+            }
             ScreenPage::InGameShell(InGameMenuState::Menu) => {
                 let buttons = crate::app::input::pause_menu::button_states(match_state);
                 shell::render_pause_menu_shell(
@@ -1283,6 +1287,16 @@ impl App {
             platform.owns_pointer(),
             startup.take_status_drawn(),
             || {
+                if match_state.match_presentation.in_game_menu
+                    == crate::ui::pause_menu::InGameMenuState::DropshipLoadout
+                    && match_state
+                        .match_presentation
+                        .shell_cursor()
+                        .and_then(|cursor| cursor.get(crate::app::types::CursorId::Default))
+                        .is_none()
+                {
+                    return true;
+                }
                 let confined = platform.pointer.confined();
                 if confined || battlefield_drawn {
                     // A confined debug pause still needs the system arrow even
@@ -2447,6 +2461,13 @@ impl App {
                         transitions::clear_screen(&mut encoder, &view);
                     }
                 }
+            }
+            _ if screen_page
+                == ScreenPage::InGameShell(
+                    crate::ui::pause_menu::InGameMenuState::DropshipLoadout,
+                ) =>
+            {
+                crate::app::dropship_screen::render(state, &mut encoder, &output.texture);
             }
             _ if matches!(screen_page, ScreenPage::InGameShell(_)) => {
                 // 621FCE -> 72F540 clears and paints a complete active-game shell.

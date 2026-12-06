@@ -69,6 +69,7 @@ pub(crate) mod quit_guard;
 /// Which screen the game opens on: the Display list's own translation between
 /// VERA's profile value and the window system's monitors.
 pub(crate) mod display_target;
+pub(crate) mod dropship_screen;
 mod external_launch;
 mod frame;
 pub mod frontend;
