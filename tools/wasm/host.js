@@ -531,6 +531,54 @@ async function copyToStorage(onFile) {
 }
 const inUse = error => error?.name === 'NoModificationAllowedError' || String(error?.message).startsWith('in_use:');
 
+// YURINET: game files the launcher already put in place (`?game-files=launcher`). The YuriNET
+// web launcher on the same site checks the player's folder once and writes the resources into
+// STORAGE_FOLDER in the layout copyToStorage uses (paths below the game folder). The page then
+// mounts them as they are and never offers its own folder picker; without them it goes back to
+// the launcher's setup address (`?setup=`, same site only, `/` by default). Without the
+// parameter the page works as before.
+const launcherMode = () => new URLSearchParams(location.search).get('game-files') === 'launcher';
+let launcherFiles = null;
+function launcherSetup() {
+    try {
+        const url = new URL(new URLSearchParams(location.search).get('setup') || '/', location.href);
+        if (url.origin === location.origin) return url.href;
+    } catch { /* not an address: the default below */ }
+    return new URL('/', location.href).href;
+}
+async function storedFiles(directory, prefix = '', out = []) {
+    for await (const [name, child] of directory.entries()) {
+        const path = prefix + name;
+        if (child.kind === 'directory') await storedFiles(child, `${path}/`, out);
+        else if (RESOURCE.test(path) && !UNUSED.test(path)) out.push([path, child]);
+    }
+    return out;
+}
+async function useLauncherFiles() {
+    let files = [];
+    try {
+        const root = await navigator.storage.getDirectory();
+        files = await storedFiles(await root.getDirectoryHandle(STORAGE_FOLDER));
+    } catch (error) {
+        if (error.name !== 'NotFoundError') throw error;
+    }
+    const top = new Set(files.filter(([path]) => !path.includes('/')).map(([path]) => path.toLowerCase()));
+    if (!top.has('ra2.mix') || !top.has('ra2md.mix')) {
+        location.replace(launcherSetup());
+        return;
+    }
+    let bytes = 0;
+    for (const [, handle] of files) bytes += (await handle.getFile()).size;
+    launcherFiles = files;
+    showManifest(top, `${files.length} · ${formatSize(bytes)}`);
+    setFolder('');
+    setStatus('ok', 'startReady');
+    setStep(steps.folder, 'done');
+    setStep(steps.start, 'active');
+    ready(true);
+    start.focus();
+}
+
 // YURINET: the YuriNET server mods (docs/server-mod.md). The launcher opens this page with
 // `?server-mod=<the YuriNET server's https origin>`; the page fetches the server's manifest (every
 // enabled mod in load order, with the editions it plays for), checks every file against its
@@ -678,7 +726,7 @@ async function launch() {
         const bar = progress.firstElementChild;
         const total = selection.reduce((sum, [, file]) => sum + file.size, 0) || 1;
         let done = 0;
-        const files = await copyToStorage((index, path, file) => {
+        const files = launcherFiles ?? await copyToStorage((index, path, file) => {
             setStatus('busy', 'importing', index + 1, selection.length, path);
             bar.style.width = `${(100 * done / total).toFixed(1)}%`;
             done += file.size;
@@ -726,9 +774,13 @@ try {
         setStep(steps.browser, 'done');
         setStep(steps.folder, 'active');
         setStatus('ok', 'browserReady');
-        pick.disabled = false;
-        picker.disabled = false;
-        drop.setAttribute('aria-disabled', 'false');
+        // YURINET: with the launcher's files, no picker, drop zone or remembered folder.
+        const fromLauncher = launcherMode();
+        pick.disabled = fromLauncher;
+        picker.disabled = fromLauncher;
+        pick.hidden = fromLauncher;
+        drop.hidden = fromLauncher;
+        drop.setAttribute('aria-disabled', String(fromLauncher));
         const browse = async () => {
             if (picker.disabled) return;
             if (!canRemember) { picker.click(); return; }
@@ -737,7 +789,7 @@ try {
             catch (error) { if (error.name !== 'AbortError') folderError(error); return; }
             try { await openFolder(handle); } catch (error) { folderError(error); }
         };
-        if (canRemember) {
+        if (canRemember && !fromLauncher) {
             folderStore('readonly', store => store.get('game')).then(handle => {
                 if (!handle || selection.length) return;
                 remembered = handle;
@@ -792,6 +844,7 @@ try {
             } catch (error) { folderError(error); }
         });
         start.addEventListener('click', launch);
+        if (fromLauncher) await useLauncherFiles();
     }
 } catch (error) {
     setStep(steps.browser, 'error');
