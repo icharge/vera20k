@@ -299,6 +299,7 @@ impl Simulation {
         team_type: InternedId,
         ship: i32,
         persistent: bool,
+        owner_override: Option<i32>,
         rules: &RuleSet,
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
@@ -335,6 +336,24 @@ impl Simulation {
         ) else {
             return true;
         };
+        // `OverwriteOwner=1`: `OwnerIndex` names the carrier's House, by
+        // multiplayer slot or country index (`HouseClass::Index_IsMP`); the
+        // cargo stays the team House's.
+        let carrier_owner = match owner_override {
+            Some(selector) => {
+                let Some(house) = crate::sim::world::house_by_trigger_selector(
+                    &self.interner,
+                    &self.session,
+                    &self.houses,
+                    selector,
+                    rules,
+                ) else {
+                    return true;
+                };
+                Some(house)
+            }
+            None => None,
+        };
         let Some(cargo) = self
             .session
             .dropship_loadouts_mut()
@@ -342,7 +361,14 @@ impl Simulation {
         else {
             return true;
         };
-        self.spawn_team_reinforcements_with(team_type, -1, Some(cargo), rules, registry, effects);
+        self.spawn_team_reinforcements_with(
+            team_type,
+            -1,
+            Some((cargo, carrier_owner)),
+            rules,
+            registry,
+            effects,
+        );
         true
     }
 
@@ -350,7 +376,7 @@ impl Simulation {
         &mut self,
         team_type: InternedId,
         waypoint_override: i32,
-        forced_cargo: Option<Vec<LoadoutType>>,
+        forced_cargo: Option<(Vec<LoadoutType>, Option<InternedId>)>,
         rules: &RuleSet,
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
@@ -390,9 +416,11 @@ impl Simulation {
         // 65D8E0 has no such branch: it runs only while the map's
         // StartingDropships turns the loadout on.
         let mut dropship_cargo = Vec::new();
-        if let Some(cargo) = forced_cargo {
+        let mut carrier_owner = None;
+        if let Some((cargo, owner)) = forced_cargo {
             dropship_cargo = cargo;
-        } else if self.session.dropship_loadouts().starting_dropships() != 0
+            carrier_owner = owner;
+        } else if self.session.dropship_loadouts().enabled()
             && let Some(entry) = lone_entry
             && is_loadout_dropship(entry, &self.interner, rules)
         {
@@ -429,19 +457,25 @@ impl Simulation {
                 argument: 0,
             });
         }
-        let Some(members) =
-            self.create_reinforcement_members(team_type, &dropship_cargo, rules, effects)
-        else {
+        let Some(members) = self.create_reinforcement_members(
+            team_type,
+            &dropship_cargo,
+            carrier_owner,
+            rules,
+            effects,
+        ) else {
             return (false, None);
         };
-        let Some(owner) = team_type_house(
-            &self.interner,
-            &self.session,
-            &self.team_script_vm,
-            &self.houses,
-            team_type,
-            rules,
-        ) else {
+        let Some(owner) = carrier_owner.or_else(|| {
+            team_type_house(
+                &self.interner,
+                &self.session,
+                &self.team_script_vm,
+                &self.houses,
+                team_type,
+                rules,
+            )
+        }) else {
             return (false, None);
         };
         let waypoint = if waypoint_override == -1 {
@@ -649,7 +683,7 @@ impl Simulation {
                 argument: 0,
             });
         }
-        let Some(members) = self.create_reinforcement_members(team_type, &[], rules, effects)
+        let Some(members) = self.create_reinforcement_members(team_type, &[], None, rules, effects)
         else {
             //65ECD2 dereferences an empty returned chain before its null test.
             // This explicit diagnostic is a bounded safe refusal, not AL parity.
@@ -1151,6 +1185,7 @@ impl Simulation {
         &mut self,
         team_type: InternedId,
         dropship_cargo: &[LoadoutType],
+        carrier_owner: Option<InternedId>,
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Option<Vec<u64>> {
@@ -1196,7 +1231,9 @@ impl Simulation {
             );
             return None;
         }
-        let owner = team_type_house(
+        // Phobos action 901's `OverwriteOwner` gives the team and its carrier
+        // another House; the loadout's cargo stays the team House's.
+        let cargo_owner = team_type_house(
             &self.interner,
             &self.session,
             &self.team_script_vm,
@@ -1204,6 +1241,7 @@ impl Simulation {
             team_type,
             rules,
         )?;
+        let owner = carrier_owner.unwrap_or(cargo_owner);
         let team = construct_team_unlimited(
             &self.interner,
             &self.session,
@@ -1252,18 +1290,18 @@ impl Simulation {
                     entry.member_type.category,
                     self.interner.resolve(entry.member_type.id),
                 )?;
-                Some((object, if dropship { 1 } else { entry.count }))
+                Some((object, if dropship { 1 } else { entry.count }, owner))
             })
             .chain(
                 dropship_cargo
                     .iter()
-                    .filter_map(|cargo| Some((cargo.object(rules)?, 1))),
+                    .filter_map(|cargo| Some((cargo.object(rules)?, 1, cargo_owner))),
             )
             .collect();
         let load_cargo = metadata.full || dropship;
         let mut members = Vec::new();
         let mut transports = Vec::new();
-        for (object, count) in plan {
+        for (object, count, member_owner) in plan {
             let full_storage = if metadata.full {
                 object.storage.max(0)
             } else {
@@ -1274,7 +1312,14 @@ impl Simulation {
                 // CreateObject virtual, shared with the existing typed ctor.
                 let placement_bracket = self.object_placement_scope.open();
                 let member = self.construct_resolved_object_limbo_at_height(
-                    object, owner, 0, 0, 0, 0, rules, effects,
+                    object,
+                    member_owner,
+                    0,
+                    0,
+                    0,
+                    0,
+                    rules,
+                    effects,
                 );
                 self.object_placement_scope.close(placement_bracket);
                 let Some(member) = member else {
