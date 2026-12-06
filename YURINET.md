@@ -11,7 +11,7 @@ the official lobby, and every YuriNET feature is off or invisible with retail se
 | --- | --- |
 | `main` | The official VERA20k, unchanged. It only ever fast-forwards to `upstream/main`. |
 | `yurinet/main` | YuriNET's integration branch: `main` plus the YuriNET feature branches merged in. YuriNET builds come from here. |
-| `yurinet/launch` | The launch build: `yurinet/main` plus the server mods' game files, INI merge, mod stack, browser loading, destroy-anim house colours and the save fixes, without the menu branch. The "YuriNET VERA20K release" workflow (`.github/workflows/yurinet-vera20k-release.yml`) builds it. |
+| `yurinet/launch` | The launch build: `yurinet/main` plus the server mods' game files, INI merge, mod stack, browser loading, destroy-anim house colours and the save fixes, without the menu branch. The "YuriNET VERA20K release" workflow (`.github/workflows/yurinet-vera20k-release.yml`) builds it and publishes it to `icharge/yurinet-release` (release `vera20k-v<version>`, and the newest manifests on the rolling `vera20k` release), which the launcher reads through `https://thaira2.com/download/vera20k/<file>`. |
 | `yurinet/<feature>` | One YuriNET feature, branched from `main` and merged into `yurinet/main`. |
 | `fix/<topic>`, `feature/<topic>` | A change meant for everyone, branched from `main` and offered upstream as a pull request. |
 
