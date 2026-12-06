@@ -156,8 +156,8 @@ jobs:
           cp "target/${{ matrix.rust-target }}/shipping/${{ matrix.program }}" config.toml.example \
             LICENSE-GPL LEGAL.md dist/THIRD_PARTY_LICENSES.html "$dir/"
           cp -R LICENSES "$dir/"
-          cp maps/Arctic_Circle_16_Ice_Passages.map "$dir/Maps/"
-          cp Terrain/vera_ice.mix Terrain/vera_ice_tiles.ini "$dir/Terrain/"
+          cp data/Maps/Arctic_Circle_16_Ice_Passages.map "$dir/Maps/"
+          cp data/Terrain/vera_ice.mix data/Terrain/vera_ice_tiles.ini "$dir/Terrain/"
           bash .github/release/languages.sh "$dir"
           if [ "$RUNNER_OS" = Windows ]; then
             cp dist/dxcompiler.dll dist/LICENSE-DXC.txt "$dir/"
