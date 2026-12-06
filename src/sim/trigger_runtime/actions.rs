@@ -2633,6 +2633,27 @@ impl Simulation {
                     frame_effects,
                 );
             }
+            // Phobos PR 2270 action 901, Create Dropship Loadout Transport:
+            // `901,1,TeamType,DropshipIndex,OverwriteOwner,OwnerIndex,PersistentCargo,A`
+            // (`TActionExt::CreateDropshipLoadoutTransport`). Only while
+            // Phobos plays; the owner override is not ported yet.
+            901 if rules.phobos() => {
+                let Some(DefinitionReference::Team(team)) = reference else {
+                    return true;
+                };
+                let team_id = self
+                    .interner
+                    .intern(&self.trigger_runtime.definitions.team_types[team]);
+                let param = |index: usize| action.params.get(index).map_or(0, |v| crt_atoi(v));
+                return self.spawn_dropship_loadout_transport(
+                    team_id,
+                    param(2),
+                    param(5) == 1,
+                    rules,
+                    overlay_registry,
+                    frame_effects,
+                );
+            }
             // RESIDUAL (dormant, no retail map uses action 49 or 50): action 49, Zoom In (`0x006DEEB8`),
             // sets Tactical's zoom factor from Rules, locks input (0x00A8ED9C), hides the cursor,
             // cancels the drag (0x006938C0) and sleeps 1000 ms; action 50, Zoom Out (`0x006DEF35`),

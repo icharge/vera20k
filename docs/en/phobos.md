@@ -23,6 +23,7 @@ match reach the same answer from the same rules, mode and map
 - [Airstrike target eligibility](phobos-airstrike-targets.md)
 - [Alternate fire FLH](phobos-alternate-flh.md)
 - [Building-provided self-heal](phobos-self-heal.md)
+- [Dropship loadout](phobos-dropship-loadout.md) (`[Basic] DropshipLoadout.*`, action 901)
 
 The rest is not ported yet, so no build has it. Its code is still behind
 `cfg(feature = "phobos")`, which is no Cargo feature any more; each piece moves into every build
@@ -145,6 +146,7 @@ The features ported here originate with:
 - Sidebar GDI/NOD positions - **Belonit**.
 - Infantry auto deploy - **TaranDahl**.
 - Fly wobble switch (`FlyNoWobbles`) - **Noble_Fish**.
+- Dropship loadout (unmerged PR 2270) - **FS-21**.
 - Centred pause-menu background - **Starkku**.
 - Unhardcoded timer blinking colour scheme - **Starkku**.
 - Semantic locomotor aliases (`Locomotor=Drive` and the like) - **Belonit**.
