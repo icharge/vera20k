@@ -17,6 +17,7 @@ use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::rules::tiberium_type::TiberiumTypeId;
 use crate::sim::components::DriveCoord;
+use crate::sim::dropship_loadout::{DropshipDelivery, LoadoutType};
 use crate::sim::ext_modules::ModuleEvent;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
 use crate::sim::find_nearby_cell::{NearbyArgs, NearbyFootprint, PassabilityArgs};
@@ -90,6 +91,23 @@ fn team_type_house(
             rules,
         ),
     }
+}
+
+/// Tiberian Sun's dropship test in `Do_Reinforcements`: the TaskForce's one
+/// class is `DSHP`. VERA also takes any aircraft with `IsDropship=yes`, as
+/// YR's rules have no `DSHP`.
+fn is_loadout_dropship(
+    entry: crate::sim::team_script_vm::TeamTaskForceEntry,
+    interner: &StringInterner,
+    rules: &RuleSet,
+) -> bool {
+    entry.member_type.category == crate::rules::object_type::ObjectCategory::Aircraft
+        && rules
+            .object_in_category(
+                entry.member_type.category,
+                interner.resolve(entry.member_type.id),
+            )
+            .is_some_and(|object| object.id.eq_ignore_ascii_case("DSHP") || object.is_dropship())
 }
 
 /// Ares 3.0 TeamTypeClass_ValidateHouse (1005D170, hooks 0x65D8FB and
@@ -282,6 +300,36 @@ impl Simulation {
         if task_force.entries.is_empty() {
             return (false, None);
         }
+        let lone_entry = match task_force.entries.as_slice() {
+            [entry] => Some(*entry),
+            _ => None,
+        };
+        // Tiberian Sun Do_Reinforcements (OpenTS code/reinf.cpp): a TaskForce
+        // of one class that is the dropship (`DSHP`, or for VERA any
+        // `IsDropship=yes` aircraft) takes its House's next loadout. YR's
+        // 65D8E0 has no such branch: it runs only while the map's
+        // StartingDropships turns the loadout on.
+        let mut dropship_cargo = Vec::new();
+        if self.session.dropship_loadouts().starting_dropships() != 0
+            && let Some(entry) = lone_entry
+            && is_loadout_dropship(entry, &self.interner, rules)
+        {
+            let Some(owner) = team_type_house(
+                &self.interner,
+                &self.session,
+                &self.team_script_vm,
+                &self.houses,
+                team_type,
+                rules,
+            ) else {
+                return (false, None);
+            };
+            match self.session.dropship_loadouts_mut().take_next(owner) {
+                DropshipDelivery::Ordinary => {}
+                DropshipDelivery::Empty => return (false, None),
+                DropshipDelivery::Cargo(cargo) => dropship_cargo = cargo,
+            }
+        }
         let metadata = self
             .team_script_vm
             .team_type_ini
@@ -299,7 +347,9 @@ impl Simulation {
                 argument: 0,
             });
         }
-        let Some(members) = self.create_reinforcement_members(team_type, rules, effects) else {
+        let Some(members) =
+            self.create_reinforcement_members(team_type, &dropship_cargo, rules, effects)
+        else {
             return (false, None);
         };
         let Some(owner) = team_type_house(
@@ -517,7 +567,8 @@ impl Simulation {
                 argument: 0,
             });
         }
-        let Some(members) = self.create_reinforcement_members(team_type, rules, effects) else {
+        let Some(members) = self.create_reinforcement_members(team_type, &[], rules, effects)
+        else {
             //65ECD2 dereferences an empty returned chain before its null test.
             // This explicit diagnostic is a bounded safe refusal, not AL parity.
             log::warn!("Chrono reinforcement has no constructed members (native invalid state)");
@@ -1007,9 +1058,17 @@ impl Simulation {
     /// Original CreateMembers65DD30: concrete constructor/AddMember order,
     /// separate reverse-construction chains and the one Full cargo attach.
     /// The normal, Full and Droppod placement callers share this owner.
+    ///
+    /// `dropship_cargo` is Tiberian Sun `Do_Reinforcements`' dropship team
+    /// ([`DropshipDelivery`]): its cloned TaskForce holds one dropship and
+    /// then one member per loadout entry, and its members ride in the
+    /// dropship as a Full team's do (Tiberian Sun's `_Create_Group` loads
+    /// every transport). The TeamType itself is not cloned: the team keeps
+    /// its own type, whose TaskForce names only the dropship.
     pub(super) fn create_reinforcement_members(
         &mut self,
         team_type: InternedId,
+        dropship_cargo: &[LoadoutType],
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Option<Vec<u64>> {
@@ -1098,27 +1157,37 @@ impl Simulation {
             .scripts
             .get(&definition.script_id)
             .is_some_and(|script| script.actions.iter().any(|action| action.action_id == 8));
+        // The TaskForce's resolved types and counts, collected first: the
+        // constructors and AddMember below take the whole simulation, and
+        // nothing they run writes TaskForce definitions (only the registry
+        // install does). A dropship team's clone counts its one dropship
+        // once and adds each loadout entry once.
+        let dropship = !dropship_cargo.is_empty();
+        let plan: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| {
+                let object = rules.object_in_category(
+                    entry.member_type.category,
+                    self.interner.resolve(entry.member_type.id),
+                )?;
+                Some((object, if dropship { 1 } else { entry.count }))
+            })
+            .chain(
+                dropship_cargo
+                    .iter()
+                    .filter_map(|cargo| Some((cargo.object(rules)?, 1))),
+            )
+            .collect();
+        let load_cargo = metadata.full || dropship;
         let mut members = Vec::new();
         let mut transports = Vec::new();
-        // Walked by index: the constructors and AddMember below take the
-        // whole simulation, and nothing they run writes TaskForce
-        // definitions (only the registry install does).
-        for index in 0..entries.len() {
-            let Some(entry) = self.team_script_vm.task_force_entry(task_force_id, index) else {
-                break;
-            };
-            let Some(object) = rules.object_in_category(
-                entry.member_type.category,
-                self.interner.resolve(entry.member_type.id),
-            ) else {
-                continue;
-            };
+        for (object, count) in plan {
             let full_storage = if metadata.full {
                 object.storage.max(0)
             } else {
                 0
             };
-            for _ in 0..entry.count.min(REINFORCEMENT_ENTRY_LIMIT) {
+            for _ in 0..count.min(REINFORCEMENT_ENTRY_LIMIT) {
                 // CreateMembers65DE36 calls the retained TaskForce Type's
                 // CreateObject virtual, shared with the existing typed ctor.
                 let placement_bracket = self.object_placement_scope.open();
@@ -1190,7 +1259,7 @@ impl Simulation {
                     link.initiated = true;
                 }
                 let is_transport =
-                    metadata.full
+                    load_cargo
                         && self.substrate.entities.get(member).is_some_and(|entity| {
                             entity.category()
                                 == if air_transports {

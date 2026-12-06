@@ -45,6 +45,12 @@ scene: a green Desolator variant on the stock weapon plus blue, violet and amber
 variants, each bound to a different `[RadiationTypes]` entry, with overlapping
 fields, a detonating site warhead and high-strength neutral targets. Its
 committed entry is `tests/maps/radiation.map`; see `tests/maps/radiation.md`.
+
+`--dropship` (with exactly two starts) writes the Tiberian Sun dropship
+loadout scene: `[Basic] StartingDropships=2` with a short unit list, its
+maximums and a separate budget, one `IsDropship=yes` aircraft, its team and two
+timed reinforcement triggers. Its committed entry is `tests/maps/dropship.map`;
+see `tests/maps/dropship.md` and `docs/en/dropship-loadout.md`.
 """
 
 import argparse
@@ -224,6 +230,7 @@ def build_map(
     battle: int | None = None,
     airstrike: bool = False,
     radiation: bool = False,
+    dropship: bool = False,
 ) -> str:
     if cell_array_width is None:
         cell_array_width = 512 if size <= 256 else 1024
@@ -245,6 +252,8 @@ def build_map(
         raise ValueError('a radiation map cannot also be a battle')
     if radiation and airstrike:
         raise ValueError('a radiation map cannot also be an airstrike map')
+    if dropship and (starts != 2 or battle is not None or airstrike or radiation):
+        raise ValueError('a dropship map needs exactly two starts and no other scene')
     cells = bytearray()
     for y in range(1, 2 * size):
         for x in range(1, 2 * size):
@@ -506,7 +515,94 @@ Armor=none
 [GAPOWR]
 Strength=100000
 '''
-    if cell_array_width > 512 and not airstrike and not radiation:
+    dropship_text, basic_extra = '', ''
+    if dropship:
+        sx, sy = start_cells[0]
+        landing = (sx + 6, sy)
+        if not in_diamond(size, *landing):
+            raise ValueError('dropship scene needs six clear cells right of start 0')
+        name = 'VERA Dropship Loadout Test'
+        home_cell = 'HomeCell=0\n'
+        battle_waypoints = {2: landing}
+        basic_extra = ('StartingDropships=2\n'
+                       'AllowableUnits=E1,E2,GGI,MTNK,HTNK,FV\n'
+                       'AllowableUnitMaximums=3,3,2\n'
+                       'DropshipLoadout.Money=6000\n')
+        dropship_text = f'''
+[Header]
+Width={2 * size}
+Height={2 * size}
+StartX={sx}
+StartY={sy}
+NumberStartingPoints=2
+
+[Units]
+0=<human player>,AMCV,256,{sx - 6},{sy},64,Guard,None,0,-1,0,-1,1,0
+
+[AircraftTypes]
+90=VDROP
+
+[VDROP]
+Name=Dropship
+Image=BEAG
+Strength=600
+Armor=heavy
+Speed=14
+Passengers=5
+SizeLimit=20
+IsDropship=yes
+Landable=yes
+MovementZone=Fly
+Locomotor={{4A582746-9839-11D1-B709-00A024DDAFD1}}
+PipScale=Passengers
+TechLevel=-1
+Cost=0
+
+[TaskForces]
+0=TFDS
+
+[TFDS]
+Name=Dropship
+0=1,VDROP
+
+[ScriptTypes]
+0=SCDS
+
+[SCDS]
+Name=Dropship landing
+0=3,2
+1=8,2
+
+[TeamTypes]
+0=TTDS
+
+[TTDS]
+Name=Dropship
+House=<Player @ A>
+TaskForce=TFDS
+Script=SCDS
+Waypoint=B
+Max=5
+Priority=5
+TransportsReturnOnUnload=yes
+
+[Triggers]
+RDS1=X,<none>,Dropship 1,0,1,1,1,0
+RDS2=X,<none>,Dropship 2,0,1,1,1,0
+
+[Events]
+RDS1=1,13,0,3
+RDS2=1,13,0,40
+
+[Actions]
+RDS1=1,7,1,TTDS,0,0,0,0,A
+RDS2=1,7,1,TTDS,0,0,0,0,A
+
+[Tags]
+GDS1=0,Dropship 1,RDS1
+GDS2=0,Dropship 2,RDS2
+'''
+    if cell_array_width > 512 and not airstrike and not radiation and not dropship:
         name = f'Large Size {size}x{size} - {len(start_cells)} Starts'
     waypoints = '\n'.join(
         f'{index}={ry * 1000 + rx}'
@@ -517,7 +613,7 @@ Strength=100000
     margin = 4
     return f'''[Basic]
 Name={name}
-{home_cell}{max_players}NewINIFormat=4
+{home_cell}{basic_extra}{max_players}NewINIFormat=4
 MultiplayerOnly=1
 Official=no
 
@@ -545,7 +641,7 @@ Level=0.032
 
 [IsoMapPack5]
 {pack_lzo(bytes(cells))}
-{battle_text}{airstrike_text}{radiation_text}'''
+{battle_text}{airstrike_text}{radiation_text}{dropship_text}'''
 
 
 def main() -> None:
@@ -561,6 +657,8 @@ def main() -> None:
                         help='with exactly two starts: the Phobos airstrike-colour scene')
     parser.add_argument('--radiation', action='store_true',
                         help='with exactly two starts: the Phobos multi-radiation-type scene')
+    parser.add_argument('--dropship', action='store_true',
+                        help='with exactly two starts: the dropship loadout scene')
     parser.add_argument('--cell-array-width', type=int, choices=(512, 1024), default=None,
                         help='overlay encoding width (default: select from map Size)')
     parser.add_argument('--ore-fields', type=int, default=1,
@@ -580,6 +678,9 @@ def main() -> None:
         parser.error('--radiation cannot be combined with --battle')
     if args.radiation and args.airstrike:
         parser.error('--radiation cannot be combined with --airstrike')
+    if args.dropship and (args.starts != 2 or args.battle is not None
+                          or args.airstrike or args.radiation):
+        parser.error('--dropship needs exactly two starts and no other scene')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     # Explicit LF: the map is committed and regenerated byte-identically, so
     # the writer must not follow the host platform's newline translation.
@@ -593,6 +694,7 @@ def main() -> None:
             battle=args.battle,
             airstrike=args.airstrike,
             radiation=args.radiation,
+            dropship=args.dropship,
         ),
         encoding='ascii',
         newline='\n',

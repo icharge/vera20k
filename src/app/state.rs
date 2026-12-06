@@ -262,6 +262,11 @@ pub(crate) fn use_software_cursor(
     settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
 ) -> bool {
     let in_game_shell = || {
+        if match_state.match_presentation.in_game_menu
+            == crate::ui::pause_menu::InGameMenuState::DropshipLoadout
+        {
+            return true;
+        }
         crate::app::frontend::skirmish_shell_render::native_in_game_shell_active(
             platform,
             renderer,

@@ -242,6 +242,56 @@ pub(crate) fn in_game_pointer(
 ) {
     use crate::ui::pause_menu::InGameMenuState;
     match menu {
+        InGameMenuState::DropshipLoadout => {
+            let (x, y) = match_state
+                .input
+                .window_cursor_position(renderer.tactical_zoom(&frontend.screen));
+            let size = [
+                renderer.render_width(&frontend.screen) as i32,
+                renderer.render_height(&frontend.screen) as i32,
+            ];
+            let finish = match_state
+                .sim_runtime
+                .runtime()
+                .and_then(|runtime| {
+                    let keys = runtime.simulation.session().dropship_loadouts();
+                    match_state
+                        .match_presentation
+                        .dropship_screen
+                        .as_mut()
+                        .map(|screen| {
+                            screen.pointer(
+                                [x.round() as i32, y.round() as i32],
+                                size,
+                                down,
+                                keys,
+                                &runtime.resources.rules,
+                            )
+                        })
+                })
+                .unwrap_or(false);
+            if finish {
+                crate::app::dropship_screen::commit(match_state);
+                crate::app::App::enter_in_game_menu_state(
+                    platform,
+                    config,
+                    renderer,
+                    shell_art,
+                    frontend,
+                    dialogs,
+                    shell_layout,
+                    match_state,
+                    rules_source,
+                    shell_rules,
+                    process_assets,
+                    strings,
+                    audio,
+                    persistence,
+                    settings,
+                    InGameMenuState::Closed,
+                );
+            }
+        }
         InGameMenuState::Menu => super::pause_menu::pointer(
             platform,
             config,

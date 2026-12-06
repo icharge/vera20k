@@ -1288,6 +1288,7 @@ impl App {
                                 chat: Default::default(),
                                 beacons: Default::default(),
                                 in_game_menu: crate::ui::pause_menu::InGameMenuState::default(),
+                                dropship_screen: None,
                                 modal_latch: true,
                                 pause_menu_has_saves: false,
                                 dialog_ui: Default::default(),

@@ -86,6 +86,8 @@ pub enum InGameMenuState {
     Diplomacy,
     /// The mission restate briefing, dialog 0x10C. (gamemd: 9)
     MissionBriefing,
+    /// TS `Dropship_Screen` 0x004B6C30, opened by Start_Scenario before the first frame.
+    DropshipLoadout,
     /// Native558DD0 browser nested beneath B5. Its mode has no independent
     /// scenario-state number: native keeps the parent hidden during this call.
     SavedGame(crate::ui::skirmish_shell::SavedSeedMode),
@@ -126,7 +128,11 @@ impl InGameMenuState {
             // (0x006581A7). IDCANCEL names no child window, so the id is 0:
             // neither Return 0x423 nor in its box tables. Escape is ignored.
             // The 0x10C proc keys Return the same way (0x0065F710).
-            Self::SavedGame(_) | Self::Sound | Self::Diplomacy | Self::MissionBriefing => self,
+            Self::SavedGame(_)
+            | Self::Sound
+            | Self::Diplomacy
+            | Self::MissionBriefing
+            | Self::DropshipLoadout => self,
             Self::Keyboard => Self::Menu,
             // ShellMessageBox's callback 0x005D36A0 answers IDCANCEL with
             // result 1: no surrender, state 0.

@@ -332,6 +332,8 @@ pub(crate) struct MatchPresentationState {
     /// variable. Owns the in-game menu, the abort-mission confirmation and the
     /// menu's child dialogs (Sound, Keyboard, Surrender, Diplomacy).
     pub(crate) in_game_menu: crate::ui::pause_menu::InGameMenuState,
+    /// Draft and art for TS `Dropship_Screen` (0x004B6C30); absent after Continue.
+    pub(crate) dropship_screen: Option<crate::app::dropship_screen::DropshipScreen>,
     /// `[0x822CFC]`, State_Machine's admission latch: `Main_Game` sets it at
     /// each scenario start (`0x0048CE7E`) and a confirmed Abort clears it
     /// (`0x0048CAA1`); see `App::state_machine_admission`.

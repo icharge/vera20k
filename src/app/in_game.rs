@@ -186,6 +186,7 @@ impl App {
         state.match_state.match_presentation.options_page_category = None;
         state.match_state.match_presentation.in_game_menu =
             crate::ui::pause_menu::InGameMenuState::Closed;
+        state.match_state.match_presentation.dropship_screen = None;
         state.match_state.match_presentation.dialog_ui = Default::default();
         state.match_state.match_presentation.diplomacy_page = Default::default();
         state.match_state.match_presentation.sound_dialog = None;
@@ -555,6 +556,9 @@ impl App {
         let previous = match_state.match_presentation.in_game_menu;
         if previous == next {
             return;
+        }
+        if previous == InGameMenuState::DropshipLoadout && next != previous {
+            match_state.match_presentation.dropship_screen = None;
         }
         if !previous.is_open() && next.is_open() && !Self::state_machine_admits_modal(match_state) {
             return;

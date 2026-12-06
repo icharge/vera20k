@@ -197,6 +197,8 @@ pub mod radiation;
 // --- Phobos Shields: per-object shield points, absorption and recovery ---
 #[cfg(feature = "phobos")]
 pub mod digital_display;
+// Tiberian Sun dropship loadout: scenario keys, House loadouts, delivery.
+pub mod dropship_loadout;
 #[cfg(feature = "phobos")]
 pub mod shield;
 
