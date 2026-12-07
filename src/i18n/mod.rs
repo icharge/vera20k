@@ -844,9 +844,19 @@ impl Subtags {
 /// `strings.<tag>.ini` give (docs/en/modding.md, "Changing the game's
 /// text"). They are read with the string table ([`load_mod_strings`]) and
 /// answer ahead of the language files and the game's table, for one label at
-/// a time.
+/// a time. One layer per source, lowest first: the game folder's or the
+/// player's mod's files, then each server mod's in load order. A higher
+/// layer wins over every lower one, its `strings.ini` included over a lower
+/// `strings.<tag>.ini` (Charge, 2026-12-07: the server's text loads on top of
+/// everything, the player's own mod too).
 #[derive(Default)]
 struct ModStrings {
+    layers: Vec<StringsLayer>,
+}
+
+/// One source's `strings.ini` and `strings.<tag>.ini` ([`ModStrings`]).
+#[derive(Default)]
+struct StringsLayer {
     /// `strings.ini`: upper-case label to text, in every language.
     all: HashMap<String, String>,
     /// `strings.<tag>.ini`, by tag: only while that language is in use.
@@ -854,6 +864,56 @@ struct ModStrings {
 }
 
 impl ModStrings {
+    /// One layer, read through `read` ([`StringsLayer::read`]).
+    #[cfg(test)]
+    fn read<'a>(
+        tags: impl IntoIterator<Item = &'a str>,
+        read: impl Fn(&str) -> Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            layers: vec![StringsLayer::read(tags, read)],
+        }
+    }
+
+    /// The layer `below` reads (the game's file lookup with the server mods
+    /// out of sight), then one for each server mod folder in `server_dirs`,
+    /// in load order, read from the folder itself.
+    fn layered(
+        tags: &[String],
+        below: impl Fn(&str) -> Option<Vec<u8>>,
+        server_dirs: &[std::path::PathBuf],
+    ) -> Self {
+        let tags = || tags.iter().map(String::as_str);
+        let mut layers = vec![StringsLayer::read(tags(), below)];
+        for dir in server_dirs {
+            layers.push(StringsLayer::read(tags(), |name| {
+                let path = crate::util::case_insensitive_path::find(dir, name)
+                    .filter(|path| crate::util::file_system::is_file(path))?;
+                crate::util::file_system::read(&path).ok()
+            }));
+        }
+        Self { layers }
+    }
+
+    /// The labels for language `tag`, lowest layer first, so that a later
+    /// one wins where two give a label.
+    fn for_language<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = (&'a String, &'a String)> {
+        self.layers
+            .iter()
+            .flat_map(move |layer| layer.for_language(tag))
+    }
+
+    /// The text for upper-case `key` in language `tag`: the highest layer's
+    /// that gives one.
+    fn text(&self, tag: &str, key: &str) -> Option<&str> {
+        self.layers
+            .iter()
+            .rev()
+            .find_map(|layer| layer.text(tag, key))
+    }
+}
+
+impl StringsLayer {
     /// Read `strings.ini` and `strings.<tag>.ini` for each of `tags` through
     /// `read`, which looks a file up by name as the game's files are.
     fn read<'a>(
@@ -932,20 +992,25 @@ pub(crate) fn is_mod_strings_file(name: &str) -> bool {
 }
 
 /// Read the mods' text, `strings.ini` and `strings.<tag>.ini` for each
-/// language the player can choose, through `read`: the game's file lookup,
-/// so the game folder's and the selected mod's files answer as any game file
-/// does, a mod's file replacing the game folder's. Stored on [`CATALOG`] so
-/// [`apply`] re-applies them after a language change without the game's files
-/// in reach, and [`tr`] answers from them. The string table loader calls this
-/// before [`apply`].
-pub fn load_mod_strings(read: impl Fn(&str) -> Option<Vec<u8>>) {
+/// language the player can choose: through `below`, the game's file lookup
+/// (YURINET: without the server mods), so the selected mod's file replaces
+/// the game folder's; then (YURINET) each folder of `server_dirs`, the
+/// server mods in load order, as a layer over it ([`ModStrings`]): a server
+/// mod's label wins over every label below it, in any of the files. Stored on
+/// [`CATALOG`] so [`apply`] re-applies them after a language change without
+/// the game's files in reach, and [`tr`] answers from them. The string table
+/// loader calls this before [`apply`].
+pub fn load_mod_strings(
+    below: impl Fn(&str) -> Option<Vec<u8>>,
+    server_dirs: &[std::path::PathBuf],
+) {
     let tags: Vec<String> = catalog()
         .languages
         .iter()
         .filter(|language| !language.is_pseudo())
         .map(|language| language.tag.clone())
         .collect();
-    let next = ModStrings::read(tags.iter().map(String::as_str), read);
+    let next = ModStrings::layered(&tags, below, server_dirs);
     CATALOG
         .write()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1745,10 +1810,13 @@ mod tests {
         );
     }
 
-    /// The game folder's `strings.ini` gives way to the player's mod's
-    /// whole file.
+    /// YURINET: the game folder's `strings.ini` gives way to the player's
+    /// mod's whole file, and each server mod's labels win over every file
+    /// below it, a later server mod winning: a server mod's `strings.ini`
+    /// over the player's mod's `strings.<tag>.ini` too, and over a string
+    /// table the player's mod ships whole.
     #[test]
-    fn mod_strings_from_the_players_mod_replace_the_game_folders() {
+    fn mod_strings_layer_the_game_the_players_mod_and_the_server_mods() {
         use crate::map::source::test_support::TestDirectory;
         let game = TestDirectory::new("mod-strings-game");
         game.write("strings.ini", b"[Strings]
@@ -1756,22 +1824,57 @@ GUI:A=game
 GUI:B=game
 ");
         let player = TestDirectory::new("mod-strings-player");
-        player.write("Strings.ini", b"[Strings]
-GUI:C=player
-");
-        player.write("strings.th.ini", "[Strings]
-GUI:C=ผู้เล่น
-".as_bytes());
-        let assets =
+        player.write("Strings.ini", b"[Strings]\nGUI:C=player\nGUI:D=player\n");
+        player.write(
+            "strings.th.ini",
+            "[Strings]\nGUI:F=ผู้เล่น\nGUI:G=ผู้เล่น\n".as_bytes(),
+        );
+        let first = TestDirectory::new("mod-strings-server-1");
+        first.write(
+            "strings.ini",
+            b"[Strings]\nGUI:D=first\nGUI:E=first\nGUI:F=first\n",
+        );
+        let second = TestDirectory::new("mod-strings-server-2");
+        second.write("STRINGS.INI", b"[Strings]\nGUI:E=second\n");
+        second.write("strings.th.ini", "[Strings]\nGUI:C=ที่สอง\n".as_bytes());
+        let server = [first.path().to_path_buf(), second.path().to_path_buf()];
+        let mut assets =
             crate::assets::asset_manager::AssetManager::from_loose_roots_with_mod_for_test(
                 game.path(),
                 player.path(),
             );
-        let mods = ModStrings::read(["en", "th"], |name| assets.get(name));
+        assets.apply_server_mods(&server);
+        let tags = ["en".to_owned(), "th".to_owned()];
+        let mods = ModStrings::layered(
+            &tags,
+            |name| assets.without_server_mods(|assets| assets.get(name)),
+            &server,
+        );
         let text = |tag: &str, key: &str| mods.text(tag, key).map(str::to_owned);
         assert_eq!(text("en", "GUI:A"), None);
         assert_eq!(text("en", "GUI:C").as_deref(), Some("player"));
-        assert_eq!(text("th", "GUI:C").as_deref(), Some("ผู้เล่น"));
+        assert_eq!(text("en", "GUI:D").as_deref(), Some("first"));
+        assert_eq!(text("en", "GUI:E").as_deref(), Some("second"));
+        assert_eq!(text("th", "GUI:C").as_deref(), Some("ที่สอง"));
+        // The server's text for every language beats the player's Thai file.
+        assert_eq!(text("th", "GUI:F").as_deref(), Some("first"));
+        assert_eq!(text("th", "GUI:G").as_deref(), Some("ผู้เล่น"));
+
+        // A player's mod with no strings.ini but its own whole string table:
+        // the server's labels go over that table, the rest stays the mod's.
+        let english = "[Strings]\nGUI:Ok=OK\n";
+        let mut catalog = Catalog::new(vec![language("en", english), language("th", english)]);
+        catalog.selected = catalog.languages[1].clone();
+        catalog.mod_strings = ModStrings::layered(&tags, |_| None, &server);
+        let mut csf = crate::assets::csf_file::test_csf(&[
+            ("GUI:C", "mod table"),
+            ("GUI:E", "mod table"),
+            ("GUI:H", "mod table"),
+        ]);
+        apply_catalog(&catalog, &mut csf, false);
+        assert_eq!(csf.text("GUI:C"), "ที่สอง");
+        assert_eq!(csf.text("GUI:E"), "second");
+        assert_eq!(csf.text("GUI:H"), "mod table");
     }
 
     #[test]

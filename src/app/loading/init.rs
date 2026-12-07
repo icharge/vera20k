@@ -2168,9 +2168,13 @@ pub(crate) fn load_csf(
         "Loaded CSF string table: {}; supplements={supplements:?}",
         crate::assets::csf_file::CsfFile::active_csf_name()
     );
-    // The mods' `strings.ini` files, read as game files, so the game
-    // folder's and the selected mod's answer.
-    crate::i18n::load_mod_strings(|name| asset_manager.get(name));
+    // YURINET: the mods' `strings.ini` files: the game folder's or the
+    // selected mod's, read as game files without the server mods, then each
+    // server mod's over them, so the server's text wins over the player's.
+    crate::i18n::load_mod_strings(
+        |name| asset_manager.without_server_mods(|assets| assets.get(name)),
+        &crate::util::server_mods::dirs(),
+    );
     crate::i18n::apply(&mut csf);
     Ok(csf)
 }

@@ -504,12 +504,17 @@ impl Listed {
 
 /// What the Mods screen lists: the original game, then every folder in `Mods`
 /// by the name it shows. A packaged mod can supply more metadata at launch.
+/// YURINET: never a YuriNET server mod, which the browser page imports into
+/// `Mods` (`util::server_mods`): those are the server's layers, always
+/// loaded, not mods a player picks.
 pub(crate) fn installed(paths: &PathsConfig) -> Vec<Listed> {
     let folders = crate::util::case_insensitive_path::native_listing(&paths.mods_dir());
+    let server_mods = crate::util::server_mods::stack();
     let mut mods: Vec<Listed> = folders
         .unwrap_or_default()
         .into_iter()
         .filter(|path| file_system::is_dir(path))
+        .filter(|path| !server_mods.iter().any(|m| m.dir == *path))
         .filter_map(|dir| {
             // A name that is not Unicode text cannot be written to config.toml.
             let folder = dir.file_name()?.to_str()?.to_owned();
