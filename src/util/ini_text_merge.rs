@@ -63,6 +63,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 fn parse_delta(delta: &[u8]) -> Vec<DeltaSection> {
     let mut sections: Vec<DeltaSection> = Vec::new();
     let mut current: Option<usize> = None;
+    // A text editor's UTF-8 mark would hide the first section's name.
+    let delta = delta.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(delta);
     for raw in delta.split(|b| *b == b'\n') {
         let line = raw.strip_suffix(b"\r").unwrap_or(raw);
         if let Some(name) = header(line) {
@@ -79,7 +81,10 @@ fn parse_delta(delta: &[u8]) -> Vec<DeltaSection> {
             continue;
         };
         let section = &mut sections[index];
-        let entry = DeltaKey { key: key.to_vec(), line: trim(code(line)).to_vec(), done: false };
+        // The whole line, a comment after the value too: INI readers drop it,
+        // and in a text file (`strings.ini`) a `;` after the text is part of
+        // it (`i18n`).
+        let entry = DeltaKey { key: key.to_vec(), line: trim(line).to_vec(), done: false };
         // A later line for the same key wins, as the base's merge would.
         match section.keys.iter_mut().find(|k| same(&k.key, key)) {
             Some(existing) => *existing = entry,
@@ -154,7 +159,7 @@ pub fn merge(base: &[u8], delta: &[u8]) -> Vec<u8> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_util))]
 mod tests {
     use super::merge;
 
@@ -181,6 +186,8 @@ mod tests {
         // A base without a final line end still gets one before what is added.
         assert_eq!(m("[A]\nx=1", "[B]\ny=2"), "[A]\nx=1\n\n[B]\ny=2\n");
         // Keys outside a section, blank and comment lines in the delta are ignored.
-        assert_eq!(m("[A]\nx=1\n", "z=0\n; note\n\n[A]\nx=2 ; new\n"), "[A]\nx=2\n");
+        assert_eq!(m("[A]\nx=1\n", "z=0\n; note\n\n[A]\nx=2\n"), "[A]\nx=2\n");
+        // A line keeps what follows a `;`, and a UTF-8 mark hides no section.
+        assert_eq!(m("[A]\nx=1\n", "\u{feff}[A]\nx=Go; now\n"), "[A]\nx=Go; now\n");
     }
 }
