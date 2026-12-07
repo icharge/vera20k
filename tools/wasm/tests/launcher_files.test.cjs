@@ -28,7 +28,7 @@ function fixture(search, stored) {
     };
     const notFound = Object.assign(new Error('missing'), {name: 'NotFoundError'});
     const context = vm.createContext({
-        document: {documentElement: {}, querySelector: element, querySelectorAll: () => []},
+        document: {documentElement: {}, querySelector: element, querySelectorAll: () => [], addEventListener() {}},
         navigator: {
             language: 'en',
             storage: {
