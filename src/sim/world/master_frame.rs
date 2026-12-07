@@ -233,6 +233,9 @@ struct LogicRequest<'a> {
     ingress: &'a [CommandEnvelope],
     lane: TickLane,
     poll_triggers: bool,
+    /// VERA: the online dropship loadout phase holds the world; only the
+    /// command steps and the network tail run.
+    loadout_phase: bool,
 }
 
 impl Simulation {
@@ -323,6 +326,7 @@ impl Simulation {
             .then(crate::sim::frame_profile::FrameClock::start);
         #[cfg(feature = "debug-tools")]
         self.apply_debug_tools(rules);
+        self.begin_dropship_phase();
         let mut inputs = FrameInputs::new(rules, overlay_registry, tick_ms, effects.reborrow());
         // A failed earlier frame never reached collection; drop its value.
         *self.frame_sync_checksum = None;
@@ -355,6 +359,7 @@ impl Simulation {
             ingress: commands,
             lane,
             poll_triggers,
+            loadout_phase: self.dropship_phase_active(),
         };
         self.run_logic_suffix(&mut inputs, request, frame, 0, None, frame_clock)
     }
@@ -442,6 +447,11 @@ impl Simulation {
             ref mut effects,
             ..
         } = *inputs;
+        if request.loadout_phase
+            && !matches!(step, FrameStep::SessionCommands | FrameStep::AdmitCommands)
+        {
+            return Ok(());
+        }
         match step {
             FrameStep::SessionCommands => {
                 if request.lane == TickLane::Ordinary {
@@ -1010,6 +1020,10 @@ impl Simulation {
             ref mut effects,
             ..
         } = *inputs;
+        // The loadout phase runs no House update: straight to Queue_AI.
+        if cursor.is_none() && self.dropship_phase_active() {
+            return self.run_late_queue(inputs, frame);
+        }
         if cursor.is_none() {
             enter_frame_step(
                 &mut self.revision,
@@ -1030,7 +1044,8 @@ impl Simulation {
         let generated = match self.house_rung(
             rules,
             overlay_registry,
-            self.session.tick() > 0,
+            // The battle's first frame follows a closed loadout phase.
+            self.session.tick() > u64::from(self.session.dropship_loadouts().phase_length()),
             effects,
             cursor,
         ) {
@@ -1375,6 +1390,8 @@ impl Simulation {
             );
         }
 
+        // VERA: one completed frame of the online dropship loadout phase.
+        self.step_dropship_phase(inputs.rules);
         // The separate Rust session tick has no direct native field; preserve
         // its existing post-debug-validation relation.
         self.session.complete_tick(execute_tick);
@@ -1529,6 +1546,8 @@ impl Simulation {
                         ingress: &[],
                         lane: TickLane::Ordinary,
                         poll_triggers: true,
+                        // A loadout phase polls no triggers, so plays no movie.
+                        loadout_phase: false,
                     };
                     self.run_logic_suffix(
                         &mut inputs,

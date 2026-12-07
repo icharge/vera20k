@@ -59,6 +59,16 @@ impl Default for CrateAuthority {
 }
 
 impl CrateAuthority {
+    /// Every live slot timer counts `frames` later (the online dropship
+    /// loadout phase).
+    pub(in crate::sim) fn delay_timers(&mut self, frames: i32) {
+        for slot in &mut self.slots {
+            if slot.start_frame != crate::sim::timer::PAUSED_START_FRAME {
+                slot.start_frame = slot.start_frame.wrapping_add(frames);
+            }
+        }
+    }
+
     /// Map no-init565190 follows MouseLoad's raw read and empties every slot,
     /// including ghosts, without pausing/rebasing any of its three timer words.
     pub(in crate::sim) fn reset_coordinates_after_user_load(&mut self) {

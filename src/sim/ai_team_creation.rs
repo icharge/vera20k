@@ -93,6 +93,12 @@ pub struct HouseTeamCreation {
     ratio: i32,
 }
 
+impl HouseTeamCreation {
+    pub(crate) fn delay_timer(&mut self, frames: i32) {
+        self.timer.delay(frames);
+    }
+}
+
 impl Default for HouseTeamCreation {
     fn default() -> Self {
         Self {
