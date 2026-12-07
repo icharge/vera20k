@@ -197,6 +197,26 @@ DropshipLoadout.Money=6000
 GI and Conscript are limited to three, the Guardian GI to two, the rest are
 unlimited. Each player sees only the units their country owns.
 
+## Sidebar style
+
+`[General] DropshipStyle=Sidebar` (VERA20K; default `Classic`) picks the
+loadout over the battlefield instead of on the full-screen dropship screen. A
+mod sets it once in its `rulesmd.ini`; a mode INI or a map's `[General]`
+overrides it. It leaves Phobos off.
+
+- The battlefield and the game's sidebar show from the start. The world
+  waits, as behind the classic screen: offline until the start, online in the
+  same frozen loadout phase.
+- The units to buy sit over the sidebar's build pictures, two columns of four
+  with the scroll arrows under them; the wheel over them scrolls too.
+- Each dropship's five slots are a row along the battlefield's top left, with
+  the credits, the hint, the wait and, online, the players' ready marks under
+  them.
+- Clicks, drags, right-clicks, frames and the tooltip work as on the classic
+  screen. **Space** or **Enter**, or a click on the hint, sends the picks;
+  **Esc** opens the game menu as usual, and the arrow keys scroll the map.
+- A click elsewhere on the battlefield or the sidebar reaches the game.
+
 ## Multiplayer
 
 - The screen opens in campaign, skirmish and online games. Offline, Space
@@ -287,7 +307,7 @@ Phobos numbers them from 0.
 
 | VERA key | Default | Meaning |
 | --- | --- | --- |
-| `DropshipStyle` | Classic | `Classic` (the TS screen) or `Sidebar` (buy from the game's sidebar). |
+| `DropshipStyle` | Classic | `Classic` (the TS screen) or `Sidebar` (over the battlefield and the game's sidebar; see [Sidebar style](#sidebar-style)). |
 | `DropshipWait` | Countdown | Online: `Countdown` ends the wait when everyone is ready or the timer runs out; `All` waits until everyone presses Continue (a player who leaves counts as ready). |
 | `DropshipCountdown` | 60 | Real seconds, 5 to 300, at the match's synchronized frame rate online or game speed offline. A slow network can make the wait longer, never shorter. |
 | `DropshipStartCountdown` | 5 | Real seconds for the 5-4-3-2-1 before battle, 0 to 10, at the match's synchronized frame rate online or game speed offline; 0 skips it. A slow network can make it longer, never shorter. Offline too. |

@@ -240,6 +240,9 @@ pub(crate) struct DropshipScreen {
     /// view ([`SidebarPlaces`]).
     pub(crate) sidebar: bool,
     places: Option<SidebarPlaces>,
+    /// Sidebar style: the camera of the pass drawn into the match frame, of
+    /// its own so the frame's shared cameras stay the frame's.
+    camera: Option<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
 /// Sidebar style: where the loadout goes over the match, in the match
@@ -386,6 +389,11 @@ impl DropshipScreen {
             committed_at_ms: 0,
             sidebar: runtime.resources.rules.general.dropship_sidebar,
             places: None,
+            camera: runtime.resources.rules.general.dropship_sidebar.then(|| {
+                renderer
+                    .batch_renderer
+                    .create_ui_camera(renderer.gpu.device())
+            }),
         }
     }
 
@@ -1085,7 +1093,14 @@ pub(crate) fn render_over_battlefield(
     let (w, h) = state.renderer.composition_size(&state.frontend.screen);
     let size = [w as i32, h as i32];
     let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
-    if let Some(draws) = draws(state, size, now, None) {
+    if let Some(draws) = draws(state, size, now, None)
+        && let Some((buffer, group)) = state
+            .match_state
+            .match_presentation
+            .dropship_screen
+            .as_ref()
+            .and_then(|screen| screen.camera.as_ref())
+    {
         let renderer = &state.renderer;
         let color = renderer
             .game_frame_texture()
@@ -1102,6 +1117,7 @@ pub(crate) fn render_over_battlefield(
                 let extent = renderer.game_frame_texture().size();
                 [extent.width as f32, extent.height as f32]
             },
+            (buffer, group),
         );
     }
     finish(state, now);
@@ -1201,7 +1217,7 @@ fn sidebar_places(state: &crate::app::AppState) -> Option<SidebarPlaces> {
 
 /// Lays a sidebar-style loadout out for this frame; `false` when none is
 /// open or the sidebar has no view yet.
-fn refresh_places(state: &mut crate::app::AppState) -> bool {
+pub(crate) fn refresh_places(state: &mut crate::app::AppState) -> bool {
     if !sidebar_open(&state.match_state) {
         return false;
     }
@@ -1529,6 +1545,11 @@ fn draws(
             continue;
         };
         let ty = screen.draft.slots().get(k).cloned().flatten();
+        // Sidebar style: the battlefield has no ship art, so an empty slot
+        // shows its frame.
+        if places.is_some() && ty.is_none() {
+            outline(&mut frames, rect, [120.0 / 255.0; 3]);
+        }
         if let (Some(keys), Some(rules)) = (keys, rules)
             && let Some(color) = slot_highlight(
                 &screen.draft,
@@ -2044,6 +2065,7 @@ mod tests {
             committed_at_ms: 0,
             sidebar: false,
             places: None,
+            camera: None,
         };
         (screen, keys, rules)
     }
