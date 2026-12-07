@@ -176,9 +176,26 @@
     };
   }
 
+  // A page opened with `?gateway=wss://<host>` sends game traffic and the built-in lobby through
+  // that gateway instead of the compiled WS_PROXY_URL, so one build serves any deployment.
+  // Anything but a wss:// origin (ws:// on loopback) is ignored.
+  globalThis.veraGatewayOverride = () => {
+    const raw = globalThis.location ? new URLSearchParams(globalThis.location.search).get('gateway') : null;
+    if (!raw) return null;
+    try {
+      const url = new URL(raw);
+      const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (!(url.protocol === 'wss:' || (url.protocol === 'ws:' && local)) || url.username || url.password
+        || url.pathname !== '/' || url.search || url.hash) return null;
+      return url.origin;
+    } catch {
+      return null;
+    }
+  };
+
   // `relay` is the grant's IPv4:port; the gateway forwards there if it lists it.
   globalThis.veraSocketOpen = (origin, channel, relay, maxDatagram) => {
-    const url = new URL(origin);
+    const url = new URL(globalThis.veraGatewayOverride() ?? origin);
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
     if (!['primary', 'alternate'].includes(channel) || !/^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(relay)
       || !(url.protocol === 'wss:' || (url.protocol === 'ws:' && local))

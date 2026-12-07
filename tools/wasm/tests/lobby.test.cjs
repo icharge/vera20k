@@ -123,3 +123,15 @@ test('an external launch targets its own match service origin, never a foreign o
     assert.equal(calls[1][0], 'http://127.0.0.1:8080/v1/commands');
     await assert.rejects(api.veraLobbyRequest(id, 'https://wss.vera20k.com/v1/events', undefined, undefined, 10));
 });
+
+test('The page\'s gateway override (network.js) carries the built-in lobby, not an external launch', async () => {
+    const calls = [];
+    const {api} = fixture(async (...args) => { calls.push(args); return response(200, [Uint8Array.from([123, 125])]); });
+    api.veraGatewayOverride = () => 'wss://gateway.example.org';
+    const id = api.veraLobbyOpen('wss://wss.vera20k.com');
+    await api.veraLobbyRequest(id, '/v1/commands', null, '{}', 2);
+    assert.equal(calls[0][0], 'https://gateway.example.org/v1/commands');
+    const external = api.veraLobbyOpen('wss://wss.vera20k.com', 'https://match.example.org');
+    await api.veraLobbyRequest(external, '/v1/commands', null, '{}', 2);
+    assert.equal(calls[1][0], 'https://match.example.org/v1/commands');
+});
