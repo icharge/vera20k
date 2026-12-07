@@ -2612,9 +2612,6 @@ impl App {
                     let game_depth = up.depth_view().clone();
                     state.renderer.depth_target.begin_zoomed_frame(game_depth);
                     let result = render::render_game(state, &mut encoder, times, cadence);
-                    if result.is_ok() {
-                        crate::app::dropship_screen::render_over_battlefield(state, &mut encoder);
-                    }
                     state.renderer.depth_target.end_zoomed_frame();
                     let render_output = result?;
                     let renderer = &state.renderer;
@@ -2642,7 +2639,6 @@ impl App {
                     render_output
                 } else {
                     let render_output = render::render_game(state, &mut encoder, times, cadence)?;
-                    crate::app::dropship_screen::render_over_battlefield(state, &mut encoder);
                     state
                         .renderer
                         .copy_game_frame_to(&mut encoder, &output.texture);

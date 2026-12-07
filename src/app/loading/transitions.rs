@@ -1200,20 +1200,30 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
                 });
                 if let Some(house) = opening {
                     let screen = state.match_state.sim_runtime.runtime().map(|runtime| {
+                        // `DropshipStyle=Sidebar` draws the side's sidebar art.
+                        let sidebar =
+                            crate::app::presentation::sidebar_render::current_sidebar_chrome(
+                                &state.match_state,
+                                Some(&runtime.resources.rules),
+                            )
+                            .map(|atlas| {
+                                (
+                                    atlas,
+                                    &state.match_state.match_presentation.sidebar_layout_spec,
+                                )
+                            });
                         crate::app::dropship_screen::DropshipScreen::new(
                             runtime,
                             house,
                             &state.renderer,
                             state.process_assets.manager(),
+                            sidebar,
                         )
                     });
                     // `DropshipTheme` and `DropshipStartEVA` when the screen opens.
                     let (theme, eva) = screen.as_ref().map_or((None, None), |screen| {
                         (screen.look.theme.clone(), screen.look.start_eva.clone())
                     });
-                    // `DropshipStyle=Sidebar` picks over the battlefield, with
-                    // no page of its own.
-                    let page = !screen.as_ref().is_some_and(|screen| screen.sidebar);
                     state.match_state.match_presentation.dropship_screen = screen;
                     if let Some(assets) = state.process_assets.manager() {
                         if let Some(theme) = theme {
@@ -1229,30 +1239,28 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
                                 sfx.play_eva(&eva, None, catalog.eva(), assets, catalog.index());
                         }
                     }
-                    if page {
-                        let source = crate::app::shell_rules::RulesSource::of(
-                            state.frontend.shell_route,
-                            &state.frontend.screen,
-                        );
-                        crate::app::App::enter_in_game_menu_state(
-                            &mut state.platform,
-                            &state.config,
-                            &state.renderer,
-                            &mut state.shell_art,
-                            &mut state.frontend,
-                            &mut state.dialogs,
-                            &state.shell_layout,
-                            &mut state.match_state,
-                            source,
-                            &state.shell_rules,
-                            &state.process_assets,
-                            &state.strings,
-                            &mut state.audio,
-                            &state.persistence,
-                            &mut state.settings,
-                            crate::ui::pause_menu::InGameMenuState::DropshipLoadout,
-                        );
-                    }
+                    let source = crate::app::shell_rules::RulesSource::of(
+                        state.frontend.shell_route,
+                        &state.frontend.screen,
+                    );
+                    crate::app::App::enter_in_game_menu_state(
+                        &mut state.platform,
+                        &state.config,
+                        &state.renderer,
+                        &mut state.shell_art,
+                        &mut state.frontend,
+                        &mut state.dialogs,
+                        &state.shell_layout,
+                        &mut state.match_state,
+                        source,
+                        &state.shell_rules,
+                        &state.process_assets,
+                        &state.strings,
+                        &mut state.audio,
+                        &state.persistence,
+                        &mut state.settings,
+                        crate::ui::pause_menu::InGameMenuState::DropshipLoadout,
+                    );
                 }
             }
             if !initial_replay_effects.is_empty() {

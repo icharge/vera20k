@@ -455,8 +455,8 @@ pub struct GeneralRules {
     /// to 0..=10): the countdown between everyone being ready and the battle.
     pub dropship_start_countdown: i32,
     /// VERA: `[General] DropshipStyle=Sidebar` (default `Classic`): the
-    /// loadout is picked in the game's sidebar over the battlefield instead
-    /// of on the full-screen dropship screen. Rules, mode INI and map set it
+    /// loadout screen is drawn from the local side's sidebar art instead of
+    /// the TS hangar art. Rules, mode INI and map set it
     /// ([docs/en/dropship-loadout.md]).
     pub dropship_sidebar: bool,
     /// `[General] HoverHeight=`, Rules+0x5CC: the Hover altitude controller's

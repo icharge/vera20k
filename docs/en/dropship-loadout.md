@@ -199,23 +199,23 @@ unlimited. Each player sees only the units their country owns.
 
 ## Sidebar style
 
-`[General] DropshipStyle=Sidebar` (VERA20K; default `Classic`) picks the
-loadout over the battlefield instead of on the full-screen dropship screen. A
-mod sets it once in its `rulesmd.ini`; a mode INI or a map's `[General]`
-overrides it. It leaves Phobos off.
+`[General] DropshipStyle=Sidebar` (VERA20K; default `Classic`) draws the
+loadout screen from the player's own side's sidebar art instead of the TS
+hangar art. A mod sets it once in its `rulesmd.ini`; a mode INI or a map's
+`[General]` overrides it. It leaves Phobos off.
 
-- The battlefield and the game's sidebar show from the start. The world
-  waits, as behind the classic screen: offline until the start, online in the
-  same frozen loadout phase.
-- The units to buy sit over the sidebar's build pictures, two columns of four
-  with the scroll arrows under them; the wheel over them scrolls too.
-- Each dropship's five slots are a row along the battlefield's top left, with
-  the credits, the hint, the wait and, online, the players' ready marks under
-  them.
-- Clicks, drags, right-clicks, frames and the tooltip work as on the classic
-  screen. **Space** or **Enter**, or a click on the hint, sends the picks;
-  **Esc** opens the game menu as usual, and the arrow keys scroll the map.
-- A click elsewhere on the battlefield or the sidebar reaches the game.
+- It is the same full screen as the classic one, with the battlefield hidden,
+  and it works the same way: clicks, drags, right-clicks, **Esc**, the wheel,
+  the frames, the tooltip, the online wait and the start countdown.
+- Each dropship is a sidebar column: the credits plate with its name on top,
+  three rows of the sidebar's cameo cells (its five slots), the strip's end
+  and foot. The units to buy are a fourth column of four rows, with the money
+  on its plate and the sidebar's own scroll buttons under it.
+- The button under the list (the in-game menus' `SIDEBTTN.SHP`) continues,
+  as do **Space** and **Enter**. The hint, the wait and, online, the players'
+  ready marks are under the dropships.
+- The art follows the side's sidebar (Allied, Soviet or Yuri, and a mod's
+  own); without it the classic screen opens.
 
 ## Multiplayer
 
@@ -307,7 +307,7 @@ Phobos numbers them from 0.
 
 | VERA key | Default | Meaning |
 | --- | --- | --- |
-| `DropshipStyle` | Classic | `Classic` (the TS screen) or `Sidebar` (over the battlefield and the game's sidebar; see [Sidebar style](#sidebar-style)). |
+| `DropshipStyle` | Classic | `Classic` (the TS hangar art) or `Sidebar` (the side's sidebar art; see [Sidebar style](#sidebar-style)). |
 | `DropshipWait` | Countdown | Online: `Countdown` ends the wait when everyone is ready or the timer runs out; `All` waits until everyone presses Continue (a player who leaves counts as ready). |
 | `DropshipCountdown` | 60 | Real seconds, 5 to 300, at the match's synchronized frame rate online or game speed offline. A slow network can make the wait longer, never shorter. |
 | `DropshipStartCountdown` | 5 | Real seconds for the 5-4-3-2-1 before battle, 0 to 10, at the match's synchronized frame rate online or game speed offline; 0 skips it. A slow network can make it longer, never shorter. Offline too. |

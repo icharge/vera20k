@@ -1669,25 +1669,6 @@ fn advance_in_game_runtime_mode(
     {
         decision.tick_lane = TickLane::Ordinary;
     }
-    // VERA `DropshipStyle=Sidebar` offline: the world waits behind the
-    // loadout as it does behind the classic page (online, the synchronized
-    // loadout phase holds it). An exact diagnostic step still advances, as
-    // it does while paused.
-    if !matches!(mode, RuntimeAdvanceMode::ExactOneStep)
-        && !state.match_state.session_mode().is_network()
-        && crate::app::dropship_screen::sidebar_open(&state.match_state)
-    {
-        // The battlefield keeps drawing behind it, as a scenario pause's
-        // Main_Tick still draws the tactical view (0x0055D84F).
-        if decision.run_sim {
-            state
-                .match_state
-                .match_presentation
-                .tactical_composite
-                .note_main_tick();
-        }
-        decision.run_sim = false;
-    }
     if resume_wait {
         // Native Wait_For_Players is inside the already admitted MainTick.
         // Pacing and pause cannot re-admit that frame. Before0xEA opens,

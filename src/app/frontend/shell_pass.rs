@@ -339,69 +339,9 @@ pub(crate) fn encode_sprite_pass(
     label: &str,
     draws: &[TexturedDraw<'_>],
 ) {
-    let size = [gpu.config().width as f32, gpu.config().height as f32];
-    encode_sprites(gpu, batch, encoder, targets, label, draws, size, None);
-}
-
-/// [`encode_sprite_pass`] over what `targets` already hold, at a camera of
-/// `size` pixels in `camera` (a uniform buffer and its bind group from
-/// `BatchRenderer::create_ui_camera`): a picture drawn into a frame whose
-/// other passes are already encoded, which the shared cameras still serve.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_sprite_pass_over(
-    gpu: &crate::render::gpu::GpuContext,
-    batch: &crate::render::batch::BatchRenderer,
-    encoder: &mut wgpu::CommandEncoder,
-    targets: (&wgpu::TextureView, &wgpu::TextureView),
-    label: &str,
-    draws: &[TexturedDraw<'_>],
-    size: [f32; 2],
-    camera: (&wgpu::Buffer, &wgpu::BindGroup),
-) {
-    encode_sprites(
-        gpu,
-        batch,
-        encoder,
-        targets,
-        label,
-        draws,
-        size,
-        Some(camera),
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn encode_sprites(
-    gpu: &crate::render::gpu::GpuContext,
-    batch: &crate::render::batch::BatchRenderer,
-    encoder: &mut wgpu::CommandEncoder,
-    targets: (&wgpu::TextureView, &wgpu::TextureView),
-    label: &str,
-    draws: &[TexturedDraw<'_>],
-    [width, height]: [f32; 2],
-    camera: Option<(&wgpu::Buffer, &wgpu::BindGroup)>,
-) {
-    let over = camera.is_some();
-    match camera {
-        Some((buffer, _)) => {
-            let uniform = crate::render::batch::CameraUniform {
-                screen_size: [width, height],
-                camera_pos: [0.0; 2],
-                zoom: 1.0,
-                world_origin_y: 0.0,
-                world_height: 1.0,
-                _pad: 0.0,
-                native_z_origin_y: 0.0,
-                native_z_pan: 0.0,
-            };
-            gpu.queue()
-                .write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
-        }
-        None => {
-            let flat = crate::render::batch::DepthAxis::NONE;
-            batch.update_camera(gpu, width, height, 0.0, 0.0, 1.0, flat);
-        }
-    }
+    let (width, height) = (gpu.config().width as f32, gpu.config().height as f32);
+    let flat = crate::render::batch::DepthAxis::NONE;
+    batch.update_camera(gpu, width, height, 0.0, 0.0, 1.0, flat);
     let buffers: Vec<_> = draws
         .iter()
         .map(|draw| batch.create_instance_buffer(gpu, &draw.instances))
@@ -414,11 +354,7 @@ fn encode_sprites(
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: if over {
-                    wgpu::LoadOp::Load
-                } else {
-                    wgpu::LoadOp::Clear(wgpu::Color::BLACK)
-                },
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -427,11 +363,7 @@ fn encode_sprites(
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: depth,
             depth_ops: Some(wgpu::Operations {
-                load: if over {
-                    wgpu::LoadOp::Load
-                } else {
-                    wgpu::LoadOp::Clear(1.0)
-                },
+                load: wgpu::LoadOp::Clear(1.0),
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: None,
@@ -442,17 +374,7 @@ fn encode_sprites(
     });
     for (draw, buffer) in draws.iter().zip(&buffers) {
         if let Some((buffer, count)) = buffer {
-            match camera {
-                Some((_, group)) => batch.draw_passthrough_range_bound(
-                    &mut pass,
-                    draw.texture,
-                    buffer,
-                    group,
-                    0,
-                    *count,
-                ),
-                None => batch.draw_with_buffer_passthrough(&mut pass, draw.texture, buffer, *count),
-            }
+            batch.draw_with_buffer_passthrough(&mut pass, draw.texture, buffer, *count);
         }
     }
 }

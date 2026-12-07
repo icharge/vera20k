@@ -339,46 +339,7 @@ impl TacticalCaptureSession {
             self.map_state_mut()?.sample_count += keyboard_bindings.len();
             self.map_state_mut()?.keyboard_bindings = keyboard_bindings;
             self.map_state_mut()?.allow_load_segments = allow_load_segments;
-            let sidebar_loadout = crate::app::dropship_screen::sidebar_open(&state.match_state);
-            if let Some(loadout) = dropship_loadout.as_ref().filter(|_| sidebar_loadout) {
-                // `DropshipStyle=Sidebar`: the picks and pointer steps go to
-                // the loadout over the battlefield, which stays open; the
-                // final frame shows it (pointer steps once the sidebar has a
-                // view, in the composition's pixels).
-                let placed = crate::app::dropship_screen::refresh_places(state);
-                let runtime = state
-                    .match_state
-                    .sim_runtime
-                    .runtime()
-                    .context("dropship loadout simulation absent")?;
-                let keys = runtime.simulation.session().dropship_loadouts();
-                let rules = &runtime.resources.rules;
-                let screen = state
-                    .match_state
-                    .match_presentation
-                    .dropship_screen
-                    .as_mut()
-                    .context("dropship loadout disappeared")?;
-                for id in &loadout.picks {
-                    if let Some(ty) = screen.candidates.iter().find(|ty| ty.id == *id).cloned() {
-                        screen.draft.add(keys, rules, &ty);
-                    }
-                }
-                let size = [capture_size.0 as i32, capture_size.1 as i32];
-                for step in loadout.pointer.iter().filter(|_| placed) {
-                    match step.button.as_str() {
-                        "right" => screen.right_click(step.at, size, keys, rules),
-                        button => {
-                            let down = match button {
-                                "down" => Some(true),
-                                "up" => Some(false),
-                                _ => None,
-                            };
-                            screen.pointer(step.at, size, down, keys, rules);
-                        }
-                    }
-                }
-            } else if let Some(loadout) = &dropship_loadout {
+            if let Some(loadout) = &dropship_loadout {
                 use crate::ui::pause_menu::InGameMenuState;
                 ensure!(
                     state.match_state.match_presentation.in_game_menu
