@@ -1243,7 +1243,7 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
                             log::info!(
                                 "Dropship test picks: {:?} sidebar={}",
                                 screen.draft.picks().map(|ty| ty.id.as_str()).collect::<Vec<_>>(),
-                                screen.page.is_some()
+                                screen.column.is_some()
                             );
                         }
                         screen
