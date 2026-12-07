@@ -1179,6 +1179,19 @@ pub(crate) fn render(
     let mut chrome = Vec::new();
     if let (Some(page), Some(atlas)) = (page, sidebar_art) {
         use crate::ui::sidebar::SidebarPart;
+        // Behind the columns, the TS hangar (`DROP000n.SHP`, or the
+        // `DropshipBackground` / `DropshipBackgroundPCX` picture), centred
+        // on the screen as the classic screen centres it.
+        if let Some(a) = &screen.art {
+            let (w, h) = a.background.native_size();
+            push_entry_native(
+                &mut art,
+                a.background,
+                (size[0] - w) / 2,
+                (size[1] - h) / 2,
+                0.0,
+            );
+        }
         let can_scroll = [screen.top > 0, screen.top + 8 < screen.candidates.len()];
         for &(part, key, [x, y]) in &page.pieces {
             // The scroll buttons' frames: idle 0, pressed 1, disabled 2.
@@ -1528,16 +1541,16 @@ pub(crate) fn render(
         texture: renderer.status_screen_fill(),
         instances: backdrop,
     });
-    if let Some(atlas) = sidebar_art {
-        draws.push(TexturedDraw {
-            texture: &atlas.texture,
-            instances: chrome,
-        });
-    }
     if let Some(a) = &screen.art {
         draws.push(TexturedDraw {
             texture: &a.texture,
             instances: art,
+        });
+    }
+    if let Some(atlas) = sidebar_art {
+        draws.push(TexturedDraw {
+            texture: &atlas.texture,
+            instances: chrome,
         });
     }
     draws.push(TexturedDraw {

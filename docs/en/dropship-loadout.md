@@ -214,6 +214,10 @@ hangar art. A mod sets it once in its `rulesmd.ini`; a mode INI or a map's
 - The button under the list (the in-game menus' `SIDEBTTN.SHP`) continues,
   as do **Space** and **Enter**. The hint, the wait and, online, the players'
   ready marks are under the dropships.
+- Behind the columns is the original Tiberian Sun hangar, `DROP000n.SHP`
+  with `DROPSHIP.PAL`, centred as on the classic screen.
+  `DropshipBackground=` or `DropshipBackgroundPCX=` replaces it for both
+  styles.
 - The art follows the side's sidebar (Allied, Soviet or Yuri, and a mod's
   own); without it the classic screen opens.
 
