@@ -235,7 +235,30 @@ pub(crate) struct DropshipScreen {
     pub(crate) committed: bool,
     /// Offline: when Space started the start countdown.
     committed_at_ms: u64,
+    /// VERA `[General] DropshipStyle=Sidebar`: the list sits over the
+    /// game's sidebar and the ships over the battlefield, which stays in
+    /// view ([`SidebarPlaces`]).
+    pub(crate) sidebar: bool,
+    places: Option<SidebarPlaces>,
 }
+
+/// Sidebar style: where the loadout goes over the match, in the match
+/// composition's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SidebarPlaces {
+    /// The sidebar's cameo strip from its first picture: two columns by four
+    /// rows of its pictures.
+    pub(crate) list: [i32; 4],
+    /// The battlefield; the ships go in its top left corner.
+    pub(crate) tactical: [i32; 4],
+    pub(crate) screen: [i32; 2],
+    /// A text line's height.
+    pub(crate) line: i32,
+}
+
+/// Sidebar style: a slot and its step in the ships' rows.
+const SIDEBAR_SLOT: [i32; 2] = [60, 48];
+const SIDEBAR_SLOT_STEP: [i32; 2] = [64, 52];
 
 impl DropshipScreen {
     pub(crate) fn new(
@@ -361,10 +384,67 @@ impl DropshipScreen {
             green: None,
             committed: false,
             committed_at_ms: 0,
+            sidebar: runtime.resources.rules.general.dropship_sidebar,
+            places: None,
         }
     }
 
+    /// Sidebar style: lays the list over the sidebar's pictures, its arrows
+    /// under them, the ships' rows in the battlefield's corner and the hint
+    /// under them.
+    pub(crate) fn place(&mut self, places: SidebarPlaces) {
+        if self.places == Some(places) {
+            return;
+        }
+        let [lx, ly, lw, lh] = places.list;
+        let pitch = [(lw / 2).max(1), (lh / 4).max(1)];
+        let cell = [pitch[0].min(64), pitch[1].min(48)];
+        let [tx, ty, _, _] = places.tactical;
+        let rows = i32::from(self.draft.dropships());
+        let mut layout = self.layout;
+        layout.cameo_size = cell;
+        layout.list_locations = std::array::from_fn(|i| {
+            Some([
+                lx + pitch[0] * (i % 2) as i32,
+                ly + pitch[1] * (i / 2) as i32,
+            ])
+        });
+        layout.scroll_size = [28, 24];
+        let arrows_y = ly + pitch[1] * 4 + 4;
+        layout.scroll_up = [lx + (pitch[0] - 28) / 2, arrows_y];
+        layout.scroll_down = [lx + pitch[0] + (pitch[0] - 28) / 2, arrows_y];
+        layout.slot_size = SIDEBAR_SLOT;
+        layout.slot_locations = std::array::from_fn(|k| {
+            Some([
+                tx + 8 + SIDEBAR_SLOT_STEP[0] * (k % SLOTS_PER_DROPSHIP) as i32,
+                ty + 8 + SIDEBAR_SLOT_STEP[1] * (k / SLOTS_PER_DROPSHIP) as i32,
+            ])
+        });
+        layout.continue_button = [
+            tx + 8,
+            ty + 8 + SIDEBAR_SLOT_STEP[1] * rows + places.line,
+            SIDEBAR_SLOT_STEP[0] * SLOTS_PER_DROPSHIP as i32 - 4,
+            places.line,
+        ];
+        self.layout = layout;
+        self.places = Some(places);
+    }
+
+    /// Sidebar style: whether the pointer at `point` is the loadout's (over
+    /// a picture, a slot, an arrow or the hint, or holding a press).
+    pub(crate) fn claims(&self, point: [i32; 2]) -> bool {
+        self.pressed.is_some()
+            || self.drag.is_some()
+            || self
+                .layout
+                .hit(point, [0, 0], usize::from(self.draft.dropships()))
+                .is_some()
+    }
+
     fn size(&self) -> [i32; 2] {
+        if let Some(places) = self.places.filter(|_| self.sidebar) {
+            return places.screen;
+        }
         self.art
             .as_ref()
             .map_or(self.layout.background_fallback, |art| {
@@ -374,6 +454,9 @@ impl DropshipScreen {
     }
 
     fn origin(&self, size: [i32; 2]) -> [i32; 2] {
+        if self.sidebar {
+            return [0, 0];
+        }
         let bg = self.size();
         [(size[0] - bg[0]) / 2, (size[1] - bg[1]) / 2]
     }
@@ -967,21 +1050,320 @@ pub(crate) fn render(
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
 ) {
-    use crate::app::frontend::shell_pass::{TexturedDraw, encode_sprite_pass};
-    let renderer = &state.renderer;
-    let Some(screen) = state
+    let size = [
+        state.renderer.render_width(&state.frontend.screen) as i32,
+        state.renderer.render_height(&state.frontend.screen) as i32,
+    ];
+    let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+    let view = destination.create_view(&wgpu::TextureViewDescriptor::default());
+    let cursor_frame = page_cursor_frame(state);
+    if let Some(draws) = draws(state, size, now, cursor_frame) {
+        let renderer = &state.renderer;
+        crate::app::frontend::shell_pass::encode_sprite_pass(
+            &renderer.gpu,
+            &renderer.batch_renderer,
+            encoder,
+            (&view, renderer.depth_target.view()),
+            "Dropship loadout",
+            &draws,
+        );
+    }
+    finish(state, now);
+}
+
+/// Sidebar style: draws the loadout into the finished match frame, in the
+/// composition's pixels, before the frame goes to the window and before the
+/// cursor; the caller holds the frame's depth target (a zoomed frame's
+/// while it is drawn).
+pub(crate) fn render_over_battlefield(
+    state: &mut crate::app::AppState,
+    encoder: &mut wgpu::CommandEncoder,
+) {
+    if !refresh_places(state) {
+        return;
+    }
+    let (w, h) = state.renderer.composition_size(&state.frontend.screen);
+    let size = [w as i32, h as i32];
+    let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+    if let Some(draws) = draws(state, size, now, None) {
+        let renderer = &state.renderer;
+        let color = renderer
+            .game_frame_texture()
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        crate::app::frontend::shell_pass::encode_sprite_pass_over(
+            &renderer.gpu,
+            &renderer.batch_renderer,
+            encoder,
+            (&color, renderer.depth_target.view()),
+            "Dropship loadout over the battlefield",
+            &draws,
+            {
+                // The frame's pixels from its corner, whatever its size.
+                let extent = renderer.game_frame_texture().size();
+                [extent.width as f32, extent.height as f32]
+            },
+        );
+    }
+    finish(state, now);
+}
+
+/// Closes the screen once the wait is over: the classic page through the
+/// in-game menu state, the sidebar style by dropping it.
+fn finish(state: &mut crate::app::AppState, now: u64) {
+    if !advance(&mut state.match_state, now) {
+        return;
+    }
+    if sidebar_open(&state.match_state) {
+        state.match_state.match_presentation.dropship_screen = None;
+        return;
+    }
+    let source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.shell_route,
+        &state.frontend.screen,
+    );
+    crate::app::App::enter_in_game_menu_state(
+        &mut state.platform,
+        &state.config,
+        &state.renderer,
+        &mut state.shell_art,
+        &mut state.frontend,
+        &mut state.dialogs,
+        &state.shell_layout,
+        &mut state.match_state,
+        source,
+        &state.shell_rules,
+        &state.process_assets,
+        &state.strings,
+        &mut state.audio,
+        &state.persistence,
+        &mut state.settings,
+        crate::ui::pause_menu::InGameMenuState::Closed,
+    );
+}
+
+/// Whether a sidebar-style loadout is open.
+pub(crate) fn sidebar_open(match_state: &crate::app::match_runtime::state::MatchState) -> bool {
+    match_state
+        .match_presentation
+        .dropship_screen
+        .as_ref()
+        .is_some_and(|screen| screen.sidebar)
+}
+
+/// Sidebar style: where the sidebar's pictures and the battlefield are in
+/// the match composition, read from the sidebar's current view.
+fn sidebar_places(state: &crate::app::AppState) -> Option<SidebarPlaces> {
+    let screen = &state.frontend.screen;
+    let presentation = &state.match_state.match_presentation;
+    let spec = &presentation.sidebar_layout_spec;
+    let view = presentation.sidebar_projection.view()?;
+    let frame = crate::app::state::sidebar_frame(
+        &state.platform,
+        &state.settings,
+        &state.renderer,
+        screen,
+        spec,
+    );
+    let [x, y] = view.layout.grid_origin(spec);
+    let grid = crate::ui::sidebar::Rect {
+        x,
+        y,
+        w: spec.cameo_column_pitch * 2.0,
+        h: spec.cameo_row_height * 4.0,
+    };
+    let to_composition = |[x, y, w, h]: [i32; 4]| {
+        let [x, y, w, h] = state.renderer.frame_to_composition(
+            screen,
+            (
+                x.max(0) as u32,
+                y.max(0) as u32,
+                w.max(0) as u32,
+                h.max(0) as u32,
+            ),
+        );
+        [x as i32, y as i32, w as i32, h as i32]
+    };
+    let (tx, ty, tw, th) = crate::app::input::camera::tactical_viewport_px(
+        &state.platform,
+        &state.renderer,
+        screen,
+        presentation,
+        &state.settings,
+    );
+    let (w, h) = state.renderer.composition_size(screen);
+    Some(SidebarPlaces {
+        list: to_composition(frame.rect_to_frame_px(grid)),
+        tactical: to_composition([tx as i32, ty as i32, tw as i32, th as i32]),
+        screen: [w as i32, h as i32],
+        line: state.renderer.bit_font.cell_height() as i32 + 2,
+    })
+}
+
+/// Lays a sidebar-style loadout out for this frame; `false` when none is
+/// open or the sidebar has no view yet.
+fn refresh_places(state: &mut crate::app::AppState) -> bool {
+    if !sidebar_open(&state.match_state) {
+        return false;
+    }
+    let Some(places) = sidebar_places(state) else {
+        return false;
+    };
+    if let Some(screen) = state
+        .match_state
+        .match_presentation
+        .dropship_screen
+        .as_mut()
+    {
+        screen.place(places);
+    }
+    true
+}
+
+/// Sidebar style: the pointer in the composition's pixels.
+fn sidebar_point(state: &crate::app::AppState) -> [i32; 2] {
+    let scale = state.renderer.frame_scale(&state.frontend.screen);
+    let input = &state.match_state.input;
+    [
+        (input.cursor_x * scale).round() as i32,
+        (input.cursor_y * scale).round() as i32,
+    ]
+}
+
+/// Sidebar style: a mouse button over the loadout. Returns whether the
+/// loadout took it; the match gets the rest.
+pub(crate) fn sidebar_mouse(state: &mut crate::app::AppState, left: bool, pressed: bool) -> bool {
+    if !refresh_places(state) {
+        return false;
+    }
+    let point = sidebar_point(state);
+    let size = state
         .match_state
         .match_presentation
         .dropship_screen
         .as_ref()
+        .map_or([0, 0], DropshipScreen::size);
+    let claimed = state
+        .match_state
+        .match_presentation
+        .dropship_screen
+        .as_ref()
+        .is_some_and(|screen| screen.claims(point));
+    if !claimed {
+        return false;
+    }
+    let finish = crate::app::dropship_screen::with_screen(
+        &mut state.match_state,
+        &state.process_assets,
+        &mut state.audio,
+        |screen, keys, rules| {
+            if left {
+                screen.pointer(point, size, Some(pressed), keys, rules)
+            } else {
+                if pressed {
+                    screen.right_click(point, size, keys, rules);
+                }
+                false
+            }
+        },
+    )
+    .unwrap_or(false);
+    if finish {
+        sidebar_continue(state);
+    }
+    true
+}
+
+/// Sidebar style: the pointer moved. Returns whether a drag of the
+/// loadout's holds it.
+pub(crate) fn sidebar_moved(state: &mut crate::app::AppState) -> bool {
+    if !refresh_places(state) {
+        return false;
+    }
+    let point = sidebar_point(state);
+    crate::app::dropship_screen::with_screen(
+        &mut state.match_state,
+        &state.process_assets,
+        &mut state.audio,
+        |screen, keys, rules| {
+            let size = screen.size();
+            screen.pointer(point, size, None, keys, rules);
+            screen.drag.is_some()
+        },
+    )
+    .unwrap_or(false)
+}
+
+/// Sidebar style: the wheel over the list scrolls it.
+pub(crate) fn sidebar_wheel(state: &mut crate::app::AppState, lines: f32) -> bool {
+    if !refresh_places(state) {
+        return false;
+    }
+    let point = sidebar_point(state);
+    let Some(screen) = state
+        .match_state
+        .match_presentation
+        .dropship_screen
+        .as_mut()
     else {
-        return;
+        return false;
     };
-    let size = [
-        renderer.render_width(&state.frontend.screen) as i32,
-        renderer.render_height(&state.frontend.screen) as i32,
-    ];
-    let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+    if !screen.over_list(point, [0, 0]) {
+        return false;
+    }
+    screen.wheel(lines);
+    true
+}
+
+/// Sidebar style: Space, Enter or a click on the hint sends the picks.
+pub(crate) fn sidebar_continue(state: &mut crate::app::AppState) -> bool {
+    if !sidebar_open(&state.match_state) {
+        return false;
+    }
+    if commit(&mut state.match_state) {
+        state.match_state.match_presentation.dropship_screen = None;
+    }
+    true
+}
+
+/// The classic page's cursor frame (ShowCursor at the Ares 0x4B769B hook):
+/// `None` when the window system takes the shell image instead.
+fn page_cursor_frame(state: &mut crate::app::AppState) -> Option<usize> {
+    if !state.platform.owns_pointer() {
+        return None;
+    }
+    let match_state = &mut state.match_state;
+    let sequence = match_state
+        .match_presentation
+        .shell_cursor()?
+        .get(crate::app::types::CursorId::Default)?;
+    if crate::app::input::hardware_cursor::takes_shell_cursor(
+        &state.platform,
+        &state.renderer,
+        &state.frontend.screen,
+        &match_state.input,
+    ) {
+        return None;
+    }
+    match_state
+        .input
+        .software_cursor_frame_index(crate::app::types::CursorId::Default, sequence)
+}
+
+/// The screen's sprite batches; `cursor_frame` paints the classic page's
+/// cursor in the frame.
+fn draws(
+    state: &crate::app::AppState,
+    size: [i32; 2],
+    now: u64,
+    cursor_frame: Option<usize>,
+) -> Option<Vec<crate::app::frontend::shell_pass::TexturedDraw<'_>>> {
+    use crate::app::frontend::shell_pass::TexturedDraw;
+    let renderer = &state.renderer;
+    let screen = state
+        .match_state
+        .match_presentation
+        .dropship_screen
+        .as_ref()?;
     let origin = screen.origin(size);
     let bg = screen.size();
     let layout = screen.layout;
@@ -1000,7 +1382,53 @@ pub(crate) fn render(
     let mut texts = Vec::new();
     let mut tip_texts = Vec::new();
     let background = shifted([0, 0, bg[0], bg[1]], origin);
-    if let Some(a) = &screen.art {
+    let online = state.match_state.session_mode().is_network();
+    let players = match runtime.filter(|_| online) {
+        Some(runtime) => runtime.simulation.dropship_players(),
+        None => Vec::new(),
+    };
+    // Sidebar style: the text lines under the ships' rows.
+    let places = screen.places.filter(|_| screen.sidebar);
+    let text_top = places.map(|p| {
+        [
+            p.tactical[0] + 8,
+            p.tactical[1] + 8 + SIDEBAR_SLOT_STEP[1] * n as i32,
+        ]
+    });
+    if let Some(p) = places {
+        // Dark panes under the list and the ships; the arrows' art.
+        let list_bottom = layout.scroll_up[1] + layout.scroll_size[1];
+        filled(
+            &mut backdrop,
+            [
+                p.list[0] - 4,
+                p.list[1] - 4,
+                p.list[2] + 8,
+                list_bottom - p.list[1] + 8,
+            ],
+            [0.0; 3],
+            0.75,
+        );
+        let lines = 3 + players.len() as i32;
+        filled(
+            &mut backdrop,
+            [
+                p.tactical[0] + 4,
+                p.tactical[1] + 4,
+                SIDEBAR_SLOT_STEP[0] * SLOTS_PER_DROPSHIP as i32 + 4,
+                SIDEBAR_SLOT_STEP[1] * n as i32 + 4 + p.line * lines,
+            ],
+            [0.0; 3],
+            0.6,
+        );
+        if let Some(a) = &screen.art {
+            for (entry, at) in [(a.up, layout.scroll_up), (a.down, layout.scroll_down)] {
+                if let Some(entry) = entry {
+                    push_entry_native(&mut art, entry, at[0], at[1], 0.0);
+                }
+            }
+        }
+    } else if let Some(a) = &screen.art {
         push_entry_native(&mut art, a.background, origin[0], origin[1], 0.0);
         for (entry, at) in [(a.up, layout.scroll_up), (a.down, layout.scroll_down)] {
             if let Some(entry) = entry {
@@ -1144,8 +1572,8 @@ pub(crate) fn render(
         &mut texts,
         renderer,
         &credits,
-        origin[0] + bg[0] - 140,
-        origin[1] + bg[1] - 15,
+        text_top.map_or(origin[0] + bg[0] - 140, |at| at[0]),
+        text_top.map_or(origin[1] + bg[1] - 15, |at| at[1]),
         YELLOW,
     );
     let hint = dropship_text(
@@ -1158,8 +1586,8 @@ pub(crate) fn render(
         &mut texts,
         renderer,
         &hint,
-        origin[0] + (bg[0] - 175) / 2 - hint_width / 2,
-        origin[1] + bg[1] - 15,
+        layout.continue_button[0] + places.map_or((bg[0] - 175) / 2 - hint_width / 2, |_| 0),
+        places.map_or(origin[1] + bg[1] - 15, |_| layout.continue_button[1]),
         [1.0; 3],
     );
     // VERA: the wait, read from the synchronized loadout phase online. The
@@ -1179,18 +1607,17 @@ pub(crate) fn render(
             &mut texts,
             renderer,
             &status,
-            origin[0] + 8,
-            origin[1] + bg[1] - 15,
+            text_top.map_or(origin[0] + 8, |at| at[0]),
+            places.map_or(origin[1] + bg[1] - 15, |p| {
+                layout.continue_button[1] + p.line
+            }),
             YELLOW,
         );
     }
-    if state.match_state.session_mode().is_network()
-        && let Some(runtime) = runtime
-    {
+    if let Some(runtime) = runtime.filter(|_| online) {
         let sim = &runtime.simulation;
         let loadouts = sim.session().dropship_loadouts();
         let line = renderer.bit_font.cell_height() as i32 + 2;
-        let players = sim.dropship_players();
         for (row, house) in players.iter().enumerate() {
             let ready = loadouts.has_committed(*house);
             text(
@@ -1201,8 +1628,11 @@ pub(crate) fn render(
                     if ready { "[Ready]" } else { "[ ... ]" },
                     sim.interner().resolve(*house)
                 ),
-                origin[0] + 8,
-                origin[1] + bg[1] - 15 - line * (players.len() - row) as i32,
+                text_top.map_or(origin[0] + 8, |at| at[0]),
+                match places {
+                    Some(_) => layout.continue_button[1] + line * (row as i32 + 2),
+                    None => origin[1] + bg[1] - 15 - line * (players.len() - row) as i32,
+                },
                 if ready { [0.0, 1.0, 0.0] } else { [1.0; 3] },
             );
         }
@@ -1301,24 +1731,11 @@ pub(crate) fn render(
     });
     // ShowCursor at the Ares 0x4B769B hook: offer the shell image to the
     // window system, or paint mouse.sha in the frame when it cannot take it.
-    if state.platform.owns_pointer()
+    if let Some(index) = cursor_frame
         && let Some(cursor) = state.match_state.match_presentation.shell_cursor()
         && let Some(sequence) = cursor.get(crate::app::types::CursorId::Default)
     {
-        let on_plane = crate::app::input::hardware_cursor::takes_shell_cursor(
-            &state.platform,
-            renderer,
-            &state.frontend.screen,
-            &state.match_state.input,
-        );
-        if !on_plane
-            && let Some(index) = state
-                .match_state
-                .input
-                .software_cursor_frame_index(crate::app::types::CursorId::Default, sequence)
-            && let (Some(frame), Some(first)) =
-                (sequence.frames.get(index), sequence.frames.first())
-        {
+        if let (Some(frame), Some(first)) = (sequence.frames.get(index), sequence.frames.first()) {
             let instance = SpriteInstance {
                 position: [
                     state.match_state.input.cursor_x - sequence.hotspot[0],
@@ -1338,39 +1755,7 @@ pub(crate) fn render(
             });
         }
     }
-    let view = destination.create_view(&wgpu::TextureViewDescriptor::default());
-    encode_sprite_pass(
-        &renderer.gpu,
-        &renderer.batch_renderer,
-        encoder,
-        (&view, renderer.depth_target.view()),
-        "Dropship loadout",
-        &draws,
-    );
-    if advance(&mut state.match_state, now) {
-        let source = crate::app::shell_rules::RulesSource::of(
-            state.frontend.shell_route,
-            &state.frontend.screen,
-        );
-        crate::app::App::enter_in_game_menu_state(
-            &mut state.platform,
-            &state.config,
-            &state.renderer,
-            &mut state.shell_art,
-            &mut state.frontend,
-            &mut state.dialogs,
-            &state.shell_layout,
-            &mut state.match_state,
-            source,
-            &state.shell_rules,
-            &state.process_assets,
-            &state.strings,
-            &mut state.audio,
-            &state.persistence,
-            &mut state.settings,
-            crate::ui::pause_menu::InGameMenuState::Closed,
-        );
-    }
+    Some(draws)
 }
 
 /// PR 2270's `StringTable::TryFetchString(key, fallback)`: the CSF text when
@@ -1657,6 +2042,8 @@ mod tests {
             green: None,
             committed: false,
             committed_at_ms: 0,
+            sidebar: false,
+            places: None,
         };
         (screen, keys, rules)
     }
@@ -1725,5 +2112,41 @@ mod tests {
         s.right_click([126, 75], SIZE, &keys, &rules);
         assert_eq!(s.draft.money(), 2000);
         assert_eq!(s.sound, Some(crate::app::ui_sound::UiSound::Sell));
+    }
+
+    #[test]
+    fn the_sidebar_style_picks_over_the_sidebar_and_leaves_the_battlefield_alone() {
+        let (mut s, keys, rules) = screen(2000);
+        s.sidebar = true;
+        // A 1024x768 match: the sidebar's pictures from (840, 180), 60x48
+        // each at a 64x50 step; the battlefield from the top left.
+        s.place(SidebarPlaces {
+            list: [840, 180, 128, 200],
+            tactical: [0, 0, 800, 768],
+            screen: [1024, 768],
+            line: 14,
+        });
+        let size = s.size();
+        let mut at = |s: &mut DropshipScreen, p, down| s.pointer(p, size, down, &keys, &rules);
+        // The sidebar's second picture is the list's MTNK: a click buys it
+        // into ship 1's first slot, along the battlefield's top.
+        let mtnk = [904 + 10, 180 + 10];
+        assert!(s.claims(mtnk));
+        at(&mut s, mtnk, Some(true));
+        at(&mut s, mtnk, Some(false));
+        assert_eq!(ids(&s)[0], Some("MTNK"));
+        // Drag it to ship 2's first slot, a row of 52 below.
+        let slot_0 = [8 + 10, 8 + 10];
+        let slot_5 = [8 + 10, 8 + 52 + 10];
+        at(&mut s, slot_0, Some(true));
+        at(&mut s, slot_5, None);
+        at(&mut s, slot_5, Some(false));
+        assert_eq!(ids(&s)[..6], [None, None, None, None, None, Some("MTNK")]);
+        // The battlefield beyond the ships stays the match's.
+        assert!(!s.claims([400, 400]));
+        // The hint under the two ships' rows sends the picks.
+        let hint = [8 + 10, 8 + 2 * 52 + 14 + 4];
+        at(&mut s, hint, Some(true));
+        assert!(at(&mut s, hint, Some(false)));
     }
 }

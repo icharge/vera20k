@@ -1981,6 +1981,15 @@ impl App {
             }
         }
         let menu = state.match_state.match_presentation.in_game_menu;
+        // VERA `DropshipStyle=Sidebar`: Space or Enter sends the picks.
+        if screen == ScreenPage::Battlefield
+            && fresh_press
+            && !state.match_state.paused()
+            && matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter)
+            && crate::app::dropship_screen::sidebar_continue(state)
+        {
+            return;
+        }
         match screen {
             ScreenPage::InGameShell(InGameMenuState::DropshipLoadout) => {
                 // PR 2270: Esc sells everything, the arrow keys scroll.
@@ -2273,6 +2282,10 @@ impl App {
                     screen.wheel(lines);
                 }
             }
+            // VERA `DropshipStyle=Sidebar`: the wheel over the list scrolls it.
+            ScreenPage::Battlefield
+                if !state.match_state.paused()
+                    && crate::app::dropship_screen::sidebar_wheel(state, lines) => {}
             ScreenPage::InGameShell(_) | ScreenPage::Battlefield
                 if !state.match_state.paused()
                     && !crate::app::input::campaign_input::is_locked(&state.match_state) =>

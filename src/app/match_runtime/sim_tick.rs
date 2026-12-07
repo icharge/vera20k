@@ -1669,6 +1669,14 @@ fn advance_in_game_runtime_mode(
     {
         decision.tick_lane = TickLane::Ordinary;
     }
+    // VERA `DropshipStyle=Sidebar` offline: the world waits behind the
+    // loadout as it does behind the classic page (online, the synchronized
+    // loadout phase holds it).
+    if !state.match_state.session_mode().is_network()
+        && crate::app::dropship_screen::sidebar_open(&state.match_state)
+    {
+        decision.run_sim = false;
+    }
     if resume_wait {
         // Native Wait_For_Players is inside the already admitted MainTick.
         // Pacing and pause cannot re-admit that frame. Before0xEA opens,

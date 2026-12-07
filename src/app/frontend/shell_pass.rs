@@ -339,7 +339,35 @@ pub(crate) fn encode_sprite_pass(
     label: &str,
     draws: &[TexturedDraw<'_>],
 ) {
-    let (width, height) = (gpu.config().width as f32, gpu.config().height as f32);
+    let size = [gpu.config().width as f32, gpu.config().height as f32];
+    encode_sprites(gpu, batch, encoder, targets, label, draws, size, false);
+}
+
+/// [`encode_sprite_pass`] over what `targets` already hold, at a camera of
+/// `size` pixels: a picture drawn over a finished frame.
+pub(crate) fn encode_sprite_pass_over(
+    gpu: &crate::render::gpu::GpuContext,
+    batch: &crate::render::batch::BatchRenderer,
+    encoder: &mut wgpu::CommandEncoder,
+    targets: (&wgpu::TextureView, &wgpu::TextureView),
+    label: &str,
+    draws: &[TexturedDraw<'_>],
+    size: [f32; 2],
+) {
+    encode_sprites(gpu, batch, encoder, targets, label, draws, size, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_sprites(
+    gpu: &crate::render::gpu::GpuContext,
+    batch: &crate::render::batch::BatchRenderer,
+    encoder: &mut wgpu::CommandEncoder,
+    targets: (&wgpu::TextureView, &wgpu::TextureView),
+    label: &str,
+    draws: &[TexturedDraw<'_>],
+    [width, height]: [f32; 2],
+    over: bool,
+) {
     let flat = crate::render::batch::DepthAxis::NONE;
     batch.update_camera(gpu, width, height, 0.0, 0.0, 1.0, flat);
     let buffers: Vec<_> = draws
@@ -354,7 +382,11 @@ pub(crate) fn encode_sprite_pass(
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                load: if over {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                },
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -363,7 +395,11 @@ pub(crate) fn encode_sprite_pass(
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: depth,
             depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(1.0),
+                load: if over {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(1.0)
+                },
                 store: wgpu::StoreOp::Store,
             }),
             stencil_ops: None,

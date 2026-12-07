@@ -261,6 +261,14 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
         Some(ModalPage::ShellError | ModalPage::NetworkFailure | ModalPage::ShellMessageBox)
         | None => {}
     }
+    // VERA `DropshipStyle=Sidebar`: a button over the loadout picks units;
+    // anywhere else it reaches the match.
+    if !state.match_state.paused()
+        && matches!(button, MouseButton::Left | MouseButton::Right)
+        && crate::app::dropship_screen::sidebar_mouse(state, button == MouseButton::Left, pressed)
+    {
+        return;
+    }
     // VERA: in the layout edit mode the mouse moves the interface's parts and
     // reaches nothing else in the match.
     if crate::app::input::layout_edit::active(&state.match_state.match_presentation)
@@ -2062,6 +2070,11 @@ pub(crate) fn handle_cursor_moved_in_game(state: &mut AppState) {
             return;
         }
         Some(ModalPage::ShellError | ModalPage::ShellMessageBox) | None => {}
+    }
+    // VERA `DropshipStyle=Sidebar`: the loadout's hover follows the cursor;
+    // its drag keeps the cursor from the battlefield.
+    if !state.match_state.paused() && crate::app::dropship_screen::sidebar_moved(state) {
+        return;
     }
     // The chrome's hover and its held button's pushed look follow the
     // cursor (G7, G22 rows 2/3), the layout edit mode included.
