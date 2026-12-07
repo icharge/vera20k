@@ -32,8 +32,8 @@ repository (`docs/server-mod.md` there).
 
 ## What they carry
 
-For now the server mods carry menu styles (docs/menu-styles.md). Later they may carry other
-content; nothing in them reaches the simulation or the rules digest today.
+For now the server mods carry menu styles (docs/menu-styles.md) and text (below). Later they may
+carry other content; nothing in them reaches the simulation or the rules digest today.
 
 ```
 <server mod>/
@@ -44,6 +44,23 @@ content; nothing in them reaches the simulation or the rules digest today.
       panel.png
       ...
 ```
+
+### Their text
+
+A server mod can carry a `strings.ini`, and a `strings.<language>.ini` for one language (such as
+`strings.th.ini`), in its folder itself, as a player mod can (docs/en/modding.md, "Changing the
+game's text"). Each changes single labels of the game's string table or VERA's own text:
+
+```ini
+[Strings]
+GUI:ExitGame=Exit to YuriNET
+```
+
+Like the server mods' other INIs, each is merged into the file below it label by label: a server
+mod's text wins over the player mod's (whose file replaces the game folder's) and over earlier
+server mods', and a label it doesn't name keeps theirs. For the language in use, the merged
+`strings.ini` applies first and the merged `strings.<language>.ini` over it. The texts only change
+what a player sees: no pre-match check compares them.
 
 ### Their menu style wins
 
