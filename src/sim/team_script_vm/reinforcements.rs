@@ -417,6 +417,8 @@ impl Simulation {
         // StartingDropships turns the loadout on.
         let mut dropship_cargo = Vec::new();
         let mut carrier_owner = None;
+        // VERA `DropshipCarriers`: the aircraft that brings this dropship.
+        let mut carrier: Option<String> = None;
         if let Some((cargo, owner)) = forced_cargo {
             dropship_cargo = cargo;
             carrier_owner = owner;
@@ -437,7 +439,14 @@ impl Simulation {
             match self.session.dropship_loadouts_mut().take_next(owner) {
                 DropshipDelivery::Ordinary => {}
                 DropshipDelivery::Empty => return (false, None),
-                DropshipDelivery::Cargo(cargo) => dropship_cargo = cargo,
+                DropshipDelivery::Cargo(cargo) => {
+                    dropship_cargo = cargo;
+                    let loadouts = self.session.dropship_loadouts();
+                    carrier = loadouts
+                        .last_taken(owner)
+                        .and_then(|ship| loadouts.carrier(owner, ship))
+                        .map(str::to_owned);
+                }
             }
         }
         let metadata = self
@@ -457,10 +466,11 @@ impl Simulation {
                 argument: 0,
             });
         }
-        let Some(members) = self.create_reinforcement_members(
+        let Some(members) = self.create_reinforcement_members_carried(
             team_type,
             &dropship_cargo,
             carrier_owner,
+            carrier.as_deref(),
             rules,
             effects,
         ) else {
@@ -1189,6 +1199,27 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Option<Vec<u64>> {
+        self.create_reinforcement_members_carried(
+            team_type,
+            dropship_cargo,
+            carrier_owner,
+            None,
+            rules,
+            effects,
+        )
+    }
+
+    /// [`Self::create_reinforcement_members`] whose dropship is `carrier`
+    /// (an aircraft ID, VERA `DropshipCarriers`) instead of the TaskForce's.
+    pub(super) fn create_reinforcement_members_carried(
+        &mut self,
+        team_type: InternedId,
+        dropship_cargo: &[LoadoutType],
+        carrier_owner: Option<InternedId>,
+        carrier: Option<&str>,
+        rules: &RuleSet,
+        effects: &mut FrameEffects<'_>,
+    ) -> Option<Vec<u64>> {
         let definition = *self.team_script_vm.team_types.get(&team_type)?;
         let metadata = self
             .team_script_vm
@@ -1290,6 +1321,10 @@ impl Simulation {
                     entry.member_type.category,
                     self.interner.resolve(entry.member_type.id),
                 )?;
+                let object = carrier
+                    .filter(|_| dropship)
+                    .and_then(|id| rules.object(id))
+                    .unwrap_or(object);
                 Some((object, if dropship { 1 } else { entry.count }, owner))
             })
             .chain(
