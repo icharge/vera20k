@@ -30,7 +30,7 @@ const SLOT_YS: [[[i32; 5]; 3]; 3] = [
 
 /// Native coordinates relative to the centred DROP000n background. A later
 /// Menu SDK route (veraui.ini / ui.wasm) is meant to replace this data.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct DropshipScreenLayout {
     pub background_fallback: [i32; 2],
     pub cameo_origin: [i32; 2],
@@ -52,7 +52,7 @@ pub(crate) struct DropshipScreenLayout {
     pub green_step: i32,
     /// `DropshipListCameoLocationN`, `DropshipRowLightLocationN` and the
     /// slot locations: positions that replace the TS grid's.
-    pub list_locations: [Option<[i32; 2]>; 8],
+    pub list_locations: Vec<Option<[i32; 2]>>,
     pub green_locations: [Option<[i32; 2]>; 4],
     pub slot_locations: [Option<[i32; 2]>; 15],
 }
@@ -75,7 +75,7 @@ impl Default for DropshipScreenLayout {
             pilot: [284, 151],
             green: [371, 10],
             green_step: 50,
-            list_locations: [None; 8],
+            list_locations: vec![None; 8],
             green_locations: [None; 4],
             slot_locations: [None; 15],
         }
@@ -92,7 +92,7 @@ enum Hit {
 }
 
 impl DropshipScreenLayout {
-    fn cameo_rect(self, i: usize) -> [i32; 4] {
+    fn cameo_rect(&self, i: usize) -> [i32; 4] {
         if let Some([x, y]) = self.list_locations.get(i).copied().flatten() {
             return [x, y, self.cameo_size[0], self.cameo_size[1]];
         }
@@ -104,7 +104,7 @@ impl DropshipScreenLayout {
         ]
     }
 
-    fn slot_rect(self, dropships: usize, k: usize) -> Option<[i32; 4]> {
+    fn slot_rect(&self, dropships: usize, k: usize) -> Option<[i32; 4]> {
         if k < dropships * 5
             && let Some([x, y]) = self.slot_locations.get(k).copied().flatten()
         {
@@ -124,9 +124,9 @@ impl DropshipScreenLayout {
         ])
     }
 
-    fn hit(self, point: [i32; 2], origin: [i32; 2], dropships: usize) -> Option<Hit> {
+    fn hit(&self, point: [i32; 2], origin: [i32; 2], dropships: usize) -> Option<Hit> {
         let p = [point[0] - origin[0], point[1] - origin[1]];
-        for i in 0..8 {
+        for i in 0..self.list_locations.len() {
             if contains(self.cameo_rect(i), p) {
                 return Some(Hit::Cameo(i));
             }
@@ -166,30 +166,39 @@ fn contains(r: [i32; 4], p: [i32; 2]) -> bool {
     p[0] >= r[0] && p[1] >= r[1] && p[0] < r[0] + r[2] && p[1] < r[1] + r[3]
 }
 
-/// VERA `[General] DropshipStyle=Sidebar`: the page drawn from the local
-/// side's own sidebar art instead of the TS hangar art. A column per
-/// dropship, then the list's column, each a sidebar strip: the credits plate
-/// on top, SIDE2 rows of cameo cells, SIDE3 and ADDON; the list's scroll
-/// buttons where the sidebar puts them and a SIDEBTTN to continue.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SidebarPage {
-    /// Chrome pieces, in page pixels from the page's corner.
+/// The single right-edge strip from the local side's sidebar art.
+pub(crate) struct SidebarColumn {
+    art: SidebarPageArt,
+    spec: crate::ui::sidebar::SidebarChromeLayoutSpec,
+    screen_size: Option<[i32; 2]>,
+    width: i32,
+    /// Chrome pieces relative to the strip's top-left corner.
     pieces: Vec<(
         crate::ui::sidebar::SidebarPart,
         crate::ui::sidebar::ArtKey,
         [i32; 2],
     )>,
-    /// The plates: the ships' names and the list's credits, each centred in
-    /// its rect.
-    plates: Vec<[i32; 4]>,
-    /// The wait and the ready marks start here, under the ships.
-    status_at: [i32; 2],
-    size: [i32; 2],
+    plate: [i32; 4],
     /// The sidebar's text colour (`SetSidebarTextColor @ 0x0072F440`).
     text_color: [f32; 3],
 }
 
-/// The sizes of the sidebar pieces a [`SidebarPage`] is laid out from, in
+impl SidebarColumn {
+    fn new(art: SidebarPageArt, spec: crate::ui::sidebar::SidebarChromeLayoutSpec) -> Self {
+        let [r, g, b] = spec.side_text;
+        Self {
+            art,
+            spec,
+            screen_size: None,
+            width: art.plate[0].max(art.row[0]),
+            pieces: Vec::new(),
+            plate: [0, 0, art.plate[0], art.plate[1]],
+            text_color: [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
+        }
+    }
+}
+
+/// The sizes of the sidebar pieces a [`SidebarColumn`] is laid out from, in
 /// art pixels.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SidebarPageArt {
@@ -218,99 +227,76 @@ impl SidebarPageArt {
     }
 }
 
-/// Gap between the page's columns.
-const SIDEBAR_PAGE_GAP: i32 = 8;
-/// Rows of the list's column (two pictures each) and of a ship's.
-const SIDEBAR_LIST_ROWS: i32 = 4;
-const SIDEBAR_SHIP_ROWS: i32 = 3;
-
-/// Lays out the sidebar-art page for `dropships` ships and moves `layout`'s
-/// pictures, slots, arrows and continue button onto it. `line` is a text
-/// line's height.
-fn sidebar_page(
+/// Lays out one sidebar strip and puts its hit regions in hangar coordinates.
+fn sidebar_column(
     art: SidebarPageArt,
     spec: &crate::ui::sidebar::SidebarChromeLayoutSpec,
-    dropships: usize,
-    line: i32,
+    size: [i32; 2],
+    origin: [i32; 2],
     layout: &mut DropshipScreenLayout,
-) -> SidebarPage {
+) -> SidebarColumn {
     use crate::ui::sidebar::{ArtKey, SidebarPart};
     let width = art.plate[0].max(art.row[0]);
+    let x = size[0] - width;
     let inset = [spec.cameo_inset_x as i32, spec.cameo_inset_y as i32];
     let pitch = spec.cameo_column_pitch as i32;
     let cell = [spec.cameo_width as i32, spec.cameo_height as i32];
-    let row_h = art.row[1];
-    let mut pieces = Vec::new();
-    let mut plates = Vec::new();
-    // One strip at `x`: plate, `rows` SIDE2 rows, SIDE3, ADDON. Returns the
-    // first row's top and the strip's bottom.
-    let mut strip = |x: i32, rows: i32| {
-        pieces.push((SidebarPart::Credits, ArtKey::Art, [x, 0]));
-        plates.push([x, 0, art.plate[0], art.plate[1]]);
-        let top = art.plate[1];
-        for row in 0..rows {
-            pieces.push((SidebarPart::Cameos, ArtKey::RowArt, [x, top + row * row_h]));
-        }
-        let end = top + rows * row_h;
-        pieces.push((SidebarPart::Cameos, ArtKey::EndArt, [x, end]));
-        pieces.push((SidebarPart::Cameos, ArtKey::FootArt, [x, end + art.end[1]]));
-        (top, end + art.end[1] + art.foot[1])
-    };
-    let cell_at = |x: i32, top: i32, i: i32| {
-        [
-            x + inset[0] + pitch * (i % 2),
-            top + inset[1] + row_h * (i / 2),
-        ]
-    };
-    let ships = dropships.min(3) as i32;
-    let mut ships_bottom = 0;
-    for ship in 0..ships {
-        let x = ship * (width + SIDEBAR_PAGE_GAP);
-        let (top, bottom) = strip(x, SIDEBAR_SHIP_ROWS);
-        ships_bottom = ships_bottom.max(bottom);
-        for i in 0..SLOTS_PER_DROPSHIP as i32 {
-            if let Some(slot) = layout.slot_locations.get_mut((ship * 5 + i) as usize) {
-                *slot = Some(cell_at(x, top, i));
-            }
-        }
+    let row_h = art.row[1].max(1);
+    let rows = ((size[1] - art.plate[1] - art.end[1] - art.foot[1] - 6 - art.button[1]) / row_h)
+        .max(4) as usize;
+    let top = art.plate[1];
+    let mut pieces = vec![(SidebarPart::Credits, ArtKey::Art, [0, 0])];
+    for row in 0..rows {
+        pieces.push((
+            SidebarPart::Cameos,
+            ArtKey::RowArt,
+            [0, top + row as i32 * row_h],
+        ));
     }
-    let list_x = ships * (width + SIDEBAR_PAGE_GAP);
-    let (top, list_bottom) = strip(list_x, SIDEBAR_LIST_ROWS);
-    for (i, location) in layout.list_locations.iter_mut().enumerate() {
-        *location = Some(cell_at(list_x, top, i as i32));
-    }
+    let rows_bottom = top + rows as i32 * row_h;
+    pieces.push((SidebarPart::Cameos, ArtKey::EndArt, [0, rows_bottom]));
+    pieces.push((
+        SidebarPart::Cameos,
+        ArtKey::FootArt,
+        [0, rows_bottom + art.end[1]],
+    ));
+    layout.list_locations = (0..rows * 2)
+        .map(|i| {
+            Some([
+                x - origin[0] + inset[0] + pitch * (i % 2) as i32,
+                -origin[1] + top + inset[1] + row_h * (i / 2) as i32,
+            ])
+        })
+        .collect();
     layout.cameo_size = cell;
-    layout.slot_size = cell;
     // The scroll buttons sit where the sidebar puts them: measured from the
     // strip's left edge at the bottom of its last row.
-    let rows_bottom = top + SIDEBAR_LIST_ROWS * row_h;
     let at = |part: SidebarPart| {
         let [x, y] = spec.place(part);
-        [list_x + x as i32, rows_bottom + y as i32]
+        [x as i32, rows_bottom + y as i32]
     };
-    layout.scroll_up = at(SidebarPart::ScrollUp);
-    layout.scroll_down = at(SidebarPart::ScrollDown);
+    let up = at(SidebarPart::ScrollUp);
+    let down = at(SidebarPart::ScrollDown);
+    layout.scroll_up = [x - origin[0] + up[0], up[1] - origin[1]];
+    layout.scroll_down = [x - origin[0] + down[0], down[1] - origin[1]];
     layout.scroll_size = art.scroll;
-    pieces.push((SidebarPart::ScrollUp, ArtKey::Art, layout.scroll_up));
-    pieces.push((SidebarPart::ScrollDown, ArtKey::Art, layout.scroll_down));
-    let button_y = list_bottom + 6;
+    pieces.push((SidebarPart::ScrollUp, ArtKey::Art, up));
+    pieces.push((SidebarPart::ScrollDown, ArtKey::Art, down));
+    let button_y = rows_bottom + art.end[1] + art.foot[1] + 6;
     layout.continue_button = [
-        list_x + (width - art.button[0]) / 2,
-        button_y,
+        x - origin[0] + (width - art.button[0]) / 2,
+        button_y - origin[1],
         art.button[0],
         art.button[1],
     ];
-    let status_at = [0, ships_bottom + 6];
-    let size = [
-        list_x + width,
-        (button_y + art.button[1]).max(status_at[1] + line * 5),
-    ];
     let [r, g, b] = spec.side_text;
-    SidebarPage {
+    SidebarColumn {
+        art,
+        spec: *spec,
+        screen_size: Some(size),
+        width,
         pieces,
-        plates,
-        status_at,
-        size,
+        plate: [0, 0, art.plate[0], art.plate[1]],
         text_color: [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
     }
 }
@@ -384,8 +370,8 @@ pub(crate) struct DropshipScreen {
     pub(crate) committed: bool,
     /// Offline: when Space started the start countdown.
     committed_at_ms: u64,
-    /// `DropshipStyle=Sidebar`: the page from the sidebar's art.
-    pub(crate) page: Option<SidebarPage>,
+    /// `DropshipStyle=Sidebar`: the side's right-edge column.
+    pub(crate) column: Option<SidebarColumn>,
 }
 
 impl DropshipScreen {
@@ -504,7 +490,7 @@ impl DropshipScreen {
                 layout.scroll_down = look.down_arrow_location.unwrap_or(layout.scroll_down);
                 layout.title = look.title_location.unwrap_or(layout.title);
                 layout.pilot = look.pilot_light_location.unwrap_or(layout.pilot);
-                layout.list_locations = look.list_cameo_locations;
+                layout.list_locations = look.list_cameo_locations.to_vec();
                 layout.green_locations = look.row_light_locations;
                 layout.slot_locations = look.slot_locations;
                 layout
@@ -516,24 +502,19 @@ impl DropshipScreen {
             green: None,
             committed: false,
             committed_at_ms: 0,
-            page: None,
+            column: None,
         };
         // `DropshipStyle=Sidebar`, when the side's sidebar art is loaded.
         if runtime.resources.rules.general.dropship_sidebar
             && let Some((atlas, spec)) = sidebar
             && let Some(art) = SidebarPageArt::of(atlas)
         {
-            let line = renderer.bit_font.cell_height() as i32 + 2;
-            let page = sidebar_page(art, spec, usize::from(n), line, &mut screen.layout);
-            screen.page = Some(page);
+            screen.column = Some(SidebarColumn::new(art, *spec));
         }
         screen
     }
 
     fn size(&self) -> [i32; 2] {
-        if let Some(page) = &self.page {
-            return page.size;
-        }
         self.art
             .as_ref()
             .map_or(self.layout.background_fallback, |art| {
@@ -544,20 +525,42 @@ impl DropshipScreen {
 
     fn origin(&self, size: [i32; 2]) -> [i32; 2] {
         let bg = self.size();
-        [(size[0] - bg[0]) / 2, (size[1] - bg[1]) / 2]
+        let available_width = size[0] - self.column.as_ref().map_or(0, |column| column.width);
+        [(available_width - bg[0]) / 2, (size[1] - bg[1]) / 2]
+    }
+
+    /// Keep the sidebar's render and hit coordinates aligned on resize.
+    fn layout_for(&mut self, size: [i32; 2]) {
+        let Some(column) = &self.column else { return };
+        if column.screen_size == Some(size) {
+            return;
+        }
+        let art = column.art;
+        let spec = column.spec;
+        let origin = self.origin(size);
+        self.column = Some(sidebar_column(art, &spec, size, origin, &mut self.layout));
+    }
+
+    fn visible_count(&self) -> usize {
+        self.layout.list_locations.len()
     }
 
     fn candidate(&self, cameo: usize) -> Option<&LoadoutType> {
         self.candidates.get(self.top + cameo)
     }
 
-    /// The unit list's area, PR 2270's sell zone for a unit dragged out of a
-    /// dropship: the pictures and arrows, 10 pixels around, to the right edge.
+    /// The sell zone: the whole sidebar column or the classic list and arrows.
     fn over_list(&self, point: [i32; 2], origin: [i32; 2]) -> bool {
-        let l = self.layout;
+        if let Some(column) = &self.column
+            && let Some(size) = column.screen_size
+        {
+            let x = size[0] - column.width;
+            return point[0] >= x && point[0] < size[0] && point[1] >= 0 && point[1] < size[1];
+        }
+        let l = &self.layout;
         let p = [point[0] - origin[0], point[1] - origin[1]];
         let first = l.cameo_rect(0);
-        let last = l.cameo_rect(7);
+        let last = l.cameo_rect(self.visible_count() - 1);
         let bottom = (last[1] + last[3]).max(l.scroll_up[1] + l.scroll_size[1]);
         p[0] >= first[0] - 10
             && p[0] <= self.size()[0]
@@ -568,7 +571,7 @@ impl DropshipScreen {
     fn scroll(&mut self, rows: i32) {
         if rows < 0 {
             self.top = self.top.saturating_sub(2);
-        } else if rows > 0 && self.top + 8 < self.candidates.len() {
+        } else if rows > 0 && self.top + self.visible_count() < self.candidates.len() {
             self.top += 2;
         }
     }
@@ -584,6 +587,7 @@ impl DropshipScreen {
         rules: &crate::rules::ruleset::RuleSet,
     ) -> bool {
         use crate::app::ui_sound::UiSound;
+        self.layout_for(size);
         let origin = self.origin(size);
         let hit = self
             .layout
@@ -731,6 +735,7 @@ impl DropshipScreen {
         if self.committed || self.drag.as_ref().is_some_and(|drag| drag.active) {
             return;
         }
+        self.layout_for(size);
         let hit = self.layout.hit(
             point,
             self.origin(size),
@@ -765,7 +770,8 @@ impl DropshipScreen {
     }
 
     /// The wheel or the arrow keys scroll the list a row (two pictures).
-    pub(crate) fn wheel(&mut self, lines: f32) {
+    pub(crate) fn wheel(&mut self, lines: f32, size: [i32; 2]) {
+        self.layout_for(size);
         if lines > 0.0 {
             self.scroll(-1);
         } else if lines < 0.0 {
@@ -773,7 +779,8 @@ impl DropshipScreen {
         }
     }
 
-    pub(crate) fn arrow(&mut self, up: bool) {
+    pub(crate) fn arrow(&mut self, up: bool, size: [i32; 2]) {
+        self.layout_for(size);
         self.scroll(if up { -1 } else { 1 });
         self.sound = Some(crate::app::ui_sound::UiSound::GuiTab);
     }
@@ -1139,6 +1146,18 @@ pub(crate) fn render(
     use crate::app::frontend::shell_pass::{TexturedDraw, encode_sprite_pass};
     let cursor_frame = page_cursor_frame(state);
     let renderer = &state.renderer;
+    let size = [
+        renderer.render_width(&state.frontend.screen) as i32,
+        renderer.render_height(&state.frontend.screen) as i32,
+    ];
+    if let Some(screen) = state
+        .match_state
+        .match_presentation
+        .dropship_screen
+        .as_mut()
+    {
+        screen.layout_for(size);
+    }
     let Some(screen) = state
         .match_state
         .match_presentation
@@ -1147,14 +1166,10 @@ pub(crate) fn render(
     else {
         return;
     };
-    let size = [
-        renderer.render_width(&state.frontend.screen) as i32,
-        renderer.render_height(&state.frontend.screen) as i32,
-    ];
     let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
     let origin = screen.origin(size);
     let bg = screen.size();
-    let layout = screen.layout;
+    let layout = &screen.layout;
     let runtime = state.match_state.sim_runtime.runtime();
     let rules = runtime.map(|r| &r.resources.rules);
     let keys = runtime.map(|r| r.simulation.session().dropship_loadouts());
@@ -1170,30 +1185,20 @@ pub(crate) fn render(
     let mut texts = Vec::new();
     let mut tip_texts = Vec::new();
     let background = shifted([0, 0, bg[0], bg[1]], origin);
-    // `DropshipStyle=Sidebar`: the side's sidebar art, in place of the
-    // hangar's.
-    let page = screen.page.as_ref();
-    let sidebar_art = page.and_then(|_| {
+    // `DropshipStyle=Sidebar`: one strip beside the cropped hangar.
+    let column = screen.column.as_ref();
+    let sidebar_art = column.and_then(|_| {
         crate::app::presentation::sidebar_render::current_sidebar_chrome(&state.match_state, rules)
     });
     let mut chrome = Vec::new();
-    if let (Some(page), Some(atlas)) = (page, sidebar_art) {
+    if let (Some(column), Some(atlas)) = (column, sidebar_art) {
         use crate::ui::sidebar::SidebarPart;
-        // Behind the columns, the TS hangar (`DROP000n.SHP`, or the
-        // `DropshipBackground` / `DropshipBackgroundPCX` picture), centred
-        // on the screen as the classic screen centres it.
-        if let Some(a) = &screen.art {
-            let (w, h) = a.background.native_size();
-            push_entry_native(
-                &mut art,
-                a.background,
-                (size[0] - w) / 2,
-                (size[1] - h) / 2,
-                0.0,
-            );
-        }
-        let can_scroll = [screen.top > 0, screen.top + 8 < screen.candidates.len()];
-        for &(part, key, [x, y]) in &page.pieces {
+        let can_scroll = [
+            screen.top > 0,
+            screen.top + screen.visible_count() < screen.candidates.len(),
+        ];
+        let column_x = size[0] - column.width;
+        for &(part, key, [x, y]) in &column.pieces {
             // The scroll buttons' frames: idle 0, pressed 1, disabled 2.
             let frame = match part {
                 SidebarPart::ScrollUp | SidebarPart::ScrollDown => {
@@ -1216,7 +1221,7 @@ pub(crate) fn render(
                 .art(part, key, frame)
                 .or_else(|| atlas.art(part, key, 0))
             {
-                chrome.push(sidebar_piece(entry, [origin[0] + x, origin[1] + y]));
+                chrome.push(sidebar_piece(entry, [column_x + x, y]));
             }
         }
         let button = shifted(layout.continue_button, origin);
@@ -1225,11 +1230,22 @@ pub(crate) fn render(
         {
             chrome.push(sidebar_piece(entry, [button[0], button[1]]));
         }
-    } else if let Some(a) = screen.art.as_ref().filter(|_| page.is_none()) {
-        push_entry_native(&mut art, a.background, origin[0], origin[1], 0.0);
-        for (entry, at) in [(a.up, layout.scroll_up), (a.down, layout.scroll_down)] {
-            if let Some(entry) = entry {
-                push_entry_native(&mut art, entry, origin[0] + at[0], origin[1] + at[1], 0.0);
+    }
+    if let Some(a) = &screen.art {
+        if column.is_some() {
+            // Cut away the hangar's own list frame by narrowing the atlas UV.
+            let width = (layout.cameo_origin[0] - 12).clamp(0, bg[0]);
+            let mut entry = a.background;
+            let fraction = width as f32 / bg[0].max(1) as f32;
+            entry.pixel_size[0] = width as f32;
+            entry.uv_size[0] *= fraction;
+            push_entry_native(&mut art, entry, origin[0], origin[1], 0.0);
+        } else {
+            push_entry_native(&mut art, a.background, origin[0], origin[1], 0.0);
+            for (entry, at) in [(a.up, layout.scroll_up), (a.down, layout.scroll_down)] {
+                if let Some(entry) = entry {
+                    push_entry_native(&mut art, entry, origin[0] + at[0], origin[1] + at[1], 0.0);
+                }
             }
         }
         // UpdateAnimations: LOADOUT.SHP types the title in, one frame per
@@ -1256,7 +1272,8 @@ pub(crate) fn render(
             );
         }
         // A purchase lights its list row once, one frame per 5 ticks.
-        if let Some((row, since)) = screen.green
+        if column.is_none()
+            && let Some((row, since)) = screen.green
             && let Some(row_frames) = a.green.get(row)
         {
             let frame = (now.saturating_sub(since) / TICK_MS / 5) as usize;
@@ -1274,7 +1291,17 @@ pub(crate) fn render(
             }
         }
     } else {
-        filled(&mut backdrop, background, [0.12, 0.14, 0.16], 1.0);
+        let width = if column.is_some() {
+            (layout.cameo_origin[0] - 12).clamp(0, bg[0])
+        } else {
+            bg[0]
+        };
+        filled(
+            &mut backdrop,
+            [background[0], background[1], width, background[3]],
+            [0.12, 0.14, 0.16],
+            1.0,
+        );
     }
     let cameo_atlas = state
         .match_state
@@ -1285,7 +1312,7 @@ pub(crate) fn render(
         .hovered_cameo
         .filter(|_| screen.drag.is_none())
         .and_then(|i| screen.candidate(i));
-    for i in 0..8 {
+    for i in 0..screen.visible_count() {
         let cell = shifted(layout.cameo_rect(i), origin);
         // An unused cell stays blank: TS's XXICON.SHP is YR's red
         // "MISSING CAMEO" picture, so drawing it would read as an error.
@@ -1361,56 +1388,28 @@ pub(crate) fn render(
             );
         }
     }
-    // TXT_DROPSHIP_CREDITS ("Credits: %d") at (W-140, H-15), yellow, and
-    // TXT_DROPSHIP_START_MISSION centred at ((W-175)/2, H-15), white.
-    if let Some(page) = page {
-        // Sidebar style: each ship's name on its plate, the money on the
-        // list's (as the sidebar shows it, a bare number), the hint under
-        // the ships and the button's label on the button.
-        let centred = |texts: &mut Vec<SpriteInstance>, words: &str, r: [i32; 4], color| {
+    // The sidebar plate holds the money; the hangar keeps its original hint.
+    if let Some(column) = column {
+        let centred = |texts: &mut Vec<SpriteInstance>, words: &str, r: [i32; 4]| {
             let w = renderer.bit_font.text_width(words) as i32;
             let h = renderer.bit_font.cell_height() as i32;
             text(
                 texts,
                 renderer,
                 words,
-                origin[0] + r[0] + (r[2] - w) / 2,
-                origin[1] + r[1] + (r[3] - h) / 2,
-                color,
+                r[0] + (r[2] - w) / 2,
+                r[1] + (r[3] - h) / 2,
+                column.text_color,
             );
         };
-        let (list_plate, ship_plates) = page.plates.split_last().unzip();
-        for (i, plate) in ship_plates.into_iter().flatten().enumerate() {
-            centred(
-                &mut texts,
-                &format!("Dropship {}", i + 1),
-                *plate,
-                page.text_color,
-            );
-        }
-        if let Some(plate) = list_plate {
-            centred(
-                &mut texts,
-                &screen.draft.money().to_string(),
-                *plate,
-                page.text_color,
-            );
-        }
-        let label = dropship_text(&state.strings, "GUI:Continue", "Continue");
-        centred(&mut texts, &label, layout.continue_button, page.text_color);
-        let hint = dropship_text(
-            &state.strings,
-            "TXT_DROPSHIP_START_MISSION",
-            "Press SPACE to continue",
-        );
-        text(
+        let column_x = size[0] - column.width;
+        centred(
             &mut texts,
-            renderer,
-            &hint,
-            origin[0] + page.status_at[0],
-            origin[1] + page.status_at[1],
-            [1.0; 3],
+            &screen.draft.money().to_string(),
+            shifted(column.plate, [column_x, 0]),
         );
+        let label = dropship_text(&state.strings, "GUI:Continue", "Continue");
+        centred(&mut texts, &label, shifted(layout.continue_button, origin));
     } else {
         let credits = dropship_text(&state.strings, "TXT_DROPSHIP_CREDITS", "Credits: %d");
         let credits = credits.replace("%d", &screen.draft.money().to_string());
@@ -1422,24 +1421,22 @@ pub(crate) fn render(
             origin[1] + bg[1] - 15,
             YELLOW,
         );
-        let hint = dropship_text(
-            &state.strings,
-            "TXT_DROPSHIP_START_MISSION",
-            "Press SPACE to continue",
-        );
-        let hint_width = renderer.bit_font.text_width(&hint) as i32;
-        text(
-            &mut texts,
-            renderer,
-            &hint,
-            origin[0] + (bg[0] - 175) / 2 - hint_width / 2,
-            origin[1] + bg[1] - 15,
-            [1.0; 3],
-        );
     }
+    let hint = dropship_text(
+        &state.strings,
+        "TXT_DROPSHIP_START_MISSION",
+        "Press SPACE to continue",
+    );
+    let hint_width = renderer.bit_font.text_width(&hint) as i32;
+    text(
+        &mut texts,
+        renderer,
+        &hint,
+        origin[0] + (bg[0] - 175) / 2 - hint_width / 2,
+        origin[1] + bg[1] - 15,
+        [1.0; 3],
+    );
     let line = renderer.bit_font.cell_height() as i32 + 2;
-    // Sidebar style: the wait and the ready marks under the hint.
-    let status_y = page.map(|page| origin[1] + page.status_at[1] + line);
     // VERA: the wait, read from the synchronized loadout phase online. The
     // status sits at the bottom left; online, each player's name has a
     // ready mark in the list above it.
@@ -1457,8 +1454,8 @@ pub(crate) fn render(
             &mut texts,
             renderer,
             &status,
-            origin[0] + if page.is_some() { 0 } else { 8 },
-            status_y.unwrap_or(origin[1] + bg[1] - 15),
+            origin[0] + 8,
+            origin[1] + bg[1] - 15,
             YELLOW,
         );
     }
@@ -1478,11 +1475,8 @@ pub(crate) fn render(
                     if ready { "[Ready]" } else { "[ ... ]" },
                     sim.interner().resolve(*house)
                 ),
-                origin[0] + if page.is_some() { 0 } else { 8 },
-                match status_y {
-                    Some(y) => y + line * (row as i32 + 1),
-                    None => origin[1] + bg[1] - 15 - line * (players.len() - row) as i32,
-                },
+                origin[0] + 8,
+                origin[1] + bg[1] - 15 - line * (players.len() - row) as i32,
                 if ready { [0.0, 1.0, 0.0] } else { [1.0; 3] },
             );
         }
@@ -1533,7 +1527,11 @@ pub(crate) fn render(
             rules,
             &ty,
             screen.hovered_slot.is_some(),
-            [origin[0], origin[1], bg[0], bg[1]],
+            if column.is_some() {
+                [0, 0, size[0], size[1]]
+            } else {
+                [origin[0], origin[1], bg[0], bg[1]]
+            },
         );
     }
     let mut draws = Vec::new();
@@ -1969,7 +1967,7 @@ mod tests {
             green: None,
             committed: false,
             committed_at_ms: 0,
-            page: None,
+            column: None,
         };
         (screen, keys, rules)
     }
@@ -2041,7 +2039,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_page_puts_the_list_and_ships_in_the_sidebars_cells() {
+    fn the_sidebar_column_keeps_classic_slots_and_uses_all_visible_rows() {
         let (mut s, keys, rules) = screen(2000);
         // Stock Allied pieces: a 168-wide plate, 50-high SIDE2 rows with
         // their cells 22 in and 63 apart.
@@ -2054,38 +2052,43 @@ mod tests {
             button: [120, 24],
         };
         let spec = crate::ui::sidebar::SidebarChromeLayoutSpec::stock();
-        let page = sidebar_page(art, &spec, 2, 14, &mut s.layout);
-        // Two ship columns and the list's, 8 apart.
-        assert_eq!(page.size[0], 3 * 168 + 2 * 8);
-        s.page = Some(page);
-        let size = s.size();
-        let origin = s.origin(size);
-        let mut at = |s: &mut DropshipScreen, p: [i32; 2], down| {
-            s.pointer(
-                [origin[0] + p[0], origin[1] + p[1]],
-                size,
-                down,
-                &keys,
-                &rules,
-            )
-        };
-        // The list's second picture (MTNK) is the list column's second cell.
-        let list_x = 2 * (168 + 8);
-        let mtnk = [list_x + 22 + 63 + 10, 20 + 10];
+        s.column = Some(SidebarColumn::new(art, spec));
+        let size = [1024, 768];
+        let at =
+            |s: &mut DropshipScreen, p: [i32; 2], down| s.pointer(p, size, down, &keys, &rules);
+        let column_x = size[0] - 168;
+        let mtnk = [
+            column_x + spec.cameo_inset_x as i32 + spec.cameo_column_pitch as i32 + 10,
+            art.plate[1] + spec.cameo_inset_y as i32 + 10,
+        ];
         at(&mut s, mtnk, Some(true));
         at(&mut s, mtnk, Some(false));
         assert_eq!(ids(&s)[0], Some("MTNK"));
-        // Ship 2's first cell is its column's first; drag the tank there.
-        let ship_1_first = [22 + 10, 20 + 10];
-        let ship_2_first = [168 + 8 + 22 + 10, 20 + 10];
-        at(&mut s, ship_1_first, Some(true));
-        at(&mut s, ship_2_first, None);
-        at(&mut s, ship_2_first, Some(false));
-        assert_eq!(ids(&s)[5], Some("MTNK"));
-        // The button under the list continues.
-        let button = s.layout.continue_button;
+        let origin = s.origin(size);
+        let slot = [origin[0] + SLOT_0[0], origin[1] + SLOT_0[1]];
+        assert_eq!(origin[0], (1024 - 168 - 640) / 2);
+        assert_eq!(s.layout.hit(slot, origin, 2), Some(Hit::Slot(0)));
+        let rows = ((768 - 20 - 10 - 33 - 6 - 24) / 50).max(4);
+        assert_eq!(s.visible_count(), 2 * rows as usize);
+        at(&mut s, slot, Some(true));
+        at(&mut s, [column_x + 5, 500], None);
+        at(&mut s, [column_x + 5, 500], Some(false));
+        assert_eq!(ids(&s)[0], None);
+        assert_eq!(s.draft.money(), 2000);
+        let e1 = [column_x + spec.cameo_inset_x as i32 + 10, mtnk[1]];
+        let slot_7 = [origin[0] + SLOT_7[0], origin[1] + SLOT_7[1]];
+        at(&mut s, e1, Some(true));
+        at(&mut s, slot_7, None);
+        at(&mut s, slot_7, Some(false));
+        assert_eq!(ids(&s)[7], Some("E1"));
+        let button = shifted(s.layout.continue_button, origin);
         let press = [button[0] + 5, button[1] + 5];
         at(&mut s, press, Some(true));
         assert!(at(&mut s, press, Some(false)));
+        let resized = [800, 600];
+        s.pointer([0, 0], resized, None, &keys, &rules);
+        let first = shifted(s.layout.cameo_rect(0), s.origin(resized));
+        assert_eq!(first[0], resized[0] - 168 + spec.cameo_inset_x as i32);
+        assert_eq!(s.column.as_ref().unwrap().screen_size, Some(resized));
     }
 }
