@@ -229,8 +229,8 @@ fn field(kind: FieldKind, label: &'static str) -> AccountField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AccountFormAction {
     Send(AccountRequest),
-    /// Sign in to the lobby. The password is empty for a guest and for
-    /// this computer's remembered sign-in.
+    /// Sign in to the lobby. The password is empty for this computer's
+    /// remembered sign-in.
     SignIn {
         sign_in: AccountSignIn,
         remember: bool,
@@ -685,10 +685,19 @@ impl WolAccountForm {
         })
     }
 
+    fn missing_sign_in_password(&self, ui: &DialogController) -> bool {
+        self.kind == FormKind::SignIn
+            && !self.remembered
+            && valid_name(&self.text(ui, FieldKind::Name))
+            && self.text(ui, FieldKind::Password).is_empty()
+    }
+
     pub(crate) fn ok_enabled(&self, ui: &DialogController) -> bool {
         match self.kind {
             FormKind::Deleted => true,
-            FormKind::SignIn => self.sign_in_action(ui).is_some(),
+            FormKind::SignIn => {
+                self.sign_in_action(ui).is_some() || self.missing_sign_in_password(ui)
+            }
             _ => !self.busy && self.request(ui).is_some(),
         }
     }
@@ -737,7 +746,14 @@ impl WolAccountForm {
     ) -> Option<AccountFormAction> {
         match control {
             FORM_OK if self.kind == FormKind::Deleted => Some(AccountFormAction::Close),
-            FORM_OK if self.kind == FormKind::SignIn => self.sign_in_action(ui),
+            FORM_OK if self.kind == FormKind::SignIn => {
+                if self.missing_sign_in_password(ui) {
+                    self.set_status(StatusText::new("VERA:SignInNeedsPassword"));
+                    None
+                } else {
+                    self.sign_in_action(ui)
+                }
+            }
             FORM_OK => {
                 let request = self.request(ui).filter(|_| !self.busy)?;
                 match &request {
@@ -791,6 +807,7 @@ impl WolAccountForm {
                 self.drop_placeholder(ui);
             }
             if typed(ui, InputEvent::Text(ch.into())) && self.kind == FormKind::SignIn {
+                self.set_status(self.sign_in_status());
                 self.sync_remembered(ui);
             }
         }
@@ -1047,9 +1064,11 @@ mod tests {
         assert!(!form.remembered && form.field_text(&ui, 1).is_empty());
         assert_eq!(form.clone().activate(&mut ui, FORM_OK), None);
         assert!(
-            !form.ok_enabled(&ui),
-            "account sign-in requires its password"
+            form.ok_enabled(&ui),
+            "account sign-in can explain the missing password"
         );
+        assert_eq!(form.activate(&mut ui, FORM_OK), None);
+        assert_eq!(form.status, crate::i18n::tr("VERA:SignInNeedsPassword"));
         form.insert_text(&mut ui, "s3cret");
         assert!(
             !form.ok_enabled(&ui),

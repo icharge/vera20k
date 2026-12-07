@@ -1373,6 +1373,20 @@ mod tests {
     }
 
     #[test]
+    fn empty_account_password_shows_inline_error_without_signing_in() {
+        let mut page = Page::new(WolAccountGlobals::default(), Vec::new());
+        let mut login = WolLoginState::open_online(&mut page.cx(), None, Some("Tanya"));
+        assert!(login.button_enabled(&page.ui, PLAY));
+        assert_eq!(login.activate(&mut page.cx(), PLAY), None);
+        assert_eq!(
+            login.form.as_ref().unwrap().status,
+            crate::i18n::tr("VERA:SignInNeedsPassword")
+        );
+        assert_eq!(page.globals.nickname, "Tanya");
+        assert!(page.globals.password.is_empty());
+    }
+
+    #[test]
     fn account_popups_centre_on_the_page_left_of_the_button_column() {
         use crate::ui::shell::modal::wol_account_form_layout_on;
         for layout in [

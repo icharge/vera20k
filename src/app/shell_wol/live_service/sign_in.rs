@@ -43,9 +43,9 @@ pub(super) fn settings_dir(game_config: Option<&GameConfig>) -> Option<&std::pat
     game_config.map(|config| config.paths.settings_dir())
 }
 
-/// Guest entry sends no credential. Account entry sends the typed password
-/// or the remembered token for this name. If that token disappeared since
-/// the dialog opened, the account must enter its password.
+/// Account entry sends the typed password or the remembered token for this
+/// name. If that token disappeared since the dialog opened, the account must
+/// enter its password. Play as Guest takes its own generated-name path.
 pub(super) fn sign_in_credential(
     settings: Option<&std::path::Path>,
     service: &LiveService,
@@ -54,7 +54,7 @@ pub(super) fn sign_in_credential(
     remember: bool,
 ) -> Option<http::Credential> {
     if password.is_empty() && !remember {
-        return Some(http::Credential::Guest);
+        return None;
     }
     let remembered = settings
         .and_then(|dir| account::load(dir, &service.lobby))
@@ -154,5 +154,28 @@ pub(super) fn remember_sign_in(
     forget_sign_in(settings, service);
     if let Err(error) = account::save(dir, &service.lobby, remembered) {
         log::warn!("Could not remember the sign-in of {name}: {error}");
+    }
+}
+
+#[cfg(all(test, tests_app))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_account_password_never_becomes_a_guest_credential() {
+        let (requests, _input) = std::sync::mpsc::channel();
+        let (_output, responses) = std::sync::mpsc::channel();
+        let service = LiveService::with_worker(
+            "http://localhost".into(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            requests,
+            responses,
+        );
+        assert!(sign_in_credential(None, &service, "Tanya", String::new(), false).is_none());
+        assert!(sign_in_credential(None, &service, "Tanya", String::new(), true).is_none());
+        assert!(matches!(
+            sign_in_credential(None, &service, "Tanya", "password".into(), false),
+            Some(http::Credential::Password { .. })
+        ));
     }
 }

@@ -675,6 +675,9 @@ impl RequestFailure {
                         .unwrap_or_else(|| crate::i18n::tr("VERA:NameHasAccount"));
                     return Self::SessionNameClaimed(message);
                 }
+                (403, Some("guests_disabled")) => {
+                    return Self::account(status, code, value.as_ref());
+                }
                 _ => {}
             }
         }
@@ -695,6 +698,7 @@ impl RequestFailure {
         let message = plain_message(value).unwrap_or_else(|| {
             crate::i18n::tr(match code {
                 Some("name_claimed") => "VERA:NameHasAccount",
+                Some("guests_disabled") => "VERA:GuestsDisabled",
                 Some("wrong_password") => "VERA:WrongPassword",
                 Some("no_account") => "VERA:NoSuchAccount",
                 Some("account_locked") => "VERA:AccountLocked",
@@ -1936,6 +1940,28 @@ mod tests {
                 }
             ));
         }
+    }
+
+    #[test]
+    fn guests_disabled_shows_server_message_and_fallback() {
+        let failure = RequestFailure::answer(
+            "/v1/sessions",
+            403,
+            br#"{"error":{"code":"guests_disabled","message":"Guest play is switched off on this server. Sign in with an account."}}"#,
+        );
+        assert!(matches!(
+            sign_in_failure(7, failure),
+            Response::SignInRefused { attempt: 7, message, bad_credential: false }
+                if message == "Guest play is switched off on this server. Sign in with an account."
+        ));
+        let fallback = RequestFailure::answer(
+            "/v1/sessions", 403, br#"{"error":{"code":"guests_disabled"}}"#,
+        );
+        assert!(matches!(
+            sign_in_failure(8, fallback),
+            Response::SignInRefused { attempt: 8, message, bad_credential: false }
+                if message == crate::i18n::tr("VERA:GuestsDisabled")
+        ));
     }
 
     #[test]
