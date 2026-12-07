@@ -56,11 +56,13 @@ game's text"). Each changes single labels of the game's string table or VERA's o
 GUI:ExitGame=Exit to YuriNET
 ```
 
-Like the server mods' other INIs, each is merged into the file below it label by label: a server
-mod's text wins over the player mod's (whose file replaces the game folder's) and over earlier
-server mods', and a label it doesn't name keeps theirs. For the language in use, the merged
-`strings.ini` applies first and the merged `strings.<language>.ini` over it. The texts only change
-what a player sees: no pre-match check compares them.
+Each server mod's text is a layer over everything below it: the player mod's (whose file
+replaces the game folder's) and earlier server mods'. A label a server mod names wins over that
+label in any file below, so its `strings.ini` beats a player mod's `strings.<language>.ini` too
+(Charge, 2026-12-07: the server's text loads on top of everything); a label it doesn't name keeps
+theirs. Within one layer, `strings.<language>.ini` wins over `strings.ini` for the language in
+use. The game reads these from the server mod folders themselves, not from the merged files. The
+texts only change what a player sees: no pre-match check compares them.
 
 ### Their menu style wins
 
