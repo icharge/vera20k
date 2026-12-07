@@ -77,16 +77,16 @@ pub(crate) use dev_tools::{
     cycle_terrain_cost_speed_type, request_debug_frame_step, toggle_debug_overlay,
     toggle_debug_pause,
 };
-#[cfg(any(
-    target_os = "android",
-    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
-))]
-pub(crate) use hotkey_dispatch::{dispatch_hud_hotkey, dispatch_hud_type_select};
 use hotkey_dispatch::{centre_placement_on_factory, open_pause_menu, press_super_weapon};
 pub(crate) use hotkey_dispatch::{
     dispatch_command_bar, handle_hotkey_pressed, handle_type_select_key_edge,
     place_ready_building_for_tab, run_window_command,
 };
+#[cfg(any(
+    target_os = "android",
+    all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
+))]
+pub(crate) use hotkey_dispatch::{dispatch_hud_hotkey, dispatch_hud_type_select};
 pub(crate) use selection::{
     CommittedSelection, KeyModifiers, is_alt_held, is_ctrl_held, is_shift_held,
     queue_selection_snapshot_command, reconcile_selection_order_after_sim, selected_in_order,
@@ -312,6 +312,27 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
                 if button == MouseButton::Left {
                     crate::app::App::saved_game_mouse(state, pressed);
                 }
+            }
+            // PR 2270: a right click sells (command 2).
+            crate::ui::pause_menu::InGameMenuState::DropshipLoadout
+                if button == MouseButton::Right && pressed =>
+            {
+                let (x, y) = state
+                    .match_state
+                    .input
+                    .window_cursor_position(state.renderer.tactical_zoom(&state.frontend.screen));
+                let size = [
+                    state.renderer.render_width(&state.frontend.screen) as i32,
+                    state.renderer.render_height(&state.frontend.screen) as i32,
+                ];
+                crate::app::dropship_screen::with_screen(
+                    &mut state.match_state,
+                    &state.process_assets,
+                    &mut state.audio,
+                    |screen, keys, rules| {
+                        screen.right_click([x.round() as i32, y.round() as i32], size, keys, rules)
+                    },
+                );
             }
             menu if button == MouseButton::Left => {
                 let rules_source = crate::app::shell_rules::RulesSource::of(
