@@ -2051,10 +2051,11 @@ pub(super) fn refill_players(
     runtime: &crate::app::frontend::skirmish_session::MultiplayerShellRuntime,
 ) {
     let campaigns = runtime.cooperative_campaign_count();
-    let Some(lobby) = wol
-        .as_deref_mut()
-        .and_then(|visit| visit.lobby.as_deref_mut())
-    else {
+    let Some(visit) = wol.as_deref_mut() else {
+        return;
+    };
+    let show_flags = visit.shows_roster_country_flags();
+    let Some(lobby) = visit.lobby.as_deref_mut() else {
         return;
     };
     // A visitor's lobby page lists the lobby they visit.
@@ -2062,7 +2063,7 @@ pub(super) fn refill_players(
         Some(visit) => (Some(&visit.channel), &visit.members),
         None => (lobby.current.as_ref(), &lobby.members),
     };
-    let rows = match current {
+    let rows: Vec<_> = match current {
         Some(channel) if channel.kind == 0 => members
             .iter()
             .map(|member| {
@@ -2089,6 +2090,31 @@ pub(super) fn refill_players(
             .collect(),
         _ => Vec::new(),
     };
+    if show_flags {
+        // Ask once as an uncached player enters this roster. Ordinary list
+        // refreshes and ladder replies also refill these rows.
+        let mut listed: std::collections::HashSet<_> = lobby
+            .ui
+            .player_rows
+            .iter()
+            .map(|player| player.name.to_ascii_lowercase())
+            .collect();
+        let names: Vec<_> = rows
+            .iter()
+            .filter_map(|player| {
+                let key = player.name.to_ascii_lowercase();
+                (!visit.locales.contains_key(&key) && listed.insert(key))
+                    .then(|| player.name.clone())
+            })
+            .collect();
+        visit.requests.extend(
+            names
+                .chunks(32)
+                .map(|names| WolServiceRequest::RequestLocales {
+                    names: names.to_vec(),
+                }),
+        );
+    }
     lobby.ui.replace_players(rows);
     if lobby.ui.is_modern() {
         refill_lobbies(wol);

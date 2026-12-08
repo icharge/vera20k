@@ -107,6 +107,7 @@ pub fn open_art(
         background,
         &icons,
         wide,
+        dialog == crate::ui::wol_lobby::DIALOG,
     );
     let loaded = art.is_some();
     if let Some(art) = art {

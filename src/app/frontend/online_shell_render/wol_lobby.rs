@@ -83,6 +83,7 @@ pub fn paint_wol_lobby_children(
     layout: &WolLobbyLayout,
     art: Option<&WolPageArt>,
     base_names: &[String; 8],
+    country_of: impl Fn(&str) -> Option<&'static str>,
 ) -> WolLobbyPaint {
     let mut paint = WolLobbyPaint::default();
     if shell_art.skirmish_chrome().is_none() {
@@ -133,7 +134,13 @@ pub fn paint_wol_lobby_children(
     });
     let cells_of = |id: i32| match u16::try_from(id).ok()? {
         GAMES => Some(game_cells(ui, font, ping_x, row.w)),
-        PLAYERS => Some(player_cells(ui)),
+        PLAYERS => Some(player_cells(ui, |name| {
+            let flag = country_of(name)?;
+            art?.icons
+                .iter()
+                .any(|(label, _)| label == flag)
+                .then_some(flag)
+        })),
         _ => None,
     };
     // The headings, the Observe caption and the text sort buttons'
@@ -307,9 +314,12 @@ fn game_cells(
 /// The user list's cells (`0x00783C80`): the name, the clan tag, the ladder
 /// rank and the op/voice and high-score icons, each selected row filled
 /// (`LBS_MULTIPLESEL`). VERA: the modern list shows only the badge of a
-/// row's high-score cells, at its left, and every name as far right of it
-/// as the retail list's, so names line up whether or not a row has a badge.
-fn player_cells(ui: &WolLobbyState) -> Vec<CellRow> {
+/// row's high-score cells at its left. A country flag uses the start of
+/// the name's cell, leaving the name's right edge in its usual column.
+fn player_cells(
+    ui: &WolLobbyState,
+    country_of: impl Fn(&str) -> Option<&'static str>,
+) -> Vec<CellRow> {
     let (v, label) = (ShellAlign::V_CENTER, SHELL_LABEL_TEXT_RGB);
     let selected = ui.selected_players();
     (ui.player_rows.iter().enumerate())
@@ -318,9 +328,22 @@ fn player_cells(ui: &WolLobbyState) -> Vec<CellRow> {
                 filled: selected.contains(&index),
                 ..CellRow::default()
             };
-            if ui.is_modern() {
-                let x = 2 + PLAYER_NAME_X - PLAYER_BADGE_X;
-                row.text(x, 0, &player.name, v, label);
+            let modern = ui.is_modern();
+            let (mut name_x, mut name_w) = if modern {
+                (2 + PLAYER_NAME_X - PLAYER_BADGE_X, 0)
+            } else {
+                (PLAYER_NAME_X, PLAYER_NAME_W)
+            };
+            if let Some(flag) = country_of(&player.name) {
+                row.icons.push((name_x, flag));
+                let inset = country_flags::WIDTH + 2;
+                name_x += inset;
+                if name_w > 0 {
+                    name_w -= inset;
+                }
+            }
+            row.text(name_x, name_w, &player.name, v, label);
+            if modern {
                 let badge = player
                     .score_icons
                     .iter()
@@ -335,7 +358,6 @@ fn player_cells(ui: &WolLobbyState) -> Vec<CellRow> {
                 }
                 return row;
             }
-            row.text(PLAYER_NAME_X, PLAYER_NAME_W, &player.name, v, label);
             if let Some((tag, _)) = &player.clan {
                 row.text(PLAYER_CLAN_X, 0, tag, v, label);
             }
@@ -351,6 +373,44 @@ fn player_cells(ui: &WolLobbyState) -> Vec<CellRow> {
             row
         })
         .collect()
+}
+
+#[cfg(all(test, tests_app_frontend))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn country_flag_precedes_the_name_inside_the_existing_player_column() {
+        for modern in [false, true] {
+            let mut ui = WolLobbyState::new(false, modern);
+            let player = |name: &str| WolPlayerRow {
+                name: name.to_owned(),
+                icon: None,
+                clan: None,
+                rank: None,
+                score_icons: vec![("general.pcx", PLAYER_BADGE_X)],
+            };
+            ui.replace_players(vec![player("Tanya"), player("Boris")]);
+            let rows = player_cells(&ui, |name| (name == "Tanya").then_some("flag/th"));
+            let (flagged, bare) = (&rows[0], &rows[1]);
+            let (name_x, name_w, name, ..) = &flagged.texts[0];
+            let (bare_x, bare_w, bare_name, ..) = &bare.texts[0];
+            assert_eq!((name.as_str(), bare_name.as_str()), ("Tanya", "Boris"));
+            assert!(flagged.icons.contains(&(*bare_x, "flag/th")));
+            assert_eq!(*name_x - *bare_x, 16);
+            assert_eq!(
+                bare.icons,
+                [(if modern { 2 } else { PLAYER_BADGE_X }, "general.pcx")]
+            );
+            assert!(flagged.icons.contains(&bare.icons[0]));
+            if modern {
+                assert_eq!((*name_w, *bare_w), (0, 0));
+                assert_eq!(ui.press_player(0).as_deref(), Some("Tanya"));
+            } else {
+                assert_eq!(*name_x + *name_w, *bare_x + *bare_w);
+            }
+        }
+    }
 }
 
 /// `0xC3` or `0xE1` over the covered dialog; `status` is `0xC3`'s own

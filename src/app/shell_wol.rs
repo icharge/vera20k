@@ -455,6 +455,23 @@ pub fn wide_pages(wol: Option<&WolVisit>) -> bool {
 }
 
 impl WolVisit {
+    fn shows_roster_country_flags(&self) -> bool {
+        self.provider == WolProvider::TestService
+            || self
+                .live_service
+                .as_ref()
+                .is_some_and(live_service::LiveService::shows_roster_country_flags)
+    }
+
+    pub(crate) fn roster_country_flag(&self, name: &str) -> Option<&'static str> {
+        if !self.shows_roster_country_flags() {
+            return None;
+        }
+        crate::ui::wol_lobby::country_flags::for_locale(
+            *self.locales.get(&name.to_ascii_lowercase())?,
+        )
+    }
+
     fn open(saved_shuffle: bool) -> Self {
         Self {
             saved_shuffle,

@@ -420,6 +420,12 @@ pub struct LiveService {
     spawned_watch: Option<String>,
 }
 
+impl LiveService {
+    pub(super) fn shows_roster_country_flags(&self) -> bool {
+        !self.lobby.eq_ignore_ascii_case(PUBLIC_LOBBY_URL)
+    }
+}
+
 /// VERA: a match this game watches (docs/en/lobby-protocol.md "Watching"). It
 /// plays no part in it: it renews its grant with `renew_watch`, sends no
 /// `finish`, and leaves with `unwatch`.

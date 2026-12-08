@@ -202,8 +202,8 @@ pub fn badge_help(
 /// name (`0x007B5B30`). A player row passes its user record; a game row's
 /// record (`0x00780E30`) holds only the host's name, so no clan.
 /// RESIDUAL: the lobby's locale queue `0xB765F8` (filled at `0x007A73C8`
-/// and `0x007A6495`) is not ported; only the user's own locale request and
-/// VERA's player card fill the locale table.
+/// and `0x007A6495`) is not ported. The user's own locale, VERA's player card
+/// and YuriNET's roster populate the table via the service.
 fn user_help(
     wol: Option<&WolVisit>,
     lobby_globals: &WolLobbyGlobals,
