@@ -721,6 +721,32 @@ pub fn build_score_art(
     })
 }
 
+fn push_wol_country_flags(art: &mut ChromeArt<'_>) {
+    use crate::ui::wol_lobby::country_flags::{HEIGHT, IMAGES, WIDTH};
+
+    // Public-domain Flagpedia art in WOL locale order, starting at 02.
+    let Ok(strip) = image::load_from_memory_with_format(
+        include_bytes!("wol_country_flags.png"),
+        image::ImageFormat::Png,
+    ) else {
+        return;
+    };
+    let width = WIDTH as u32;
+    if strip.width() != width || strip.height() != HEIGHT * IMAGES.len() as u32 {
+        return;
+    }
+    let rgba = strip.into_rgba8();
+    for (index, label) in IMAGES.iter().enumerate() {
+        let flag = image::imageops::crop_imm(&rgba, 0, index as u32 * HEIGHT, width, HEIGHT);
+        art.push(ChromePiece {
+            label: (*label).to_owned(),
+            width,
+            height: HEIGHT,
+            rgba: flag.to_image().into_raw(),
+        });
+    }
+}
+
 /// `background` is the page's `(shape, palette)` file pair. `wide`
 /// (`[VERA] WideMainMenu=`) adds it blurred.
 pub fn build_wol_page_art(
@@ -731,6 +757,7 @@ pub fn build_wol_page_art(
     background: (&str, &str),
     icon_files: &[&str],
     wide: bool,
+    country_flags: bool,
 ) -> Option<WolPageArt> {
     let mut art = ChromeArt::new(assets, "Westwood Online page");
     let mut wide_background = None;
@@ -746,6 +773,9 @@ pub fn build_wol_page_art(
             // Kind-2 image statics key magenta (`0x006153E0`).
             art.pcx([*file], true, Need::Optional);
         }
+    }
+    if country_flags {
+        push_wol_country_flags(&mut art);
     }
     let (texture, labels) = art.pack(gpu, batch, ATLAS_NAME)?;
     Some(WolPageArt {

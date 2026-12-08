@@ -1966,6 +1966,14 @@ mod tests {
         visit
     }
 
+    #[test]
+    fn roster_country_flag_finds_the_players_locale_by_name() {
+        let mut visit = visit();
+        visit.locales.insert("tanya".into(), 28);
+        assert_eq!(visit.roster_country_flag("Tanya"), Some("flag/th"));
+        assert_eq!(visit.roster_country_flag("Boris"), None);
+    }
+
     fn servers(count: usize, selected: usize) -> WolServerList {
         WolServerList {
             servers: (0..count)

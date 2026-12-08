@@ -2088,7 +2088,7 @@ pub(super) fn refill_players(frontend: &mut FrontendState) {
         Some(visit) => (Some(&visit.channel), &visit.members),
         None => (lobby.current.as_ref(), &lobby.members),
     };
-    let rows = match current {
+    let rows: Vec<_> = match current {
         Some(channel) if channel.kind == 0 => members
             .iter()
             .map(|member| {
@@ -2115,6 +2115,28 @@ pub(super) fn refill_players(frontend: &mut FrontendState) {
             .collect(),
         _ => Vec::new(),
     };
+    // Ask once as an uncached player enters this roster. Ordinary list
+    // refreshes and ladder replies also refill these rows.
+    let mut listed: std::collections::HashSet<_> = lobby
+        .ui
+        .player_rows
+        .iter()
+        .map(|player| player.name.to_ascii_lowercase())
+        .collect();
+    let names: Vec<_> = rows
+        .iter()
+        .filter_map(|player| {
+            let key = player.name.to_ascii_lowercase();
+            (!visit.locales.contains_key(&key) && listed.insert(key)).then(|| player.name.clone())
+        })
+        .collect();
+    visit.requests.extend(
+        names
+            .chunks(32)
+            .map(|names| WolServiceRequest::RequestLocales {
+                names: names.to_vec(),
+            }),
+    );
     lobby.ui.replace_players(rows);
     if lobby.ui.is_modern() {
         refill_lobbies(frontend.wol.as_mut());

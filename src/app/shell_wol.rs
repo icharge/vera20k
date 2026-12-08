@@ -369,6 +369,12 @@ pub(crate) fn wide_pages(wol: Option<&WolVisit>) -> bool {
 }
 
 impl WolVisit {
+    pub(crate) fn roster_country_flag(&self, name: &str) -> Option<&'static str> {
+        crate::ui::wol_lobby::country_flags::for_locale(
+            *self.locales.get(&name.to_ascii_lowercase())?,
+        )
+    }
+
     fn open(saved_shuffle: bool) -> Self {
         Self {
             saved_shuffle,
