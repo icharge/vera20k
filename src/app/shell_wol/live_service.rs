@@ -820,12 +820,9 @@ pub(super) fn poll(state: &mut AppState) -> Option<Instant> {
         }
         match LiveService::new() {
             Ok(service) => {
-                state
-                    .frontend
-                    .wol
-                    .as_mut()
-                    .expect("checked visit")
-                    .live_service = Some(service)
+                let visit = state.frontend.wol.as_mut().expect("checked visit");
+                visit.roster_country_flags = service.shows_roster_country_flags();
+                visit.live_service = Some(service);
             }
             Err(error) => {
                 // Only answer once the user enters the online flow.
