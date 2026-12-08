@@ -44,8 +44,10 @@ pub(crate) fn launcher_values_from_profile(
         ares: profile.ares(),
         kratos: profile.kratos(),
         npatch: profile.npatch(),
+        phobos: profile.phobos(),
         graphics_api: profile.graphics_api(),
         color_vision: profile.color_vision(),
+        font: profile.font(),
         // Without an HD art pack the list shows Off whatever was saved.
         hd_look: crate::ui::main_menu_dialogs::options::HdLook::from_on(
             profile.hd_art_on() && crate::render::hd_art::pack_available(),
@@ -138,6 +140,7 @@ pub(crate) fn dispatch_launcher_preview_event(
         // opened its files with.
         E::AresSelected(setting) => settings.choose_ares(setting),
         E::KratosSelected(setting) => settings.choose_kratos(setting),
+        E::PhobosSelected(setting) => settings.choose_phobos(setting),
         E::NpatchSelected(setting) => settings.choose_npatch(setting),
         // Read at the next start (`startup_backend`): this launch keeps the
         // API it draws through.
@@ -147,6 +150,10 @@ pub(crate) fn dispatch_launcher_preview_event(
         E::ColorVisionModeSelected(mode) => settings.choose_color_vision(mode),
         // The frame reads the switch every frame.
         E::HdLookSelected(look) => settings.show_hd_art(look.is_on()),
+        E::FontSelected(font) => {
+            settings.choose_font(font);
+            renderer.bit_font.set_noto(font.uses_noto());
+        }
         // Applied at once, like Full Screen: the window moves to the picked
         // screen (or back to the system's choice) before the page is accepted.
         E::DisplaySelected(display) => {
@@ -173,6 +180,12 @@ pub(crate) fn dispatch_launcher_preview_event(
                 &tag,
             ) {
                 settings.choose_language(tag);
+                // Android can kill a backgrounded app without delivering a
+                // window close event, so keep the chosen language on disk at
+                // once instead of waiting for Options to close back to the
+                // main menu.
+                #[cfg(target_os = "android")]
+                super::persist_options_profile(config, settings);
             }
         }
         E::SetWindowSizeRequested => platform.restore_launch_window(),
@@ -251,13 +264,15 @@ fn apply_box(
             let _ =
                 App::ensure_skirmish_shell_chrome(renderer, shell_art, process_assets, settings);
         }
-        C::MouseWheelZoom if !on => crate::app::input::camera::reset_view_distance(
-            platform,
-            renderer,
-            &frontend.screen,
-            match_state,
-            settings,
-        ),
+        C::MouseWheelZoom if !on && !crate::app::input::camera::player_zooms(settings) => {
+            crate::app::input::camera::reset_view_distance(
+                platform,
+                renderer,
+                &frontend.screen,
+                match_state,
+                settings,
+            )
+        }
         C::LockCursor => platform.choose_cursor_lock(on),
         C::VeraIcon => show_vera_icon(platform, config, settings, on),
         C::VSync => App::sync_present_mode(platform, &mut renderer.gpu, settings),
@@ -514,6 +529,25 @@ mod tests {
         }
     }
 
+    /// The Extensions page starts on the retained profile's Phobos value, so
+    /// opening Options never shows Auto for a game whose next start reads On
+    /// or Off.
+    #[test]
+    fn phobos_setting_reaches_the_dialog_from_the_profile() {
+        use crate::util::extension_setting::ExtensionSetting;
+
+        let mut profile = RetailOptionsProfile::default();
+        for setting in [ExtensionSetting::On, ExtensionSetting::Off] {
+            profile.choose_phobos(setting);
+            assert_eq!(
+                launcher_values_from_profile(&profile).phobos,
+                setting,
+                "Phobos={}",
+                setting.ini_value()
+            );
+        }
+    }
+
     /// Game Controls' Medium Detail shows as High on the page's two-step
     /// slider, so closing the page must not write a slider nobody moved, even
     /// when another control changed. The main menu's accept still writes all.
@@ -598,6 +632,7 @@ mod tests {
             (C::YrOriginalStyle, true),
             (C::SkipIntro, true),
             (C::MouseWheelZoom, true),
+            (C::ScrollWheelQueue, true),
             (C::ShiftQueue, true),
         ] {
             profile.tick_box(id, on);
@@ -609,6 +644,7 @@ mod tests {
         assert!(booleans[C::YrOriginalStyle]);
         assert!(booleans[C::SkipIntro]);
         assert!(booleans[C::MouseWheelZoom]);
+        assert!(booleans[C::ScrollWheelQueue]);
         assert!(booleans[C::ShiftQueue]);
     }
 }

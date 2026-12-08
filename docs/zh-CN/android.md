@@ -12,20 +12,26 @@ lang: zh-CN
 
 ## 目录结构
 
-Android 专属的一切都在 `android/` 下：它既是 `vera20k-android` 这个 Cargo 包，也是 Gradle 工程根目录。
+Android 的 Activity、Java/Kotlin 桥接层与原生库位于 `android/` 下：它既是 `vera20k-android` 这个 Cargo 包，也是 Gradle 工程根目录。它们写入的平台无关队列（`src/util/android_*`）位于共享 crate 中，桌面构建在不安装钩子的情况下即可正常编译。
 
 | 路径 | 是什么 |
 |---|---|
 | `android/lib_main/` | `vera20k-android` cdylib（`libvera20k_android.so`）：`android_main`、工作目录修正，以及交给 `vera20k::entry::run_with_loop` 的交接。它安装引擎通过静态量访问的钩子——文本输入桥（`util::android_ime`）、显示内边距、启动器图标、设备标识、Wi-Fi 绑定与地图图片启动——函数体是 `#![cfg(target_os = "android")]`，桌面构建编译为空。`build.rs` 链接 `-Wl,--wrap=pthread_create`，把游戏线程的栈抬到 8 MiB。 |
 | `android/lib_mappic/` | `vera20k-mappic` cdylib（`libvera20k_mappic.so`）：`MapPictureService.nativeRun`，调用 `app::run_map_picture_helper` 绘制菜单写下的请求。它链接客户端时关掉 `ui-fonts`，因此不内嵌后备字体，并声明客户端 Android 胶水仍引用的 `android_main`/`__wrap_pthread_create` 符号。 |
-| `android/app/` | 唯一的 Gradle 模块：`VeraActivity`，`hasCode="true"`。 |
-| `android/app/src/main/java/org/vera20k/VeraActivity.kt` | 启动系统文件夹选择器，或针对 ZIP 的文件选择器，并通过 Android 的 `ContentResolver` 读取所选内容（[导入游戏文件](#importing-the-game-files)）。它还负责 BACK：预测式返回手势用 `OnBackPressedCallback`，`KEYCODE_BACK` 键用 `dispatchKeyEvent`——关闭侧滑跟手动画（预测式返回）的设备发的是后者。 |
-| `android/app/src/main/java/org/vera20k/AssetImportJob.kt` | 负责导入准入、取消、安全目标路径、解包 ZIP、完成副本的原子发布，以及清理被杀死的导入留下的残留。其文件系统测试跑在 JVM 上。 |
-| `android/app/src/main/jniLibs/` | `cargo ndk -o` 写出两个库的位置：`libvera20k_android.so` 与 `libvera20k_mappic.so`。生成物，已被 git 忽略。 |
+| `android/vera-activity/` | 库模块（`com.android.library`，命名空间 `org.vera20k`）：包含 `VeraActivity`、触摸 HUD、辅助组件、资源与内置地图、带 `android:process="${veraGameProcess}"` 的活动清单项，以及 Rust 库落地的 `jniLibs/`。JVM 测试位于其 `src/test`。 |
+| `android/app/` | 独立引擎 APK：位于 `:vera-activity` 之上的薄应用模块（`applicationId` 为 `org.vera20k`），负责启动器图标别名、版本号、签名与 ABI 列表，并将 `veraGameProcess` 设为自身进程以保持单进程运行。 |
+| `android/vera-activity/src/main/java/org/vera20k/VeraActivity.kt` | 启动系统文件夹选择器，或针对 ZIP 的文件选择器，并通过 Android 的 `ContentResolver` 读取所选内容（[导入游戏文件](#importing-the-game-files)）；同时提供硬件指针、触控笔、Credential Manager 与虚拟 Autofill 的 JNI 方法。它还负责 BACK：预测式返回手势用 `OnBackPressedCallback`，`KEYCODE_BACK` 键用 `dispatchKeyEvent`——关闭侧滑跟手动画（预测式返回）的设备发的是后者。 |
+| `android/vera-activity/src/main/java/org/vera20k/WolCredentials.kt` | WOL 登录使用的系统 Credential Manager 客户端：已存密码选择与创建密码保存。 |
+| `android/vera-activity/src/main/java/org/vera20k/AutofillOverlayView.kt` | 覆盖在 GameActivity 表面上的透明 `View`，将 WOL 账号表单字段作为带屏幕矩形、提示类型与焦点的虚拟 `ViewStructure` 节点暴露给 Google 密码管理器。 |
+| `android/vera-activity/src/main/java/org/vera20k/AssetImportJob.kt` | 负责导入准入、取消、安全目标路径、解包 ZIP、完成副本的原子发布，以及清理被杀死的导入留下的残留。其文件系统测试跑在 JVM 上。 |
+| `android/vera-activity/src/main/jniLibs/` | `cargo ndk -o` 写出两个库的位置：`libvera20k_android.so` 与 `libvera20k_mappic.so`。生成物，已被 git 忽略。 |
 | `src/app/input/android_back.rs` | BACK 的按键队列与对局内标志。按键会被存下、绝不丢弃，并通过其代理唤醒事件循环，空闲的外壳页也会在下一帧应答；该标志只决定活动是否让系统边缘手势通过。 |
 | `src/app/handler.rs`（BACK 路由） | `App::android_back`：先弹框（VERA 对话框、网络房间的游戏选项、开始游戏的校验），再是外壳自己的消息框、对局内的 Escape 边缘，最后是当前页面的返回（`App::android_back_page`）。每个映射都走与屏幕上控件相同的所有者，BACK 与按钮因此不会走偏。 |
 | `src/entry.rs` | 与桌面二进制共用的启动逻辑：日志、panic 钩子、横幅、事件循环、退出状态。`main.rs` 现在只剩 CLI 开关加一次调用。 |
 | `src/util/display_insets.rs` | 屏幕左上角的挖孔与圆角内边距。活动按屏幕像素从窗口内边距量出两者；`frame_offset` 把它们换算成渲染帧单位，消息栏与性能面板据此内移。 |
+| `src/util/android_credentials.rs` | `WolCredentials.kt` 与 WOL 外壳之间的平台无关队列；桌面构建不安装钩子。 |
+| `src/util/android_autofill.rs` | 将 WOL 表单的 `EditableSnapshot` 发布到虚拟 Autofill 覆盖层，并接收回填文本。 |
+| `src/util/android_editable.rs` | 共享的编辑框快照：id、屏幕矩形、文本、光标、组合区间、焦点、自动填充提示与输入类型；当前由 Autofill 消费，未来 IME 光标锚点亦可复用。 |
 
 库名必须保持同步：crate 是 `vera20k-android`，产物就是 `libvera20k_android.so`。GameActivity 不带 `android.app.lib_name` 元数据，因此 `VeraActivity` 的伴生对象自己加载该库，`MapPictureService` 也以同样方式加载 `libvera20k_mappic.so`。
 
@@ -55,12 +61,12 @@ rustup target add aarch64-linux-android
 #    cargo-ndk otherwise links at its default level (21) and fails with
 #    "ld.lld: error: unable to find library -laaudio".
 $env:CARGO_PROFILE_SHIPPING_STRIP = "symbols"
-cargo ndk -t arm64-v8a --platform 26 -o android\app\src\main\jniLibs build `
+cargo ndk -t arm64-v8a --platform 26 -o android\vera-activity\src\main\jniLibs build `
   --profile shipping -p vera20k-android --no-default-features
 
 # 1b. The map-picture helper library, in a Cargo run of its own: in one with
 #     the game's library it would get that library's 27 MB of fallback fonts.
-cargo ndk -t arm64-v8a --platform 26 -o android\app\src\main\jniLibs build `
+cargo ndk -t arm64-v8a --platform 26 -o android\vera-activity\src\main\jniLibs build `
   --profile shipping -p vera20k-mappic
 
 # 2. Package. Point android\local.properties at the SDK first:
@@ -106,12 +112,12 @@ sccache --show-stats                  # hits, misses, cache location
 
 ## 高清地图预览
 
-地图列表先绘制自己的缩略图，直到所选地图更清晰的图片到达，与桌面版一致。在 Android 上，隐藏的 `--map-picture` 运行无法按桌面方式启动：`current_exe()` 是 `/system/bin/app_process64`，而裸 app_process 会以 `Error changing dalvik-cache ownership` 中止。因此该运行放在自己的进程里。
+在所选地图更清晰的图片到达之前，预览框在地图自身缩略图的位置显示黑色，与桌面版一致。在 Android 上，隐藏的 `--map-picture` 运行无法按桌面方式启动：`current_exe()` 是 `/system/bin/app_process64`，而裸 app_process 会以 `Error changing dalvik-cache ownership` 中止。因此该运行放在自己的进程里。
 
 1. 菜单写入 `files/tmp/mappic-request`：桌面运行会收到的参数，一行一个，包括地图、其 SHA-256、PNG 路径、游戏的 mod 与 RA2 模式（`map_picture::start_helper`、`MapPictureRequest::run_args`）。只有上一个的进程结束后才会启动新的辅助进程，这释放了它对 `files/tmp/mappic.lock` 持有的锁（`map_picture::helper_ended`）：若启动时撞上仍在结束的进程，该运行会在那里执行并随它一起丢失。
 2. `util::mappic::start` 到达 `VeraActivity.startMapPicture`，在 `:mappic` 进程中启动 `MapPictureService`。用服务而不是活动：启动活动会暂停游戏自己的活动，winit 会丢掉表面与音频，一张图片就会让菜单冻结数秒。
 3. 服务加载 `libvera20k_mappic.so`；其 JNI 入口取服务的 files 目录，作为数据文件夹，日志写到 `files/logs/map-picture.log`，并在 8 MiB 线程上调用 `app::run_map_picture_helper`。它像桌面运行接收参数那样接收请求的版本与 mod，在同样的时限后自行结束（`map_picture::watch_lifetime`），并把同一套会话——真实渲染器、地图自己的预览位置、起始标记——画进离屏 GPU 帧（`GpuContext::new_offscreen`、`PlatformWindow::headless`）而不是窗口，完成后进程被杀，下一张图片从干净的地图开始。
-4. 菜单轮询 PNG（`app::map_picture::pictures::poll_helper`），图片落地后丢弃缓存的缩略图。辅助进程在拿到锁后删除请求（`map_picture::take_request_file`），因此没有出图就结束的会在下次轮询时被发现（`map_picture::helper_done_with_request`），挂起的则像桌面运行一样超时；两种情况都把该地图记为失败。对局开始或取消勾选高清地图预览时仍在绘制的辅助进程会在自己的进程里完成：菜单不再等它，下一个辅助进程在它结束后启动。请求进行中，预览框显示 `VERA:MapPictureRendering`（“正在渲染高清地图图片……”），用外壳的黄色写在半透明底板上。
+4. 菜单轮询 PNG（`app::map_picture::pictures::poll_helper`），图片落地后取代黑色。辅助进程在拿到锁后删除请求（`map_picture::take_request_file`），因此没有出图就结束的会在下次轮询时被发现（`map_picture::helper_done_with_request`），挂起的则像桌面运行一样超时；两种情况都把该地图记为失败。对局开始或取消勾选高清地图预览时仍在绘制的辅助进程会在自己的进程里完成：菜单不再等它，下一个辅助进程在它结束后启动。请求进行中，预览框显示 `VERA:MapPictureRendering`（“正在渲染高清地图图片……”），用外壳的黄色写在半透明底板上。
 
 辅助进程是客户端的第二份拷贝，因此通过 `ui-fonts` 特性省掉 Noto/Unifont 后备字体（27.3 MB）；其起始标记的数字来自原版 GAME.FNT。只有 Android 构建读取该特性：其他构建无论特性如何都有字体，而游戏库会打开它（`android/lib_main/Cargo.toml`）。它不进入联网构建检查。辅助进程保留 Wasm 引擎：该运行会像对局一样加载地图与 mod 的 Wasm 模块，没有它们就无法加载这类地图。
 
@@ -150,6 +156,8 @@ adb shell am start -n org.vera20k/org.vera20k.VeraActivity `
 
 - `res/mipmap-*/ic_launcher_vera*.png`：来自 macOS 标题栏标志的 VERA 徽标（`src/app/title_bar_logo@2x.png` 左侧 40 x 44 像素），衬在安静的雷达上。它是默认值，因为 `[VERA] VeraIcon` 仅在 Android 上默认开启，它也是设置里与固定 mod 快捷方式上的应用图标。
 - `res/mipmap-*/ic_launcher_retail*.png`：来自 `.github/release/icon.png`，即发布包已带的红星，取消勾选 VERA Icon 框时选用。
+
+生成的 `ic_launcher_vera*.png` 文件与 `res/drawable-nodpi/splash_hero.jpg` 属于独立的 VERA20K 品牌美术资源，保留所有权利（All Rights Reserved），不采用 GPLv3 授权（参见 [`LEGAL.md`](../../LEGAL.md#vera20k-branding)）。
 
 红星是游戏美术，不是我们的：Command & Conquer、Red Alert 与 Yuri's Revenge 是 Electronic Arts Inc. 的商标，程序图标是 Red Alert 2 的红星，归 Electronic Arts 所有。VERA20k 与 Electronic Arts 无隶属关系，也未获其背书。`.github/release/README.txt.in` 与 Windows 版本资源对发布包作同样声明。
 
@@ -235,11 +243,23 @@ BACK 永远交给游戏；活动绝不因它结束任务。对局把它当作 Es
 
 对局中，鼠标、笔或触控板产生的 BACK 是该设备自己的按键，不是导航：Android 会为鼠标右键抬起一个，而指针桥已处理该键，因此 `dispatchKeyEvent` 丢弃它，而不是打开暂停菜单。在菜单里它像任何 BACK 一样是页面返回，所以鼠标的返回键仍会离开页面。
 
+## WOL 凭据
+
+在线登录表单通过 `WolCredentials.kt`（`androidx.credentials`）接入 Android 的 Credential Manager。它只需要 Activity 而无需真实的 `EditText`，因此可直接工作在 GameActivity 表面之上：打开表单时会向系统凭据提供方请求已保存的密码（离开表单或打开弹窗时通过 `CancellationSignal` 取消），并将结果回填到用户名/密码 `Edit` 节点。仅在大厅接受登录（`http::Response::Authenticated`）后才向系统提议保存密码，覆盖登录、注册与密码重置流程，同时对刚由凭据提供方填入的同一组凭据跳过重复保存提示。凭据仍由系统保管，现有的 `Account.json` 登录令牌则在无可用提供方（例如缺少 GMS 的构建）时作为回退保留。提供方缺失或报错都会被捕获并记录日志，不会导致崩溃，手动输入保持完整可用。
+
+`src/util/android_credentials.rs` 是平台无关队列：Android crate 安装其 JNI 钩子（`request`、`cancel`、`save`），外壳在 `shell_wol::poll` 中消费结果，桌面构建则不安装钩子。
+
+`src/util/android_editable.rs` 持有共享的 `EditableSnapshot`：字段 id、屏幕矩形、文本、光标、组合区间、焦点、自动填充提示与输入类型。当前由 Autofill 消费，未来 IME 光标锚点亦可直接复用该快照而无需重新遍历 GUI 表单。`login::sync_autofill` 根据 `WolAccountForm` 与 GUI 编辑框状态构建快照（跳过已记住令牌的 `********` 占位符，避免被上报为真实密码）；Android Autofill 覆盖层再把每个字段转换为 `ViewStructure` 子节点。
+
+同一套表单还通过覆盖在 GameActivity 表面上的透明 View（`AutofillOverlayView.kt`）暴露虚拟 Autofill 节点。`login::sync_autofill` 发布每个账号字段的 id、提示（username、password、仅在注册/重置时使用的 `newPassword`、email）、输入类型、矩形和文本。在创建账号（`FormKind::Register`）时，邮箱行与密码行相互隔离：聚焦邮箱时仅暴露 `emailAddress`（确保 Google 自动填充给出已存邮箱而非之前保存的 `org.vera20k` 用户名），聚焦密码/确认密码时仅暴露 `newUsername` + `newPassword` 而不包含邮箱，聚焦用户名时在密码未填写前隐藏 Autofill（生成或填写密码后则保持凭据会话活跃但不弹窗，以便修改用户名时通过 `notifyValueChanged` 同步更新）。`AutofillVirtualState` 会将每次更新原子暂存至 `endFields`，在可见的 `(id, hint)` 结构变化时重启 Autofill 会话（在 `notifyViewEntered` 之前调用 `cancel()`），文本变化时仅发 `notifyValueChanged`，仅在焦点或屏幕位置变化时发 `notifyViewExited`/`notifyViewEntered`，`autofill()` 则通过单次原子 JNI 批处理（`nativeAutofillBatch`）回填整组数据。这样 Google 密码管理器就能在创建账号时提供强密码生成而不污染邮箱行，并在邮箱验证码校验步骤期间保持注册字段存活，直到 `connect_succeeded` 时提交会话（仅在退出或登录失败时取消）。每个子节点按虚拟 id 升序通过 `ViewStructure.setDimens`（API 名称为 `setDimens`，而非 `setDims`）设置相对父视图的边界，`AutofillManager.notifyViewEntered` 则叠加覆盖层的 `getLocationOnScreen` 偏移，确保多窗口与分屏模式下弹窗对齐。
+
+切换表单或可见字段时，Android 会收到一组新的虚拟字段 ID。在同一表单中编辑文本时，ID 保持不变。这样即使自动填充结果延迟返回，也只会填入原来的表单。
+
 ## 触摸聊天
 
 开启[触摸控制](#touch-controls)时，点 **Chat**、输入一行、点 **Send**。关闭时，长按消息栏打开其编辑框，点栏发送。该编辑框的文本经 `util::android_ime` 来自平台输入法：winit 0.30 的 Android 后端不投递 `WindowEvent::Ime`，因此桥每帧读取平台文本状态，用聚焦的编辑框播种，并把变化交给该屏幕自己的输入路径。正在进行的组合由 GUI 库绘制：`GuiStyle::ime`（默认 `true`）为页面聚焦的 `Edit` 绘制，涵盖选择器的搜索行与设置房间的聊天。只有对局内消息栏——GUI 树之外的唯一编辑框——仍自绘。库的 `ImeEvent`（`Preedit`/`Commit`/`Enabled`、`focus_rect`）已规定但引擎尚未使用，待其所有者接线后将取代本桥。
 
-这些编辑框属于 GUI 库（`gui/`、`docs/en/gui-library-api.md`）：每个外壳页面把自己的 `Edit` 节点保存在 `vera20k_gui` 树中——外壳唯一的 `DialogController`、WOL 大厅自己的树、设置页与已存种子浏览器、已存游戏浏览器——因此桥向当前页面拥有的树询问聚焦编辑框，并从中取用于播种平台缓冲的文本与光标、候选窗口所需的节点矩形，以及输入法密码标志所需的 `Prop::Password`。完成的文本与每次退格回到该屏幕自己的按键入口（`handle_wol_key`、`shell_lan::key_press`、`multiplayer_setup::key_press`、`choose_map_search_text`、已存游戏浏览器的），即桌面端键入字符所走的路径。没有屏幕自持 IME 状态；对局内消息栏是 GUI 树之外的唯一编辑框，保留它一直有的桥。
+这些编辑框属于 GUI 库（`crates/gui/`、`docs/en/gui-library-api.md`）：每个外壳页面把自己的 `Edit` 节点保存在 `vera20k_gui` 树中——外壳唯一的 `DialogController`、WOL 大厅自己的树、设置页与已存种子浏览器、已存游戏浏览器——因此桥向当前页面拥有的树询问聚焦编辑框，并从中取用于播种平台缓冲的文本与光标、候选窗口所需的节点矩形，以及输入法密码标志所需的 `Prop::Password`。完成的文本与每次退格回到该屏幕自己的按键入口（`handle_wol_key`、`shell_lan::key_press`、`multiplayer_setup::key_press`、`choose_map_search_text`、已存游戏浏览器的），即桌面端键入字符所走的路径。没有屏幕自持 IME 状态；对局内消息栏是 GUI 树之外的唯一编辑框，保留它一直有的桥。
 
 键盘为玩家点按的编辑框升起。落在 GUI `Edit` 上的按压会武装它（`util::android_ime::arm`，由外壳对话框控制器记录），因为页面打开时就给编辑框聚焦：没有这次点按，进入局域网大厅、设置房间或选择地图会把键盘压在页面上。WOL 大厅与存档命名提示无需点按就请求键盘。
 
@@ -278,7 +298,39 @@ Android 上战场填满窗口，因此屏幕的挖孔与圆角弧覆盖游戏绘
 
 单指在战场上拖动框选，双击自己的某个单位选中同类型的可见单位，按住单位查看。双指拖动移图，捏合缩放；无论鼠标滚轮缩放是否开启，捏合都缩放。左下的摇杆也能移动镜头且不改变选择。打开 **Teams**：按住队伍编号分配当前选择，再点按召回。
 
-**Orders** 提供攻击移动、强制攻击与其他键盘命令；按住攻击移动或强制攻击可让其保持待发。点 **Base** 或 **Alert** 居中地图。触摸控制在游戏内菜单前让位，鼠标与触控笔仍保留各自的战场输入。
+**Orders** 提供攻击移动、强制攻击与其他键盘命令；按住攻击移动或强制攻击可让其保持待发。点 **Base** 或 **Alert** 图标居中地图。触摸控制在游戏内菜单前让位，鼠标与触控笔仍保留各自的战场输入。
+
+在宽屏设备上（`smallestScreenWidthDp >= 600`，折叠屏展开合盖与分屏缩放时动态重算），底部分类栏左侧会显示拖动手柄（`⋮⋮`，`DockLayout.kt`）：长按 250 ms 即可以手柄中心为锚点拖动分类栏，松手在上半屏或下半屏时分别吸附到顶部信息栏下方或右下角默认位置（偏好保存在 `SharedPreferences`），分类栏贴靠顶部时生产抽屉同步下移至其下方。手机端保持底部固定并隐藏手柄；观战、回放与实时观战模式同样隐藏手柄，瞄准、菜单或手势取消会中止拖动。在 API 31+ 上，`TouchHud.kt` 会同时查询 `displayCutout` 与 `WindowInsets.getRoundedCorner`：宽屏避开四角圆角，手机端仅在左右避开圆角而垂直方向保持原挖孔内边距，避免圆角挤压抽屉行数。布局完成后，覆盖层以窗口比例上报打开的 `drawer`、`dock` 与完整 `safe` 安全区（`{"c":"drawer"}`、`{"c":"dock"}`、`{"c":"safe"}`，在菜单与回放期间照常放行、关闭触摸控制时清零），供 `app::presentation::super_timers` 将超武计时条保持在打开抽屉的左侧、底部分类栏的上方，或贴顶分类栏下方的安全区右下角；未上报矩形的覆盖层（如浏览器触摸 HUD）回退到 52 dp 底部抬升，紧凑计时条的折叠行数上限与各平台保持一致。
+
+顶部栏、分类栏与 **Base**、**Alert** 按钮采用 44 dp 的 Material Symbols 矢量图标，建造抽屉的生产标签页则采用 44 dp 的 RA2 风格实心矢量图标（`ic_hud_*.xml`），全部随当前阵营配色板着色并保留本地化的无障碍标签（`contentDescription` 与 `tooltipText`）。资金与电力拆分为独立图标块（盟军用 `ic_hud_money`，苏军与尤里用 `ic_hud_ruble`，资金按区域格式显示；电力用 `ic_hud_power` 显示 `out / drain`，低电时切为警告色），**Repair** 与 **Sell** 也置于分类栏中各分类切换键旁。在回放播放与实时观战期间（`"replay"` / `"watching"`），**Chat**、分类栏与抽屉都会隐藏，右上角 **Menu** 图标切为 **Close**（`ic_hud_close`），命令过滤器仅放行 `Menu`、`CloseInfo`、`Pan`、`Base`、`Event` 及布局矩形上报；点按 **Close** 会在 `app::mobile_hud` 中记下 `LeaveRequest`（`Replay` 或 `Watching`），由 `frame.rs` 消费以返回回放列表（`ReturnToReplays`）或退出实时观战（`keep_running_for_exit`）。
+
+当建筑、防御或在线超级武器就绪可放置或释放时，`app::mobile_hud` 会发布 `"factoryReady"` 与 `"superReady"`，`TouchHud.kt` 按固定 1.33 秒周期（亮 665 ms、暗 665 ms，基于 `SystemClock.uptimeMillis()`，不受模拟倍速影响）在 `PanelColor` 与 `ActiveColor` 之间闪烁对应控件。抽屉关闭时，分类栏中的建造（`ic_hud_factory`）或超武（`ic_hud_powers`）键闪烁；建造抽屉打开时，就绪的建筑/防御行闪烁自身背景框，若就绪项在另一标签页则对应未激活标签页闪烁；超武抽屉打开时，每个就绪的超武行闪烁。
+
+| 区域 | 图标资源 | 对应功能 |
+|---|---|---|
+| 顶部栏 | `ic_hud_money.xml` | 盟军资金显示块（按当前语言区域格式化整数）。 |
+| 顶部栏 | `ic_hud_ruble.xml` | 苏军与尤里资金显示块（按当前语言区域格式化整数）。 |
+| 顶部栏 | `ic_hud_power.xml` | 电力显示块（`out / drain`，低电时切换警告色；无电力数据时隐藏）。 |
+| 顶部栏 | `ic_hud_chat.xml` | 打开对局内聊天对话框（回放播放与实时观战期间隐藏）。 |
+| 顶部栏 | `ic_hud_menu.xml` | 正常对局中打开暂停菜单（`{"c":"menu"}`）。 |
+| 顶部栏 | `ic_hud_close.xml` | 在回放播放与实时观战期间替换 `ic_hud_menu.xml`，用于返回回放列表或退出实时观战。 |
+| 地图工具 | `ic_hud_base.xml` | 将镜头居中到己方基地（`{"c":"base"}`）。 |
+| 地图工具 | `ic_hud_alert.xml` | 将镜头居中到最近的雷达警报（`{"c":"event"}`）；仅在警报存在时显示。 |
+| 分类栏 | `ic_hud_repair.xml` | 切换建筑维修模式（`{"c":"repair"}`，激活时高亮）。 |
+| 分类栏 | `ic_hud_sell.xml` | 切换建筑变卖模式（`{"c":"sell"}`，激活时高亮）。 |
+| 分类栏 | `ic_hud_factory.xml` | 打开/关闭 **Build** 生产抽屉；抽屉关闭且有建筑或防御就绪时闪烁。 |
+| 分类栏 | `ic_hud_orders.xml` | 打开/关闭 **Orders** 命令抽屉（攻击移动、强制攻击、单位指令、维修/变卖及选中建筑操作）。 |
+| 分类栏 | `ic_hud_teams.xml` | 打开/关闭 **Teams** 编队抽屉（长按分配 1–5 队，点按召回）。 |
+| 分类栏 | `ic_hud_units.xml` | 打开/关闭 **Units** 单位抽屉（已选单位统计、按兵种选中作战单位、取消选择）。 |
+| 分类栏 | `ic_hud_powers.xml` | 存在超级武器时打开/关闭 **Powers** 超武抽屉；抽屉关闭且有超武就绪时闪烁。 |
+| 建造标签页 | `ic_hud_structures.xml` | 切换到建筑生产标签页（`tab: 0`）；未激活且有建筑就绪时闪烁。 |
+| 建造标签页 | `ic_hud_defences.xml` | 切换到防御生产标签页（`tab: 1`）；未激活且有防御就绪时闪烁。 |
+| 建造标签页 | `ic_hud_infantry.xml` | 切换到步兵生产标签页（`tab: 2`）。 |
+| 建造标签页 | `ic_hud_vehicles.xml` | 切换到载具生产标签页（`tab: 3`；四栏模式下同时包含空军与海军，六栏模式下仅含载具）。 |
+| 建造标签页 | `ic_hud_aircraft.xml` | 切换到飞行器生产标签页（`tab: 4`，六栏模式开启时显示）。 |
+| 建造标签页 | `ic_hud_naval.xml` | 切换到海军生产标签页（`tab: 5`，六栏模式开启时显示）。 |
+
+`DrawerWidth.kt`（`drawerWidthPx`）按本局已显示过的最宽行标题或详情测量抽屉宽度，四栏模式下限 184 dp（四个 44 dp 图标标签页加内边距），开启实验性六栏模式（`[VERA] ExperimentalMaster=` + `[VERA] SidebarSixTabs=`，建造抽屉在四栏与六栏间实时切换）时下限 272 dp，软上限 240 dp（随 `fontScale` 缩放且不超过可用安全宽度）。宽度单调增长，翻页或解锁新项目时抽屉不会突然变窄，并在新对局、配置变化、标签数量变化或语言切换时重置；较长的行标题最多折成两行（均衡换行并启用常规连字符），而不是突破软上限拉宽抽屉。全部 49 条触摸 HUD 字符串（`touch_hud.xml`）已提供 13 种语言本地化（`en`、`zh-CN`、`zh-TW`、`de`、`es`、`pt-BR`、`ru`、`ko`、`sv`、`tr`、`ar`、`th`、`vi`）。由于引擎所选语言可与 Android 系统语言不同且能在对局暂停菜单中实时切换，`app::mobile_hud` 会发布 `"lang"`（`i18n::selected_language()`），`TouchHud.kt` 据此构建本地化 `Context`（`createConfigurationContext`），无需重启即可即时刷新 `layoutDirection`（阿拉伯语切为 RTL）、所有按钮文本、图标说明、镜头摇杆标签、聊天对话框、资金数字格式与抽屉宽度。在 Android 上，于启动器选项页选择语言还会立即将选项配置落盘（`persist_options_profile`），外壳页面标题、缓存的选项标签、语言下拉项以及对局内游戏速度/音量标题也随之实时刷新（按返回键/Escape 会先关闭打开的启动器选项下拉列表）。
 
 残留：
 

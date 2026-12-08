@@ -4,6 +4,7 @@
 
 mod events;
 mod http;
+mod launcher_sign_in;
 mod maps;
 mod match_start;
 mod operations;
@@ -26,8 +27,8 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::Value;
 
 use super::{
-    NET_STATUS_LOST, WolPage, WolVisit, in_match, lobby, lobby_phrases, lobby_watches, quick_match,
-    service, translation,
+    NET_STATUS_LOST, WolPage, WolVisit, in_match, lobby, lobby_phrases, quick_match, service,
+    translation,
 };
 use super::{
     WolApiStatus, WolLoginAccepted, WolProvider, WolServer, WolServerList, WolServiceEvent,
@@ -61,7 +62,7 @@ use match_start::{
     poll_spawned_exit, poll_watch, prepare_watch, spawned_visit_mut,
 };
 pub(crate) use match_start::{begin_spawned_match, end_spawned_match};
-pub(crate) use requests::local_choices_agreed;
+pub(crate) use requests::local_options_ready;
 use requests::{
     MapTooSmall, accepted_choices_match, canonical_options, local_agreement, local_map_status,
     options, poll_start_preparation, request_service, request_setup, restore_accepted_options,
@@ -71,7 +72,13 @@ use responses::{
     validate_online_identity,
 };
 pub(crate) use responses::{DecodedRelayGrant, decode_external_relay_grant};
-pub(super) use sign_in::remembered_name;
+pub(super) use launcher_sign_in::{
+    Offer as LauncherOffer, VISIT_WAIT as LAUNCHER_VISIT_WAIT, failed_note as launcher_failed_note,
+};
+pub(crate) use launcher_sign_in::LauncherSignIn;
+pub(super) use sign_in::{
+    expire_launcher_exchange, launcher_offer, launcher_pending, remembered_name,
+};
 use sign_in::{
     forget_deleted_account, forget_sign_in, remember_online_name, remember_sign_in, settings_dir,
     sign_in_credential,
@@ -411,6 +418,9 @@ pub(super) struct LiveService {
     lobby: String,
     /// The current sign-in sends this computer's remembered sign-in.
     signing_in_remembered: bool,
+    /// The current sign-in sends the launcher's sign-in
+    /// ([`launcher_sign_in`]).
+    signing_in_launcher: bool,
     /// VERA: the match this game watches, from its `watch_started` until it
     /// leaves with `unwatch`.
     watching: Option<Watching>,
@@ -528,17 +538,21 @@ impl RetryingCommand {
 /// each start it afresh.
 #[derive(Default)]
 struct RoomAgreement {
-    /// Canonical received options only; MatchSession remains the editable owner.
-    accepted_options: Option<Value>,
+    /// Latest lobby options event, including its revision and official rules pin.
+    accepted_event: Option<Value>,
     /// The latest ordinary host publication. A legacy refusal may only change
     /// the editable room while this exact snapshot is still current.
-    published_options: Option<(u64, Value)>,
+    published_options: Option<RetryingCommand>,
     /// The latest `ready` request and the options revision it answered.
     last_ready_request: Option<(u64, u64)>,
     pending_choices: Option<PendingChoices>,
 }
 
 impl RoomAgreement {
+    fn accepted_options(&self) -> Option<&Value> {
+        self.accepted_event.as_ref()?.get("options")
+    }
+
     /// This game is done with the room before its `channel_left`: its
     /// publication and choices wait for no answer. The accepted options
     /// stay, so a late options echo still compares with them.
@@ -1020,6 +1034,7 @@ pub(super) fn poll(state: &mut AppState) -> Option<Instant> {
                 &tr("VERA:ChoicesNotAcknowledged"),
             );
         }
+        service.poll_room_options(Instant::now());
         if let Err(error) = poll_start_preparation(state, &mut service) {
             log::warn!("Online start preparation failed: {error:#}");
             service.start_preparation = None;
@@ -1065,7 +1080,7 @@ pub(super) fn poll(state: &mut AppState) -> Option<Instant> {
             &mut state.match_state,
             rules_source,
             &state.shell_rules,
-            &state.process_assets,
+            &mut state.process_assets,
             &state.strings,
             &state.renderer,
             &mut service,
@@ -1176,7 +1191,7 @@ fn poll_maps(
     match_state: &mut MatchState,
     rules_source: crate::app::shell_rules::RulesSource,
     shell_rules: &crate::app::shell_rules::ShellRules,
-    process_assets: &ProcessAssets,
+    process_assets: &mut ProcessAssets,
     strings: &Strings,
     renderer: &RendererState,
     service: &mut LiveService,
@@ -1377,7 +1392,7 @@ pub(crate) fn keep_network_report(
     }
 }
 
-pub(super) fn match_returned(
+pub(in crate::app) fn match_returned(
     frontend: &mut FrontendState,
     external_launch: &ExternalLaunch,
     session: &MatchSession,

@@ -233,6 +233,14 @@ impl<'a> SparkCollisionWorld<'a> {
             bridge_z,
             accepted_building,
             wall_overlay_id,
+            npatch_wall: wall_overlay_id.is_some_and(|overlay_id| {
+                self.rules.npatch()
+                    && self
+                        .rules
+                        .general
+                        .building_types
+                        .is_wall_overlay(overlay_id)
+            }),
         };
         if classify_collision_kind(motion, facts)?.is_some() {
             let candidate_slope = select(
@@ -432,6 +440,7 @@ pub(super) fn ares_spark_dies(
             -1,
             Some(rules.overlay_registry()),
             rules.ares_form(),
+            rules.npatch().then_some(&rules.general.building_types),
         ),
         crate::sim::cell_kernel::WallConnectionStep::Return(true)
     ))
@@ -469,8 +478,8 @@ pub(super) mod tests {
 
     pub(in crate::sim::particles) fn one_cell_sim(cell: ResolvedTerrainCell) -> Simulation {
         let mut sim = Simulation::new();
-        *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(1, 1, vec![cell]));
-        *sim.map.overlay_grid = Some(OverlayGrid::new(1, 1));
+        sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(1, 1, vec![cell]));
+        sim.map.overlay_grid = Some(OverlayGrid::new(1, 1));
         sim
     }
 
@@ -547,7 +556,7 @@ pub(super) mod tests {
     #[test]
     fn gsi_04_03_overlay_and_slope_dependencies_are_lazy() {
         let mut sim = one_cell_sim(terrain_cell(0, 0));
-        *sim.map.overlay_grid = None;
+        sim.map.overlay_grid = None;
         let rules = empty_rules();
         let world = SparkCollisionWorld::new(
             &sim.substrate.occupancy,
@@ -576,7 +585,7 @@ pub(super) mod tests {
             ResolvedTerrainGrid::from_cells(2, 1, vec![terrain_cell(0, 0), terrain_cell(1, 0)]);
         terrain.test_set_native_allocated_cells(&[(0, 0)]);
         let mut sim = Simulation::new();
-        *sim.map.resolved_terrain = Some(terrain);
+        sim.map.resolved_terrain = Some(terrain);
         let rules = empty_rules();
         let world = SparkCollisionWorld::new(
             &sim.substrate.occupancy,

@@ -337,7 +337,7 @@ pub(super) fn literal_modifier_edges(
     let mut edge = |code| {
         platform
             .modifiers
-            .record_key(&mut input.hotkey_modifiers, code, pressed, false);
+            .record_key(&mut input.hotkey_modifiers, code, None, pressed, false);
     };
     if pressed {
         codes.iter().copied().for_each(&mut edge);
@@ -444,6 +444,8 @@ pub(super) fn sidebar_tab_name(tab: crate::ui::sidebar::SidebarTab) -> &'static 
         SidebarTab::Defense => "defense",
         SidebarTab::Infantry => "infantry",
         SidebarTab::Vehicle => "vehicle",
+        SidebarTab::Aircraft => "aircraft",
+        SidebarTab::Naval => "naval",
     }
 }
 

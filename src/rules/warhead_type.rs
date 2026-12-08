@@ -265,8 +265,8 @@ pub struct WarheadType {
     /// read by `TechnoClass::What_Weapon_Should_I_Use @ 0x006F3481`.
     pub airstrike: bool,
     /// Phobos `AirstrikeTargets=`: which target kinds an `Airstrike=` warhead
-    /// may designate. Default `buildings`.
-    #[cfg(feature = "phobos")]
+    /// may designate. Default `buildings`. The value is retained even when
+    /// Phobos is off; `RuleSet::phobos()` decides whether it acts.
     pub airstrike_targets: crate::rules::airstrike_targets::AirstrikeTargets,
     /// Radiation contamination. `WarheadTypeClass+0x177`, written by
     /// `WarheadTypeClass::ReadINI` @ `0x0075d9c7` from the key string at
@@ -386,13 +386,11 @@ pub struct WarheadType {
     /// when this is true. `None` falls back to
     /// [`crate::rules::ruleset::RuleSet::decloak_damaged_targets_for`]'s
     /// `[General] DecloakDamagedTargets` value.
-    #[cfg(feature = "phobos")]
     decloak_damaged_targets: Option<bool>,
     /// Phobos warhead shield overrides (`Shield.Penetrate`,
     /// `Shield.AffectTypes`, `Shield.Penetrate.Types`, absorb/pass and
     /// received-damage bounds). Phobos `WarheadTypeExt` reads them after the
     /// stock keys; a build without the capability carries only the defaults.
-    #[cfg(feature = "phobos")]
     pub shield: crate::rules::phobos_shields::ShieldWarheadRules,
     /// Phobos `WarheadTypeExt`'s `Crit.*` block, read in `LoadFromINI` order.
     #[cfg(feature = "phobos")]
@@ -463,7 +461,7 @@ impl WarheadWeb {
     /// current value as default, then, only when the value it now holds is
     /// true (`0x0066F10B`), the three numbers with theirs. `None` stands for
     /// the constructor's values, so a game without webs keeps no state.
-    pub(crate) fn read_pass(current: Option<Self>, section: &IniSection) -> Option<Self> {
+    pub fn read_pass(current: Option<Self>, section: &IniSection) -> Option<Self> {
         let mut web = current.unwrap_or(Self::CONSTRUCTED);
         web.webby = section.read_bool("Webby", web.webby);
         if web.webby {
@@ -593,14 +591,11 @@ impl WarheadType {
     }
 
     /// Store `debris_types` resolved against the current `[VoxelAnims]`.
-    pub(crate) fn project_resolved_debris(
-        &mut self,
-        debris: crate::rules::ruleset::ResolvedDebris,
-    ) {
+    pub fn project_resolved_debris(&mut self, debris: crate::rules::ruleset::ResolvedDebris) {
         self.resolved_debris = debris;
     }
 
-    pub(crate) fn ares_rules(&self) -> Option<&crate::rules::ares_warhead::AresWarheadRules> {
+    pub fn ares_rules(&self) -> Option<&crate::rules::ares_warhead::AresWarheadRules> {
         self.ares.as_ref()
     }
     pub(crate) fn ares_rules_mut(
@@ -609,7 +604,7 @@ impl WarheadType {
         self.ares.as_mut()
     }
     /// The Ares 3.0 damage-modifier group of this warhead's WarheadTypeExt.
-    pub(crate) fn ares_combat(&self) -> Option<&crate::rules::ares_warhead::WarheadCombatRules> {
+    pub fn ares_combat(&self) -> Option<&crate::rules::ares_warhead::WarheadCombatRules> {
         self.ares.as_ref().map(|ares| ares.combat())
     }
     pub(crate) fn bind_ares_rules(
@@ -621,7 +616,7 @@ impl WarheadType {
 
     /// `InfDeath=`'s constructor value (`0x0075CF14`, the zeroed EBX of
     /// `0x0075CED0`): what a warhead whose sections name no `InfDeath=` keeps.
-    pub(crate) const DEFAULT_INF_DEATH: i32 = 0;
+    pub const DEFAULT_INF_DEATH: i32 = 0;
 
     /// A warhead read the Ares way holds the retained Ares verses; a stock
     /// read leaves them `None` and uses the original WH+A0 array.
@@ -659,7 +654,6 @@ impl WarheadType {
 
     /// Phobos `DecloakDamagedTargets`: `Some` is the authored per-warhead
     /// value; `None` falls back to the `[General]` global.
-    #[cfg(feature = "phobos")]
     pub fn decloak_damaged_targets(&self) -> Option<bool> {
         self.decloak_damaged_targets
     }
@@ -775,12 +769,11 @@ impl WarheadType {
             mind_control: section.read_bool("MindControl", false),
             poison: section.read_bool("Poison", false),
             airstrike: section.read_bool("Airstrike", false),
-            #[cfg(feature = "phobos")]
-            airstrike_targets: {
+            airstrike_targets: crate::rules::phobos_switch::phobos_read(|| {
                 let raw = section.read_string("AirstrikeTargets", "", 0x100);
                 crate::rules::airstrike_targets::AirstrikeTargets::parse(&raw)
                     .unwrap_or(crate::rules::airstrike_targets::AirstrikeTargets::DEFAULT)
-            },
+            }),
             radiation: section.read_bool("Radiation", false),
             culling: section.read_bool("Culling", false),
             paralyzes: section.read_int("Paralyzes", 0),
@@ -804,10 +797,9 @@ impl WarheadType {
             }),
             #[cfg(feature = "phobos")]
             allow_damage_on_self: section.read_phobos_nullable_bool("AllowDamageOnSelf", None),
-            #[cfg(feature = "phobos")]
-            decloak_damaged_targets: section
-                .read_phobos_nullable_bool("DecloakDamagedTargets", None),
-            #[cfg(feature = "phobos")]
+            decloak_damaged_targets: crate::rules::phobos_switch::phobos_read(|| {
+                section.read_phobos_nullable_bool("DecloakDamagedTargets", None)
+            }),
             shield: crate::rules::phobos_shields::ShieldWarheadRules::from_section(section),
             #[cfg(feature = "phobos")]
             crit: crate::rules::phobos_crit::CritRules::from_section(section),

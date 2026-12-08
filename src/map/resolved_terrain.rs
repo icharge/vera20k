@@ -75,13 +75,12 @@ mod tests;
 pub(crate) use allocated_order::{AllocatedCellOrder, ROW_NEIGHBORS};
 pub(crate) use bridge_flags::RealCellBridgeFlags0x1180;
 pub use build::OverlayLoadSource;
-pub(crate) use build::cliff_back_normal_reclass_applies;
 pub use build::map_tiles_exist;
 pub use build::{AuthoredTerrainFill, RadarColorMetadata, current_tile_permissions};
 use build::{presentation_tile_parts, wheel_speed_at_or_below_one_percent};
 pub(crate) use cell_recalc::{
     AutomaticTubeAllocation, AutomaticTubeRequest, LoadCellRecalcEffects, LoadCellRecalcError,
-    LoadCellRecalcOutcome, LoadCellRecalcState, is_behind_cliff,
+    LoadCellRecalcOutcome, LoadCellRecalcState, is_behind_cliff, recalc_land_decision,
 };
 use cliffs::DestroyableCliffCatalog;
 pub(crate) use ice::IceTiles;
@@ -100,6 +99,7 @@ pub use tests::{
     install_bridge_query_test_catalog, install_clear_test_catalog,
     install_no_registered_tiles_test_catalog, install_ordinary_repair_test_catalog,
     install_tunnel_repair_test_catalog, install_water_repair_test_catalog,
+    install_water_repair_test_catalog_with_rules,
 };
 pub(crate) use tubes::NativeTubeRegistryBindError;
 
@@ -835,6 +835,12 @@ pub struct ResolvedTerrainGrid {
     /// input) goes through `cell_mut`. A bump without a change only costs a
     /// rebuild.
     mutation_epoch: u64,
+    /// `true` after [`Self::restore_user_loaded_land`] cleared every cell's
+    /// `zone_type` (`Cell+0x4C`) to `zone_class::GROUND` to mirror native
+    /// `CellClass::Load` (`0x00483A12`). Later full zone rebuilds must consume
+    /// `ZoneGrid`'s retained `Map+0x68` movement classes rather than
+    /// re-scanning cleared `Cell+0x4C` bytes.
+    zone_types_cleared_by_user_load: bool,
     /// Production-only membership for native Size-diamond CellClass slots.
     /// `None` keeps synthetic/from_cells grids rectangular for focused tests.
     native_allocated: Option<crate::util::synced::Synced<Vec<bool>>>,
@@ -1258,6 +1264,7 @@ impl ResolvedTerrainGrid {
             native_tmp_draw_heights: Default::default(),
             shared_cell_dummy: SharedCellDummy::fresh(),
             mutation_epoch: 0,
+            zone_types_cleared_by_user_load: false,
             native_allocated: None,
             radar_color_valid: radar_color_valid.into(),
             damaged_radar_metadata: damaged_radar_metadata.into(),

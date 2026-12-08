@@ -13,6 +13,83 @@ use crate::sim::world::intern_rule_type_ids;
 use crate::sim::world::retain_process_state_for_load;
 use crate::sim::world::rng_state;
 
+fn rules_with_four_sides() -> crate::rules::ruleset::RuleSet {
+    let ini = "\
+[Sides]\n\
+GDI=x\nNod=x\nThirdSide=x\nFourth=x\n";
+    let processed = crate::rules::native_processing::RulesLayerStack::new(
+        crate::rules::ini_parser::IniFile::from_str(ini),
+    )
+    .process()
+    .expect("four-Side rules parse");
+    crate::rules::ruleset::RuleSet::from_processed_rules(&processed)
+        .expect("four-Side rules projection")
+}
+
+fn rules_with_three_sides() -> crate::rules::ruleset::RuleSet {
+    let ini = "\
+[Sides]\n\
+GDI=x\nNod=x\nThirdSide=x\n";
+    let processed = crate::rules::native_processing::RulesLayerStack::new(
+        crate::rules::ini_parser::IniFile::from_str(ini),
+    )
+    .process()
+    .expect("three-Side rules parse");
+    crate::rules::ruleset::RuleSet::from_processed_rules(&processed)
+        .expect("three-Side rules projection")
+}
+
+#[test]
+fn fourth_side_save_refuses_a_house_outside_the_loaded_side_registry() {
+    use crate::sim::house_state::HouseState;
+
+    let rules = rules_with_four_sides();
+    assert_eq!(rules.allocated_sides().count(), 4);
+
+    let mut fourth = Simulation::new();
+    let owner = fourth.intern("FourthHouse");
+    fourth
+        .houses
+        .register(HouseState::new(owner, 3, None, true, 0, 1));
+    assert!(fourth.validate_side_registry_for_load(&rules).is_ok());
+
+    let stock = rules_with_three_sides();
+    assert_eq!(stock.allocated_sides().count(), 3);
+    assert!(matches!(
+        fourth.validate_side_registry_for_load(&stock),
+        Err(SnapshotRestoreError::InvalidHouseSide {
+            owner: bad_owner,
+            side: 3,
+            side_count: 3,
+        }) if bad_owner == owner
+    ));
+
+    let bytes = GameSnapshot::save(&fourth, 0, 0, "fourth-side", 0);
+    let loaded = GameSnapshot::load(&bytes).expect("fourth-side save loads");
+    let loaded_house = loaded
+        .sim
+        .houses
+        .iter()
+        .next()
+        .expect("the fourth-side house round-trips")
+        .1;
+    assert_eq!(loaded_house.side_index(), 3);
+
+    let mut broken = Simulation::new();
+    let owner = broken.intern("BrokenHouse");
+    broken
+        .houses
+        .register(HouseState::new(owner, 4, None, true, 0, 1));
+    assert!(matches!(
+        broken.validate_side_registry_for_load(&rules),
+        Err(SnapshotRestoreError::InvalidHouseSide {
+            owner: bad_owner,
+            side: 4,
+            side_count: 4,
+        }) if bad_owner == owner
+    ));
+}
+
 #[test]
 fn custom_snapshot_refuses_a_malformed_retained_rng_cursor() {
     use crate::sim::scenario_session::ScenarioGameMode;
@@ -24,7 +101,7 @@ fn custom_snapshot_refuses_a_malformed_retained_rng_cursor() {
         .with_allows_manual_alliances(false);
     install_session_admission(&mut sim.session, &mut sim.mapgen_rng, mode, None, policy);
     let map = sim.session.map_name().to_owned();
-    *sim.scenario_rng = serde_json::from_value(serde_json::json!({
+    sim.scenario_rng = serde_json::from_value(serde_json::json!({
         "disabled": 0, "index_a": 250, "index_b": 0, "state": vec![0u32; 250]
     }))
     .unwrap();
@@ -40,7 +117,7 @@ fn custom_snapshot_refuses_a_malformed_retained_rng_cursor() {
 #[test]
 fn snapshot_refuses_a_short_rng_table() {
     let mut sim = Simulation::new();
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0xC0FF_EE11);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0xC0FF_EE11);
     let map = sim.session.map_name().to_owned();
     let bytes = GameSnapshot::save(&sim, 1, 2, &map, 0);
     // The table's wire form is a length and then the words, as a Vec's.
@@ -83,8 +160,8 @@ fn round_trip_preserves_state_hash() {
     // Native in-scenario load restarts Scenario RNG from Seed0. Put both
     // source/reference branches on that cursor before testing unrelated
     // snapshot persistence and continued deterministic execution.
-    *sim_a.scenario_rng = crate::sim::rng::SimRng::new(0);
-    *sim_b.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim_a.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim_b.scenario_rng = crate::sim::rng::SimRng::new(0);
 
     // Snapshot sim_a at tick 50.
     let hash_at_50 = sim_a.state_hash();
@@ -451,7 +528,7 @@ fn custom_player_file_resumes_live_navigation_and_fallback_cell() {
     live.resolve_type_handles(rules);
     let template = flat_terrain(16, 16);
     live.install_resolved_terrain_for_new_map(flat_terrain(16, 16));
-    *live.map.overlay_grid = Some(OverlayGrid::new(16, 16));
+    live.map.overlay_grid = Some(OverlayGrid::new(16, 16));
     let bounds = PlayfieldBounds {
         base: 8,
         off_fc: -1_000,

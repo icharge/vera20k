@@ -119,7 +119,7 @@ pub(crate) fn mission_rescue(
         };
         let point = archive.and_then(|post| coords(sim, post));
         let pick = point.and_then(|point| {
-            sim.greatest_threat_represented(
+            sim.greatest_threat_represented_with_bridge_state(
                 rules,
                 registry,
                 id,
@@ -180,6 +180,7 @@ pub(crate) fn mission_rescue(
             sim.session.binary_frame(),
             owner,
             id,
+            rules.ra2(),
         )
         .map(|(rx, ry)| NavTargetRef::cell(rx, ry));
         let _ = sim.assign_destination_represented(id, destination, rules, effects);

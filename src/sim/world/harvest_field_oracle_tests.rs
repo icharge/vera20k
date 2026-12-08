@@ -241,7 +241,7 @@ pub(super) fn row_scene_with(input: &Value, edit: impl FnOnce(&mut String, &mut 
         grid.recalculate_runtime_cell(s.sim.map.resolved_terrain.as_mut().unwrap(), registry, at);
     }
     let frame = s.sim.session.binary_frame();
-    *s.sim.ore_growth_state = OreGrowthState::new(33, 33);
+    s.sim.ore_growth_state = OreGrowthState::new(33, 33);
     s.sim
         .ore_growth_state
         .reset_native_tiberium_classes_for_rect((16, 16), 4, frame);
@@ -263,7 +263,7 @@ pub(super) fn row_scene_with(input: &Value, edit: impl FnOnce(&mut String, &mut 
     s.sim.substrate.update_miner(s.miner, |record| {
         record.set_harvesting_for_test(input["harvesting"] == true);
     });
-    *s.sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
+    s.sim.scenario_rng = SimRng::new(input["seed"].as_u64().unwrap_or(1));
     if let Some(owned) = input["owned_by_current_house"].as_bool() {
         s.sim.session.set_game_mode(
             crate::sim::scenario_session::ScenarioGameMode::from_game_mode(
@@ -280,7 +280,7 @@ pub(super) fn row_scene_with(input: &Value, edit: impl FnOnce(&mut String, &mut 
             .seldom
             .discovery
             .set_owned_by_current_house_for_test(owned);
-        *s.sim.fog = crate::sim::vision::FogState::new(33, 33);
+        s.sim.fog = crate::sim::vision::FogState::new(33, 33);
         s.sim.fog.reveal_cells_for_owner(
             current,
             input["mapped"].as_array().into_iter().flatten().map(cell),
@@ -377,7 +377,7 @@ pub(super) fn compare_state(s: &Scene, row: &Value, context: &str) {
         Some(other) => panic!("{context}: archive {other:?}"),
     };
     assert_eq!(archive, native["archive"], "{context}: ArchiveTarget");
-    let stage = entity.native_stage();
+    let stage = s.sim.substrate.entities.stage(entity.stable_id()).unwrap();
     assert_eq!(
         serde_json::json!([
             stage.value(),
@@ -580,56 +580,81 @@ fn harvest_ore_tick_matches_the_original_tick() {
 fn mission_harvest_states_zero_and_one_match_the_original_dispatch() {
     let corpus = corpus();
     for (row, context) in rows(&corpus, "harvest") {
-        let input = &row["input"];
-        let mut s = row_scene(input);
-        compare_reach(&s, row, &context);
-        let frame = s.sim.session.binary_frame();
-        crate::sim::world::dispatch_foot_mission(
-            &mut s.sim,
-            s.miner,
-            &s.rules,
-            &mut crate::sim::world::ObjectAiCtx {
-                overlay_registry: Some(registry()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let entity = s.sim.substrate.entities.get(s.miner).unwrap();
-        let timer = entity.mission.dispatch_timer();
-        assert_eq!(
-            timer.start_frame(),
-            frame as i32,
-            "{context}: epilogue frame"
-        );
-        assert_eq!(
-            i64::from(timer.delay()),
-            row["delay"].as_i64().unwrap(),
-            "{context}: delay"
-        );
-        let status = entity.miner_state().map(MinerState::cursor);
-        assert_eq!(
-            status.map(u64::from),
-            row["state"]["miner_status"].as_u64(),
-            "{context}: Harvest cursor"
-        );
-        if input["cmin"] == true {
-            // The Unit setter's NULL destination on a Teleporter piggybacks
-            // a Drive over the Teleport (the oracle's `begin_piggyback`).
-            let piggybacked = input["loco"] == "drive_piggy"
-                || row["events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|event| event[0] == "begin_piggyback");
-            assert_eq!(
-                entity.locomotor.as_ref().unwrap().active_kind()
-                    == crate::rules::locomotor_type::LocomotorKind::Drive,
-                piggybacked,
-                "{context}: active locomotor"
-            );
-        }
-        compare_state(&s, row, &context);
+        let mut s = row_scene(&row["input"]);
+        replay_harvest(&mut s, row, &context);
     }
+}
+
+/// RA2 Mode's Mission_Harvest scans `[AI] TiberiumFarScan=` in state 0 and
+/// `TiberiumNearScan=` in state 1 (game.exe `0x0070270C`, `0x00702988..`),
+/// never the `[General]` radii: native rows that find ore within their
+/// radii replay with those radii in the `[AI]` fields and none in
+/// `[General]`.
+#[test]
+fn ra2_mission_harvest_scans_the_ai_sections_radii() {
+    let corpus = corpus();
+    for name in ["s0_ore_nearby", "s1_depleted_hop"] {
+        let (row, context) = rows(&corpus, "harvest")
+            .find(|(_, row_name)| row_name == name)
+            .unwrap();
+        let mut s = row_scene(&row["input"]);
+        s.rules.set_ra2_for_test(true);
+        s.rules.tiberium_far_scan = std::mem::take(&mut s.rules.general.tiberium_long_scan);
+        s.rules.tiberium_near_scan = std::mem::take(&mut s.rules.general.tiberium_short_scan);
+        replay_harvest(&mut s, row, &context);
+    }
+}
+
+/// Dispatches the row's Mission_Harvest once on `s` and compares the result.
+fn replay_harvest(s: &mut Scene, row: &Value, context: &str) {
+    let input = &row["input"];
+    compare_reach(s, row, context);
+    let frame = s.sim.session.binary_frame();
+    crate::sim::world::dispatch_foot_mission(
+        &mut s.sim,
+        s.miner,
+        &s.rules,
+        &mut crate::sim::world::ObjectAiCtx {
+            overlay_registry: Some(registry()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let entity = s.sim.substrate.entities.get(s.miner).unwrap();
+    let timer = entity.mission.dispatch_timer();
+    assert_eq!(
+        timer.start_frame(),
+        frame as i32,
+        "{context}: epilogue frame"
+    );
+    assert_eq!(
+        i64::from(timer.delay()),
+        row["delay"].as_i64().unwrap(),
+        "{context}: delay"
+    );
+    let status = entity.miner_state().map(MinerState::cursor);
+    assert_eq!(
+        status.map(u64::from),
+        row["state"]["miner_status"].as_u64(),
+        "{context}: Harvest cursor"
+    );
+    if input["cmin"] == true {
+        // The Unit setter's NULL destination on a Teleporter piggybacks
+        // a Drive over the Teleport (the oracle's `begin_piggyback`).
+        let piggybacked = input["loco"] == "drive_piggy"
+            || row["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event[0] == "begin_piggyback");
+        assert_eq!(
+            entity.locomotor.as_ref().unwrap().active_kind()
+                == crate::rules::locomotor_type::LocomotorKind::Drive,
+            piggybacked,
+            "{context}: active locomotor"
+        );
+    }
+    compare_state(s, row, context);
 }
 
 #[test]
@@ -659,7 +684,7 @@ fn campaign_player_scan_rejects_unexplored_ore() {
         .seldom
         .discovery
         .set_owned_by_current_house_for_test(true);
-    *scene.sim.fog = crate::sim::vision::FogState::new(33, 33);
+    scene.sim.fog = crate::sim::vision::FogState::new(33, 33);
     assert!(crate::sim::vision::cell_is_shrouded(
         &scene.sim.fog,
         &crate::map::resolved_terrain::NativeCellQuery::canonical(

@@ -22,6 +22,7 @@ fn the_draw_record_stays_under_its_ceiling() {
 // IsOnCarryall. Four bytes of state, one alignment step of the record.
 // 832 since the modules' looks and status amounts (`ModuleFacts`):
 // one pointer, the facts themselves boxed for the few objects that have any.
+// The Phobos shield, in every build since #5835, is boxed the same way.
 const CEILING: usize = 832;
 
 /// A record is found by its stable id and a missing id is not.
@@ -168,7 +169,6 @@ fn a_frame_lists_the_objects_that_can_draw_a_line() {
     let origin = crate::sim::components::DriveCoord { x: 0, y: 0, z: 0 };
     designating.place.airstrike_designation = Some(AirstrikeDesignation {
         coords: [origin; 2],
-        #[cfg(feature = "phobos")]
         color: [0; 3],
     });
     assert!(designating.may_draw_a_line());

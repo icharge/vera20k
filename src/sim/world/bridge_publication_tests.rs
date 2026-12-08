@@ -68,8 +68,8 @@ fn family_world(
         &mut sim.map.ice_cracks,
         terrain,
     );
-    *sim.map.bridge_state = Some(state);
-    *sim.map.overlay_grid = Some(grid);
+    sim.map.bridge_state = Some(state);
+    sim.map.overlay_grid = Some(grid);
     sim
 }
 
@@ -268,7 +268,7 @@ fn collapse_hits_incoming_tank_on_depressed_side_lane() {
 
     let rules = rules();
     let mut sim = family_world(&rules, 15, 25, BridgeStampFamily::Nesw, 4);
-    *sim.playfield_bounds = Some(crate::map::playfield::PlayfieldBounds {
+    sim.playfield_bounds = Some(crate::map::playfield::PlayfieldBounds {
         base: 0,
         off_fc: -9,
         off_100: -9,
@@ -357,7 +357,7 @@ fn signed_bridge_strength_survives_reader_runtime_dispatch_and_snapshot() {
         assert_eq!(parsed.bridge_rules.strength, strength);
         let rules = rules();
         let mut sim = world(&rules, 9);
-        *sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain(
+        sim.map.bridge_state = Some(BridgeRuntimeState::from_resolved_terrain(
             sim.map.resolved_terrain.as_ref().unwrap(),
             true,
             parsed.bridge_rules.strength,
@@ -377,7 +377,7 @@ fn signed_bridge_strength_survives_reader_runtime_dispatch_and_snapshot() {
         );
         // Snapshots restore map resources separately; exercise the restored
         // authoritative bridge state against the same retained terrain.
-        *sim.map.bridge_state = restored.map.bridge_state.into_inner();
+        sim.map.bridge_state = restored.map.bridge_state;
         let mut hit = event(&mut sim, (4, 4));
         hit.damage = i32::MAX;
         assert!(!apply_bridge_damage_events(&mut sim, &rules, &[hit]));
@@ -438,10 +438,8 @@ fn bridge_publication_production_nonanchor_collapse_keeps_other_overlay_and_runs
         terrain.cells_mut_for_test()[index].bridge_walkable = true;
         terrain.cells_mut_for_test()[index].bridge_transition = true;
     }
-    let before = crate::sim::pathfinding::PathGrid::from_resolved_terrain_with_bridges(
-        sim.map.resolved_terrain.as_ref().unwrap(),
-        sim.map.overlay_grid.as_ref(),
-    );
+    assert!(sim.rebuild_dynamic_navigation(&rules));
+    let before = sim.path_grid_snapshot().unwrap();
     for coord in [(4, 4), (3, 4), (2, 4), (5, 4)] {
         assert!(before.cell(coord.0, coord.1).unwrap().bridge_walkable);
     }
@@ -476,6 +474,10 @@ fn bridge_publication_production_nonanchor_collapse_keeps_other_overlay_and_runs
             .entities
             .get(tank)
             .is_none_or(|unit| unit.health.current() == 0)
+    );
+    assert!(
+        before.cell(4, 4).unwrap().bridge_walkable,
+        "the previous path snapshot keeps its deck"
     );
     let grid = sim.map.overlay_grid.as_ref().unwrap();
     assert_eq!(

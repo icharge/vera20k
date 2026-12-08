@@ -233,6 +233,7 @@ fn set_target_matches_the_original() {
             building_admits_target(
                 &sim.substrate.occupancy,
                 &sim.substrate.entities,
+                &sim.bombs,
                 &sim.substrate.voxel_anims,
                 &sim.interner,
                 &sim.terrain_objects,
@@ -309,7 +310,7 @@ fn enter_idle_mode_matches_the_unlimbo_rows() {
                         &mut sim.substrate.entities,
                         &sim.interner,
                         sim.object_placement_scope.depth(),
-                        *sim.buildup_bypass,
+                        sim.buildup_bypass,
                         &sim.houses,
                         sim.map.resolved_terrain.as_ref(),
                         sim.session.binary_frame(),
@@ -324,7 +325,7 @@ fn enter_idle_mode_matches_the_unlimbo_rows() {
                     &mut sim.substrate.entities,
                     &sim.interner,
                     sim.object_placement_scope.depth(),
-                    *sim.buildup_bypass,
+                    sim.buildup_bypass,
                     &sim.houses,
                     sim.map.resolved_terrain.as_ref(),
                     sim.session.binary_frame(),
@@ -380,7 +381,7 @@ fn enter_idle_mode_matches_the_unlimbo_rows() {
     assert_eq!(entity.mission.queued(), mission_of("guard"));
     assert_eq!(entity.building_body_state(), Some(1));
     assert_eq!(ready_latch(&sim, building), 1);
-    let session = &mut *sim.session;
+    let session = &mut sim.session;
     session.set_binary_frame_for_test(session.binary_frame() + 1);
     object_ai_visit(&mut sim, building, &rules);
     let entity = sim.substrate.entities.get(building).unwrap();
@@ -405,6 +406,7 @@ fn the_update_tail_drops_a_target_out_of_range() {
     range_drop(
         &sim.substrate.occupancy,
         &sim.substrate.entities,
+        &sim.bombs,
         &mut sim.substrate.call_follow_ups,
         &sim.substrate.voxel_anims,
         &sim.interner,
@@ -436,6 +438,7 @@ fn the_update_tail_drops_a_target_out_of_range() {
     range_drop(
         &sim.substrate.occupancy,
         &sim.substrate.entities,
+        &sim.bombs,
         &mut sim.substrate.call_follow_ups,
         &sim.substrate.voxel_anims,
         &sim.interner,
@@ -529,7 +532,7 @@ fn building_dispatch_cadence_matches_the_original() {
                 (event[0].as_u64().unwrap(), kind)
             })
             .collect();
-        *sim.scenario_rng = SimRng::new(1);
+        sim.scenario_rng = SimRng::new(1);
         // The object pass of the frame `advance_tick` commits as `start + k`
         // runs at `base + k`, the frame its timers record.
         let start = sim.session.binary_frame();

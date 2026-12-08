@@ -12,8 +12,10 @@ still separate this from a release.
 
 ## Layout
 
-Everything Android-specific lives in `android/`: it is both the
-`vera20k-android` Cargo package and the Gradle project root.
+Android's activity, Java/Kotlin bridges and native libraries live in `android/`,
+which is both the `vera20k-android` Cargo package and the Gradle project root.
+The platform-neutral queues they feed (`src/util/android_*`) live in the shared
+crate so desktop builds compile them with no hooks installed.
 
 | Path | What it is |
 |---|---|
@@ -21,13 +23,19 @@ Everything Android-specific lives in `android/`: it is both the
 | `android/lib_mappic/` | The `vera20k-mappic` cdylib (`libvera20k_mappic.so`): `MapPictureService.nativeRun`, which calls `app::run_map_picture_helper` to draw the request the menus wrote. It links the client with `ui-fonts` off, so it does not embed the fallback fonts, and it declares the `android_main`/`__wrap_pthread_create` symbols the client's Android glue still references. |
 | `android/vera-activity/` | The library module (`com.android.library`, namespace `org.vera20k`): `VeraActivity`, the touch HUD, the helpers, the resources and the packaged map, the activity manifest entry with `android:process="${veraGameProcess}"`, and the `jniLibs/` the Rust libraries land in. The JVM tests live in its `src/test`. |
 | `android/app/` | The stand-alone engine APK: a thin application module (`applicationId` `org.vera20k`) over `:vera-activity` that holds the launcher-icon activity aliases, the version, signing and ABI list, and sets `veraGameProcess` to its own process, so the APK stays single-process. |
-| `android/vera-activity/src/main/java/org/vera20k/VeraActivity.kt` | Starts the system folder picker, or the file picker for a ZIP, and reads the pick through Android's `ContentResolver` ([Importing the game files](#importing-the-game-files)). It also owns BACK: an `OnBackPressedCallback` for the predictive-back gesture, and `dispatchKeyEvent` for a `KEYCODE_BACK` key, which a device with 侧滑跟手动画 (predictive back) off delivers instead of the gesture. |
+| `android/vera-activity/src/main/java/org/vera20k/VeraActivity.kt` | Starts the system folder picker, or the file picker for a ZIP, and reads the pick through Android's `ContentResolver` ([Importing the game files](#importing-the-game-files)); installs the hardware-pointer, stylus, Credential Manager and virtual-Autofill JNI methods. It also owns BACK: an `OnBackPressedCallback` for the predictive-back gesture, and `dispatchKeyEvent` for a `KEYCODE_BACK` key, which a device with 侧滑跟手动画 (predictive back) off delivers instead of the gesture. |
+| `android/vera-activity/src/main/java/org/vera20k/StylusInput.kt` | Classifies mouse/touchpad/stylus events, forwards pressure/tilt/orientation, tracks the 400 ms pen hold and registers the ColorOS double-click broadcast. |
+| `android/vera-activity/src/main/java/org/vera20k/WolCredentials.kt` | WOL sign-in's system Credential Manager client: saved-password picker and create-password save. |
+| `android/vera-activity/src/main/java/org/vera20k/AutofillOverlayView.kt` | Transparent `View` over the GameActivity surface exposing the WOL account fields as virtual `ViewStructure` nodes with screen bounds, hints and focus for Google Password Manager. |
 | `android/vera-activity/src/main/java/org/vera20k/AssetImportJob.kt` | Owns import admission, cancellation, safe destination paths, unpacking a ZIP, atomic publication of the completed copy and removing what a killed import left. Its filesystem tests run on the JVM. |
 | `android/vera-activity/src/main/jniLibs/` | Where `cargo ndk -o` writes both libraries, `libvera20k_android.so` and `libvera20k_mappic.so`. Generated, git-ignored. |
 | `src/app/input/android_back.rs` | BACK's press queue and the in-match flag. A press is stored, never dropped, and wakes the event loop through its proxy, so an idle shell page answers on its next frame; the flag only decides whether the activity leaves the system's edge gestures alone. |
 | `src/app/handler.rs` (BACK router) | `App::android_back`: the boxes first (the VERA dialogs, the network room's Game Options, Start Game's verify), then the shell's own message box, the in-match Escape edge, then the screen's page (`App::android_back_page`). Each mapping runs the same owner its on-screen control runs, so BACK and the button cannot drift apart. |
 | `src/entry.rs` | Start-up shared with the desktop binary: logging, panic hook, banner, event loop, exit status. `main.rs` is now just the CLI switches plus a call into it. |
 | `src/util/display_insets.rs` | The screen's top-left cutout and rounded-corner inset. The activity measures both from the window insets in screen pixels; `frame_offset` converts them to render-frame units, and the message lane plus the performance panels move in by them. |
+| `src/util/android_credentials.rs` | Platform-neutral queue between `WolCredentials.kt` and the WOL shell; desktop builds install no hooks. |
+| `src/util/android_autofill.rs` | Publishes the WOL form's `EditableSnapshot` to the virtual-Autofill overlay and receives filled text back. |
+| `src/util/android_editable.rs` | The shared edit snapshot: id, screen rect, text, caret, composition, focus, hint and input type; Autofill consumes it now and the IME anchor can reuse it. |
 
 The library name must stay in sync: the crate is `vera20k-android`, so the
 artifact is `libvera20k_android.so`. GameActivity carries no
@@ -168,11 +176,12 @@ activity tells the two answers apart by their URI
 
 ## HD map previews
 
-The map list draws its own thumbnail until a sharper picture of the selected map
-arrives, as on the desktop. On Android the hidden `--map-picture` run cannot be
-started the desktop way: `current_exe()` is `/system/bin/app_process64`, and a
-bare app_process aborts with `Error changing dalvik-cache ownership`. The run
-therefore lives in a process of its own.
+Until a sharper picture of the selected map arrives, the preview box shows black
+where the map's own thumbnail would, as on the desktop. On Android the hidden
+`--map-picture` run cannot be started the desktop way: `current_exe()` is
+`/system/bin/app_process64`, and a bare app_process aborts with
+`Error changing dalvik-cache ownership`. The run therefore lives in a process of
+its own.
 
 1. The menus write `files/tmp/mappic-request`: the arguments a desktop run
    gets, one to a line, so the map, its SHA-256, the PNG path, the game's mod
@@ -195,9 +204,9 @@ therefore lives in a process of its own.
    frame (`GpuContext::new_offscreen`, `PlatformWindow::headless`) instead of a
    window, and the process is killed when it finishes so the next picture starts
    from a clean map.
-4. The menus poll for the PNG (`app::map_picture::pictures::poll_helper`) and
-   drop the cached thumbnail when it lands. The helper deletes the request once
-   it holds its lock (`map_picture::take_request_file`), so one that ends
+4. The menus poll for the PNG (`app::map_picture::pictures::poll_helper`), and
+   the picture replaces the black when it lands. The helper deletes the request
+   once it holds its lock (`map_picture::take_request_file`), so one that ends
    without a picture is noticed on the next poll
    (`map_picture::helper_done_with_request`), and one that hangs is timed out
    like a desktop run; either way the map is remembered as failed. A helper
@@ -285,6 +294,10 @@ compiled into the package, so Android carries both instead:
 - `res/mipmap-*/ic_launcher_retail*.png` from `.github/release/icon.png`, the red
   star the release packages already ship, which unticking the VERA Icon box
   selects.
+
+The generated `ic_launcher_vera*.png` files and `res/drawable-nodpi/splash_hero.jpg`
+are standalone VERA20K branding assets (All Rights Reserved, not licensed under the
+GPLv3; see [`LEGAL.md`](../../LEGAL.md#vera20k-branding)).
 
 The red star is game art, not ours: Command & Conquer, Red Alert and Yuri's
 Revenge are trademarks of Electronic Arts Inc., and the program icon is Red
@@ -521,10 +534,9 @@ native build, with byte-identical results; the rest is Android only):
 
 | change | estimated saving |
 |---|---|
-| Pages are composed one at a time and their sprites freed with them (`pack_picture_pages` returns an iterator) | about one copy of all picture texels (the composed pages held next to the sprites) |
+| Desktop: pages are composed one at a time and their sprites freed with them (`pack_picture_pages` returns an iterator) | about one copy of all picture texels (the composed pages held next to the sprites) |
 | `mip_chain` reads each level from the chain it builds instead of copying level 0 twice | two page-sized transient copies per page |
-| Android: picture pages are at most 4096 texels a side (`ANDROID_PICTURE_PAGE_SIDE`) | bounds each page's copy, chain and staging to about 100 MiB instead of up to 2 GiB |
-| Android: each page is submitted and waited for, then its CPU copy is dropped and the allocator purged (`retire_page_upload`) | the staging copies, about one more copy of all picture texels |
+| Android: picture frames go onto the browser build's picture budget (`render/sprite_atlas_budget.rs`, 512 MiB of 2048-texel pages) instead of packed pages; the pages drawn longest ago are emptied and their frames read again from their files when drawn; the uploads' staging copies are retired every 32 MiB (`retire_page_upload`) | the picture pages no longer grow with every type and house colour a match shows |
 | Android: picture files decode and draw in groups of at most 192 MiB of decoded frames, each group's decoded pictures released before the next (`PICTURE_DECODE_CHUNK_BYTES`) | the decoded canvases of all but one group |
 | Android: `mallopt(M_PURGE)` after the draw stage, after each page and at the end | resident size follows what is live |
 
@@ -663,6 +675,58 @@ pointer bridge has already handled the button, so `dispatchKeyEvent` drops it
 rather than open the pause menu. In a menu it is the page's Back like any
 other BACK, so a mouse's back button still leaves the page.
 
+## WOL credentials
+
+The online sign-in form uses Android's Credential Manager through
+`WolCredentials.kt` (`androidx.credentials`). It needs only the Activity, not a
+real `EditText`, so it works over the GameActivity surface: opening the form
+asks the system provider for a saved password (with `CancellationSignal`
+cancellation when leaving the form or opening a popup) and fills the
+username/password Edit nodes. Offering a password to the provider runs only
+after the lobby accepts the sign-in (`http::Response::Authenticated`), covering
+sign-in, registration and password reset while skipping a redundant re-prompt
+for a credential the provider itself just supplied. The store remains the
+system's, and the existing `Account.json` sign-in token stays the fallback when
+no provider (for example a build without GMS) can answer. Missing or failing
+providers are caught and logged without crashing, leaving manual entry intact.
+
+`src/util/android_credentials.rs` is the platform-neutral queue: the Android
+crate installs its JNI hooks (`request`, `cancel`, `save`), the shell drains
+results in `shell_wol::poll`, and desktop builds have no hooks.
+
+`src/util/android_editable.rs` owns the shared `EditableSnapshot`: field id,
+screen rectangle, text, caret, composition, focus, autofill hint and input
+type. Autofill consumes it now; a future IME cursor anchor can consume the same
+snapshot without walking the GUI form again. `login::sync_autofill` builds it
+from `WolAccountForm` and the GUI edit state (omitting the remembered-token
+placeholder `********` so it is never reported as a real password); the Android
+Autofill overlay turns each field into a `ViewStructure` child.
+
+The same form also exposes virtual Autofill nodes through
+`AutofillOverlayView.kt`, a transparent View over the GameActivity surface.
+`login::sync_autofill` publishes each account field's id, hint (username,
+password, `newPassword` only on Register/Reset, email), input type, rect and
+text. On Create Account (`FormKind::Register`), the email row is isolated from
+the password rows: focusing Email exposes only `emailAddress` (so Google
+Autofill offers the user's saved email addresses instead of a previously saved
+`org.vera20k` username), focusing Password/Confirm exposes `newUsername` +
+`newPassword` without Email, and focusing Username hides Autofill.
+Android gets fresh virtual IDs when the form or its visible fields change.
+Edits keep their IDs within a form, so a delayed fill can only reach the form that requested it.
+`AutofillVirtualState` stages each update atomically until `endFields`,
+restarts the Autofill session (`cancel()` before `notifyViewEntered`) whenever
+the visible `(id, hint)` schema changes, emits `notifyValueChanged` on text
+edits and `notifyViewExited`/`notifyViewEntered` only on focus or screen-bound
+changes, and `autofill()` delivers filled datasets as one atomic JNI batch
+(`nativeAutofillBatch`). This is what lets Google
+Password Manager offer a generated password on Create Account without polluting
+the email row, while preserving Register's fields across the email-code Verify
+step and committing the session on `connect_succeeded` (cancelling only on exit
+or failed sign-in). Each child gets parent-relative bounds via
+`ViewStructure.setDimens` (the API is `setDimens`, not `setDims`) in ascending
+virtual-id order, while `AutofillManager.notifyViewEntered` adds the overlay's
+`getLocationOnScreen` offset so multi-window and split-screen popups align.
+
 ## Touch chat
 
 With [Touch Controls](#touch-controls) on, tap **Chat**, type a line and tap
@@ -678,7 +742,7 @@ the one edit outside the GUI trees, still paints its own. The library's
 `ImeEvent` (`Preedit`/`Commit`/`Enabled`, `focus_rect`) is specified but not yet
 used by the engine, and replaces this once its owner wires it.
 
-The edits belong to the GUI library (`gui/`, `docs/en/gui-library-api.md`): each shell
+The edits belong to the GUI library (`crates/gui/`, `docs/en/gui-library-api.md`): each shell
 page keeps its `Edit` nodes in a `vera20k_gui` tree — the shell's one
 `DialogController`, the WOL lobby's own tree, the Setups page and the saved-seed
 browser, and the saved-game browsers' — so the
@@ -824,9 +888,101 @@ without changing the selection. Open **Teams**: hold a team number to assign
 the current selection, then tap to recall it.
 
 **Orders** offers attack move, force fire and the other keyboard orders;
-hold attack move or force fire to leave it armed. Tap **Base** or **Alert**
-to centre the map. The touch controls step aside for the in-game menu, and
+hold attack move or force fire to leave it armed. Tap the **Base** or **Alert**
+icons to centre the map. The touch controls step aside for the in-game menu, and
 mouse and stylus still keep their existing battlefield input.
+
+On wide screens (`smallestScreenWidthDp >= 600`, re-evaluated across foldables
+and split-screen resizes), the category dock gains a drag grip (`⋮⋮`) on its
+left (`DockLayout.kt`): holding it for 250 ms drags the dock anchored at the
+grip's centre, and releasing in the upper or lower half snaps it below the top
+row or back to the bottom right (persisted in `SharedPreferences`), moving the
+production drawer below a top-docked row. Phones keep the bottom dock and hide
+the grip; observer, replay and live-watching modes hide it as well, and aiming,
+menus or cancelled gestures abort a drag. On API 31+, `TouchHud.kt` also queries
+`WindowInsets.getRoundedCorner` alongside `displayCutout`: wide screens clear
+all four corners, while phones keep vertical insets to the cutout alone so
+corner radii do not eat drawer rows. After layout, the overlay reports its
+open `drawer`, `dock` and full `safe` rectangles as window fractions
+(`{"c":"drawer"}`, `{"c":"dock"}`, `{"c":"safe"}`, accepted through menu and
+replay filters and cleared when Touch Controls are off) so
+`app::presentation::super_timers` keeps superweapon timer lines left of an open
+drawer, above a bottom dock, or in the safe area's bottom right below a
+top-docked row; overlays that do not report rects (such as the browser touch
+HUD) fall back to a 52 dp bottom inset, and compact timer folding limits stay
+the same across platforms.
+
+The top bar, category dock and **Base**/**Alert** controls use 44 dp Material
+Symbols vector drawables, while the Build drawer's production tabs use 44 dp
+RA2-style filled vector drawables (`ic_hud_*.xml`), all tinted with the active
+faction palette while keeping localized accessibility labels
+(`contentDescription` and `tooltipText`). Credits and power sit in separate icon blocks (`ic_hud_money`
+for Allied, `ic_hud_ruble` for Soviet and Yuri, with locale-formatted credits;
+`ic_hud_power` with `out / drain`, switching to the warning colour when low),
+and **Repair** and **Sell** sit on the dock beside the category toggles. During
+replay playback and live watching (`"replay"` / `"watching"`), **Chat**, the dock and
+drawer are hidden, the top-right **Menu** icon
+switches to **Close** (`ic_hud_close`), and only `Menu`, `CloseInfo`, `Pan`, `Base`, `Event`
+and layout rect reports pass the command filter; tapping **Close** queues a
+`LeaveRequest` (`Replay` or `Watching`) in `app::mobile_hud` for `frame.rs` to
+return to Replays (`ReturnToReplays`) or exit live watching
+(`keep_running_for_exit`).
+
+When a structure, defence or online superweapon is ready to place or fire,
+`app::mobile_hud` publishes `"factoryReady"` and `"superReady"`, and
+`TouchHud.kt` blinks the corresponding control between `PanelColor` and
+`ActiveColor` on a fixed 1.33 s cycle (665 ms lit, 665 ms idle, driven by
+`SystemClock.uptimeMillis()` independent of simulation speed). With its drawer closed, the Build (`ic_hud_factory`) or Powers
+(`ic_hud_powers`) dock key blinks; with Build open, a ready Structures or
+Defences row blinks its own background box, or the inactive tab holding it
+blinks; with Powers open, each ready superweapon row blinks.
+
+| Area | Drawable | Function |
+|---|---|---|
+| Top bar | `ic_hud_money.xml` | Allied credits readout (locale-formatted integer). |
+| Top bar | `ic_hud_ruble.xml` | Soviet and Yuri credits readout (locale-formatted integer). |
+| Top bar | `ic_hud_power.xml` | Power readout (`out / drain`, warning colour when low; hidden without power data). |
+| Top bar | `ic_hud_chat.xml` | Opens the in-match chat dialog (hidden during replay playback and live watching). |
+| Top bar | `ic_hud_menu.xml` | Opens the in-game pause menu during normal play (`{"c":"menu"}`). |
+| Top bar | `ic_hud_close.xml` | Replaces `ic_hud_menu.xml` during replay playback and live watching to exit to Replays or leave watching. |
+| Map tools | `ic_hud_base.xml` | Centres the camera on your base (`{"c":"base"}`). |
+| Map tools | `ic_hud_alert.xml` | Centres the camera on the most recent radar alert (`{"c":"event"}`); shown only while the alert exists. |
+| Category dock | `ic_hud_repair.xml` | Toggles building repair mode (`{"c":"repair"}`, highlighted while active). |
+| Category dock | `ic_hud_sell.xml` | Toggles building sell mode (`{"c":"sell"}`, highlighted while active). |
+| Category dock | `ic_hud_factory.xml` | Toggles the **Build** production drawer; blinks while closed if a structure or defence is ready. |
+| Category dock | `ic_hud_orders.xml` | Toggles the **Orders** drawer (attack move, force fire, unit orders, repair/sell and building actions). |
+| Category dock | `ic_hud_teams.xml` | Toggles the **Teams** drawer (hold to assign teams 1–5, tap to recall). |
+| Category dock | `ic_hud_units.xml` | Toggles the **Units** drawer (selected-unit breakdown, select combatants by class, deselect). |
+| Category dock | `ic_hud_powers.xml` | Toggles the **Powers** (superweapons) drawer when available; blinks while closed if a superweapon is ready. |
+| Build tabs | `ic_hud_structures.xml` | Selects the Structures production tab (`tab: 0`); blinks when inactive with a ready structure. |
+| Build tabs | `ic_hud_defences.xml` | Selects the Defences production tab (`tab: 1`); blinks when inactive with a ready defence. |
+| Build tabs | `ic_hud_infantry.xml` | Selects the Infantry production tab (`tab: 2`). |
+| Build tabs | `ic_hud_vehicles.xml` | Selects the Vehicles production tab (`tab: 3`; includes Aircraft & Naval in 4-tab mode, Vehicles only in 6-tab mode). |
+| Build tabs | `ic_hud_aircraft.xml` | Selects the Aircraft production tab (`tab: 4`, shown when 6-tab mode is active). |
+| Build tabs | `ic_hud_naval.xml` | Selects the Naval production tab (`tab: 5`, shown when 6-tab mode is active). |
+
+`DrawerWidth.kt` (`drawerWidthPx`) sizes the drawer from the widest row title
+or detail seen so far in the match, bounded by a minimum of 184 dp in 4-tab
+mode (four 44 dp icon tabs plus padding) or 272 dp in experimental 6-tab mode
+(`[VERA] ExperimentalMaster=` + `[VERA] SidebarSixTabs=`, which switches the
+Build drawer live between 4 and 6 tabs) and a 240 dp soft cap scaled by
+`fontScale` and clamped to the safe width. The width grows monotonically so
+paging or unlocking items never makes the drawer jump narrower, and resets on
+match start, configuration change, tab-count change or language change; long
+row titles wrap up to two lines with balanced breaks and normal hyphenation
+instead of widening past the soft cap. All 49 touch HUD strings (`touch_hud.xml`)
+ship in 13 locales (`en`, `zh-CN`, `zh-TW`,
+`de`, `es`, `pt-BR`, `ru`, `ko`, `sv`, `tr`, `ar`, `th`, `vi`). Because the
+engine's language can differ from the system locale and change at runtime,
+`app::mobile_hud` publishes `"lang"` (`i18n::selected_language()`), and
+`TouchHud.kt` builds a localized `Context` (`createConfigurationContext`) to
+refresh `layoutDirection` (RTL for Arabic), every label, icon description,
+camera stick label, chat dialog string, credit format and drawer width without
+a restart. On Android, picking a language in Launcher Options also persists the
+options profile immediately (`persist_options_profile`) while shell titles,
+cached Options labels, language choices and in-game Game Speed/Sound captions
+refresh live (with Back/Escape closing an open Launcher Options dropdown
+first).
 
 Residuals:
 

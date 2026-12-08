@@ -49,6 +49,7 @@ use crate::sim::movement::jumpjet_movement::{
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::occupancy::RawCellKey;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::sensor_lifecycle::refresh_airborne_sensor_at_cell_change;
 use crate::sim::vision::FogState;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::lifecycle::discover_techno;
@@ -299,11 +300,21 @@ impl JumpjetFlightHost for CruiseHost<'_> {
         // Magnetron lifts keeps gamemd's. No other PerCell work runs
         // here.
         if cell_changed {
-            self.sim.refresh_airborne_sensor_at_cell_change(
+            refresh_airborne_sensor_at_cell_change(
+                &self.sim.substrate.occupancy,
+                &mut self.sim.substrate.entities,
+                &mut self.sim.substrate.call_follow_ups,
+                &self.sim.interner,
+                &self.sim.session,
+                &mut self.sim.fog,
+                &mut self.sim.lifecycle_outputs,
+                &self.sim.houses,
                 self.stable_id,
                 self.rules,
                 Some(self.rules.overlay_registry()),
             );
+            self.sim
+                .apply_call_follow_ups(self.rules, &mut FrameEffects::default());
         }
     }
     fn set_z(&mut self, z: i32) {
@@ -1281,14 +1292,14 @@ mod tests {
         super::super::lifecycle_tests::install_common_raw_terrain(&mut sim, 24, 16, 0, None);
         // A playfield holding the corpus corridor (x 6..20, y 9..11), for the
         // orders' searches and `In_Bounds`.
-        *sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
+        sim.playfield_bounds = Some(crate::sim::cell_rect::PlayfieldBounds {
             base: 12,
             off_fc: 0,
             off_100: 0,
             off_104: 16,
             off_108: 16,
         });
-        *sim.playfield_size_height = Some(16);
+        sim.playfield_size_height = Some(16);
         {
             let cell = sim
                 .map
@@ -1336,7 +1347,7 @@ mod tests {
         }
         entity.locomotor = Some(locomotor);
         sim.substrate.entities.insert(entity);
-        *sim.interner = crate::sim::intern::test_interner();
+        sim.interner = crate::sim::intern::test_interner();
         Simulation::set_object_height_unmarked(
             &mut sim.substrate,
             &sim.map.resolved_terrain,
@@ -1451,14 +1462,20 @@ mod tests {
                     house, side, None, true, 0, 10,
                 ));
         }
+        sim.substrate
+            .entities
+            .set_foot_occupation_enabled_for_test(1, true);
         {
             let entity = sim.substrate.entities.get_mut(1).expect("jumpjet");
-            entity.set_foot_occupation_enabled(true);
             entity.lifecycle.set_in_limbo_for_test(false);
             entity.lifecycle.set_cell_marked_for_test(true);
-            // Unlimbo's threat publication, which ChangeOwner withdraws.
-            entity.cached_spatial_threat.publish(0);
         }
+        // Unlimbo's threat publication, which ChangeOwner withdraws.
+        sim.substrate
+            .entities
+            .cached_spatial_threat_mut_for_test(1)
+            .expect("jumpjet")
+            .publish(0);
         Simulation::set_object_height_unmarked(
             &mut sim.substrate,
             &sim.map.resolved_terrain,

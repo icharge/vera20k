@@ -579,6 +579,7 @@ pub(crate) fn dispatch_foot_mission(
                     sim.playfield_bounds(),
                     sim.playfield_size_height(),
                     &mut sim.substrate,
+                    &sim.bombs,
                     &sim.interner,
                     &sim.type_tech_levels,
                     &sim.terrain_objects,
@@ -594,6 +595,7 @@ pub(crate) fn dispatch_foot_mission(
                     sim.map.path_grid.as_deref(),
                     sim.map.resolved_terrain.as_ref(),
                     sim.map.overlay_grid.as_ref(),
+                    sim.map.bridge_state.as_ref(),
                     &sim.power_states,
                     rules,
                     ctx.overlay_registry,
@@ -792,10 +794,23 @@ pub(crate) fn dispatch_foot_mission(
                 ) else {
                     return Ok(bridge_changed);
                 };
-                let below = sim.radiation.site_at(at).is_none_or(|site| {
-                    crate::sim::radiation::RadiationState::current_site_level(site)
-                        < weapon.weapon.rad_level / 3
-                });
+                let below = {
+                    let spread = weapon
+                        .weapon
+                        .warhead
+                        .as_deref()
+                        .and_then(|id| rules.warhead(id))
+                        .map_or(0, |warhead| {
+                            crate::sim::combat::cell_spread::whole_cells(warhead.cell_spread_f64)
+                        });
+                    let level = sim.radiation.deployment_site_level(
+                        at,
+                        spread,
+                        weapon.weapon.rad_type.as_deref(),
+                        rules,
+                    );
+                    level < weapon.weapon.rad_level / 3
+                };
                 let mut fired = false;
                 if below {
                     //521411 setter precedes521426's fixed-index legality.
@@ -806,6 +821,7 @@ pub(crate) fn dispatch_foot_mission(
                     let error = crate::sim::combat::fire_error_world::FireSubject {
                         occupancy: &sim.substrate.occupancy,
                         entities: &sim.substrate.entities,
+                        bombs: &sim.bombs,
                         voxel_anims: &sim.substrate.voxel_anims,
                         interner: &sim.interner,
                         terrain_objects: &sim.terrain_objects,
@@ -1893,7 +1909,7 @@ pub(crate) fn enter_idle_mode(
             &mut sim.substrate.entities,
             &sim.interner,
             sim.object_placement_scope.depth(),
-            *sim.buildup_bypass,
+            sim.buildup_bypass,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
             sim.session.binary_frame(),
@@ -1951,7 +1967,7 @@ pub(crate) fn techno_unlimbo_idle_mode(
                 &mut sim.substrate.entities,
                 &sim.interner,
                 sim.object_placement_scope.depth(),
-                *sim.buildup_bypass,
+                sim.buildup_bypass,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
@@ -2609,8 +2625,15 @@ fn computer_capture_building(
         return None;
     }
     let object = interner.object_type(entity.type_ref(), rules)?;
+    // VERA improvement: the infantry of a house VERA AI's commander plays
+    // garrisons no building it fires on, as a player's does not, and stays
+    // with its army (`[VeraAIBrain] Garrison=`, docs/en/vera-ai.md).
+    let garrisons = houses
+        .get(&entity.owner())
+        .is_none_or(|house| house.garrisons_attack_targets(rules));
     (object.infiltrate
         || ((object.occupier || object.assaulter)
+            && garrisons
             && crate::sim::passenger::building_can_be_occupied_by(
                 playfield_bounds,
                 entities,
@@ -2652,6 +2675,7 @@ fn area_guard_post_off_building(
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
     ext_modules: &ExtModules,
+    rules: &RuleSet,
     id: u64,
 ) {
     use crate::rules::locomotor_type::{MovementZone, SpeedType};
@@ -2683,6 +2707,9 @@ fn area_guard_post_off_building(
     ) || owner_is_human(session, houses, owner)
         // A house whose `Forces` a Wasm module claims (RFC 0001 6i).
         || module_claims(houses, ext_modules, owner, vera20k_wasm_ext::DOMAIN_FORCES)
+        || houses
+            .get(&owner)
+            .is_some_and(|house| house.commander_controls_units(rules))
         || (entity.category() == EntityCategory::Unit && entity.is_harvester())
     {
         return;
@@ -2755,8 +2782,8 @@ fn area_guard_scan_point(
     post: Option<crate::sim::combat::TargetKind>,
 ) -> Option<[i32; 3]> {
     let timer_due = entities
-        .get(id)
-        .is_some_and(|entity| entity.passive_scan.timer().due(session.binary_frame()));
+        .passive_scan(id)
+        .is_some_and(|scan| scan.timer().due(session.binary_frame()));
     if !(can_acquire_target(entities, interner, session, houses, id, rules) && timer_due) {
         return None;
     }
@@ -2919,6 +2946,7 @@ pub(super) fn evaluate_foot_area_guard(
         sim.map.resolved_terrain.as_ref(),
         sim.map.overlay_grid.as_ref(),
         &sim.ext_modules,
+        rules,
         id,
     );
     if sim
@@ -3888,6 +3916,7 @@ fn infantry_deployed_attack_reacquire(
         super::target_scan::can_fire_at(
             &sim.substrate.occupancy,
             &sim.substrate.entities,
+            &sim.bombs,
             &sim.substrate.voxel_anims,
             &sim.interner,
             &sim.terrain_objects,
@@ -3911,7 +3940,7 @@ fn infantry_deployed_attack_reacquire(
     // scan frame and re-arms the acquisition cadence with its own
     // `RandomRanged(0, 2)` draw, and `0x0051F330` calls `Greatest_Threat`
     // directly through `[vtable+0x3C4]` without either.
-    let pick = sim.greatest_threat_represented(
+    let pick = sim.greatest_threat_represented_with_bridge_state(
         rules,
         ctx.overlay_registry,
         id,
@@ -4037,7 +4066,7 @@ mod guard_rearm_tests {
                     .collect(),
             );
             sim.substrate.entities.insert(entity);
-            *sim.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
+            sim.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
                 row["rng_before_hex"].as_str().unwrap(),
             );
             let main = sim.main_rng.state();

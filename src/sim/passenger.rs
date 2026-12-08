@@ -405,11 +405,12 @@ impl BuildingOccupants {
         self.ids.push(id);
     }
 
-    /// FireAt6FF065..6FF085: INC DWORD, then signed IDIV by live count.
-    pub(crate) fn advance_fire_index(&mut self) {
+    /// FireAt6FF065..6FF085 advances the port modulo the live count. An air
+    /// shot can supply the port of the soldier who actually fired.
+    pub(crate) fn advance_fire_index(&mut self, fired_from: Option<i32>) {
         let count = self.count();
         if count > 0 {
-            self.fire_index = self.fire_index.wrapping_add(1) % count;
+            self.fire_index = fired_from.unwrap_or(self.fire_index).wrapping_add(1) % count;
         }
     }
     /// SellBuilding457DEB and KillOccupants4585CA clear the cursor first.
@@ -1798,7 +1799,7 @@ pub fn add_garrison_occupant(
 
 /// Gunner caller dispatch to UnitClass +4D4 (746420). Temporal ownership
 /// moves first; its mode7 step precedes the final passenger IFVMode selector.
-fn receive_gunner(
+pub(crate) fn receive_gunner(
     interner: &StringInterner,
     session: &ScenarioSession,
     scenario_rng: &mut SimRng,
@@ -2014,6 +2015,77 @@ pub(crate) fn remove_gunner(
     }
 }
 
+impl Simulation {
+    /// [`hand_gunner_to_cargo_tail`] for the call follow-up applier
+    /// ([`CallFollowUp::GunnerHandOff`]), which a Tag's spring chain nests,
+    /// so its arguments stay out of that frame.
+    pub(crate) fn hand_gunner_to_cargo_tail(
+        &mut self,
+        rules: &RuleSet,
+        transport_id: u64,
+        removed: Option<u64>,
+    ) {
+        hand_gunner_to_cargo_tail(
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.houses,
+            &mut self.power_states,
+            rules,
+            transport_id,
+            removed,
+        );
+    }
+}
+
+/// A rider's gunner hand-off once it has left `transport_id` for good
+/// ([`crate::sim::world::CallFollowUp::GunnerHandOff`]): RemoveGunner
+/// ([`remove_gunner`]) of `removed`, then the cargo's last passenger takes
+/// the seat ([`receive_gunner`]), as Phobos' `KillSelf` limbo arm and
+/// `EatPassengers` make them. Both calls keep their own Unit-only and
+/// `Gunner=` guards.
+pub(crate) fn hand_gunner_to_cargo_tail(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    houses: &mut Houses,
+    power_states: &mut PowerStates,
+    rules: &RuleSet,
+    transport_id: u64,
+    removed: Option<u64>,
+) {
+    remove_gunner(
+        substrate,
+        interner,
+        session,
+        rng,
+        houses,
+        power_states,
+        rules,
+        transport_id,
+        removed,
+    );
+    let last = substrate
+        .entities
+        .get(transport_id)
+        .and_then(|entity| entity.passenger_role().cargo())
+        .and_then(|cargo| cargo.passengers().last().copied());
+    if let Some(last) = last {
+        receive_gunner(
+            interner,
+            session,
+            rng,
+            substrate,
+            houses,
+            rules,
+            transport_id,
+            last,
+        );
+    }
+}
+
 /// Gunner caller dispatch to UnitClass +4D8 (7464E0). RemoveGunner always
 /// selects mode0 after optional temporal return/LetGo, even with no gunner.
 /// Receiving half of Unit746486..7464B8 /746561..74658F. These callbacks
@@ -2183,6 +2255,17 @@ fn is_at_or_below_red_hp(current: i32, strength: i32, condition_red: f64) -> boo
         )
 }
 
+/// Map buildings that pass between the civilian house and their first occupant's house.
+pub(crate) fn uses_civilian_garrison_ownership(
+    levels: &crate::sim::world::TypeTechLevels,
+    building: &GameEntity,
+    object: &ObjectType,
+) -> bool {
+    building.category() == EntityCategory::Structure
+        && object.can_be_occupied
+        && levels.get(object) == -1
+}
+
 /// Building AI4401A3 and CheckAutoSellOrCivilian458200. Only map garrisons
 /// (CanBeOccupied and TechLevel=-1) take this path. The existing house-array
 /// owner resolves SideClass::FindIndex("Civilian"); no house name is special.
@@ -2200,10 +2283,7 @@ pub(crate) fn reconcile_civilian_garrison_owner_for_building(
     let Some(object) = sim.object_type(building.type_ref(), rules) else {
         return false;
     };
-    if building.category() != EntityCategory::Structure
-        || !object.can_be_occupied
-        || sim.object_tech_level(object) != -1
-    {
+    if !uses_civilian_garrison_ownership(&sim.type_tech_levels, building, object) {
         return false;
     }
     if is_at_or_below_red_hp(
@@ -2504,9 +2584,7 @@ ConditionYellow=50%
             assert!(
                 sim.substrate
                     .entities
-                    .get(stable_id)
-                    .unwrap()
-                    .cached_spatial_threat()
+                    .cached_spatial_threat(stable_id)
                     .is_some(),
                 "admitted fixture Unlimbo publishes Techno+508"
             );
@@ -2564,9 +2642,7 @@ ConditionYellow=50%
             assert!(
                 sim.substrate
                     .entities
-                    .get(stable_id)
-                    .unwrap()
-                    .cached_spatial_threat()
+                    .cached_spatial_threat(stable_id)
                     .is_some(),
                 "admitted fixture Unlimbo publishes Techno+508"
             );

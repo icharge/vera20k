@@ -33,6 +33,10 @@ internal class HudCamera(context: Context, private val pan: (Float, Float) -> Un
         isClickable = true
     }
 
+    fun updateLabels(localized: Context) {
+        contentDescription = localized.getString(R.string.hud_camera)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -82,7 +86,7 @@ internal class HudCamera(context: Context, private val pan: (Float, Float) -> Un
         val y = height / 2f
         paint.color = PanelColor
         canvas.drawCircle(x, y, r, paint)
-        paint.color = ActiveColor
+        paint.color = hudPalette.border
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = resources.displayMetrics.density
         canvas.drawCircle(x, y, r - paint.strokeWidth / 2, paint)

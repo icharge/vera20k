@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::map::entities::EntityCategory;
-use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
 use crate::rules::ruleset::RuleSet;
 use crate::sim::bridge_state::BridgeRuntimeState;
 use crate::sim::entity_store::EntityStore;
@@ -87,6 +87,29 @@ pub(super) fn structure_blocked_among(
         .collect()
 }
 
+/// Publish the movement view of one cell after its terrain or bridge flags change.
+/// The zone owners handle their own connectivity updates.
+pub(super) fn publish_current_path_cell(
+    path: &mut Option<Arc<PathGrid>>,
+    terrain: &ResolvedTerrainGrid,
+    overlays: Option<&OverlayGrid>,
+    cell: &ResolvedTerrainCell,
+    structure_blocked: bool,
+) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if path.width() != terrain.width() || path.height() != terrain.height() {
+        return Err("path dimensions differ from terrain".into());
+    }
+    if !path.resolved_cell_is_current(cell, overlays, structure_blocked)
+        && !Arc::make_mut(path).refresh_resolved_cell(cell, overlays, structure_blocked)
+    {
+        return Err("current path cell could not be published".into());
+    }
+    Ok(())
+}
+
 /// The world's zone and path caches are its fields as they are
 /// (`util::forked`), so a publication that finds a cell current only reads
 /// them.
@@ -120,20 +143,7 @@ impl NavigationCaches<'_> {
         {
             zones.refresh_base_cell_attributes_at(terrain, coord.0, coord.1);
         }
-        if let Some(path) = self.path.as_ref() {
-            if path.width() != terrain.width() || path.height() != terrain.height() {
-                return Err("path dimensions differ from terrain".into());
-            }
-            let overlays = self.overlays;
-            if !path.resolved_cell_is_current(cell, overlays, structure_blocked)
-                && !self.path.as_mut().is_some_and(|path| {
-                    Arc::make_mut(path).refresh_resolved_cell(cell, overlays, structure_blocked)
-                })
-            {
-                return Err("current path cell could not be published".into());
-            }
-        }
-        Ok(())
+        publish_current_path_cell(self.path, terrain, self.overlays, cell, structure_blocked)
     }
 
     /// Returns the structure cells it blocked, for the caller's derived cache.
@@ -144,6 +154,32 @@ impl NavigationCaches<'_> {
         entities: &EntityStore,
         interner: &StringInterner,
         rules: &RuleSet,
+    ) -> Result<BTreeSet<(u16, u16)>, String> {
+        self.rebuild_dynamic_with_mode(terrain, bridges, entities, interner, rules, false)
+    }
+
+    /// Like [`Self::rebuild_dynamic`], but forces a full zone rebuild even when
+    /// `PathGrid` already received cell updates earlier in the same frame
+    /// (e.g. `Recalc_Ice`, cliff collapse, or firestorm fallback).
+    pub(super) fn rebuild_dynamic_full(
+        &mut self,
+        terrain: &ResolvedTerrainGrid,
+        bridges: Option<&BridgeRuntimeState>,
+        entities: &EntityStore,
+        interner: &StringInterner,
+        rules: &RuleSet,
+    ) -> Result<BTreeSet<(u16, u16)>, String> {
+        self.rebuild_dynamic_with_mode(terrain, bridges, entities, interner, rules, true)
+    }
+
+    fn rebuild_dynamic_with_mode(
+        &mut self,
+        terrain: &ResolvedTerrainGrid,
+        bridges: Option<&BridgeRuntimeState>,
+        entities: &EntityStore,
+        interner: &StringInterner,
+        rules: &RuleSet,
+        force_full_zones: bool,
     ) -> Result<BTreeSet<(u16, u16)>, String> {
         let mut grid = PathGrid::from_resolved_terrain_with_bridges(terrain, self.overlays);
 
@@ -165,6 +201,8 @@ impl NavigationCaches<'_> {
                 self.playfield_bounds,
             )?;
             *self.path = Some(Arc::new(grid));
+        } else if force_full_zones {
+            self.rebuild_zones_full(Arc::new(grid), terrain, bridges);
         } else {
             self.rebuild_zones(Arc::new(grid), terrain, bridges);
         }
@@ -187,35 +225,6 @@ impl NavigationCaches<'_> {
         let blocked =
             structure_movement_cells(entities, interner, rules, terrain).any(|cell| cell == coord);
         self.publish_recalculated_cell_with_presence(terrain, coord, blocked)
-    }
-
-    /// Current Cell/path view only. Native ramp repair's raw +11B writes can
-    /// precede a count30 abort, with no Recalc or cached class/height publication.
-    /// Keep the same path projection as Recalc without changing zones.
-    pub(super) fn publish_current_path_cell(
-        &mut self,
-        terrain: &ResolvedTerrainGrid,
-        entities: &EntityStore,
-        interner: &StringInterner,
-        rules: &RuleSet,
-        coord: (u16, u16),
-    ) -> Result<(), String> {
-        let cell = terrain
-            .cell(coord.0, coord.1)
-            .ok_or("path cell is outside terrain")?;
-        // Cache owners are optional during loading/headless execution. Refresh
-        // installed views without inventing a zone rebuild or eager map load.
-        if let Some(path) = self.path.as_mut() {
-            if path.width() != terrain.width() || path.height() != terrain.height() {
-                return Err("path dimensions differ from terrain".into());
-            }
-            let structure_blocked = structure_movement_cells(entities, interner, rules, terrain)
-                .any(|marked| marked == coord);
-            if !Arc::make_mut(path).refresh_resolved_cell(cell, self.overlays, structure_blocked) {
-                return Err("current path cell could not be published".into());
-            }
-        }
-        Ok(())
     }
 
     /// Publish `path_grid` and the zones for it.
@@ -244,7 +253,7 @@ impl NavigationCaches<'_> {
             && prev
                 .diff_cells(&path_grid)
                 .is_some_and(|changed| changed.is_empty())
-            && zones.movement_classes_match(terrain)
+            && (terrain.zone_types_cleared_by_user_load() || zones.movement_classes_match(terrain))
         {
             // PathGrid does not carry CellClass reduced zone type.
             // Both path state and retained base classes must match.
@@ -262,18 +271,31 @@ impl NavigationCaches<'_> {
         terrain: &ResolvedTerrainGrid,
         bridges: Option<&BridgeRuntimeState>,
     ) {
-        *self.zones = Some(
+        let records = bridges
+            .map(BridgeRuntimeState::endpoint_records)
+            .unwrap_or(&[]);
+        let source_size = bridges.and_then(BridgeRuntimeState::native_zone_source_size);
+        let rebuilt = if terrain.zone_types_cleared_by_user_load()
+            && let Some(existing) = self.zones.as_ref()
+            && (existing.width(), existing.height()) == (terrain.width(), terrain.height())
+        {
+            existing.rebuild_from_retained_classes_with_native_map_context(
+                &path_grid,
+                terrain,
+                records,
+                source_size,
+                self.playfield_bounds,
+            )
+        } else {
             ZoneGrid::build_with_native_map_context(
                 &path_grid,
                 terrain,
-                bridges
-                    .map(BridgeRuntimeState::endpoint_records)
-                    .unwrap_or(&[]),
-                bridges.and_then(BridgeRuntimeState::native_zone_source_size),
+                records,
+                source_size,
                 self.playfield_bounds,
             )
-            .into(),
-        );
+        };
+        *self.zones = Some(rebuilt);
         *self.path = Some(path_grid);
     }
 }

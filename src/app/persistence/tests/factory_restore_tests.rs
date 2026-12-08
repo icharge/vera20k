@@ -138,9 +138,11 @@ fn wallet_survives_prepared_load_and_active_cancellation_body() {
     );
     producer.lifecycle.set_in_limbo_for_test(false);
     producer.set_in_playfield(true);
-    producer.finish_building_construction_for_test();
     producer.building_art.set_actually_placed_for_test(true);
     saved.entities_mut_for_test().insert(producer);
+    saved
+        .entities_mut_for_test()
+        .finish_building_construction_for_test(producer_id);
     saved.add_entity_occupancy(producer_id);
     saved.append_house_base_building_for_test(producer_id);
     saved
@@ -697,6 +699,9 @@ fn factory_restore_rejects_inconsistent_roots() {
             }
             _ => unreachable!(),
         }
+        // The fixture writes the slave cache directly; adopt it into the
+        // world-owned table so the save carries the inconsistency under test.
+        crate::sim::snapshot::adopt_manager_caches_for_test(&mut saved);
         match prepare_saved(&saved, rules, label) {
             Err(PreparedLoadError::FactoryState(_)) => {}
             Err(PreparedLoadError::Restore(SnapshotRestoreError::UnresolvedObjectReference {
