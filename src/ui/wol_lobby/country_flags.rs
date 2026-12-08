@@ -1,7 +1,7 @@
 //! Country images for WOL:Locale02 through WOL:Locale37, in protocol order.
 
-pub(crate) const WIDTH: i32 = 14;
-pub(crate) const HEIGHT: u32 = 10;
+pub(crate) const WIDTH: i32 = 16;
+pub(crate) const HEIGHT: u32 = 16;
 
 pub(crate) const IMAGES: [&str; 36] = [
     "flag/us", "flag/ca", "flag/gb", "flag/de", "flag/fr", "flag/es", "flag/nl", "flag/be",
