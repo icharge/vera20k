@@ -783,6 +783,7 @@ pub fn render_wol_page(
                     layout,
                     art,
                     &base_names,
+                    |name| frontend.wol.as_ref()?.roster_country_flag(name),
                 ),
             )
         }

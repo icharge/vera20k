@@ -11,6 +11,7 @@
 //! transcript is the shared LAN owner ([`LanChatState`]).
 
 mod channels;
+pub(crate) mod country_flags;
 mod player_card;
 mod popups;
 
