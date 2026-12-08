@@ -148,6 +148,16 @@ fn join_errors_follow_the_on_join_sink() {
             next_lobby: false
         }
     );
+    // Refused options keep the room listed, unlike a closed room.
+    assert_eq!(
+        join_error_reply(ROOM_OPTIONS_REFUSED, true),
+        JoinErrorReply::Box {
+            key: "VERA:RoomOptionsRefused",
+            close: false,
+            forget: false,
+            next_lobby: false
+        }
+    );
     assert_eq!(join_error_reply(0x8000_4005, true), JoinErrorReply::Chat);
     assert_eq!(join_error_reply(0x8004_006D, false), JoinErrorReply::Chat);
 }

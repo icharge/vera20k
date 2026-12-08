@@ -458,6 +458,11 @@ pub(crate) const KEPT_OUT_JOIN_ERROR: u32 = 0xA004_0072;
 pub(crate) const ROOM_NAME_TAKEN: u32 = 0xA004_0073;
 const ROOM_NAME_TAKEN_TEXT: &str = "VERA:RoomNameTaken";
 
+/// VERA's lobby refused a join because it did not take the room's options
+/// (409 `room_unavailable` with `reason: "room_options"`): the room stays
+/// listed, unlike a closed one.
+pub(crate) const ROOM_OPTIONS_REFUSED: u32 = 0xA004_0077;
+
 /// VERA's lobby refused a `watch` (docs/en/lobby-protocol.md "Watching"): 409
 /// `unknown_match` (the match ended, or this player may not watch it),
 /// `match_active` (this player plays one) or `watchers_full`.
@@ -489,6 +494,7 @@ pub(super) fn join_error_reply(code: u32, pending: bool) -> JoinErrorReply {
         0x8004_006E => reply("TXT_CHANNEL_FULL", !pending, false, false),
         0x8004_0072 => reply("TXT_JOINBAN", true, false, true),
         KEPT_OUT_JOIN_ERROR => reply("TXT_JOINBAN", false, false, false),
+        ROOM_OPTIONS_REFUSED => reply("VERA:RoomOptionsRefused", false, false, false),
         _ => JoinErrorReply::Chat,
     }
 }

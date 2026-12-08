@@ -642,9 +642,17 @@ impl RequestFailure {
                 status,
                 code: crate::app::shell_wol::lobby::ROOM_NAME_TAKEN,
             },
+            // A lobby that did not take the room's options says so in
+            // `reason`; any other `room_unavailable` is a closed room.
             Some("room_unavailable") if status == 409 => Self::ChannelRejected {
                 status,
-                code: 0x8004_0070,
+                code: match value
+                    .as_ref()
+                    .and_then(|value| value["error"]["reason"].as_str())
+                {
+                    Some("room_options") => crate::app::shell_wol::lobby::ROOM_OPTIONS_REFUSED,
+                    _ => 0x8004_0070,
+                },
             },
             Some("unknown_match") if status == 409 => Self::AlreadyFinished,
             Some("match_active") if status == 409 => Self::MatchActive,
@@ -1761,6 +1769,14 @@ mod tests {
         assert_eq!(
             missing.command_failure("join"),
             CommandFailure::Rejected(0x8004_0070)
+        );
+        let refused = RequestFailure::response(
+            409,
+            br#"{"error":{"code":"room_unavailable","reason":"room_options"}}"#,
+        );
+        assert_eq!(
+            refused.command_failure("join"),
+            CommandFailure::Rejected(crate::app::shell_wol::lobby::ROOM_OPTIONS_REFUSED)
         );
         assert_eq!(
             RequestFailure::Status(503).command_failure("finish"),

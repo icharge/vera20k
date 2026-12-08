@@ -117,7 +117,11 @@ its AI, and with spectators off no more than its seats. Their host gives a newco
 seat, then a spectator's place, and their lobby lists each room as `users` over
 `max_users`. A host `kick` with `keep_out:true` keeps that player out of
 the room for five minutes, by account and by name without case: their `join` fails
-with 403 `room_kept_out`, which clients show with the join ban's text while staying in the lobby. The other fields are presentation metadata, not authority. `name` identifies a channel uniquely for compatibility with the
+with 403 `room_kept_out`, which clients show with the join ban's text while staying in the lobby. A `join` of a room
+that is gone fails with 409 `room_unavailable`, and clients drop it from their list. A lobby
+that refuses joins to a room whose options it did not take adds `reason:"room_options"` to
+that error: games that know it say the room runs another version or rules and keep it
+listed, and older games show it as closed. The other fields are presentation metadata, not authority. `name` identifies a channel uniquely for compatibility with the
 existing shell. Member: `{player_id,name,flags,squad,clan_name,clan_tag}`. Flags bit 0
 is the channel owner, bit 1 voice; the client adds its own local bit 32768. Servers
 set identity and flags from the authenticated membership, never from user payloads.
