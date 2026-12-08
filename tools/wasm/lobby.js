@@ -9,7 +9,7 @@
         let url;
         if (serviceOrigin == null) {
             // The page's `?gateway=` (network.js) wins over the compiled origin.
-            url = new URL(globalThis.veraGatewayOverride?.() ?? proxyOrigin);
+            url = new URL(globalThis.veraGatewayOverride?.(proxyOrigin) ?? proxyOrigin);
             const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
             if (!(url.protocol === 'wss:' || (url.protocol === 'ws:' && local)) || url.username || url.password
                 || url.pathname !== '/' || url.search || url.hash) throw new Error('Invalid proxy origin');
