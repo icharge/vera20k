@@ -6,7 +6,7 @@ const test = require('node:test');
 
 const RELAY = '203.0.113.1:5000';
 
-function fixture({worker = false, search = ''} = {}) {
+function fixture({worker = false, search = '', hostname = 'play.example.org'} = {}) {
   const sockets = [], timers = new Map();
   const clock = {now: 0}, workerClock = {now: 0};
   let nextTimer = 1;
@@ -34,7 +34,7 @@ function fixture({worker = false, search = ''} = {}) {
   const globals = {
     URL, URLSearchParams, WebSocket: Socket, ArrayBuffer, Uint8Array, ...timing,
     performance: {timeOrigin: 1000, now: () => clock.now},
-    location: {search},
+    location: {search, hostname},
   };
   if (worker) {
     // The Worker runs the posted source in its own realm with its own clock;
@@ -210,15 +210,35 @@ test('a Worker owns the sockets, times arrivals on its clock and reports send ba
 });
 
 test('YURINET: the page ?gateway= origin replaces the compiled one; a bad one is ignored', () => {
-  const {api, sockets} = fixture({search: '?gateway=wss%3A%2F%2Fgateway.example.org'});
-  api.veraSocketOpen('wss://wss.vera20k.com', 'primary', RELAY, 827);
-  assert.equal(sockets[0].url, `wss://gateway.example.org/game/primary/${RELAY}`);
-  assert.equal(api.veraGatewayOverride(), 'wss://gateway.example.org');
-  for (const bad of ['ws://gateway.example.org', 'wss://gateway.example.org/x', 'https://gateway.example.org', 'nonsense']) {
-    const other = fixture({search: '?gateway=' + encodeURIComponent(bad)});
-    assert.equal(other.api.veraGatewayOverride(), null);
-    other.api.veraSocketOpen('wss://wss.vera20k.com', 'primary', RELAY, 827);
+  const COMPILED = 'wss://wss.vera20k.com';
+  const at = (gateway, hostname) => fixture({search: '?gateway=' + encodeURIComponent(gateway), hostname});
+  const {api, sockets} = at('wss://play.example.org:8443');
+  api.veraSocketOpen(COMPILED, 'primary', RELAY, 827);
+  assert.equal(sockets[0].url, `wss://play.example.org:8443/game/primary/${RELAY}`);
+  for (const bad of ['ws://play.example.org', 'wss://play.example.org/x', 'https://play.example.org', 'nonsense']) {
+    const other = at(bad);
+    assert.equal(other.api.veraGatewayOverride(COMPILED), null);
+    other.api.veraSocketOpen(COMPILED, 'primary', RELAY, 827);
     assert.equal(other.sockets[0].url, `wss://wss.vera20k.com/game/primary/${RELAY}`);
   }
-  assert.equal(fixture({search: '?gateway=ws%3A%2F%2F127.0.0.1%3A8790'}).api.veraGatewayOverride(), 'ws://127.0.0.1:8790');
+  // The compiled gateway's host on another port is still its own.
+  assert.equal(at('wss://wss.vera20k.com:444').api.veraGatewayOverride(COMPILED), 'wss://wss.vera20k.com:444');
+  assert.equal(at('ws://127.0.0.1:8790', 'localhost').api.veraGatewayOverride(COMPILED), 'ws://127.0.0.1:8790');
+  // A YuriNET gateway is taken from any page.
+  assert.equal(at('wss://gateway.thaira2.com').api.veraGatewayOverride(COMPILED), 'wss://gateway.thaira2.com');
+});
+
+test('YURINET: a link cannot send the lobby and its sign-in token to a foreign gateway', () => {
+  const COMPILED = 'wss://wss.vera20k.com';
+  for (const [gateway, hostname] of [
+    ['wss://evil.example', 'play.example.org'],
+    ['wss://example.org', 'play.example.org'],
+    ['wss://play.example.org.evil.example', 'play.example.org'],
+    ['ws://127.0.0.1:8790', 'play.example.org'],
+  ]) {
+    const {api, sockets} = fixture({search: '?gateway=' + encodeURIComponent(gateway), hostname});
+    assert.equal(api.veraGatewayOverride(COMPILED), null, gateway);
+    api.veraSocketOpen(COMPILED, 'primary', RELAY, 827);
+    assert.equal(sockets[0].url, `wss://wss.vera20k.com/game/primary/${RELAY}`);
+  }
 });
