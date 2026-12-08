@@ -929,8 +929,10 @@ impl MatchInputState {
         true
     }
 
-    /// HousePlace4FB328..4FB33F clears both current and saved building
-    /// placement after successful Unlimbo and BuildingSlam.
+    /// HousePlace4FB328..4FB35A clears both current and saved building
+    /// placement after successful Unlimbo and BuildingSlam. The refusal path
+    /// reuses it: Place_Object 0x004FB0E0 returned before either tail, so the
+    /// saved foundation is dropped rather than restored.
     pub(crate) fn finish_building_placement(&mut self) {
         self.clear_building_placement();
         self.saved_building_placement = None;
