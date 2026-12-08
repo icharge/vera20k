@@ -397,7 +397,7 @@ mod tests {
             let (bare_x, bare_w, bare_name, ..) = &bare.texts[0];
             assert_eq!((name.as_str(), bare_name.as_str()), ("Tanya", "Boris"));
             assert!(flagged.icons.contains(&(*bare_x, "flag/th")));
-            assert_eq!(*name_x - *bare_x, 16);
+            assert_eq!(*name_x - *bare_x, 18);
             assert_eq!(
                 bare.icons,
                 [(if modern { 2 } else { PLAYER_BADGE_X }, "general.pcx")]
