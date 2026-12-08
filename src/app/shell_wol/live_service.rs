@@ -430,6 +430,12 @@ pub(super) struct LiveService {
     spawned_watch: Option<String>,
 }
 
+impl LiveService {
+    pub(super) fn shows_roster_country_flags(&self) -> bool {
+        !self.lobby.eq_ignore_ascii_case(PUBLIC_LOBBY_URL)
+    }
+}
+
 /// VERA: a match this game watches (docs/en/lobby-protocol.md "Watching"). It
 /// plays no part in it: it renews its grant with `renew_watch`, sends no
 /// `finish`, and leaves with `unwatch`.
@@ -828,12 +834,9 @@ pub(super) fn poll(state: &mut AppState) -> Option<Instant> {
         }
         match LiveService::new() {
             Ok(service) => {
-                state
-                    .frontend
-                    .wol
-                    .as_mut()
-                    .expect("checked visit")
-                    .live_service = Some(service)
+                let visit = state.frontend.wol.as_mut().expect("checked visit");
+                visit.roster_country_flags = service.shows_roster_country_flags();
+                visit.live_service = Some(service);
             }
             Err(error) => {
                 // Only answer once the user enters the online flow.

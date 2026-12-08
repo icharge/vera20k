@@ -806,6 +806,7 @@ pub(crate) fn render_wol_page<R>(
                     layout,
                     art,
                     &base_names,
+                    |name| frontend.wol.as_ref()?.roster_country_flag(name),
                 ),
             )
         }
