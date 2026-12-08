@@ -1446,6 +1446,20 @@ mod tests {
         visit
     }
 
+    #[test]
+    fn roster_country_flags_use_the_visit_during_live_service_callbacks() {
+        let mut visit = visit();
+        visit.provider = WolProvider::Online;
+        visit.locales.insert("tanya".into(), 28);
+        assert_eq!(visit.roster_country_flag("Tanya"), None);
+
+        // The live service has been taken out of the visit to handle an event.
+        visit.roster_country_flags = true;
+        assert!(visit.shows_roster_country_flags());
+        assert_eq!(visit.roster_country_flag("Tanya"), Some("flag/th"));
+        assert_eq!(visit.roster_country_flag("Boris"), None);
+    }
+
     fn servers(count: usize, selected: usize) -> WolServerList {
         WolServerList {
             servers: (0..count)

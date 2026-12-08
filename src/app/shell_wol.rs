@@ -379,6 +379,8 @@ pub struct WolVisit {
     /// [`ShellLayout::wide`], for the layouts that see the visit alone.
     wide_menus: bool,
     live_service: Option<live_service::LiveService>,
+    /// The live service is temporarily taken while it applies roster events.
+    roster_country_flags: bool,
     requests: Vec<WolServiceRequest>,
     /// Latest account form submission, including one still queued for the next poll.
     account_attempt: u64,
@@ -456,11 +458,7 @@ pub fn wide_pages(wol: Option<&WolVisit>) -> bool {
 
 impl WolVisit {
     fn shows_roster_country_flags(&self) -> bool {
-        self.provider == WolProvider::TestService
-            || self
-                .live_service
-                .as_ref()
-                .is_some_and(live_service::LiveService::shows_roster_country_flags)
+        self.roster_country_flags || self.provider == WolProvider::TestService
     }
 
     pub(crate) fn roster_country_flag(&self, name: &str) -> Option<&'static str> {
@@ -488,6 +486,7 @@ impl WolVisit {
             legacy_ui: false,
             wide_menus: false,
             live_service: None,
+            roster_country_flags: false,
             requests: Vec::new(),
             account_attempt: 0,
             credentials: Vec::new(),
@@ -634,6 +633,7 @@ impl WolVisit {
     }
 
     pub fn set_live_service(&mut self, service: live_service::LiveService) {
+        self.roster_country_flags = service.shows_roster_country_flags();
         self.live_service = Some(service);
     }
 
