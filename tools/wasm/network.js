@@ -176,39 +176,9 @@
     };
   }
 
-  // YURINET: a page opened with `?gateway=wss://<host>` (the YuriNET launcher passes its own) sends
-  // game traffic and the built-in lobby through that gateway instead of the compiled WS_PROXY_URL,
-  // so one build serves YuriNET's deployments. Anything but a wss:// origin (ws:// on loopback) on a
-  // trusted host is ignored.
-  const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
-  // YURINET: the gateways YuriNET's own deployments use (the launcher's VITE_VERA_GATEWAY_URL).
-  const KNOWN_GATEWAY_HOSTS = ['service.thaira2.com', 'gateway.thaira2.com'];
-  globalThis.veraGatewayOverride = (compiledOrigin) => {
-    const location = globalThis.location;
-    const raw = location ? new URLSearchParams(location.search).get('gateway') : null;
-    if (!raw) return null;
-    try {
-      const url = new URL(raw);
-      const local = LOOPBACK_HOSTS.includes(url.hostname);
-      if (!(url.protocol === 'wss:' || (url.protocol === 'ws:' && local)) || url.username || url.password
-        || url.pathname !== '/' || url.search || url.hash) return null;
-      // The built-in lobby's requests carry the player's sign-in token through this gateway, so a
-      // link must not name just any host: only the compiled gateway's host, the page's own host,
-      // a known gateway, or a loopback gateway for a page on loopback.
-      let compiled = null;
-      try { compiled = new URL(compiledOrigin).hostname; } catch { /* no compiled origin */ }
-      const page = location.hostname;
-      const trusted = url.hostname === compiled || url.hostname === page
-        || KNOWN_GATEWAY_HOSTS.includes(url.hostname) || (local && LOOPBACK_HOSTS.includes(page));
-      return trusted ? url.origin : null;
-    } catch {
-      return null;
-    }
-  };
-
   // `relay` is the grant's IPv4:port; the gateway forwards there if it lists it.
   globalThis.veraSocketOpen = (origin, channel, relay, maxDatagram) => {
-    const url = new URL(globalThis.veraGatewayOverride(origin) ?? origin);
+    const url = new URL(origin);
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
     if (!['primary', 'alternate'].includes(channel) || !/^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(relay)
       || !(url.protocol === 'wss:' || (url.protocol === 'ws:' && local))
