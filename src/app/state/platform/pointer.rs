@@ -51,8 +51,9 @@ pub(crate) struct OsPointer {
     /// `None` while it does not.
     #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
     locked_position: Option<(f64, f64)>,
-    /// Whether a match is on screen. The lock holds only during a match: the
-    /// menus, and the page around a browser game, need the pointer free.
+    /// Whether a match is in play: on screen with no in-game menu over it.
+    /// The lock holds only then: the menus, the in-game menu among them, and
+    /// the page around a browser game need the pointer free.
     in_match: bool,
 }
 
@@ -446,15 +447,17 @@ impl PlatformState {
         self.pointer.confined && self.pointer.in_match
     }
 
-    /// Whether a match is on screen, each frame before the re-assert. A match
-    /// coming on screen applies the lock (a browser grants it only close after
-    /// a click or key press; otherwise the first click in the match asks,
-    /// `relock_cursor_on_click`). Leaving the match lets go.
-    pub(crate) fn follow_match_screen(&mut self, in_match: bool) {
-        if self.pointer.in_match == in_match {
+    /// Whether the player's cursor lock should follow play, each frame before
+    /// the re-assert. Play starting or resuming applies the lock (a browser
+    /// grants it only close after a click or key press; otherwise the first
+    /// click in the match asks, `relock_cursor_on_click`). Leaving the match or
+    /// opening the in-game menu lets go.
+    pub(crate) fn follow_play(&mut self, in_game: bool, in_game_menu_open: bool) {
+        let in_play = play_holds_pointer(in_game, in_game_menu_open);
+        if self.pointer.in_match == in_play {
             return;
         }
-        self.pointer.in_match = in_match;
+        self.pointer.in_match = in_play;
         self.apply_cursor_confinement();
     }
 
@@ -564,6 +567,16 @@ fn cursor_clip_wanted(cursor_confined: bool, window_foreground: bool) -> bool {
     cursor_confined && window_foreground
 }
 
+/// Whether play holds the player's cursor lock: a match on screen with no
+/// in-game menu over it. The in-game menu is a shell page like the main menu,
+/// with the arrow and its own clicks, so the lock there would only trap the
+/// pointer inside the window (and keep the browser's Pointer Lock on) for a
+/// menu. This is a VERA presentation choice: gamemd is fullscreen and never
+/// frees an OS pointer, so it has no state to match.
+fn play_holds_pointer(in_game: bool, in_game_menu_open: bool) -> bool {
+    in_game && !in_game_menu_open
+}
+
 #[cfg(all(test, tests_app))]
 mod tests {
     /// A window launched behind its caller never sees a focus edge; the lock
@@ -574,5 +587,16 @@ mod tests {
         assert!(!super::cursor_clip_wanted(true, false));
         assert!(!super::cursor_clip_wanted(false, true));
         assert!(!super::cursor_clip_wanted(false, false));
+    }
+
+    /// The pause menu (and the abort confirm, options, surrender and the rest
+    /// of the in-game modals) shows the arrow and takes clicks, so the lock
+    /// lets go while it is open and comes back when play resumes.
+    #[test]
+    fn the_cursor_lock_lets_go_while_the_in_game_menu_is_open() {
+        assert!(super::play_holds_pointer(true, false));
+        assert!(!super::play_holds_pointer(true, true));
+        assert!(!super::play_holds_pointer(false, false));
+        assert!(!super::play_holds_pointer(false, true));
     }
 }
