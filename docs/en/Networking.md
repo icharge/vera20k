@@ -983,7 +983,7 @@ A room named as games name rooms (`<name>'s_game`) takes the new host's name unl
 another open room has it; the room is listed to the new host's version and stays ranked
 or unranked as it was created. The chat stays, and it says who left and who hosts now. A
 room that comes back after its match without its host goes to its next player the same
-way, through `room_reopened`. In a room with an older game in it, or a Quick Match
+way, through `host_changed`. In a room with an older game in it, or a Quick Match
 room, the guests receive `channel_left` when the host leaves. Released games already
 close the room on that event. Rolling the lobby back can also show the old generic
 refusal before the close. A lobby from before host handover closes every such room.

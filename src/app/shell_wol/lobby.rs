@@ -1490,8 +1490,9 @@ fn list_lobbies(frontend: &mut FrontendState, dialogs: &mut DialogController, st
 }
 
 /// VERA: the match came from VERA's own room, which stayed joined. The
-/// lobby gives it back once every player has finished; until then a wait
-/// box shows, whose button gives up the room for the chat lobby.
+/// lobby gives it back when this player's `finish` lands, even while the
+/// others are still on their score screens; until then a wait box shows,
+/// whose button gives up the room for the chat lobby.
 fn await_room(frontend: &mut FrontendState, dialogs: &mut DialogController, strings: &Strings) {
     if let Some(lobby) = lobby_mut(frontend.wol.as_mut()) {
         // MatchSession owns the room return. This list only fills the rows.

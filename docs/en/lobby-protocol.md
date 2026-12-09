@@ -542,14 +542,19 @@ not open the desktop library picker.
 The match admission is retained independently of channel membership until
 finish/timeout. The original-style shell leaves its game room at the start and
 postmatch rejoins chat, where it may create or join another game. VERA's own room
-stays joined through the match, and its `finish` sets `back_to_room: true`. When
-the last player finishes, the players still in the room who asked for it get it
-back: `room_reopened` (owner first) and then `options` with the host's settings
-and every readiness cleared. Players who finished without asking are dropped from
-it silently. If the owner is absent, the next eligible host (below) gets the
-room. If there is no eligible host or another open room took its name, the lobby
-sends each remaining player `channel_left`. An expired match closes its room with
-the same event. Each rematch is a fresh match with fresh relay credentials.
+stays joined through the match, and its `finish` sets `back_to_room: true`. Each
+player who asks that way gets the room back on their own finish, without waiting
+for the others: `room_reopened` and then `options` with the host's settings. The
+room's `started` stays set until the last player finishes, so no new game can
+start meanwhile; the readiness a player gave before the match is cleared, and one
+they set after coming back is kept. Players who finished without asking are
+dropped from it silently. When the last one finishes the room is an open game
+again; if its owner is one of the players who did not ask for it, the first
+player who did takes it, and the room hears `host_changed` with the new owner's
+member and the room's channel. If nobody asked for it, it closes. If another open
+room took its name, the lobby sends each remaining player `channel_left`. An
+expired match closes its room with the same event. Each rematch is a fresh match
+with fresh relay credentials.
 
 Host handover: when a game room's owner leaves before start (Leave, sign-out or an
 expired session), the player who has been in the room longest becomes its owner,
