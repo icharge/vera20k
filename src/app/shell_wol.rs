@@ -470,6 +470,15 @@ impl WolVisit {
         )
     }
 
+    /// The WOL locale of `name` while the roster shows country flags, for
+    /// the room's flag and its country name.
+    pub(crate) fn roster_locale(&self, name: &str) -> Option<i32> {
+        if !self.shows_roster_country_flags() {
+            return None;
+        }
+        self.locales.get(&name.to_ascii_lowercase()).copied()
+    }
+
     fn open(saved_shuffle: bool) -> Self {
         Self {
             saved_shuffle,

@@ -629,15 +629,24 @@ fn hovered_help(
     let over = hit.filter(|id| {
         !matches!(*id, MAP_PREVIEW | ROSTER_AREA) && painted_row(*id, BADGE).is_none()
     });
-    let player = badge.or(over).and_then(|id| {
-        crate::app::shell_network_setup::view::player_help(
-            wol_lobby_globals,
-            session,
-            strings,
-            view,
-            id,
-        )
-    });
+    // A list's own help shows while it is open, not the row line under it.
+    let open = crate::ui::multiplayer_setup::open_list(gui).is_some();
+    // VERA's roster: the pointer anywhere on a player's row (or its icons)
+    // names them in the bottom bar, and a group's Join (or Watch) explains
+    // itself.
+    let player = badge
+        .or(over)
+        .filter(|_| !open)
+        .and_then(|id| {
+            crate::app::shell_network_setup::view::player_help(
+                wol_lobby_globals,
+                session,
+                strings,
+                view,
+                id,
+            )
+        })
+        .or_else(|| over.and_then(|id| crate::app::shell_network_setup::view::join_help(view, id)));
     let help = player
         .or_else(|| {
             over.or(over_preview.then_some(MAP_PREVIEW))
