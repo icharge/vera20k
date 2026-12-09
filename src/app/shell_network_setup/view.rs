@@ -135,14 +135,20 @@ pub fn player_help(
     };
     let icon = view.row_icons.get(row).and_then(|icon| icon.as_ref());
     let launch = session.network_setup()?;
-    let human = launch.humans.iter().find(|human| {
-        human
-            .raw_slot_index
-            .is_some_and(|slot| usize::from(slot) == row)
+    // The roster's visible row shows a seat by its raw slot, which the page
+    // may scroll away from row 0.
+    let player = view.combo(SetupColumn::Player.control(row));
+    let slot = player.map(|combo| usize::from(combo.row));
+    let human = slot.and_then(|slot| {
+        launch.humans.iter().find(|human| {
+            human
+                .raw_slot_index
+                .is_some_and(|at| usize::from(at) == slot)
+        })
     });
     let name = || {
         human.map(|human| human.name.clone()).or_else(|| {
-            let combo = view.combo(SetupColumn::Player.control(row))?;
+            let combo = player?;
             let selected = combo.selected.and_then(|row| combo.choices.get(row))?;
             Some(selected.text.clone())
         })
