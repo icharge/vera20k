@@ -121,6 +121,20 @@ with 403 `room_kept_out`, which clients show with the join ban's text while stay
 existing shell. Member: `{player_id,name,flags,squad,clan_name,clan_tag}`. Flags bit 0
 is the channel owner, bit 1 voice; the client adds its own local bit 32768. Servers
 set identity and flags from the authenticated membership, never from user payloads.
+
+Member fields that may also appear, each optional and each absent when unknown:
+
+- `status`: `"Joining"` or `"MapDownload"` while the client reports it with `member_state`
+  (below); `"InMatch"` while the room's game runs; `"ScoreScreen"` once back in the room while
+  the others still play. A running match's `InMatch` or `ScoreScreen` wins over the client's
+  state. Absent otherwise.
+- `ping_ms`: the server's own WebSocket round trip to the player, in milliseconds. Sent with
+  the roster and refreshed about every 10 seconds. Absent until measured.
+- `locale`: the player's WOL locale id, the country flag. Sent only while country flags are on.
+
+Clients ignore member fields they do not know, and event kinds they do not know. A client
+written before these fields existed shows the same room as before.
+
 The only public chat channel is `name:"Lob_41_2"` (`id:"public"`), which the modern UI
 shows as VERA20K Online and the legacy UI by its retail name, German Bunker.
 Other chat channels, apart from Quick Match's below, are neither listed nor
@@ -139,6 +153,7 @@ Commands and their payloads:
 | `choices` | `{row,slot:<SkirmishLocalSlot>,observer}` |
 | `ready` | `{ready,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
 | `map_status` | `{status,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
+| `member_state` | `{state:"Joining" \| "MapDownload" \| null}` ([Member fields](#member-fields-and-live-updates)) |
 | `advertise` | `{channel:<Channel>}` |
 | `start` | `{users:[name],revision,version,rules_digest,effective_map_digest,staging_digest}` |
 | `finish` | `{match_id,back_to_room?,result?,winners?,ended_ago?,network_quality?}` |
@@ -277,6 +292,7 @@ Event kinds and payloads:
 | `choices` | `{from,row,slot,observer}` |
 | `ready` | `{from,ready,revision}` |
 | `map_status` | `{from,status,revision}` |
+| `member_updated` | `{member:<Member>,ping_only?:true}` ([Member fields](#member-fields-and-live-updates)) |
 | `chat` | `{from:<Member>,text,private,action,sent_at,ansi?,quick_match?,phrases?,visit?}` |
 | `game_started` | `{match_id,revision,version,rules_digest,seed,users:[{player_id,name,flags,source_index}],relay:<RelayGrant>}` |
 | `start_confirmed` | `{match_id}` |
@@ -746,6 +762,26 @@ a match, for sessions that play Quick Match searching on their version, and else
 (between screens, watching a match, or in Quick Match out of the session's sight). It
 also counts the game rooms the list leaves out for another
 version and, when the list holds none for the session, says how to start a game.
+
+## Member fields and live updates
+
+The roster's optional member fields are listed in the member record near the top of this
+document. This section says how they change.
+
+- **`member_state` (client to server).** The client reports its own pre-match state:
+  `{state:"Joining"}` while it joins the match's game, `{state:"MapDownload"}` while it
+  downloads the map from the host, and `{state:null}` when neither applies any more. The
+  server stores it for the player and sends `member_updated` to the room. Any other value
+  fails with 400 `invalid_request`. The state clears when the player joins, creates or
+  leaves a room, so a rejoin never shows an old state. The client sends it only when the
+  state changes. Servers that predate this command answer it with `invalid_request`, which
+  the client treats as no change.
+- **`member_updated` (server to room).** `{member:<Member>}` is sent to everyone in the room
+  when a member's `status`, `ping_ms` or `locale` changes, and to every member at match start
+  and at match end. A ping-only refresh carries `ping_only:true`. Clients replace that
+  member's entry with the new `member`. A ping-only update changes only the ping.
+- **Client rules.** A client ignores member fields and event kinds it does not know. It must
+  not fail a roster or an event because of them.
 
 ## Sign-in headers
 
