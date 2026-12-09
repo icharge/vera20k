@@ -782,23 +782,24 @@ fn hovered_help(
     // picture); VERA's enlarged preview gives the box its thumbnail help
     // and the hint.
     let over_preview = hit == Some(MAP_PREVIEW);
-    // VERA's online room names the badge, rank and OS of the player whose
-    // name or badge is under the pointer.
-    let badge = hit
-        .and_then(|id| painted_row(id, BADGE))
-        .map(|row| SetupColumn::Player.control(row));
-    let over = hit.filter(|id| {
-        !matches!(*id, MAP_PREVIEW | ROSTER_AREA) && painted_row(*id, BADGE).is_none()
-    });
-    let player = badge.or(over).and_then(|id| {
-        crate::app::shell_network_setup::view::player_help(
-            &frontend.wol_lobby_globals,
-            &match_state.session,
-            strings,
-            view,
-            id,
-        )
-    });
+    let over = hit.filter(|id| !matches!(*id, MAP_PREVIEW | ROSTER_AREA));
+    // A list's own help shows while it is open, not the row line under it.
+    let open = crate::ui::multiplayer_setup::open_list(gui).is_some();
+    // VERA's roster: the pointer anywhere on a player's row (or its icons)
+    // names them in the bottom bar, and a group's Join (or Watch) explains
+    // itself.
+    let player = over
+        .filter(|_| !open)
+        .and_then(|id| {
+            crate::app::shell_network_setup::view::player_help(
+                &frontend.wol_lobby_globals,
+                &match_state.session,
+                strings,
+                view,
+                id,
+            )
+        })
+        .or_else(|| over.and_then(|id| crate::app::shell_network_setup::view::join_help(view, id)));
     let help = player
         .or_else(|| {
             over.or(over_preview.then_some(MAP_PREVIEW))
