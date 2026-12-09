@@ -103,9 +103,11 @@ enum Listed {
 /// or AI coming in fills one instead of moving the boxes under it.
 const TEAM_BOX_ROWS: usize = 5;
 
-/// VERA's online room: the help under the pointer on the name or badge of
-/// a player with a badge, as the lobby's player list gives it
-/// ([`crate::app::shell_wol::lobby::badge_help`]).
+/// VERA's online room: the one line of the player whose roster row is under
+/// the pointer, in the bottom status bar: their name and badge help, then
+/// what the server says keeps them away, their country and their ping. In the
+/// classic rooms it answers only for the name or badge of a player with a
+/// badge, as before.
 pub fn player_help(
     lobby_globals: &WolLobbyGlobals,
     session: &MatchSession,
@@ -113,17 +115,80 @@ pub fn player_help(
     view: &SetupView,
     control: u16,
 ) -> Option<String> {
-    let (SetupColumn::Player, row) = SetupColumn::decode(control)? else {
-        return None;
+    let roster = view.dialog.modern;
+    // A Badge node is no column cell; it stands for its row's name cell.
+    let row = match crate::ui::multiplayer_setup::painted_row(control, BADGE) {
+        Some(row) => row,
+        None => match SetupColumn::decode(control) {
+            Some((SetupColumn::Player, row)) => row,
+            Some((_, row)) if roster => row,
+            // The roster's own icons name their player too.
+            None if roster => [
+                crate::ui::multiplayer_setup::ROW_FLAG,
+                crate::ui::multiplayer_setup::ROW_STATUS,
+                crate::ui::multiplayer_setup::ROW_PING,
+            ]
+            .into_iter()
+            .find_map(|first| crate::ui::multiplayer_setup::painted_row(control, first))?,
+            _ => return None,
+        },
     };
-    let badge = view.row_icons.get(row)?.as_ref()?.badge?;
-    let row = view.combo(control)?.row;
+    let icon = view.row_icons.get(row).and_then(|icon| icon.as_ref());
     let launch = session.network_setup()?;
-    let human = launch
-        .humans
-        .iter()
-        .find(|human| human.raw_slot_index == Some(row))?;
-    crate::app::shell_wol::lobby::badge_help(lobby_globals, strings, &human.name, badge)
+    let human = launch.humans.iter().find(|human| {
+        human
+            .raw_slot_index
+            .is_some_and(|slot| usize::from(slot) == row)
+    });
+    let name = || {
+        human.map(|human| human.name.clone()).or_else(|| {
+            let combo = view.combo(SetupColumn::Player.control(row))?;
+            let selected = combo.selected.and_then(|row| combo.choices.get(row))?;
+            Some(selected.text.clone())
+        })
+    };
+    let badge = icon.and_then(|icon| icon.badge);
+    let first = match badge {
+        Some(badge) => human
+            .and_then(|human| {
+                crate::app::shell_wol::lobby::badge_help(lobby_globals, strings, &human.name, badge)
+            })
+            .or_else(name)?,
+        // Only a badge's row has help in the classic rooms.
+        None if roster => name()?,
+        None => return None,
+    };
+    let mut line = first;
+    let part = |line: &mut String, text: String| {
+        if !text.is_empty() {
+            line.push_str(" - ");
+            line.push_str(&text);
+        }
+    };
+    if let Some(icon) = icon {
+        if let Some(busy) = icon.busy {
+            part(&mut line, crate::i18n::tr(busy.label_key()));
+        } else if icon.host {
+            part(&mut line, crate::i18n::tr("VERA:RoomHost"));
+        } else if icon.accepted {
+            part(&mut line, crate::i18n::tr("VERA:RoomReady"));
+        }
+        if let Some(locale) = icon.locale {
+            let country = strings.label(&format!("WOL:Locale{locale:02}"), "");
+            part(&mut line, country);
+        }
+        if let Some(ms) = icon.ping_ms {
+            part(&mut line, crate::i18n::tr_fill("VERA:Ping", &[("ms", &ms)]));
+        }
+    }
+    Some(line)
+}
+
+/// VERA's online room: the bottom bar's help for a group header's Join (or
+/// Watch) button, which explains what the button does now.
+pub(crate) fn join_help(view: &SetupView, control: u16) -> Option<String> {
+    let row = team_join_row(control)?;
+    view.headers.get(row)?.as_ref()?.join_help.clone()
 }
 
 /// Whether the local player could press Accept (`SetupView::accept_enabled`).
@@ -473,6 +538,43 @@ pub fn view(
                     member_colors,
                     caption,
                     join_enabled: button.as_ref().is_some_and(|(_, enabled)| *enabled) && !starting,
+                    join_help: button.as_ref().map(|(label, enabled)| {
+                        let letter = match group {
+                            SetupGroup::Team(team) => Some(team_letter(rules, strings, team)),
+                            _ => None,
+                        };
+                        if starting {
+                            return crate::i18n::tr("VERA:MatchStartingHelp");
+                        }
+                        if !enabled {
+                            return letter.map_or_else(
+                                || crate::i18n::tr("VERA:NoSeatHelp"),
+                                |letter| {
+                                    crate::i18n::tr_fill(
+                                        "VERA:NoFreeSeatHelp",
+                                        &[("letter", &letter)],
+                                    )
+                                },
+                            );
+                        }
+                        if *label == crate::i18n::tr("VERA:Watch") {
+                            crate::i18n::tr("VERA:WatchHelp")
+                        } else if *label == crate::i18n::tr("VERA:LeaveQueue") {
+                            crate::i18n::tr("VERA:LeaveQueueHelp")
+                        } else if *label == crate::i18n::tr("VERA:JoinQueue") {
+                            crate::i18n::tr("VERA:JoinQueueHelp")
+                        } else {
+                            letter.map_or_else(
+                                || crate::i18n::tr("VERA:TakeSeatHelp"),
+                                |letter| {
+                                    crate::i18n::tr_fill(
+                                        "VERA:JoinTeamHelp",
+                                        &[("letter", &letter)],
+                                    )
+                                },
+                            )
+                        }
+                    }),
                     join: button.map(|(label, _)| label),
                 });
                 // The host's Add AI in a team's box or the one box fills
@@ -889,6 +991,16 @@ pub fn view(
                 badge: human
                     .filter(|_| dialog.modern && dialog.wol())
                     .and_then(|(_, human)| player_badge(ctx.wol_lobby_globals, &human.name)),
+                // The server sends these with the member list; until it
+                // does, the room shows no hourglass, grey ping bars and no
+                // country flag.
+                busy: None,
+                ping_ms: None,
+                locale: human.and_then(|(_, human)| {
+                    ctx.wol
+                        .as_ref()
+                        .and_then(|wol| wol.roster_locale(&human.name))
+                }),
                 local: is_local,
             });
         }

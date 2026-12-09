@@ -93,6 +93,20 @@ const ROSTER_GROUP_GAP: i32 = 14;
 /// A group's box reaches this far past its entries' left and right edges,
 /// and above and below them.
 const ROSTER_BOX_MARGIN: (i32, i32) = (5, 3);
+/// In a roster row's Side cell face, the side picture's box from the face's
+/// left edge, and where the side name starts: the picture and a 4 px gap.
+/// The picture draws at its whole-pixel size inside the box, clipped.
+pub const SIDE_PICTURE_AT: i32 = 3;
+pub const SIDE_PICTURE_W: i32 = 16;
+pub const SIDE_PICTURE_TEXT_INSET: i32 = SIDE_PICTURE_AT + SIDE_PICTURE_W + 4;
+/// The roster row's own 16 px icons in the margin left of the name: the
+/// status slot (hourglass while busy), then the rank badge, then the country
+/// flag when the room shows flags. The ping stands at the Player cell's
+/// right end.
+pub const ROW_ICON_W: i32 = 16;
+pub const ROW_ICON_STEP: i32 = 16;
+/// How long one hourglass frame shows, in milliseconds.
+pub const HOURGLASS_FRAME_MS: u128 = 500;
 /// The roster's entries start this far into its column, which is this much
 /// wider than they are: the groups' boxes and, at its right end, a scrollbar
 /// when they do not all fit.
@@ -212,6 +226,27 @@ pub const ROSTER_TEXT_SCALE: f32 = 0.975;
 /// has something else to choose.
 pub fn roster_cell_opens(combo: &SetupCombo) -> bool {
     combo.choices.len() > 1
+}
+
+/// The ping bars' level of a round trip: 4 under 80 ms, 3 under 150, 2 under
+/// 250, 1 slower, and 0 (all grey) when it is unknown.
+pub fn ping_level(ms: Option<u16>) -> u8 {
+    match ms {
+        Some(ms) if ms < 80 => 4,
+        Some(ms) if ms < 150 => 3,
+        Some(ms) if ms < 250 => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+/// Whether VERA's roster draws a list face on a cell: one that opens its
+/// list, and the team bar's and a campaign's lists, which always have one.
+pub fn roster_cell_faced(view: &SetupView, combo: &SetupCombo) -> bool {
+    matches!(
+        combo.id,
+        TEAM_MENU | SEAT_MENU | CAMPAIGN_SERIES | CAMPAIGN_STAGE
+    ) || (view.enabled(combo.id) && roster_cell_opens(combo))
 }
 
 /// One entry of VERA's roster: a player's row, or a header over a group.
@@ -779,8 +814,42 @@ pub struct SetupRowIcon {
     /// ([`crate::ui::wol_lobby::badge`]), drawn in front of their name
     /// ([`MultiplayerSetupLayout::badge_rect`]).
     pub badge: Option<&'static str>,
+    /// What keeps the player away from the room, from the server: the
+    /// hourglass in the status slot and the state in the bottom bar. `None`
+    /// when the server sends nothing, and nothing shows.
+    pub busy: Option<RoomBusy>,
+    /// The player's round-trip time in milliseconds, from the server; the
+    /// ping picture and the bottom bar. `None` when unknown.
+    pub ping_ms: Option<u16>,
+    /// The player's WOL locale, for the country flag and its name in the
+    /// bottom bar, when the room shows country flags.
+    pub locale: Option<i32>,
     /// The local player's own row, which VERA's roster marks.
     pub local: bool,
+}
+
+/// Why a room member is not in the room, as the server reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomBusy {
+    /// Still on the score screen of the last match.
+    ScoreScreen,
+    /// Coming back into the room.
+    Joining,
+    /// Getting the room's map.
+    MapDownload,
+    /// Playing another match.
+    InMatch,
+}
+impl RoomBusy {
+    /// The VERA text of the state, as the bottom bar words it.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::ScoreScreen => "VERA:RoomBusyScoreScreen",
+            Self::Joining => "VERA:RoomBusyJoining",
+            Self::MapDownload => "VERA:RoomBusyMapDownload",
+            Self::InMatch => "VERA:RoomBusyInMatch",
+        }
+    }
 }
 
 /// The rows a header row of VERA's room starts, in a mode with teams.
@@ -809,6 +878,8 @@ pub struct SetupHeader {
     pub caption: String,
     /// The button's caption; `None` shows no button.
     pub join: Option<String>,
+    /// The bottom bar's help while the pointer is on the button.
+    pub join_help: Option<String>,
     pub join_enabled: bool,
 }
 
@@ -878,6 +949,8 @@ pub const BADGE: u16 = 0x72C0;
 /// gamemd's rooms: a row's country flag and its host or accepted icon.
 pub const ROW_FLAG: u16 = 0x7300;
 pub const ROW_STATUS: u16 = 0x7340;
+/// VERA's roster: a row's ping at the right end of its name.
+pub const ROW_PING: u16 = 0x7380;
 /// The Difficulty trackbar's words and where they stand (800x600).
 const DIFFICULTY_WORDS: [(&str, i32); 3] =
     [("TXT_Easy", 170), ("TXT_Normal", 295), ("TXT_Hard", 430)];
@@ -1355,6 +1428,15 @@ pub struct MultiplayerSetupLayout {
     /// bar in a room with one.
     pub roster_bottom: i32,
     pub flags: [RectPx; MODERN_SETUP_ROWS],
+    /// In VERA's roster, the box inside each row's Side cell face where the
+    /// side picture ([`SetupRowIcon::country`]) stands, left of the side name.
+    pub side_picture: [RectPx; MODERN_SETUP_ROWS],
+    /// In VERA's roster, each row's status slot (hourglass), rank badge and
+    /// country flag in its margin, and its ping at the Player cell's right.
+    pub row_status: [RectPx; MODERN_SETUP_ROWS],
+    pub row_rank: [RectPx; MODERN_SETUP_ROWS],
+    pub row_flag: [RectPx; MODERN_SETUP_ROWS],
+    pub row_ping: [RectPx; MODERN_SETUP_ROWS],
     pub acceptance: [RectPx; MODERN_SETUP_ROWS],
     /// C2/C9 emote button; `None` on BC/BD.
     pub emote: Option<RectPx>,
@@ -1451,6 +1533,11 @@ impl MultiplayerSetupLayout {
             roster_columns: RosterColumns::new(RectPx::new(0, 0, ROSTER_W + ROSTER_SPARE_W, 0)),
             roster_bottom: ROSTER_BOTTOM,
             flags: std::array::from_fn(|row| rect(240, 36 + row as i32 * 26, 49, 21)),
+            side_picture: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_status: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_rank: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_flag: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_ping: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             acceptance: std::array::from_fn(|row| {
                 if dialog.wol() {
                     rect(50, icon_y(row), 16, 21)
@@ -1753,9 +1840,9 @@ impl MultiplayerSetupLayout {
                 self.header_controls[position] = (
                     rect(
                         x + columns.w - columns.join_w,
-                        y,
+                        y + 1,
                         columns.join_w,
-                        ROSTER_HEADER_H,
+                        ROSTER_HEADER_H - 2,
                     ),
                     rect(x + dx, y, w, ROSTER_HEADER_H),
                 );
@@ -1765,6 +1852,36 @@ impl MultiplayerSetupLayout {
                     .cells
                     .map(|(dx, w)| rect(x + dx, y, w, ROSTER_ROW_H));
                 self.roster_rows[position] = rect(x, y, columns.w, ROSTER_ROW_H);
+                // The side picture inside the Side cell's face, at its left.
+                let side = self.combos[position][SetupColumn::Country as usize];
+                self.side_picture[position] = scale.derive_rect(side, |side| {
+                    RectPx::new(side.x + SIDE_PICTURE_AT, side.y, SIDE_PICTURE_W, side.h)
+                });
+                // The row's icons: status, rank and flag in the margin left
+                // of the name, the ping at the Player cell's right end.
+                let band = self.roster_rows[position];
+                let player = self.combos[position][SetupColumn::Player as usize];
+                let slot = |index: i32| {
+                    scale.derive_rect(band, |band| {
+                        RectPx::new(
+                            band.x + ROW_ICON_STEP * index,
+                            player.y,
+                            ROW_ICON_W,
+                            player.h,
+                        )
+                    })
+                };
+                self.row_status[position] = slot(0);
+                self.row_rank[position] = slot(1);
+                self.row_flag[position] = slot(2);
+                self.row_ping[position] = scale.derive_rect(player, |player| {
+                    RectPx::new(
+                        player.x + player.w - ROW_ICON_W - 2,
+                        player.y,
+                        ROW_ICON_W,
+                        player.h,
+                    )
+                });
             }
         }
         // Each header's group: it and the rows under it, the entries up to
@@ -1796,18 +1913,44 @@ impl MultiplayerSetupLayout {
         }
     }
     /// VERA's roster: where the badge ([`SetupRowIcon::badge`]) of the
-    /// player in Player cell `control` stands, in front of the name: the
-    /// row's margin left of the cell, so names line up with or without one
-    /// and keep their whole cell. `None` for a row without a badge.
+    /// player in Player cell `control` stands, in front of the name: the rank
+    /// slot, after the status slot, so names line up with or without one and
+    /// keep their whole cell. `None` for a row without a badge.
     pub fn badge_rect(&self, view: &SetupView, control: u16) -> Option<RectPx> {
         let (SetupColumn::Player, row) = SetupColumn::decode(control)? else {
             return None;
         };
         view.row_icons.get(row)?.as_ref()?.badge?;
-        let name = self.control_rect(control)?;
-        let band = self.roster_rows[row];
-        (self.roster && name.x > band.x)
-            .then(|| RectPx::new(band.x, name.y, name.x - band.x, name.h))
+        self.roster.then(|| self.row_rank[row])
+    }
+    /// VERA's roster: the status slot of a row, the hourglass's place.
+    pub fn status_rect(&self, row: usize) -> Option<RectPx> {
+        self.roster.then(|| self.row_status[row])
+    }
+    /// VERA's roster: the country flag slot of a row, shown only when the
+    /// room has a locale for it (country flags on).
+    pub fn locale_flag_rect(&self, row: usize) -> Option<RectPx> {
+        self.roster.then(|| self.row_flag[row])
+    }
+    /// VERA's roster: the ping's place at the right end of a row's name.
+    pub fn ping_rect(&self, row: usize) -> Option<RectPx> {
+        self.roster.then(|| self.row_ping[row])
+    }
+    /// VERA's roster: the name's left inset in a row, past the status and
+    /// rank slots and the country flag when the row has one, and its right
+    /// one, past the ping.
+    pub fn name_inset(&self, view: &SetupView, row: usize) -> RectPx {
+        let flag = view
+            .row_icons
+            .get(row)
+            .and_then(|icon| icon.as_ref())
+            .is_some_and(|icon| icon.locale.is_some());
+        RectPx::new(
+            2 * ROW_ICON_STEP + if flag { ROW_ICON_STEP } else { 0 },
+            0,
+            ROW_ICON_W + 2,
+            0,
+        )
     }
     /// Make room for navigation only on an extended roster. Resource placement
     /// of all ordinary <=8-player dialogs remains unchanged.
@@ -1832,9 +1975,14 @@ impl MultiplayerSetupLayout {
         if let Some((column, row)) = SetupColumn::decode(id) {
             return Some(self.combos[row][column as usize]);
         }
-        // Only VERA's roster has headers; a group's Join is its whole box.
+        // Only VERA's roster has headers; a group's Join is its button, the
+        // whole of it the click target, and in older rooms its whole box.
         if let Some(row) = team_join_row(id) {
-            return self.group_boxes[row];
+            return if self.roster {
+                Some(self.header_controls[row].0)
+            } else {
+                self.group_boxes[row]
+            };
         }
         if let Some(row) = team_add_ai_row(id) {
             return Some(self.header_controls[row].1);
@@ -2051,9 +2199,15 @@ fn icons_spec(dialog: SetupDialog) -> NodeSpec {
     let rows = 0..dialog.rows_per_page() as u16;
     let icons = rows.flat_map(move |row| match dialog.modern {
         true => vec![
+            // The side picture in the Side cell's face, from the same PCX
+            // the classic room shows as its flag ([`SetupRowIcon::country`]).
+            node(NodeKind::Image, ROW_FLAG + row).with(Prop::PressThrough, Value::Bool(true)),
             node(NodeKind::Image, BADGE + row)
                 .tooltip("")
                 .with(Prop::PressThrough, Value::Bool(true)),
+            // The busy hourglass and the ping, which also name their player.
+            node(NodeKind::Image, ROW_STATUS + row).with(Prop::PressThrough, Value::Bool(true)),
+            node(NodeKind::Image, ROW_PING + row).with(Prop::PressThrough, Value::Bool(true)),
         ],
         false => vec![
             node(NodeKind::Image, ROW_FLAG + row),
@@ -2084,13 +2238,10 @@ fn painted_spec(dialog: SetupDialog) -> impl Iterator<Item = NodeSpec> {
         };
         node(NodeKind::Text, COLUMN_LABEL + index).with(Prop::Align, align(at))
     });
-    let headers = rows.clone().filter(move |_| modern).flat_map(move |row| {
-        let join = ShellAlign::H_RIGHT | ShellAlign::V_CENTER;
-        [
-            node(NodeKind::Text, HEADER_CAPTION + row),
-            node(NodeKind::Text, JOIN_CAPTION + row).with(Prop::Align, align(join)),
-        ]
-    });
+    let headers = rows
+        .clone()
+        .filter(move |_| modern)
+        .flat_map(move |row| [node(NodeKind::Text, HEADER_CAPTION + row)]);
     let bands = rows
         .filter(move |_| modern)
         .map(|row| node(NodeKind::Text, OWN_ROW + row));
@@ -2169,7 +2320,7 @@ impl RoomNodes {
 /// state ([`props`]).
 fn painted(id: u16) -> bool {
     (COLUMN_LABEL..=ROOM_TEAM_BAR).contains(&id)
-        || (HEADER_CAPTION..ROW_STATUS + MODERN_SETUP_ROWS as u16).contains(&id)
+        || (HEADER_CAPTION..ROW_PING + MODERN_SETUP_ROWS as u16).contains(&id)
 }
 
 /// The column label `index` of `layout`'s, as the room words it: its key
@@ -2242,20 +2393,29 @@ fn painted_rect(
         id => {
             if let Some(row) = page_row(id, HEADER_CAPTION) {
                 header(row).map(|_| layout.combos[row][0])
-            } else if let Some(row) = page_row(id, JOIN_CAPTION) {
-                header(row)
-                    .filter(|header| header.join.is_some())
-                    .map(|_| layout.header_controls[row].0)
             } else if let Some(row) = page_row(id, OWN_ROW) {
                 (layout.roster && icon(row).is_some_and(|icon| icon.local))
                     .then_some(layout.roster_rows[row])
             } else if let Some(row) = page_row(id, BADGE) {
                 layout.badge_rect(view, SetupColumn::Player.control(row))
             } else if let Some(row) = page_row(id, ROW_FLAG) {
-                (!layout.roster && icon(row).is_some_and(|icon| icon.country.is_some()))
-                    .then_some(layout.flags[row])
+                icon(row)
+                    .is_some_and(|icon| icon.country.is_some())
+                    .then(|| {
+                        if layout.roster {
+                            layout.side_picture[row]
+                        } else {
+                            layout.flags[row]
+                        }
+                    })
             } else if let Some(row) = page_row(id, ROW_STATUS) {
-                (!layout.roster && icon(row).is_some()).then_some(layout.acceptance[row])
+                if layout.roster {
+                    icon(row).and_then(|_| layout.status_rect(row))
+                } else {
+                    icon(row).map(|_| layout.acceptance[row])
+                }
+            } else if let Some(row) = page_row(id, ROW_PING) {
+                icon(row).and_then(|_| layout.ping_rect(row))
             } else {
                 return None;
             }
@@ -2458,8 +2618,9 @@ pub fn sync(
                 ui.room_nodes.set(RoomNodes::find(gui, root));
             }
             // gamemd's rooms show a row's flag by its country's PCX, each
-            // row's flag first of its two pictures.
-            if let Some(icons) = ui.room_nodes.get().icons.filter(|_| !room.modern) {
+            // row's flag first of its two pictures; VERA's roster shows the
+            // Side cell's side picture from the same PCX.
+            if let Some(icons) = ui.room_nodes.get().icons {
                 let rows = view.row_icons.iter().take(room.rows_per_page());
                 for (row, icon) in rows.enumerate() {
                     let flag = gui
@@ -2528,6 +2689,26 @@ fn props(
             ),
             (Prop::VisibleRows, Value::Int(cap as i32)),
         ]);
+        if layout.roster
+            && let Some((SetupColumn::Country, row)) = SetupColumn::decode(id)
+            && view
+                .row_icons
+                .get(row)
+                .and_then(|icon| icon.as_ref())
+                .is_some_and(|icon| icon.country.is_some())
+        {
+            // The side picture takes the face's left edge; the name follows.
+            props.push((
+                Prop::TextInset,
+                Value::Rect(RectPx::new(SIDE_PICTURE_TEXT_INSET, 0, 0, 0)),
+            ));
+        }
+        if layout.roster
+            && let Some((SetupColumn::Player, row)) = SetupColumn::decode(id)
+        {
+            // The name starts past the status and rank slots (and the flag).
+            props.push((Prop::TextInset, Value::Rect(layout.name_inset(view, row))));
+        }
         // A colour row's swatch, by its colour index.
         let swatches = combo.choices.iter().map(|choice| {
             choice
@@ -2535,11 +2716,13 @@ fn props(
                 .map_or_else(String::new, |index| index.to_string())
         });
         props.push((Prop::Swatches, Value::Items(swatches.collect())));
-        // VERA's roster draws no faces: a press anywhere on a cell opens its
-        // list while it has something else to choose; any other press goes
-        // through to its group's box. The team bar's and a campaign's lists
-        // have faces.
-        let face = matches!(id, TEAM_MENU | SEAT_MENU | CAMPAIGN_SERIES | CAMPAIGN_STAGE);
+        // VERA's roster draws a face on a cell that opens its list (the
+        // native combo face): a press anywhere on it opens the list, and the
+        // face shows what can be clicked. A cell with nothing else to choose
+        // keeps the plain look, and any other press goes through to its
+        // group's box. The team bar's and a campaign's lists always have
+        // faces.
+        let face = roster_cell_faced(view, combo);
         if layout.roster && !face {
             let opens = view.enabled(id) && roster_cell_opens(combo);
             props.push((Prop::PressThrough, Value::Bool(!opens)));
@@ -2860,6 +3043,19 @@ mod tests {
     fn hit(controller: &DialogController, (x, y): (i32, i32), press: bool) -> Option<u16> {
         let root = controller.root_in(controller.top_id()?)?;
         control_at(controller.gui(), root, x, y, press)
+    }
+
+    #[test]
+    fn ping_bars_follow_the_round_trip_thresholds() {
+        assert_eq!(ping_level(None), 0, "unknown is all grey");
+        assert_eq!(ping_level(Some(0)), 4);
+        assert_eq!(ping_level(Some(79)), 4);
+        assert_eq!(ping_level(Some(80)), 3);
+        assert_eq!(ping_level(Some(149)), 3);
+        assert_eq!(ping_level(Some(150)), 2);
+        assert_eq!(ping_level(Some(249)), 2);
+        assert_eq!(ping_level(Some(250)), 1);
+        assert_eq!(ping_level(Some(u16::MAX)), 1);
     }
 
     #[test]

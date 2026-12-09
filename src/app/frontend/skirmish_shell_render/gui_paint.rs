@@ -258,9 +258,10 @@ pub enum FrameArt {
     /// native's extra pixel and the two-pixel border). `outer_light` puts
     /// the light colour on the outer ring (a sunken field).
     Plain { outer_light: bool },
-    /// A one-pixel outline in one colour on the node's rect (VERA's roster's
-    /// group and team bar boxes).
-    Outline { rgb: [f32; 3] },
+    /// A two-pixel groove on the node's rect, the owner-draw bevel's light
+    /// outer line and dark inner one; `inner` replaces the dark line with a
+    /// highlight while the box is lit (VERA's room roster frames).
+    Groove { inner: Option<[f32; 3]> },
     /// The node's rect filled in one colour at `depth` (VERA's roster's
     /// band behind the local player's row).
     Fill { rgb: [f32; 3], depth: f32 },
@@ -334,6 +335,12 @@ pub enum Picture {
     /// The LAN host or accepted icon (host first), clipped and centred;
     /// neither shows none.
     Status { host: bool, accepted: bool },
+    /// The amber hourglass of a busy player, frame `frame` of four, at whole
+    /// pixel scale clipped and centred in the node (VERA's room roster).
+    Hourglass(usize),
+    /// The ping bars of `level` (0 unknown, all grey, to 4), drawn as the
+    /// hourglass.
+    Ping(u8),
     /// C2/C9's emote pictures (`wodact` released, `wouact` pressed).
     Emote,
     /// An image button's PCX faces on the page art ([`GuiStyle::art`]),
@@ -1960,8 +1967,25 @@ pub fn push_frame(
         FrameArt::Plain { outer_light } => {
             push_group_or_plain_frame(controls, white, rect, None, outer_light, scale)
         }
-        FrameArt::Outline { rgb } => {
-            super::chrome::push_rect_outline_px(controls, white, rect, rgb, SHELL_CONTROL_DEPTH)
+        FrameArt::Groove { inner } => {
+            use crate::app::frontend::skirmish_shell_render::{
+                OWNERDRAW_BEVEL_DARK_RGB_FROM_PACKED_00807A68,
+                OWNERDRAW_BEVEL_LIGHT_RGB_FROM_PACKED_00C5BEA7,
+            };
+            super::chrome::push_rect_outline_px(
+                controls,
+                white,
+                rect,
+                OWNERDRAW_BEVEL_LIGHT_RGB_FROM_PACKED_00C5BEA7,
+                SHELL_CONTROL_DEPTH,
+            );
+            super::chrome::push_rect_outline_px(
+                controls,
+                white,
+                RectPx::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2),
+                inner.unwrap_or(OWNERDRAW_BEVEL_DARK_RGB_FROM_PACKED_00807A68),
+                SHELL_CONTROL_DEPTH,
+            );
         }
         FrameArt::Fill { rgb, depth } => {
             super::chrome::push_solid_rect_px(controls, white, rect, rgb, depth)
@@ -2079,6 +2103,16 @@ fn push_picture(
         }
         Picture::Observer { on } => {
             if let Some(entry) = atlas.lan_observer_toggle(on) {
+                push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
+            }
+        }
+        Picture::Hourglass(frame) => {
+            if let Some(entry) = atlas.hourglass(frame) {
+                push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
+            }
+        }
+        Picture::Ping(level) => {
+            if let Some(entry) = atlas.ping(level) {
                 push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
             }
         }
@@ -2408,6 +2442,9 @@ fn paint_combo(
     let selected_item = selected.and_then(|row| items.get(row)).map(String::as_str);
     let font = bit_font;
     if style.combos == ComboArt::Cell {
+        // A cell with a TextInset (the Side cell's picture) draws its text
+        // inside it.
+        let rect = inset(gui, node, rect, scale).unwrap_or(rect);
         // The room's face caption already comes from the selected choice.
         let host = if caption && face_swatch.is_none() {
             style
