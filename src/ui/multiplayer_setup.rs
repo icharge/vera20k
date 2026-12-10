@@ -2722,8 +2722,10 @@ fn props(
         // keeps the plain look, and any other press goes through to its
         // group's box. The team bar's and a campaign's lists always have
         // faces.
-        let face = roster_cell_faced(view, combo);
-        if layout.roster && !face {
+        // A cell that opens its list still carries the row for the host: the
+        // press opens the list, and once the pointer leaves past the
+        // threshold the row is dragged.
+        if layout.roster {
             let opens = view.enabled(id) && roster_cell_opens(combo);
             props.push((Prop::PressThrough, Value::Bool(!opens)));
             // The host carries a draggable row from a press that opens a
@@ -3077,6 +3079,59 @@ mod tests {
         assert!(!view.enabled(START));
         view.start_rules_ready = true;
         assert!(view.enabled(START));
+    }
+
+    /// A cell that opens its list still carries a draggable row: the press
+    /// opens the list, and a pointer that leaves past the threshold drags the
+    /// row instead. A faced cell used to lose the row.
+    #[test]
+    fn a_roster_row_that_opens_its_list_can_still_be_dragged() {
+        let layout =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+        let row = 3u8;
+        let id = SetupColumn::Player.control(usize::from(row));
+        let mut view = vera_room_view();
+        view.combos.push(SetupCombo {
+            id,
+            row,
+            enabled: true,
+            visible: true,
+            selected: Some(0),
+            choices: vec![
+                SetupChoice {
+                    value: 0,
+                    text: "VERA:Open".into(),
+                    swatch: None,
+                    greyed: false,
+                },
+                SetupChoice {
+                    value: 1,
+                    text: "VERA:Closed".into(),
+                    swatch: None,
+                    greyed: false,
+                },
+            ],
+            list_w: 0,
+        });
+        view.drag_rows.push(DragRow {
+            row,
+            group: SetupGroup::Players,
+            may_watch: false,
+        });
+        assert!(roster_cell_faced(&view, view.combo(id).unwrap()));
+        let props = props(&MultiplayerSetupState::default(), &view, &layout, id);
+        assert!(
+            props.contains(&(Prop::PressThrough, Value::Bool(false))),
+            "the press opens the list: {props:?}"
+        );
+        assert!(
+            props.contains(&(Prop::Draggable, Value::Bool(true))),
+            "the row is carried once the pointer leaves: {props:?}"
+        );
+        assert!(
+            props.contains(&(Prop::DragThreshold, Value::Int(ROW_DRAG_START))),
+            "the click-to-drag threshold is set: {props:?}"
+        );
     }
 
     /// VERA's online room for its host, with nothing in it.
