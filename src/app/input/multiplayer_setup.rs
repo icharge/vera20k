@@ -89,7 +89,7 @@ pub fn layout(
 pub fn layout_of(gpu: &GpuContext, view: &SetupView) -> MultiplayerSetupLayout {
     let mut layout = page_layout(gpu, view.dialog);
     if view.dialog.modern {
-        layout.arrange_roster(&view.places);
+        layout.arrange_roster(&view.places, &view.headers);
         let shown = |id| view.trackbars.iter().any(|bar| bar.id == id && bar.visible);
         layout.fit_team_bar(view.dialog, shown(TEAM_COUNT), shown(ROOM_SIZE));
     } else if view.pages.len() > 1 {

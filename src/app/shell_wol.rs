@@ -283,6 +283,7 @@ fn send_wol_preferences(
 use crate::app::audio_runtime::AppAudioRuntime;
 use crate::app::frontend::shell_layout;
 use crate::app::frontend::shell_layout::ShellLayout;
+use crate::app::frontend::state::FrontendState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
@@ -457,7 +458,7 @@ pub fn wide_pages(wol: Option<&WolVisit>) -> bool {
 }
 
 impl WolVisit {
-    fn shows_roster_country_flags(&self) -> bool {
+    pub(crate) fn shows_roster_country_flags(&self) -> bool {
         self.roster_country_flags || self.provider == WolProvider::TestService
     }
 

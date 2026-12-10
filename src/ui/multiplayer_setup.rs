@@ -126,7 +126,20 @@ const ROSTER_W: i32 = 751;
 const ROSTER_CELLS: [(i32, i32); 5] = [(18, 260), (286, 156), (450, 57), (515, 57), (580, 57)];
 const ROSTER_CAPTION_W: i32 = 260;
 const ROSTER_ADD_AI: (i32, i32) = (286, 91);
-const ROSTER_JOIN_W: i32 = 91;
+/// A group header's Join (or Watch) button: its label plus this padding at
+/// each side, at least this wide, this tall, and kept this far inside the
+/// group box's right edge (the box reaches [`ROSTER_BOX_MARGIN`].0 past the
+/// entries). A label's width is estimated from its letters, since the layout
+/// has no font: the button only grows for the longer words.
+const ROSTER_JOIN_PAD: i32 = 11;
+const ROSTER_JOIN_MIN_W: i32 = 60;
+const ROSTER_JOIN_H: i32 = 24;
+const ROSTER_JOIN_INSET: i32 = 4;
+const ROSTER_JOIN_CHAR_W: i32 = 6;
+/// The arrow reserve at a cell's right end, and the gap a roster row keeps
+/// between its ping and it.
+const COMBO_ARROW_RESERVE: i32 = 20;
+const PING_ARROW_GAP: i32 = 3;
 /// A list opened from VERA's roster is at least as wide as its widest text,
 /// with this margin at each side, and as a colour swatch this wide.
 const ROSTER_LIST_MARGIN: i32 = 3;
@@ -160,7 +173,6 @@ struct RosterColumns {
     cells: [(i32, i32); 5],
     caption_w: i32,
     add_ai: (i32, i32),
-    join_w: i32,
 }
 impl RosterColumns {
     fn new(column: RectPx) -> Self {
@@ -177,8 +189,14 @@ impl RosterColumns {
             cells: ROSTER_CELLS.map(|(dx, width)| (at(dx), narrow(width))),
             caption_w: narrow(ROSTER_CAPTION_W),
             add_ai: (at(ROSTER_ADD_AI.0), narrow(ROSTER_ADD_AI.1)),
-            join_w: narrow(ROSTER_JOIN_W),
         }
+    }
+    /// A header's Join button: its label plus a pad at each side, at least
+    /// [`ROSTER_JOIN_MIN_W`]. The label estimate does not shrink with the
+    /// column: the word still has to fit the button.
+    fn join_w(self, label: Option<&str>) -> i32 {
+        let text = label.map_or(0, |label| label.chars().count() as i32 * ROSTER_JOIN_CHAR_W);
+        (text + 2 * ROSTER_JOIN_PAD).max(ROSTER_JOIN_MIN_W)
     }
     fn half_w(self) -> i32 {
         (self.w - ROSTER_PAIR_GAP) / 2
@@ -196,11 +214,10 @@ impl RosterColumns {
             RosterSpan::Right => Self::across(self.x + self.w - half, half),
         }
     }
-    /// The column labels over the cells. The narrow cells' (Colour, Start
-    /// and Team) centre on their cell over the step from one to the next,
-    /// so their words still read where the cells are narrower than them.
+    /// The column labels over the cells, each in its own cell's band,
+    /// left-aligned over its field. A word wider than its cell is squeezed
+    /// by the text paint (only as far as it must be).
     fn labels(self, scale: ShellScale) -> impl Iterator<Item = (&'static str, RectPx)> {
-        let step = self.cells[3].0 - self.cells[2].0;
         [
             "GUI:Players",
             "GUI:Side",
@@ -210,11 +227,8 @@ impl RosterColumns {
         ]
         .into_iter()
         .zip(self.cells)
-        .enumerate()
-        .map(move |(index, (key, (dx, w)))| {
-            let wide = if index < 2 { w } else { step.max(w) };
-            let x = self.x + dx - (wide - w) / 2;
-            let label = RectPx::new(x, ROSTER_LABEL_Y, wide, ROSTER_LABEL_H);
+        .map(move |(key, (dx, w))| {
+            let label = RectPx::new(self.x + dx, ROSTER_LABEL_Y, w, ROSTER_LABEL_H);
             (key, scale.scale_rect(label))
         })
     }
@@ -951,6 +965,9 @@ pub const ROW_FLAG: u16 = 0x7300;
 pub const ROW_STATUS: u16 = 0x7340;
 /// VERA's roster: a row's ping at the right end of its name.
 pub const ROW_PING: u16 = 0x7380;
+/// VERA's roster: a row's country flag, from the member's locale, in the
+/// flag slot after the rank badge (only while the room shows flags).
+pub const ROW_COUNTRY: u16 = 0x73C0;
 /// The Difficulty trackbar's words and where they stand (800x600).
 const DIFFICULTY_WORDS: [(&str, i32); 3] =
     [("TXT_Easy", 170), ("TXT_Normal", 295), ("TXT_Hard", 430)];
@@ -1034,6 +1051,9 @@ pub struct SetupView {
     pub places: Vec<RosterPlace>,
     /// The rows (headers too) on the page showing.
     pub page_len: usize,
+    /// The room shows country flags (the server has each member's locale):
+    /// every roster row reserves the flag slot, so names line up.
+    pub country_flags: bool,
     /// VERA's roster: how many places it scrolls through ([`RosterScroll`])
     /// and the last; [`Self::first_row`] is the place it shows.
     pub roster_scroll: (usize, usize),
@@ -1821,7 +1841,11 @@ impl MultiplayerSetupLayout {
     /// header's caption, Add AI and Join along its band, and a row's cells
     /// along its line. Groups standing two abreast have the column labels
     /// over each half.
-    pub fn arrange_roster(&mut self, places: &[RosterPlace]) {
+    pub fn arrange_roster(
+        &mut self,
+        places: &[RosterPlace],
+        headers: &[Option<SetupHeader>; MODERN_SETUP_ROWS],
+    ) {
         let scale = self.page.scale;
         let rect = |x, y, w, h| scale.scale_rect(RectPx::new(x, y, w, h));
         if places.iter().any(|place| place.span != RosterSpan::Full) {
@@ -1837,13 +1861,17 @@ impl MultiplayerSetupLayout {
             if place.header {
                 self.combos[position][0] = rect(x, y, columns.caption_w, ROSTER_HEADER_H);
                 let (dx, w) = columns.add_ai;
+                // The Join (or Watch) button: as wide as its word, kept just
+                // inside the group box's right edge, centred on the header.
+                let label = headers
+                    .get(position)
+                    .and_then(|header| header.as_ref())
+                    .and_then(|header| header.join.as_deref());
+                let join_w = columns.join_w(label);
+                let join_x = x + columns.w + ROSTER_BOX_MARGIN.0 - ROSTER_JOIN_INSET - join_w;
+                let join_y = y + (ROSTER_HEADER_H - ROSTER_JOIN_H).div_euclid(2);
                 self.header_controls[position] = (
-                    rect(
-                        x + columns.w - columns.join_w,
-                        y + 1,
-                        columns.join_w,
-                        ROSTER_HEADER_H - 2,
-                    ),
+                    rect(join_x, join_y, join_w, ROSTER_JOIN_H),
                     rect(x + dx, y, w, ROSTER_HEADER_H),
                 );
                 self.roster_rows[position] = rect(x, y, columns.w, ROSTER_HEADER_H);
@@ -1876,7 +1904,7 @@ impl MultiplayerSetupLayout {
                 self.row_flag[position] = slot(2);
                 self.row_ping[position] = scale.derive_rect(player, |player| {
                     RectPx::new(
-                        player.x + player.w - ROW_ICON_W - 2,
+                        player.x + player.w - ROW_ICON_W - COMBO_ARROW_RESERVE - PING_ARROW_GAP,
                         player.y,
                         ROW_ICON_W,
                         player.h,
@@ -1936,19 +1964,16 @@ impl MultiplayerSetupLayout {
     pub fn ping_rect(&self, row: usize) -> Option<RectPx> {
         self.roster.then(|| self.row_ping[row])
     }
-    /// VERA's roster: the name's left inset in a row, past the status and
-    /// rank slots and the country flag when the row has one, and its right
-    /// one, past the ping.
-    pub fn name_inset(&self, view: &SetupView, row: usize) -> RectPx {
-        let flag = view
-            .row_icons
-            .get(row)
-            .and_then(|icon| icon.as_ref())
-            .is_some_and(|icon| icon.locale.is_some());
+    /// In VERA's roster, the name's left inset in a row, past the status and
+    /// rank slots and the country flag slot while the room shows flags, and
+    /// its right one, past the ping. The slots are reserved per room, not per
+    /// row, so every name lines up whether or not its row has the icon.
+    pub fn name_inset(&self, view: &SetupView, _row: usize) -> RectPx {
+        let flag = view.country_flags;
         RectPx::new(
             2 * ROW_ICON_STEP + if flag { ROW_ICON_STEP } else { 0 },
             0,
-            ROW_ICON_W + 2,
+            COMBO_ARROW_RESERVE + PING_ARROW_GAP + ROW_ICON_W + 2,
             0,
         )
     }
@@ -2208,6 +2233,8 @@ fn icons_spec(dialog: SetupDialog) -> NodeSpec {
             // The busy hourglass and the ping, which also name their player.
             node(NodeKind::Image, ROW_STATUS + row).with(Prop::PressThrough, Value::Bool(true)),
             node(NodeKind::Image, ROW_PING + row).with(Prop::PressThrough, Value::Bool(true)),
+            // The member's country flag, in the slot after the rank badge.
+            node(NodeKind::Image, ROW_COUNTRY + row).with(Prop::PressThrough, Value::Bool(true)),
         ],
         false => vec![
             node(NodeKind::Image, ROW_FLAG + row),
@@ -2228,15 +2255,10 @@ fn painted_spec(dialog: SetupDialog) -> impl Iterator<Item = NodeSpec> {
     let modern = dialog.modern;
     let rows = 0..dialog.rows_per_page() as u16;
     let align = |align: ShellAlign| Value::Int(i32::from(align.0));
-    // Over VERA's roster, the narrow cells' labels centre on them.
+    // Over VERA's roster, each narrow cell's label starts at its own field and
+    // is squeezed only where its word is wider.
     let labels = (0..2 * LABELS.len() as u16).map(move |index| {
-        let narrow = modern && usize::from(index) % LABELS.len() >= 2;
-        let at = if narrow {
-            ShellAlign::H_CENTER
-        } else {
-            ShellAlign::NONE
-        };
-        node(NodeKind::Text, COLUMN_LABEL + index).with(Prop::Align, align(at))
+        node(NodeKind::Text, COLUMN_LABEL + index).with(Prop::Align, align(ShellAlign::NONE))
     });
     let headers = rows
         .clone()
@@ -2320,7 +2342,7 @@ impl RoomNodes {
 /// state ([`props`]).
 fn painted(id: u16) -> bool {
     (COLUMN_LABEL..=ROOM_TEAM_BAR).contains(&id)
-        || (HEADER_CAPTION..ROW_PING + MODERN_SETUP_ROWS as u16).contains(&id)
+        || (HEADER_CAPTION..ROW_COUNTRY + MODERN_SETUP_ROWS as u16).contains(&id)
 }
 
 /// The column label `index` of `layout`'s, as the room words it: its key
@@ -2416,6 +2438,10 @@ fn painted_rect(
                 }
             } else if let Some(row) = page_row(id, ROW_PING) {
                 icon(row).and_then(|_| layout.ping_rect(row))
+            } else if let Some(row) = page_row(id, ROW_COUNTRY) {
+                (layout.roster && view.country_flags && icon(row).is_some())
+                    .then(|| layout.locale_flag_rect(row))
+                    .flatten()
             } else {
                 return None;
             }
@@ -2623,15 +2649,21 @@ pub fn sync(
             if let Some(icons) = ui.room_nodes.get().icons {
                 let rows = view.row_icons.iter().take(room.rows_per_page());
                 for (row, icon) in rows.enumerate() {
-                    let flag = gui
-                        .tree()
-                        .children(icons)
-                        .ok()
-                        .and_then(|c| c.get(2 * row).copied());
-                    if let (Some(flag), Some(country)) =
-                        (flag, icon.as_ref().and_then(|icon| icon.country.as_deref()))
-                    {
-                        page_nodes::set_node_text(gui, flag, Prop::Art, country);
+                    let flag_id = i32::from(ROW_FLAG + row as u16);
+                    let flag = gui.tree().children(icons).ok().and_then(|children| {
+                        children
+                            .iter()
+                            .copied()
+                            .find(|node| gui.id_of(*node) == Some(flag_id))
+                    });
+                    match (flag, icon.as_ref().and_then(|icon| icon.country.as_deref())) {
+                        (Some(flag), Some(country)) => {
+                            page_nodes::set_node_text(gui, flag, Prop::Art, country);
+                        }
+                        (Some(flag), None) => {
+                            page_nodes::set_node_text(gui, flag, Prop::Art, "");
+                        }
+                        (None, _) => {}
                     }
                 }
             }
@@ -3134,6 +3166,145 @@ mod tests {
         );
     }
 
+    /// A header's Join button is as wide as its word (at least the minimum)
+    /// and kept inside its group box, centred on the header.
+    #[test]
+    fn a_header_join_button_is_word_sized_and_inside_its_box() {
+        let mut layout =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+        let mut headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
+        let header = |join: &str| SetupHeader {
+            group: SetupGroup::Team(0),
+            member_colors: Vec::new(),
+            caption: "Team A".into(),
+            join: Some(join.into()),
+            join_help: None,
+            join_enabled: true,
+        };
+        headers[0] = Some(header("Join"));
+        let places = [RosterPlace {
+            item: 0,
+            y: ROSTER_TOP,
+            header: true,
+            span: RosterSpan::Full,
+        }];
+        layout.arrange_roster(&places, &headers);
+        let short = layout.header_controls[0].0;
+        let group = layout.group_boxes[0].expect("the header's box");
+        assert_eq!(short.w, ROSTER_JOIN_MIN_W);
+        assert_eq!(short.h, ROSTER_JOIN_H);
+        assert_eq!(short.x + short.w, group.x + group.w - ROSTER_JOIN_INSET);
+        assert_eq!(
+            short.y + short.h / 2,
+            ROSTER_TOP + ROSTER_HEADER_H / 2,
+            "centred on the header"
+        );
+        headers[0] = Some(header("Warten beenden"));
+        layout.arrange_roster(&places, &headers);
+        assert!(
+            layout.header_controls[0].0.w > short.w,
+            "a long word widens it"
+        );
+    }
+
+    /// The name inset reserves the flag slot for every row while the room
+    /// shows flags, and none when it does not.
+    #[test]
+    fn roster_names_reserve_the_flag_slot_for_the_whole_room() {
+        let layout =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+        let mut view = vera_room_view();
+        let icon = |locale| SetupRowIcon {
+            country: None,
+            host: false,
+            accepted: false,
+            badge: None,
+            busy: None,
+            ping_ms: None,
+            locale,
+            local: false,
+        };
+        view.row_icons[0] = Some(icon(Some(2)));
+        view.row_icons[1] = Some(icon(None));
+        view.country_flags = true;
+        assert_eq!(layout.name_inset(&view, 0), layout.name_inset(&view, 1));
+        assert_eq!(layout.name_inset(&view, 0).x, 3 * ROW_ICON_STEP);
+        view.country_flags = false;
+        assert_eq!(layout.name_inset(&view, 0).x, 2 * ROW_ICON_STEP);
+    }
+
+    /// The ping stands left of the cell's arrow reserve, not on it.
+    #[test]
+    fn a_roster_ping_clears_the_cells_arrow() {
+        let mut layout =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+        let headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
+        let places = [
+            RosterPlace {
+                item: 0,
+                y: ROSTER_TOP,
+                header: true,
+                span: RosterSpan::Full,
+            },
+            RosterPlace {
+                item: 1,
+                y: ROSTER_TOP + ROSTER_HEADER_H,
+                header: false,
+                span: RosterSpan::Full,
+            },
+        ];
+        layout.arrange_roster(&places, &headers);
+        let ping = layout.ping_rect(1).expect("the row's ping");
+        let player = layout.combos[1][SetupColumn::Player as usize];
+        assert_eq!(
+            ping.x + ping.w,
+            player.x + player.w - COMBO_ARROW_RESERVE - PING_ARROW_GAP
+        );
+    }
+
+    /// Every seated row's Side cell gets its own side picture: the nodes are
+    /// found by their id, not by a per-row count that assumed two icons.
+    #[test]
+    fn every_roster_row_shows_its_side_picture() {
+        let mut view = vera_room_view();
+        let rows = 4;
+        for row in 0..rows {
+            view.row_icons[row] = Some(SetupRowIcon {
+                country: Some(format!("side{row}.pcx")),
+                host: false,
+                accepted: false,
+                badge: None,
+                busy: None,
+                ping_ms: None,
+                locale: None,
+                local: false,
+            });
+        }
+        let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+        let ui = MultiplayerSetupState::default();
+        let mut controller = DialogController::default();
+        sync(&mut controller, &ui, &view, &layout, true);
+        let icons = ui.room_nodes.get().icons.expect("the icons panel");
+        for row in 0..rows {
+            let id = i32::from(ROW_FLAG + row as u16);
+            let node = controller
+                .gui()
+                .tree()
+                .children(icons)
+                .expect("icon nodes")
+                .iter()
+                .copied()
+                .find(|node| controller.gui().id_of(*node) == Some(id))
+                .expect("the row's side picture node");
+            let art = controller.gui().get(node, Prop::Art).ok().flatten();
+            let expected = format!("side{row}.pcx");
+            assert!(
+                matches!(art, Some(Value::Text(text)) if text == &expected),
+                "row {row}: {art:?}"
+            );
+        }
+    }
+
     /// VERA's online room for its host, with nothing in it.
     fn vera_room_view() -> SetupView {
         SetupView {
@@ -3143,6 +3314,7 @@ mod tests {
             pages: vec![0],
             places: Vec::new(),
             page_len: 8,
+            country_flags: false,
             roster_scroll: (0, 0),
             dialog: dialog(true, SetupFlavor::Wol, true),
             locked: false,
