@@ -137,9 +137,9 @@ const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// text like the rows', no button art. A narrower column narrows them all
 /// ([`RosterColumns`]).
 const ROSTER_W: i32 = 751;
-const ROSTER_CELLS: [(i32, i32); 5] = [(18, 255), (281, 219), (506, 74), (584, 74), (662, 74)];
-const ROSTER_CAPTION_W: i32 = 255;
-const ROSTER_ADD_AI: (i32, i32) = (281, 140);
+const ROSTER_CELLS: [(i32, i32); 5] = [(18, 240), (266, 234), (506, 74), (584, 74), (662, 74)];
+const ROSTER_CAPTION_W: i32 = 240;
+const ROSTER_ADD_AI: (i32, i32) = (266, 155);
 /// A group header's Join (or Watch) button: its label plus this padding at
 /// each side, at least this wide, this tall, and kept this far inside the
 /// group box's right edge (the box reaches [`ROSTER_BOX_MARGIN`].0 past the
@@ -3369,13 +3369,13 @@ mod tests {
             team_x + team_w <= columns.w + 1,
             "Team should keep an inset from the group edge"
         );
-        assert_eq!(columns.cells[SetupColumn::Player as usize], (18, 255));
-        assert_eq!(columns.cells[SetupColumn::Country as usize], (281, 219));
+        assert_eq!(columns.cells[SetupColumn::Player as usize], (18, 240));
+        assert_eq!(columns.cells[SetupColumn::Country as usize], (266, 234));
         assert_eq!(columns.cells[SetupColumn::Color as usize], (506, 74));
         assert_eq!(columns.cells[SetupColumn::Start as usize], (584, 74));
         assert_eq!(columns.cells[SetupColumn::Team as usize], (662, 74));
-        assert_eq!(columns.caption_w, 255);
-        assert_eq!(columns.add_ai, (281, 140));
+        assert_eq!(columns.caption_w, 240);
+        assert_eq!(columns.add_ai, (266, 155));
     }
 
     #[test]

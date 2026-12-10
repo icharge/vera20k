@@ -2520,12 +2520,32 @@ fn push_cell(
     if !caption {
         return;
     }
-    let align = ShellAlign(int(gui, node, Prop::Align, ShellAlign::V_CENTER.0 as i32) as u8);
+    let align = one_line_combo_text_align(ShellAlign(int(
+        gui,
+        node,
+        Prop::Align,
+        ShellAlign::V_CENTER.0 as i32,
+    ) as u8));
     let depth = SHELL_CONTROL_TEXT_DEPTH;
     // Roster values are one line. Keep the value readable and mark clipped
     // names explicitly instead of allowing long names to wrap into the next
     // row. `rect` already includes the side-picture / ping insets.
     let width = scale.base_rect(rect).w.max(0) as u32;
+    if is_roster_side_cell(gui, node) {
+        // At compact resolution, use the short face label when the full name
+        // cannot fit. The open choice list still displays the canonical name.
+        let face = roster_side_face_label(item, rect.w.max(0) as u32, bit_font);
+        paint.texts.push(text(
+            bit_font,
+            face.as_ref(),
+            rect,
+            align,
+            glyph,
+            rgb,
+            depth,
+        ));
+        return;
+    }
     let label = if bit_font.text_width(item) > width {
         let ellipsis = "…";
         let prefix_width = width.saturating_sub(bit_font.text_width(ellipsis));
@@ -2542,6 +2562,44 @@ fn push_cell(
             .texts
             .push(text(bit_font, label, rect, align, glyph, rgb, depth));
     });
+}
+
+fn one_line_combo_text_align(align: ShellAlign) -> ShellAlign {
+    align | ShellAlign::SINGLE_LINE
+}
+
+fn combo_face_text_align(gui: &Gui, node: NodeId, align: ShellAlign) -> ShellAlign {
+    if is_roster_side_cell(gui, node) {
+        one_line_combo_text_align(align)
+    } else {
+        align
+    }
+}
+
+/// The closed compact Side face may use a short alias, but the selected
+/// choice and popup always retain the full faction name. Keeping glyphs at
+/// their native size avoids breaking the thin strokes of the bitmap font.
+fn roster_side_face_label<'a>(
+    label: &'a str,
+    width: u32,
+    font: &BitFont,
+) -> std::borrow::Cow<'a, str> {
+    const COMPACT_GREAT_BRITAIN: &str = "Britain";
+    if label == "Great Britain"
+        && font.text_width(label) > width
+        && font.text_width(COMPACT_GREAT_BRITAIN) <= width
+    {
+        std::borrow::Cow::Borrowed(COMPACT_GREAT_BRITAIN)
+    } else {
+        std::borrow::Cow::Borrowed(label)
+    }
+}
+
+fn is_roster_side_cell(gui: &Gui, node: NodeId) -> bool {
+    gui.id_of(node)
+        .and_then(|id| u16::try_from(id).ok())
+        .and_then(crate::ui::multiplayer_setup::SetupColumn::decode)
+        .is_some_and(|(column, _)| column == crate::ui::multiplayer_setup::SetupColumn::Country)
 }
 
 /// The open popup and any rows supplied by its host.
@@ -2662,7 +2720,7 @@ fn paint_combo(
             let at = crate::ui::skirmish_shell::combo_text_rect(rect, scale);
             let glyph = style.face_factor.unwrap_or(scale.factor());
             let depth = SHELL_CONTROL_TEXT_DEPTH;
-            let align = ShellAlign::V_CENTER;
+            let align = combo_face_text_align(gui, node, ShellAlign::V_CENTER);
             paint
                 .texts
                 .push(text(bit_font, face, at, align, glyph, rgb, depth));
@@ -2679,17 +2737,34 @@ fn paint_combo(
                     .unwrap_or_else(|| combo_face_text_draw_rect(rect, scale));
                 (at, ShellAlign::V_CENTER)
             };
-            fit_owner_draw_label(font, face, combo_face_text_fit_width(rect, scale), |face| {
-                paint.texts.push(text(
+            let align = combo_face_text_align(gui, node, align);
+            if is_roster_side_cell(gui, node) {
+                // Preserve the canonical label in the open list, while the
+                // closed face can use a readable short label at compact size.
+                let face = roster_side_face_label(face, at.w.max(0) as u32, bit_font);
+                let draw = text(
                     bit_font,
-                    face,
+                    face.as_ref(),
                     at,
                     align,
                     style.face_factor.unwrap_or(scale.factor()),
                     rgb,
                     SHELL_CONTROL_TEXT_DEPTH,
-                ));
-            });
+                );
+                paint.texts.push(draw);
+            } else {
+                fit_owner_draw_label(font, face, combo_face_text_fit_width(rect, scale), |face| {
+                    paint.texts.push(text(
+                        bit_font,
+                        face,
+                        at,
+                        align,
+                        style.face_factor.unwrap_or(scale.factor()),
+                        rgb,
+                        SHELL_CONTROL_TEXT_DEPTH,
+                    ));
+                });
+            }
         }
     }
     let Some((drop_down, host_rows)) = popup_rows else {
@@ -2852,7 +2927,7 @@ fn paint_combo(
                 bit_font,
                 item,
                 at,
-                ShellAlign::V_CENTER,
+                one_line_combo_text_align(ShellAlign::V_CENTER),
                 glyph,
                 rgb,
                 SHELL_DROPDOWN_TEXT_DEPTH,
@@ -2874,6 +2949,52 @@ mod tests {
 
     fn font() -> BitFont {
         crate::render::bit_font::tests::make_test_font(&[(u16::from(b'A'), 6)], 4)
+    }
+
+    #[test]
+    fn roster_combo_cell_text_is_single_line_and_keeps_vertical_alignment() {
+        let glyphs: Vec<_> = "GreatBritain".chars().map(|ch| (ch as u16, 6)).collect();
+        let font = crate::render::bit_font::tests::make_test_font(&glyphs, 3);
+        let align = one_line_combo_text_align(ShellAlign::V_CENTER);
+        let compact_width = font.text_width("Britain");
+        let face = roster_side_face_label("Great Britain", compact_width, &font);
+
+        assert!(align.contains(ShellAlign::SINGLE_LINE));
+        assert!(align.contains(ShellAlign::V_CENTER));
+        assert_eq!(face, "Britain");
+        assert!(font.text_width(face.as_ref()) <= compact_width);
+    }
+
+    #[test]
+    fn roster_side_cell_preserves_full_label_for_single_line_fit() {
+        let mut gui = Gui::new(2);
+        let side = gui
+            .create_tree(
+                &NodeSpec::new(NodeKind::Combo).id(i32::from(
+                    crate::ui::multiplayer_setup::SetupColumn::Country.control(0),
+                )),
+                None,
+            )
+            .unwrap();
+        let player = gui
+            .create_tree(
+                &NodeSpec::new(NodeKind::Combo).id(i32::from(
+                    crate::ui::multiplayer_setup::SetupColumn::Player.control(0),
+                )),
+                None,
+            )
+            .unwrap();
+
+        assert!(is_roster_side_cell(&gui, side));
+        assert!(!is_roster_side_cell(&gui, player));
+        assert!(
+            combo_face_text_align(&gui, side, ShellAlign::V_CENTER)
+                .contains(ShellAlign::SINGLE_LINE)
+        );
+        assert!(
+            !combo_face_text_align(&gui, player, ShellAlign::V_CENTER)
+                .contains(ShellAlign::SINGLE_LINE)
+        );
     }
 
     fn paint_noto_static(id: u16, label: &str, rect: RectPx, align: ShellAlign) -> ShellTextDraw {
