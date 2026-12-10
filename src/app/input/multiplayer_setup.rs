@@ -29,11 +29,16 @@ pub(in crate::app) fn page_layout(
     match_state: &MatchState,
 ) -> MultiplayerSetupLayout {
     let (w, h) = shell_layout::shell_screen_size(gpu);
-    MultiplayerSetupLayout::new(
+    let chat_log_expanded = frontend
+        .multiplayer_setup
+        .as_ref()
+        .is_some_and(|ui| ui.chat_log_expanded);
+    MultiplayerSetupLayout::new_with_chat_log(
         crate::app::shell_network_setup::dialog(frontend, shell_layout, match_state),
         w as i32,
         h as i32,
         shell_layout::fills_window(gpu),
+        chat_log_expanded,
     )
 }
 

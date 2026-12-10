@@ -258,6 +258,12 @@ pub(crate) fn apply_action(state: &mut AppState, action: SetupAction) {
                 control,
             )
         }
+        SetupAction::ToggleChatLog => {
+            if let Some(ui) = state.frontend.multiplayer_setup.as_mut() {
+                ui.chat_log_expanded = !ui.chat_log_expanded;
+            }
+            Ok(())
+        }
         SetupAction::Trackbar { control, value } => {
             let rules_source = crate::app::shell_rules::RulesSource::of(
                 state.frontend.shell_route,

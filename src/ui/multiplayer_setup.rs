@@ -65,17 +65,14 @@ pub const GIVE_SEAT: i32 = 9;
 const TEAM_JOIN: u16 = 0x7140;
 const TEAM_ADD_AI: u16 = 0x7180;
 
-/// VERA's room ([`SetupDialog::modern`]): the roster's and the chat's
-/// columns side by side, in 800x600 pixels, from past the background's frame
-/// at the window's left edge to the shell's right panel
-/// ([`ShellScale::anchored_right`]). The scrollbar lane is reserved between
-/// the team frames and chat; the final margin keeps the scrollbar clear of
-/// the chat divider. The chat takes this share of the remaining width, within
-/// these limits.
+/// VERA's room ([`SetupDialog::modern`]): a full-width roster over a bottom
+/// chat drawer, in 800x600 pixels, from past the background's frame at the
+/// window's left edge to the shell's right panel
+/// ([`ShellScale::anchored_right`]). The scrollbar lane sits beside the team
+/// frames. The chat log spans below the roster, with a toggle beside the
+/// editor along the bottom.
 const ROOM_MARGIN: i32 = 20;
 const ROOM_EDGE_GAP: i32 = 8;
-const ROOM_SCROLLBAR_CHAT_GAP: i32 = 8;
-const ROOM_CHAT_LAYOUT_GAP: i32 = ROOM_SCROLLBAR_CHAT_GAP - 2;
 const ROSTER_SCROLL_FRAME_GAP: i32 = 2;
 const ROSTER_SCROLL_FRAME_INSET: i32 = 4;
 const ROSTER_SCROLL_LANE_W: i32 =
@@ -84,8 +81,10 @@ const ROSTER_SCROLL_LANE_W: i32 =
 /// room keeps it at its own width where it spreads the background.
 pub const ROOM_FRAME_W: i32 = 9;
 const ROOM_RIGHT_PANEL_W: i32 = 168;
-const CHAT_SHARE: (i32, i32) = (3, 10);
-const CHAT_W: (i32, i32) = (170, 380);
+const CHAT_LOG_EXPANDED_H: i32 = 96;
+const CHAT_DRAWER_GAP: i32 = 6;
+const CHAT_TOGGLE_W: i32 = 24;
+const CHAT_INPUT_GAP: i32 = 4;
 /// VERA's roster: the top of its first entry and the bottom of its last,
 /// the heights of a player's row and of a header, and its column labels'
 /// top and height.
@@ -128,7 +127,7 @@ const ROSTER_BOX_RIGHT_EXTRA: i32 = 1;
 /// entries this wide (a 16:9 one, with the chat at its least), its groups
 /// stand two abreast, their boxes [`ROSTER_GROUP_GAP`] apart.
 // A side-by-side team column must retain the tested 800x600 roster width.
-// At smaller widths, keep one roster and give the remaining room to chat.
+// At smaller widths, keep a single roster and use the full width for it.
 const ROSTER_PAIR_MIN_W: i32 = 400;
 const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// The roster's entries at their full width, from their left edge: a row's
@@ -540,6 +539,7 @@ pub const BACK: u16 = 2;
 pub const CHOOSE_MAP: u16 = 0x5AA;
 pub const CHAT: u16 = 0x540;
 pub const CHAT_LOG: u16 = 0x53F;
+pub const CHAT_LOG_TOGGLE: u16 = 0x7F1D;
 pub const SPEED: u16 = 0x529;
 pub const CREDITS: u16 = 0x402;
 pub const UNITS: u16 = 0x54F;
@@ -1189,7 +1189,7 @@ impl SetupView {
     pub fn enabled(&self, id: u16) -> bool {
         if matches!(
             id,
-            CHAT | CHAT_LOG | GAME_OPTIONS_OK | MAP_OFFER_DOWNLOAD | MAP_OFFER_LEAVE
+            CHAT | CHAT_LOG | CHAT_LOG_TOGGLE | GAME_OPTIONS_OK | MAP_OFFER_DOWNLOAD | MAP_OFFER_LEAVE
         ) || (id == EMOTE && self.dialog.wol())
             // A campaign room's Game Options holds only its speed.
             || (id == GAME_OPTIONS_PAGE && !self.campaign)
@@ -1200,7 +1200,7 @@ impl SetupView {
             return false;
         }
         match id {
-            BACK | CHAT | CHAT_LOG | GAME_OPTIONS => true,
+            BACK | CHAT | CHAT_LOG | CHAT_LOG_TOGGLE | GAME_OPTIONS => true,
             LOBBY => self.lobby_enabled,
             START => self.dialog.host && self.start_rules_ready,
             CHOOSE_MAP => self.dialog.host && !self.campaign,
@@ -1252,6 +1252,7 @@ pub enum SetupAction {
         control: u16,
     },
     Chat(Vec<u16>),
+    ToggleChatLog,
     /// C2/C9 0x3ED sends the chat edit's text as an action message.
     Emote,
     Page,
@@ -1309,6 +1310,8 @@ pub struct MultiplayerSetupState {
     /// dialog and scrollbar are torn down), for when it shows again.
     pub parked_roster_top: Option<usize>,
     pub chat: LanChatState,
+    /// Whether the modern room's bottom transcript drawer is open.
+    pub chat_log_expanded: bool,
     /// The chat's draft and view while the room hides behind the lobby
     /// (its dialog is torn down), for when it shows again.
     pub parked_chat: Option<crate::ui::lan_shell::ParkedChat>,
@@ -1340,6 +1343,7 @@ impl Default for MultiplayerSetupState {
             first_visible_row: 0,
             parked_roster_top: None,
             chat: LanChatState::default(),
+            chat_log_expanded: false,
             parked_chat: None,
             notice: None,
             popup_row: None,
@@ -1508,6 +1512,7 @@ pub struct MultiplayerSetupLayout {
     /// Where VERA's roster's entries end, in 800x600 pixels: over the team
     /// bar in a room with one.
     pub roster_bottom: i32,
+    roster_limit: i32,
     pub flags: [RectPx; MODERN_SETUP_ROWS],
     /// In VERA's roster, the box inside each row's Side cell face where the
     /// side picture ([`SetupRowIcon::country`]) stands, left of the side name.
@@ -1523,6 +1528,7 @@ pub struct MultiplayerSetupLayout {
     pub emote: Option<RectPx>,
     pub chat: RectPx,
     pub chat_log: RectPx,
+    pub chat_log_toggle: RectPx,
     /// In the room, or in [`Self::game_options`] when it is `Some`, with
     /// the trackbars of [`OPTION_TRACKBARS`] and [`Self::option_labels`].
     pub checkboxes: [RectPx; 5],
@@ -1557,6 +1563,16 @@ pub struct MultiplayerSetupLayout {
 }
 impl MultiplayerSetupLayout {
     pub fn new(dialog: SetupDialog, width: i32, height: i32, responsive: bool) -> Self {
+        Self::new_with_chat_log(dialog, width, height, responsive, false)
+    }
+
+    pub fn new_with_chat_log(
+        dialog: SetupDialog,
+        width: i32,
+        height: i32,
+        responsive: bool,
+        chat_log_expanded: bool,
+    ) -> Self {
         let host = dialog.host;
         let spec = dialog.page();
         let mut page = if responsive {
@@ -1613,6 +1629,7 @@ impl MultiplayerSetupLayout {
             roster_area: RectPx::new(0, 0, 0, 0),
             roster_columns: RosterColumns::new(RectPx::new(0, 0, ROSTER_W + ROSTER_SPARE_W, 0)),
             roster_bottom: ROSTER_BOTTOM,
+            roster_limit: ROSTER_BOTTOM,
             flags: std::array::from_fn(|row| rect(240, 36 + row as i32 * 26, 49, 21)),
             side_picture: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             row_status: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
@@ -1629,6 +1646,7 @@ impl MultiplayerSetupLayout {
             emote: rects.get(EMOTE),
             chat: at(CHAT),
             chat_log: at(CHAT_LOG),
+            chat_log_toggle: RectPx::new(0, 0, 0, 0),
             checkboxes: CHECKBOXES.map(at),
             session_checkboxes: [RectPx::new(0, 0, 0, 0); 5],
             room_checkboxes: [RectPx::new(0, 0, 0, 0); 9],
@@ -1664,7 +1682,7 @@ impl MultiplayerSetupLayout {
             map_label: at(0x5A8),
         };
         if dialog.modern {
-            layout.move_options_into_popup(dialog.wol(), host);
+            layout.move_options_into_popup(dialog.wol(), host, chat_log_expanded);
         }
         layout
     }
@@ -1709,10 +1727,10 @@ impl MultiplayerSetupLayout {
         })
     }
 
-    /// VERA's room: the roster's column and the chat's side by side across
-    /// the window, the team bar under the roster, and the options in Game
-    /// Options, centred over the columns.
-    fn move_options_into_popup(&mut self, online: bool, host: bool) {
+    /// VERA's room: a full-width roster and team bar, with an expandable
+    /// transcript drawer above a full-width chat editor. Options stay in
+    /// Game Options, centred over the room.
+    fn move_options_into_popup(&mut self, online: bool, host: bool, chat_log_expanded: bool) {
         let scale = self.page.scale;
         let base = |x, y, w, h| scale.scale_rect(RectPx::new(x, y, w, h));
         // The window in the shell's 800x600 pixels: on a wider one, the
@@ -1721,18 +1739,12 @@ impl MultiplayerSetupLayout {
         let left = window.x + ROOM_FRAME_W + ROOM_EDGE_GAP;
         let right = window.x + window.w - ROOM_RIGHT_PANEL_W - ROOM_MARGIN;
         let width = right - left;
-        // The team frames keep their current width. The list's 20 px bar and
-        // its 2 px frame clearance sit in an adjacent reserved lane; chat
-        // starts 8 px beyond the bar. At 800x600 this leaves a 170 px chat.
-        let usable_width = width - ROSTER_SCROLL_LANE_W - ROOM_CHAT_LAYOUT_GAP;
-        let narrow_chat = usable_width - CHAT_W.0;
-        let chat_w = if RosterColumns::new(RectPx::new(left, 0, narrow_chat, 0)).pairs() {
-            CHAT_W.0
-        } else {
-            (usable_width * CHAT_SHARE.0 / CHAT_SHARE.1).clamp(CHAT_W.0, CHAT_W.1)
-        };
-        let roster_w = usable_width - chat_w;
-        let chat_x = right - chat_w;
+        // Give the roster all horizontal room before reserving its scrollbar
+        // lane. The transcript moves below it instead of pinching each team
+        // frame into a narrow column beside chat.
+        let usable_width = width - ROSTER_SCROLL_LANE_W;
+        let roster_w = usable_width;
+        let chat_x = left;
         // Where the shell's menu boxes sit on the 800x600 page, centred
         // left of its right panel: as far again left as the window reaches.
         let options = crate::ui::shell::modal::menu_box(SHELL_BASE_W, SHELL_BASE_H)
@@ -1812,16 +1824,36 @@ impl MultiplayerSetupLayout {
         self.roster_area = scale.scale_rect(area);
         self.roster_columns = columns;
         self.labels = columns.labels(scale).collect();
-        self.arrange_team_bar(true, host, host);
-        // The chat's column: the log from as high as the roster's area,
-        // then the edit line, and online the emote button at its right end.
-        self.chat_log = base(chat_x + 1, area.y, chat_w, CHAT_LOG_BOTTOM - area.y);
         let chat = scale.base_rect(self.chat);
+        let log_bottom = CHAT_LOG_BOTTOM.min(chat.y - CHAT_INPUT_GAP);
+        let log_top = if chat_log_expanded {
+            log_bottom - CHAT_LOG_EXPANDED_H
+        } else {
+            log_bottom
+        };
+        // The team's menu row used to extend down through the chat editor.
+        // Reserve the bottom chat row in both states, and reserve the drawer
+        // as well when it is open.
+        self.roster_limit = if chat_log_expanded {
+            log_top - CHAT_DRAWER_GAP
+        } else {
+            log_bottom - CHAT_DRAWER_GAP
+        };
+        self.chat_log = base(left + 1, log_top, usable_width, log_bottom - log_top);
+        self.chat_log_toggle = base(left + 2, chat.y, CHAT_TOGGLE_W, chat.h);
+        self.arrange_team_bar(true, host, host);
+        // The chat editor spans the room's lower edge. Keep the transcript
+        // toggle and online emote button clear of its editable text region.
         let emote_w = if online { 34 } else { 5 };
-        self.chat = base(chat_x + 2, chat.y, chat_w - emote_w, chat.h);
+        self.chat = base(
+            chat_x + CHAT_TOGGLE_W + CHAT_INPUT_GAP,
+            chat.y,
+            usable_width - CHAT_TOGGLE_W - CHAT_INPUT_GAP - emote_w,
+            chat.h,
+        );
         if let Some(emote) = &mut self.emote {
             *emote = scale.derive_rect(*emote, |emote| {
-                RectPx::new(chat_x + chat_w - 26, emote.y, emote.w, emote.h)
+                RectPx::new(right - 26, emote.y, emote.w, emote.h)
             });
         }
         // The status line along the bottom from the window's left edge.
@@ -1840,13 +1872,13 @@ impl MultiplayerSetupLayout {
         let bar_h = slider_rows * TEAM_BAR_ROW_H + i32::from(menus) * TEAM_BAR_MENU_ROW_H;
         let bar = RectPx::new(
             self.roster_columns.x - mx,
-            ROSTER_BOTTOM + my - bar_h,
+            self.roster_limit + my - bar_h,
             self.roster_columns.w + 2 * mx,
             bar_h,
         );
         self.team_bar = (rows > 0).then(|| scale.scale_rect(bar));
         self.roster_bottom = if rows == 0 {
-            ROSTER_BOTTOM
+            self.roster_limit
         } else {
             bar.y - ROSTER_GROUP_GAP - my
         };
@@ -2134,6 +2166,7 @@ impl MultiplayerSetupLayout {
             NEXT_ROWS => Some(self.roster_navigation[1]),
             CHAT => Some(self.chat),
             CHAT_LOG => Some(self.chat_log),
+            CHAT_LOG_TOGGLE => Some(self.chat_log_toggle),
             EMOTE => self.emote,
             GAME_OPTIONS_OK => self.game_options.map(|popup| popup.ok),
             GAME_OPTIONS_PAGE => self.game_options.map(|popup| popup.page),
@@ -2255,6 +2288,7 @@ fn page_spec(dialog: SetupDialog) -> NodeSpec {
     let buttons = rows
         .map(team_join)
         .chain([PREVIOUS_ROWS, NEXT_ROWS, EMOTE])
+        .chain(dialog.modern.then_some(CHAT_LOG_TOGGLE))
         .chain(dialog.page().buttons().map(|button| button.id));
     let list = |id| {
         node(NodeKind::List, id)
@@ -2264,6 +2298,9 @@ fn page_spec(dialog: SetupDialog) -> NodeSpec {
     let button = |id| match id {
         PREVIOUS_ROWS => node(NodeKind::Button, id).label("VERA:Previous"),
         NEXT_ROWS => node(NodeKind::Button, id).label("VERA:Next"),
+        // Draw the toggle glyph from simple bars instead of a font character:
+        // the retail bitmap font does not contain a reliable plus/minus glyph.
+        CHAT_LOG_TOGGLE => node(NodeKind::Button, id).label(""),
         id => node(NodeKind::Button, id),
     };
     let help = tooltip_key(dialog, CHAT).unwrap_or_default();
@@ -2643,6 +2680,7 @@ fn control_rect(view: &SetupView, layout: &MultiplayerSetupLayout, id: u16) -> O
         MAP_PREVIEW => return Some(layout.map_preview),
         PREVIOUS_ROWS | NEXT_ROWS => view.pages.len() > 1 && view.enabled(id),
         id if team_join_row(id).is_some() => view.header_button(id).is_some(),
+        CHAT_LOG_TOGGLE => view.dialog.modern,
         id if view.combo(id).is_some() => view.combo(id).is_some_and(|combo| combo.visible),
         id if layout.trackbars.iter().any(|(bar, _)| *bar == id) => {
             view.trackbars.iter().any(|bar| bar.id == id && bar.visible)
@@ -2934,6 +2972,8 @@ fn props(
             (Prop::Selected, Value::Int(-1)),
             (Prop::RowHeight, Value::Int(row_h)),
         ]);
+    } else if id == CHAT_LOG_TOGGLE {
+        props.push((Prop::Label, Value::Text(String::new())));
     } else if id == GAME_OPTIONS_PAGE {
         let label = ui.game_options_page.page_button_label();
         props.push((Prop::Label, Value::Text(label.into())));
@@ -3101,6 +3141,7 @@ pub fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Option<Setup
             BACK => SetupAction::Back,
             CHOOSE_MAP => SetupAction::ChooseMap,
             EMOTE => SetupAction::Emote,
+            CHAT_LOG_TOGGLE => SetupAction::ToggleChatLog,
             PAGE => SetupAction::Page,
             PREVIOUS_ROWS => SetupAction::RosterPage { forward: false },
             NEXT_ROWS => SetupAction::RosterPage { forward: true },
@@ -3428,7 +3469,7 @@ mod tests {
     }
 
     #[test]
-    fn roster_scrollbar_has_a_lane_between_team_frames_and_chat() {
+    fn roster_scrollbar_stays_beside_team_frames_and_chat_below_them() {
         for (width, height) in [(800, 600), (1280, 720)] {
             let mut layout = MultiplayerSetupLayout::new(
                 dialog(true, SetupFlavor::Wol, true),
@@ -3478,15 +3519,12 @@ mod tests {
             let expected_frame_gap = scale
                 .scale_rect(RectPx::new(0, 0, ROSTER_SCROLL_FRAME_GAP, 1))
                 .w;
-            let expected_chat_gap = scale
-                .scale_rect(RectPx::new(0, 0, ROOM_SCROLLBAR_CHAT_GAP, 1))
-                .w;
-
             assert!(
                 scroll.x - (frame.x + frame.w) >= expected_frame_gap,
                 "{width}x{height}: scrollbar should stay outside the team frame"
             );
-            assert_eq!(layout.chat_log.x - (scroll.x + scroll.w), expected_chat_gap);
+            assert!(layout.chat_log.y >= frame.y + frame.h);
+            assert!(layout.chat_log.x <= scroll.x);
         }
     }
 
@@ -3555,9 +3593,37 @@ mod tests {
         view.row_icons[1] = Some(icon(None));
         view.country_flags = true;
         assert_eq!(layout.name_inset(&view, 0), layout.name_inset(&view, 1));
-        assert_eq!(layout.name_inset(&view, 0).x, 5);
+        assert_eq!(layout.name_inset(&view, 0).x, ROW_ICON_W + 5);
         view.country_flags = false;
-        assert_eq!(layout.name_inset(&view, 0).x, 5);
+        assert_eq!(layout.name_inset(&view, 0).x, ROW_ICON_W + 5);
+    }
+
+    #[test]
+    fn expanded_chat_log_uses_a_bottom_drawer_and_reserves_roster_space() {
+        let dialog = dialog(true, SetupFlavor::Wol, true);
+        for (width, height, responsive) in [(800, 600, false), (1280, 720, true)] {
+            let collapsed = MultiplayerSetupLayout::new(dialog, width, height, responsive);
+            let expanded =
+                MultiplayerSetupLayout::new_with_chat_log(dialog, width, height, responsive, true);
+
+            assert_eq!(collapsed.chat_log.h, 0);
+            assert!(expanded.chat_log.h >= 80);
+            assert!(expanded.chat_log.x >= expanded.roster_area.x);
+            assert!(
+                expanded.chat_log.x + expanded.chat_log.w
+                    <= expanded.roster_area.x + expanded.roster_area.w
+            );
+            assert!(expanded.roster_area.y + expanded.roster_area.h <= expanded.chat_log.y);
+            assert!(expanded.chat_log.y + expanded.chat_log.h < expanded.chat.y);
+            assert!(expanded.control_rect(CHAT_LOG_TOGGLE).is_some());
+            assert!(expanded.roster_bottom < collapsed.roster_bottom);
+            assert!(expanded.roster_columns.w > 500);
+            for layout in [&collapsed, &expanded] {
+                let team_bar = layout.team_bar.expect("modern host team bar");
+                assert!(team_bar.y + team_bar.h <= layout.chat_log.y);
+                assert!(layout.chat_log_toggle.x + layout.chat_log_toggle.w <= layout.chat.x);
+            }
+        }
     }
 
     #[test]
@@ -3617,7 +3683,12 @@ mod tests {
         let player = wide.combos[1][SetupColumn::Player as usize];
         assert_eq!(
             ping.x + ping.w,
-            player.x + player.w - COMBO_ARROW_RESERVE - PING_ARROW_GAP
+            player.x + player.w
+                - wide
+                    .page
+                    .scale
+                    .scale_rect(RectPx::new(0, 0, COMBO_ARROW_RESERVE + PING_ARROW_GAP, 0))
+                    .w
         );
     }
 
