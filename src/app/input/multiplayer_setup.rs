@@ -39,9 +39,19 @@ pub enum SetupMouseOutcome {
 }
 
 /// The room's page in the window, before VERA's roster is placed in it.
-pub fn page_layout(gpu: &GpuContext, dialog: SetupDialog) -> MultiplayerSetupLayout {
+pub fn page_layout(
+    gpu: &GpuContext,
+    dialog: SetupDialog,
+    chat_log_expanded: bool,
+) -> MultiplayerSetupLayout {
     let (w, h) = shell_layout::shell_screen_size(gpu);
-    MultiplayerSetupLayout::new(dialog, w as i32, h as i32, shell_layout::fills_window(gpu))
+    MultiplayerSetupLayout::new_with_chat_log(
+        dialog,
+        w as i32,
+        h as i32,
+        shell_layout::fills_window(gpu),
+        chat_log_expanded,
+    )
 }
 
 /// Where VERA's roster's entries fit in this window: over the team bar,
@@ -52,8 +62,9 @@ pub fn roster_frame(
     dialog: SetupDialog,
     teams: bool,
     room_size: bool,
+    chat_log_expanded: bool,
 ) -> crate::ui::multiplayer_setup::RosterFrame {
-    let mut layout = page_layout(gpu, dialog);
+    let mut layout = page_layout(gpu, dialog, chat_log_expanded);
     layout.fit_team_bar(dialog, teams, room_size);
     layout.roster_frame()
 }
@@ -68,6 +79,9 @@ pub fn layout(
     process_assets: &ProcessAssets,
     strings: &Strings,
 ) -> MultiplayerSetupLayout {
+    let expanded = ctx
+        .multiplayer_setup
+        .is_some_and(|ui| ui.chat_log_expanded);
     match crate::app::shell_network_setup::view(
         renderer,
         ctx,
@@ -78,16 +92,20 @@ pub fn layout(
         process_assets,
         strings,
     ) {
-        Some(view) => layout_of(&renderer.gpu, &view),
-        None => page_layout(&renderer.gpu, ctx.dialog(shell_layout)),
+        Some(view) => layout_of(&renderer.gpu, &view, expanded),
+        None => page_layout(&renderer.gpu, ctx.dialog(shell_layout), expanded),
     }
 }
 
 /// The room's layout for `view`: VERA's roster placed with its team bar,
 /// or the rows of a native roster of several pages moved up for Previous
 /// and Next.
-pub fn layout_of(gpu: &GpuContext, view: &SetupView) -> MultiplayerSetupLayout {
-    let mut layout = page_layout(gpu, view.dialog);
+pub fn layout_of(
+    gpu: &GpuContext,
+    view: &SetupView,
+    chat_log_expanded: bool,
+) -> MultiplayerSetupLayout {
+    let mut layout = page_layout(gpu, view.dialog, chat_log_expanded);
     if view.dialog.modern {
         layout.arrange_roster(&view.places, &view.headers);
         let shown = |id| view.trackbars.iter().any(|bar| bar.id == id && bar.visible);
@@ -117,7 +135,10 @@ pub fn update_geometry(
     strings: &Strings,
 ) {
     let dialog = crate::app::shell_network_setup::dialog(wol, shell_layout, session, session_mode);
-    let layout = page_layout(&renderer.gpu, dialog);
+    let expanded = multiplayer_setup
+        .as_ref()
+        .is_some_and(|ui| ui.chat_log_expanded);
+    let layout = page_layout(&renderer.gpu, dialog, expanded);
     let page = dialog.page().dialog;
     let Some(ui) = multiplayer_setup.as_mut() else {
         return;
@@ -428,7 +449,10 @@ pub fn ime_chat_rect(
         .filter(|ui| routed && !ui.game_options && ui.map_offer.is_none())
         .map(|_| {
             let dialog = ctx.dialog(shell_layout);
-            page_layout(&renderer.gpu, dialog).chat_text(dialog)
+            let expanded = ctx
+                .multiplayer_setup
+                .is_some_and(|ui| ui.chat_log_expanded);
+            page_layout(&renderer.gpu, dialog, expanded).chat_text(dialog)
         })
 }
 
@@ -456,7 +480,12 @@ pub fn synced(
         process_assets,
         strings,
     )?;
-    let layout = layout_of(&renderer.gpu, &view);
+    let layout = layout_of(
+        &renderer.gpu,
+        &view,
+        ctx.multiplayer_setup
+            .is_some_and(|ui| ui.chat_log_expanded),
+    );
     let ui = ctx.multiplayer_setup?;
     sync(dialogs, ui, &view, &layout, activate)?;
     // The preview box `0x468` is there only while it shows a picture.

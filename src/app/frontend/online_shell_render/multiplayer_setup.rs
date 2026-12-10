@@ -140,8 +140,14 @@ pub fn render_multiplayer_setup(
         session,
         session_mode,
     );
-    let layout = crate::app::input::multiplayer_setup::layout_of(&renderer.gpu, &view)
-        .with_touch_send(platform.touch_send());
+    let layout = crate::app::input::multiplayer_setup::layout_of(
+        &renderer.gpu,
+        &view,
+        multiplayer_setup
+            .as_ref()
+            .is_some_and(|ui| ui.chat_log_expanded),
+    )
+    .with_touch_send(platform.touch_send());
     let scale = layout.page.scale;
     let screen_size = renderer.window_chrome_size(chrome.screen());
     let (width, height) = screen_size;
@@ -695,9 +701,58 @@ pub fn render_multiplayer_setup(
             rgb: label_rgb,
             ..GuiStyle::default()
         };
-        let chat = paint_ids(page_root, &[CHAT_LOG], scale, chat_style);
-        controls.extend(chat.lane(Material::Controls).copied());
-        texts.extend(chat.texts);
+        if layout.chat_log.h > 0 {
+            let chat = paint_ids(page_root, &[CHAT_LOG], scale, chat_style);
+            controls.extend(chat.lane(Material::Controls).copied());
+            texts.extend(chat.texts);
+        }
+        // Expand/collapse the transcript without giving up room in the
+        // editable chat line. The button is drawn here with the same sliced
+        // art as the other small room controls.
+        let toggle_style = GuiStyle {
+            buttons: ButtonArt::ModalSliced,
+            rgb: ROOM_TEXT_RGB,
+            ..room_style
+        };
+        let toggle = paint_ids(page_root, &[CHAT_LOG_TOGGLE], scale, toggle_style);
+        controls.extend(toggle.lane(Material::Controls).copied());
+        // The retail bitmap font has no dependable plus/minus glyph. Draw a
+        // crisp geometric mark over the button face instead of shrinking or
+        // substituting an unrelated character.
+        let toggle_rect = scale.base_rect(layout.chat_log_toggle);
+        let mark_w = 8;
+        let mark_h = 8;
+        let stroke = 2;
+        let mark_x = toggle_rect.x + (toggle_rect.w - mark_w) / 2;
+        let mark_y = toggle_rect.y + (toggle_rect.h - mark_h) / 2;
+        let horizontal = scale.scale_rect(RectPx::new(
+            mark_x,
+            mark_y + (mark_h - stroke) / 2,
+            mark_w,
+            stroke,
+        ));
+        super::chrome::push_solid_rect_px(
+            &mut controls,
+            atlas.white_pixel,
+            horizontal,
+            ROOM_TEXT_RGB,
+            SHELL_CONTROL_TEXT_DEPTH,
+        );
+        if !ui.chat_log_expanded {
+            let vertical = scale.scale_rect(RectPx::new(
+                mark_x + (mark_w - stroke) / 2,
+                mark_y,
+                stroke,
+                mark_h,
+            ));
+            super::chrome::push_solid_rect_px(
+                &mut controls,
+                atlas.white_pixel,
+                vertical,
+                ROOM_TEXT_RGB,
+                SHELL_CONTROL_TEXT_DEPTH,
+            );
+        }
         if !sliding {
             if let Some(preview) = shell_art.map_preview() {
                 let picture = preview.size();
