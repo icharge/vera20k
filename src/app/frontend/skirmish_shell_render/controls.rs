@@ -18,7 +18,7 @@ use crate::ui::skirmish_shell::{
 use vera20k_gui::shell::trackbar::{PLAQUE_RESERVE, THUMB_W};
 
 use super::chrome::{
-    push_entry, push_entry_grown, push_entry_sliced, push_entry_top_clipped,
+    push_entry, push_entry_fitted, push_entry_grown, push_entry_sliced, push_entry_top_clipped,
     push_entry_wrapped_centered, push_ownerdraw_two_pixel_bevel_frame,
     push_ownerdraw_two_pixel_bevel_frame_px, push_solid_rect, push_solid_rect_px,
     push_tinted_entry,
@@ -284,6 +284,10 @@ fn combo_face_entry_fitting(
         .into_iter()
         .filter(|authored| *authored <= width)
         .find_map(|authored| combo_face_by_width(chrome, authored))
+        // The compact room cells can shrink below the narrowest retail
+        // face. Keep the field at every width by slicing the 38px face too;
+        // its bevel caps share the available pixels when the cell is tighter.
+        .or_else(|| combo_face_by_width(chrome, 38))
 }
 
 pub fn push_scrollbar_thumb(
@@ -703,15 +707,37 @@ pub fn paint_control(
                 // The arrow grows with its face: the anchor and the glyph's own
                 // authored box both stretch, so the gaps to the face's right and
                 // top edges keep their authored size in stretched pixels too.
-                let arrow_rect = combo_arrow_rect(rect, scale);
-                push_entry_grown(
-                    out,
-                    arrow,
-                    arrow_rect.x,
-                    arrow_rect.y,
-                    scale,
-                    SHELL_CONTROL_DEPTH - 0.00001,
-                );
+                if scale.base_rect(rect).h < vera20k_gui::shell::combobox::COMBO_FACE_H {
+                    // Compact roster cells are shorter than a retail combo
+                    // face. Fit the arrow into that row, so neither its art
+                    // nor its click area intrudes into the row below.
+                    let face = combo_face_rect(rect, scale);
+                    let arrow_bounds = scale.derive_rect(face, |face| {
+                        RectPx::new(
+                            face.x + face.w - vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W,
+                            face.y,
+                            vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W,
+                            face.h,
+                        )
+                    });
+                    push_entry_fitted(
+                        out,
+                        arrow,
+                        arrow_bounds,
+                        scale,
+                        SHELL_CONTROL_DEPTH - 0.00001,
+                    );
+                } else {
+                    let arrow_rect = combo_arrow_rect(rect, scale);
+                    push_entry_grown(
+                        out,
+                        arrow,
+                        arrow_rect.x,
+                        arrow_rect.y,
+                        scale,
+                        SHELL_CONTROL_DEPTH - 0.00001,
+                    );
+                }
             }
         }
         ControlPaint::ScrollBar {
@@ -1030,6 +1056,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn roster_combo_face_keeps_a_sliced_field_under_38_pixels() {
+        let face = entry(0.2, 38.0, 24.0);
+        let white = entry(0.3, 1.0, 1.0);
+        let chrome = ControlChrome {
+            combo_face_38: Some(face),
+            white_pixel: Some(white),
+            ..Default::default()
+        };
+        let rect = RectPx::new(10, 20, 26, 20);
+        let chosen = combo_face_entry_fitting(&chrome, rect, crate::ui::shell::geom::RETAIL_SCALE)
+            .expect("the narrowest face can be sliced to the compact roster cell");
+        assert_eq!(chosen, face);
+        let mut out = Vec::new();
+        paint_control(
+            &mut out,
+            &chrome,
+            ControlPaint::Combo {
+                rect,
+                swatch: Some([0.2, 0.4, 0.8]),
+                open: false,
+                disabled: false,
+                square_swatch: true,
+                ring: Some([1.0, 1.0, 1.0]),
+                slice_face: true,
+            },
+            crate::ui::shell::geom::RETAIL_SCALE,
+        );
+        assert_eq!(out.len(), 5, "three face slices, swatch ring and chip");
+        assert_eq!(
+            out.iter().take(3).map(|part| part.size[0]).sum::<f32>(),
+            rect.w as f32
+        );
     }
 
     #[test]

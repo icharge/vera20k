@@ -46,6 +46,7 @@ use crate::render::hud_paint::Material;
 use crate::render::movie_backdrop::WidePage;
 use crate::render::shell_text;
 use crate::render::skirmish_shell_chrome::{SkirmishShellChromeAtlas, SkirmishShellChromeEntry};
+use crate::skirmish_launch::LaunchStartPosition;
 use crate::ui::multiplayer_setup::*;
 use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::geom::{RectPx, ShellAlign, ShellScale};
@@ -475,6 +476,7 @@ pub fn render_multiplayer_setup(
                 let lit = look.pressed(join) || look.target == Some(join);
                 let style = GuiStyle {
                     buttons: ButtonArt::ModalSliced,
+                    grey_disabled_sliced_buttons: true,
                     rgb: if !header.join_enabled {
                         ROOM_CLOSED_TEXT_RGB
                     } else if lit {
@@ -555,6 +557,21 @@ pub fn render_multiplayer_setup(
             };
             Some(combo.choices.iter().map(row).collect())
         };
+        let centred_roster_face = |raw_id: i32| {
+            let Some(id) = u16::try_from(raw_id).ok() else {
+                return false;
+            };
+            let Some((column, _)) = SetupColumn::decode(id) else {
+                return false;
+            };
+            let Some(choice) = view
+                .combo(id)
+                .and_then(|combo| combo.selected.and_then(|row| combo.choices.get(row)))
+            else {
+                return false;
+            };
+            roster_random_marker(column, choice)
+        };
         // VERA's roster's cells show only their value or swatch.
         let combo_style = GuiStyle {
             combos: match layout.roster {
@@ -563,6 +580,7 @@ pub fn render_multiplayer_setup(
             },
             rows_of: Some(&rows_of),
             rgb_of: Some(&rgb_of),
+            text_rgb_of: Some(&rgb_of),
             text_factor: layout.roster.then(|| scale.factor() * ROSTER_TEXT_SCALE),
             rgb: label_rgb,
             ..room_style
@@ -580,6 +598,7 @@ pub fn render_multiplayer_setup(
         let face_style = GuiStyle {
             combos: ComboArt::Plain,
             slice_face: true,
+            centred_faces: Some(&centred_roster_face),
             ..combo_style
         };
         let colour = |id: u16| matches!(SetupColumn::decode(id), Some((SetupColumn::Color, _)));
@@ -1173,6 +1192,16 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
     None
 }
 
+/// Random colour and Auto Start use a single centred question mark in the
+/// narrow roster fields instead of the wider generic random label.
+fn roster_random_marker(column: SetupColumn, choice: &SetupChoice) -> bool {
+    match column {
+        SetupColumn::Color => choice.swatch.is_none(),
+        SetupColumn::Start => choice.value == LaunchStartPosition::Auto.shell_value(),
+        _ => false,
+    }
+}
+
 /// The room's own texts for its widgets: the lists' faces, the page
 /// buttons' captions and the trackbars' values the room words itself, and
 /// its statics' words: the column labels, the roster's page line, its
@@ -1215,6 +1244,11 @@ fn widget_text(
     // A list's face shows its pick, a colour as its swatch alone.
     if let Some(combo) = view.combo(id) {
         let selected = combo.selected.and_then(|row| combo.choices.get(row));
+        if selected.is_some_and(|choice| {
+            SetupColumn::decode(id).is_some_and(|(column, _)| roster_random_marker(column, choice))
+        }) {
+            return Some("?".into());
+        }
         return Some(
             selected
                 .filter(|choice| choice.swatch.is_none())?
@@ -1276,6 +1310,26 @@ fn option_ids(view: &SetupView, layout: &MultiplayerSetupLayout) -> Vec<u16> {
 mod tests {
     use super::*;
     use crate::map::preview::PreviewStartPoint;
+
+    #[test]
+    fn random_colour_and_auto_start_use_a_single_question_mark() {
+        let choice = |value, swatch| SetupChoice {
+            value,
+            text: "???".into(),
+            swatch,
+            greyed: false,
+        };
+        assert!(roster_random_marker(
+            SetupColumn::Start,
+            &choice(LaunchStartPosition::Auto.shell_value(), None)
+        ));
+        assert!(!roster_random_marker(SetupColumn::Start, &choice(1, None)));
+        assert!(roster_random_marker(SetupColumn::Color, &choice(-2, None)));
+        assert!(!roster_random_marker(
+            SetupColumn::Color,
+            &choice(0, Some(0))
+        ));
+    }
 
     #[test]
     fn room_preview_numbers_are_visible_on_the_right_side_of_the_screen() {
@@ -1356,7 +1410,7 @@ mod tests {
                     country: None,
                     host: false,
                     accepted: false,
-                    badge: None,
+                    badge: Some("badge-12"),
                     busy: Some(RoomBusy::ScoreScreen),
                     ping_ms: Some(400),
                     locale,
@@ -1385,6 +1439,24 @@ mod tests {
             room_picture(&known, i32::from(ROW_COUNTRY)),
             Some(Picture::CountryFlag("flag/us"))
         ));
+        assert!(matches!(
+            room_picture(&known, i32::from(BADGE)),
+            Some(Picture::Badge("badge-12"))
+        ));
+        for busy in [
+            RoomBusy::ScoreScreen,
+            RoomBusy::Joining,
+            RoomBusy::MapDownload,
+            RoomBusy::InMatch,
+        ] {
+            let mut sample = view(Some(2));
+            sample.row_icons[0].as_mut().unwrap().busy = Some(busy);
+            assert!(matches!(
+                room_picture(&sample, i32::from(ROW_STATUS)),
+                Some(Picture::Hourglass(_))
+            ));
+            assert!(!busy.label_key().is_empty());
+        }
         let unknown = view(Some(99));
         assert!(room_picture(&unknown, i32::from(ROW_COUNTRY)).is_none());
     }
