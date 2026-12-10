@@ -86,6 +86,10 @@ use crate::ui::sidebar::SidebarTheme;
 use vera20k_gui::shell::bar;
 use vera20k_gui::shell::trackbar::value_text_rect;
 
+const ROOM_DISABLED_BUTTON_FACE_RGB: [f32; 3] = [60.0 / 255.0; 3];
+const ROOM_DISABLED_BUTTON_BEVEL_LIGHT_RGB: [f32; 3] = [88.0 / 255.0; 3];
+const ROOM_DISABLED_BUTTON_BEVEL_DARK_RGB: [f32; 3] = [34.0 / 255.0; 3];
+
 /// A list's rows as the host keeps them: each row's text and packed
 /// `00BBGGRR` colour (`u32::MAX` for the node's own).
 pub type HostRows = Vec<(String, u32)>;
@@ -392,6 +396,8 @@ pub struct GuiStyle<'a> {
     pub ime: bool,
     /// The buttons' art and caption.
     pub buttons: ButtonArt,
+    /// Grey the disabled MNBTTN face for room Join/Watch controls only.
+    pub(crate) grey_disabled_sliced_buttons: bool,
     /// A button's own art by its `Id`, in place of `buttons`.
     pub art_of: Option<&'a dyn Fn(i32) -> Option<ButtonArt>>,
     /// The host's text for a node by its `Id` (a status, a name), in place
@@ -454,6 +460,9 @@ pub struct GuiStyle<'a> {
     /// (a team's tint, a caption lit under the pointer), in place of its
     /// `Color`.
     pub rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
+    /// A face caption's host colour by its `Id`, independent of a cell's
+    /// highlight/ring colour (for example a busy roster name).
+    pub(crate) text_rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
     /// The picture an `Image` node or an image button shows by its `Id`,
     /// in place of its `Art` flag.
     pub picture_of: Option<&'a dyn Fn(i32) -> Option<Picture>>,
@@ -527,6 +536,7 @@ impl Default for GuiStyle<'_> {
         GuiStyle {
             ime: true,
             buttons: ButtonArt::Host,
+            grey_disabled_sliced_buttons: false,
             art_of: None,
             text_of: None,
             rows_of: None,
@@ -549,6 +559,7 @@ impl Default for GuiStyle<'_> {
             dim_disabled_checkboxes: false,
             reveal_of: None,
             rgb_of: None,
+            text_rgb_of: None,
             picture_of: None,
             focus_of: None,
             ime_target: None,
@@ -1341,6 +1352,39 @@ pub fn paint_gui_into(
                                 )
                             });
                         }
+                        // The room's MNBTTN art has no disabled frame. Replace
+                        // only its Join/Watch face with neutral grey and a
+                        // neutral bevel; a translucent wash leaves the art's
+                        // peach tint visible and can erase label contrast.
+                        if style.grey_disabled_sliced_buttons && !enabled {
+                            paint.draw(Material::Controls, |out, _| {
+                                super::chrome::push_solid_rect_px(
+                                    out,
+                                    atlas.white_pixel,
+                                    rect,
+                                    ROOM_DISABLED_BUTTON_FACE_RGB,
+                                    SHELL_CONTROL_DEPTH - 0.00001,
+                                );
+                                super::chrome::push_bevel_ring_px(
+                                    out,
+                                    atlas.white_pixel,
+                                    rect,
+                                    ROOM_DISABLED_BUTTON_BEVEL_LIGHT_RGB,
+                                    ROOM_DISABLED_BUTTON_BEVEL_DARK_RGB,
+                                    SHELL_CONTROL_DEPTH - 0.00002,
+                                );
+                                if rect.w > 2 && rect.h > 2 {
+                                    super::chrome::push_bevel_ring_px(
+                                        out,
+                                        atlas.white_pixel,
+                                        RectPx::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2),
+                                        ROOM_DISABLED_BUTTON_BEVEL_DARK_RGB,
+                                        ROOM_DISABLED_BUTTON_BEVEL_LIGHT_RGB,
+                                        SHELL_CONTROL_DEPTH - 0.00003,
+                                    );
+                                }
+                            });
+                        }
                     }
                     (ButtonArt::Plate, Some(atlas)) => {
                         paint.draw(Material::Controls, |out, _| {
@@ -1363,13 +1407,19 @@ pub fn paint_gui_into(
                 let Some(label) = caption(node).filter(|t| !covered && !t.is_empty()) else {
                     return;
                 };
-                let rgb = text_rgb(
-                    gui,
-                    node,
-                    enabled || art == ButtonArt::PanelCentred,
-                    style.rgb,
-                    Some(shell_paint::SHELL_TEXT_RGB_DISABLED),
-                );
+                let room_disabled =
+                    art == ButtonArt::ModalSliced && style.grey_disabled_sliced_buttons && !enabled;
+                let rgb = if room_disabled {
+                    style.rgb
+                } else {
+                    text_rgb(
+                        gui,
+                        node,
+                        enabled || art == ButtonArt::PanelCentred,
+                        style.rgb,
+                        Some(shell_paint::SHELL_TEXT_RGB_DISABLED),
+                    )
+                };
                 let own_align = gui.get(node, Prop::Align).ok().flatten().map(|_| align);
                 let (at, align) =
                     art.caption_rect(rect, pressed, own_align, scale, standard_panel_art);
@@ -1849,13 +1899,27 @@ pub fn paint_gui_into(
                 };
                 if let Some(entry) = atlas.lan_player_side(name) {
                     paint.draw(Material::Controls, |out, _| {
-                        super::chrome::push_flag_entry_clipped_centered(
-                            out,
-                            entry,
-                            rect,
-                            scale,
-                            SHELL_CONTROL_DEPTH,
-                        )
+                        // Side PCXs are 47x23 composite badges. Fit the whole
+                        // emblem-and-flag art into its slot; the earlier
+                        // emblem-only crop hid the side's flag. Other images
+                        // (including the animated hourglass) keep their paths.
+                        if side_badge_uses_full_art(entry) {
+                            super::chrome::push_entry_fitted(
+                                out,
+                                entry,
+                                rect,
+                                scale,
+                                SHELL_CONTROL_DEPTH,
+                            );
+                        } else {
+                            super::chrome::push_flag_entry_clipped_centered(
+                                out,
+                                entry,
+                                rect,
+                                scale,
+                                SHELL_CONTROL_DEPTH,
+                            );
+                        }
                     });
                 }
             }
@@ -1893,6 +1957,10 @@ pub fn paint_gui_into(
             _ => {}
         }
     });
+}
+
+fn side_badge_uses_full_art(entry: SkirmishShellChromeEntry) -> bool {
+    entry.pixel_size[0] >= 47.0 && entry.pixel_size[1] >= 23.0
 }
 
 /// A text's alignment, glyph scale and colour.
@@ -2454,9 +2522,26 @@ fn push_cell(
     }
     let align = ShellAlign(int(gui, node, Prop::Align, ShellAlign::V_CENTER.0 as i32) as u8);
     let depth = SHELL_CONTROL_TEXT_DEPTH;
-    paint
-        .texts
-        .push(text(bit_font, item, rect, align, glyph, rgb, depth));
+    // Roster values are one line. Keep the value readable and mark clipped
+    // names explicitly instead of allowing long names to wrap into the next
+    // row. `rect` already includes the side-picture / ping insets.
+    let width = scale.base_rect(rect).w.max(0) as u32;
+    let label = if bit_font.text_width(item) > width {
+        let ellipsis = "…";
+        let prefix_width = width.saturating_sub(bit_font.text_width(ellipsis));
+        format!(
+            "{}{}",
+            bit_font.truncate_to_width(item, prefix_width),
+            ellipsis
+        )
+    } else {
+        item.to_owned()
+    };
+    fit_owner_draw_label(bit_font, &label, width, |label| {
+        paint
+            .texts
+            .push(text(bit_font, label, rect, align, glyph, rgb, depth));
+    });
 }
 
 /// The open popup and any rows supplied by its host.
@@ -2559,13 +2644,19 @@ fn paint_combo(
             (Some(face), _) | (None, Some(Value::Text(face))) => Some(face.as_str()),
             _ => selected_item,
         };
-        let rgb = text_rgb(
-            gui,
-            node,
-            enabled,
-            SHELL_LABEL_TEXT_RGB,
-            Some(combo_face_text_color(true)),
-        );
+        let host_rgb = style
+            .text_rgb_of
+            .zip(gui.id_of(node))
+            .and_then(|(text_rgb_of, id)| text_rgb_of(id));
+        let rgb = host_rgb.unwrap_or_else(|| {
+            text_rgb(
+                gui,
+                node,
+                enabled,
+                SHELL_LABEL_TEXT_RGB,
+                Some(combo_face_text_color(true)),
+            )
+        });
         if let Some(face) = face.filter(|_| caption && style.clipped_faces) {
             // Whole, clipped at the arrow reserve.
             let at = crate::ui::skirmish_shell::combo_text_rect(rect, scale);

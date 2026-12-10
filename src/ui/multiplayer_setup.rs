@@ -68,17 +68,24 @@ const TEAM_ADD_AI: u16 = 0x7180;
 /// VERA's room ([`SetupDialog::modern`]): the roster's and the chat's
 /// columns side by side, in 800x600 pixels, from past the background's frame
 /// at the window's left edge to the shell's right panel
-/// ([`ShellScale::anchored_right`]), with this gap between them and after
-/// the frame, and this margin before the panel. The chat takes this share
-/// of their width, within these limits.
+/// ([`ShellScale::anchored_right`]). The scrollbar lane is reserved between
+/// the team frames and chat; the final margin keeps the scrollbar clear of
+/// the chat divider. The chat takes this share of the remaining width, within
+/// these limits.
 const ROOM_MARGIN: i32 = 20;
-const ROOM_GAP: i32 = 8;
+const ROOM_EDGE_GAP: i32 = 8;
+const ROOM_SCROLLBAR_CHAT_GAP: i32 = 8;
+const ROOM_CHAT_LAYOUT_GAP: i32 = ROOM_SCROLLBAR_CHAT_GAP - 2;
+const ROSTER_SCROLL_FRAME_GAP: i32 = 2;
+const ROSTER_SCROLL_FRAME_INSET: i32 = 4;
+const ROSTER_SCROLL_LANE_W: i32 =
+    ROSTER_SCROLL_FRAME_GAP + ROSTER_SCROLL_FRAME_INSET + ListMetrics::RETAIL.scrollbar_w;
 /// The room background's frame down its left edge, in its 800-wide art: the
 /// room keeps it at its own width where it spreads the background.
 pub const ROOM_FRAME_W: i32 = 9;
 const ROOM_RIGHT_PANEL_W: i32 = 168;
 const CHAT_SHARE: (i32, i32) = (3, 10);
-const CHAT_W: (i32, i32) = (190, 380);
+const CHAT_W: (i32, i32) = (170, 380);
 /// VERA's roster: the top of its first entry and the bottom of its last,
 /// the heights of a player's row and of a header, and its column labels'
 /// top and height.
@@ -94,28 +101,35 @@ const ROSTER_GROUP_GAP: i32 = 14;
 /// and above and below them.
 const ROSTER_BOX_MARGIN: (i32, i32) = (5, 3);
 /// In a roster row's Side cell face, the side picture's box from the face's
-/// left edge, and where the side name starts: the picture and a 4 px gap.
-/// The picture draws at its whole-pixel size inside the box, clipped.
+/// left edge, and where the side name starts: the whole emblem-and-flag badge
+/// and a 4 px gap. The badge draws at its whole-pixel size inside the box.
 pub const SIDE_PICTURE_AT: i32 = 3;
-pub const SIDE_PICTURE_W: i32 = 16;
+pub const SIDE_PICTURE_W: i32 = 37;
 pub const SIDE_PICTURE_TEXT_INSET: i32 = SIDE_PICTURE_AT + SIDE_PICTURE_W + 4;
-/// The roster row's own 16 px icons in the margin left of the name: the
-/// status slot (hourglass while busy), then the rank badge, then the country
-/// flag when the room shows flags. The ping stands at the Player cell's
+/// The roster row's rank badge, or its status icon while busy, in the 16 px
+/// gutter just left of the Player cell. The ping stands at the Player cell's
 /// right end.
 pub const ROW_ICON_W: i32 = 16;
 pub const ROW_ICON_STEP: i32 = 16;
+const ROW_BADGE_GUTTER: i32 = 18;
 /// How long one hourglass frame shows, in milliseconds.
 pub const HOURGLASS_FRAME_MS: u128 = 500;
 /// The roster's entries start this far into its column, which is this much
 /// wider than they are: the groups' boxes and, at its right end, a scrollbar
 /// when they do not all fit.
 const ROSTER_INSET: i32 = 5;
-const ROSTER_SPARE_W: i32 = 34;
+// Leave only a small gutter between Team and the group border. The old
+// 34 px reservation left visible dead space and squeezed Player and Side.
+const ROSTER_SPARE_W: i32 = 8;
+// Keep each team frame two pixels before the reserved scrollbar lane. This
+// offset also sets the right-alignment edge for its Join button.
+const ROSTER_BOX_RIGHT_EXTRA: i32 = 1;
 /// On a window wide enough that each half of the roster's width holds
 /// entries this wide (a 16:9 one, with the chat at its least), its groups
 /// stand two abreast, their boxes [`ROSTER_GROUP_GAP`] apart.
-const ROSTER_PAIR_MIN_W: i32 = 260;
+// A side-by-side team column must retain the tested 800x600 roster width.
+// At smaller widths, keep one roster and give the remaining room to chat.
+const ROSTER_PAIR_MIN_W: i32 = 400;
 const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// The roster's entries at their full width, from their left edge: a row's
 /// Player, Side, Colour, Start and Team cells, as left edge and width; a
@@ -123,9 +137,9 @@ const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// text like the rows', no button art. A narrower column narrows them all
 /// ([`RosterColumns`]).
 const ROSTER_W: i32 = 751;
-const ROSTER_CELLS: [(i32, i32); 5] = [(18, 260), (286, 156), (450, 57), (515, 57), (580, 57)];
-const ROSTER_CAPTION_W: i32 = 260;
-const ROSTER_ADD_AI: (i32, i32) = (286, 91);
+const ROSTER_CELLS: [(i32, i32); 5] = [(18, 255), (281, 219), (506, 74), (584, 74), (662, 74)];
+const ROSTER_CAPTION_W: i32 = 255;
+const ROSTER_ADD_AI: (i32, i32) = (281, 140);
 /// A group header's Join (or Watch) button: its label plus this padding at
 /// each side, at least this wide, this tall, and kept this far inside the
 /// group box's right edge (the box reaches [`ROSTER_BOX_MARGIN`].0 past the
@@ -257,16 +271,23 @@ pub fn ping_level(ms: Option<u16>) -> u8 {
 /// Whether VERA's roster draws a list face on a cell: one that opens its
 /// list, and the team bar's and a campaign's lists, which always have one.
 pub fn roster_cell_faced(view: &SetupView, combo: &SetupCombo) -> bool {
-    matches!(
-        combo.id,
-        TEAM_MENU | SEAT_MENU | CAMPAIGN_SERIES | CAMPAIGN_STAGE
-    ) || (view.enabled(combo.id) && roster_cell_opens(combo))
+    // Roster cells with one available choice stay plain; otherwise the face
+    // communicates that the value can be changed. Disabled lists retain a
+    // face so their disabled state remains visible.
+    (SetupColumn::decode(combo.id).is_some() && roster_cell_opens(combo))
+        || matches!(
+            combo.id,
+            TEAM_MENU | SEAT_MENU | CAMPAIGN_SERIES | CAMPAIGN_STAGE
+        )
+        || (view.enabled(combo.id) && roster_cell_opens(combo))
 }
 
 /// One entry of VERA's roster: a player's row, or a header over a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterItem {
     Row,
+    /// An unoccupied team-box line: it has a frame but no player badge.
+    Blank,
     Header(SetupGroup),
 }
 
@@ -286,7 +307,26 @@ pub struct RosterPlace {
     pub item: usize,
     pub y: i32,
     pub header: bool,
+    pub blank: bool,
+    pub first_in_group: bool,
+    pub last_in_group: bool,
     pub span: RosterSpan,
+}
+
+/// The framed Side cells have a smaller visible interior than their row
+/// rectangles. Center the emblem's visible art in that interior: outer rows
+/// clear the group's top/bottom frame, while middle rows clear both shared
+/// frame lines. Offsets are in the roster's authored 800x600 coordinates.
+fn side_picture_vertical_offset(place: &RosterPlace) -> i32 {
+    if place.header || place.blank {
+        return 0;
+    }
+    match (place.first_in_group, place.last_in_group) {
+        (true, true) => 2,
+        (true, false) => 1,
+        (false, true) => 3,
+        (false, false) => 2,
+    }
 }
 
 /// Where VERA's roster's entries fit: above `bottom` (800x600 pixels: over
@@ -319,7 +359,7 @@ impl RosterLine {
     fn first(self) -> Option<usize> {
         self.entries.into_iter().flatten().next()
     }
-    fn places(self, y: i32) -> impl Iterator<Item = RosterPlace> {
+    fn places(self, y: i32, items: &[RosterItem]) -> impl Iterator<Item = RosterPlace> + '_ {
         let spans = if self.paired {
             [RosterSpan::Left, RosterSpan::Right]
         } else {
@@ -329,10 +369,26 @@ impl RosterLine {
             .into_iter()
             .zip(spans)
             .filter_map(move |(item, span)| {
+                let item = item?;
+                let blank = matches!(items[item], RosterItem::Blank);
+                let start = items[..item]
+                    .iter()
+                    .rposition(|item| matches!(item, RosterItem::Header(_)))
+                    .map_or(0, |header| header + 1);
+                let end = items[item + 1..]
+                    .iter()
+                    .position(|item| matches!(item, RosterItem::Header(_)))
+                    .map_or(items.len(), |next| item + 1 + next);
+                let real_rows: Vec<usize> = (start..end)
+                    .filter(|&index| items[index] == RosterItem::Row)
+                    .collect();
                 Some(RosterPlace {
-                    item: item?,
+                    item,
                     y,
                     header: self.header,
+                    blank,
+                    first_in_group: !blank && real_rows.first() == Some(&item),
+                    last_in_group: !blank && real_rows.last() == Some(&item),
                     span,
                 })
             })
@@ -391,9 +447,14 @@ pub fn roster_page(items: &[RosterItem], top: usize, frame: RosterFrame) -> Vec<
         .iter()
         .position(|line| line.entries.contains(&Some(top)))
         .unwrap_or(lines.len());
-    lines_page(&lines, top, frame.bottom)
+    lines_page(&lines, top, frame.bottom, items)
 }
-fn lines_page(lines: &[RosterLine], top: usize, bottom: i32) -> Vec<RosterPlace> {
+fn lines_page(
+    lines: &[RosterLine],
+    top: usize,
+    bottom: i32,
+    items: &[RosterItem],
+) -> Vec<RosterPlace> {
     let pinned = lines
         .get(top)
         .filter(|line| !line.header)
@@ -414,7 +475,7 @@ fn lines_page(lines: &[RosterLine], top: usize, bottom: i32) -> Vec<RosterPlace>
         if y + line.height() + first_row > bottom || places.len() + count > MODERN_SETUP_ROWS {
             break;
         }
-        places.extend(line.places(y));
+        places.extend(line.places(y, items));
         y += line.height();
     }
     places
@@ -441,7 +502,7 @@ pub fn roster_scroll(items: &[RosterItem], frame: RosterFrame) -> RosterScroll {
     let max_top = tops
         .iter()
         .position(|&top| {
-            lines_page(&lines, top, frame.bottom)
+            lines_page(&lines, top, frame.bottom, items)
                 .last()
                 .is_some_and(|place| {
                     last.is_some_and(|line| line.entries.contains(&Some(place.item)))
@@ -825,11 +886,11 @@ pub struct SetupRowIcon {
     pub host: bool,
     pub accepted: bool,
     /// VERA's online room: the player's badge
-    /// ([`crate::ui::wol_lobby::badge`]), drawn in front of their name
-    /// ([`MultiplayerSetupLayout::badge_rect`]).
+    /// ([`crate::ui::wol_lobby::badge`]), drawn in the left gutter beside
+    /// their name ([`MultiplayerSetupLayout::badge_rect`]) unless busy.
     pub badge: Option<&'static str>,
     /// What keeps the player away from the room, from the server: the
-    /// hourglass in the status slot and the state in the bottom bar. `None`
+    /// hourglass in the shared left-gutter icon slot and the state in the bottom bar. `None`
     /// when the server sends nothing, and nothing shows.
     pub busy: Option<RoomBusy>,
     /// The player's round-trip time in milliseconds, from the server; the
@@ -1657,18 +1718,20 @@ impl MultiplayerSetupLayout {
         // The window in the shell's 800x600 pixels: on a wider one, the
         // shell stands at its right edge and the spare width is at the left.
         let window = scale.base_rect(scale.window());
-        let left = window.x + ROOM_FRAME_W + ROOM_GAP;
+        let left = window.x + ROOM_FRAME_W + ROOM_EDGE_GAP;
         let right = window.x + window.w - ROOM_RIGHT_PANEL_W - ROOM_MARGIN;
         let width = right - left;
-        // Where the roster's groups can stand two abreast with the chat at
-        // its least, the chat takes no more.
-        let narrow_chat = width - ROOM_GAP - CHAT_W.0;
+        // The team frames keep their current width. The list's 20 px bar and
+        // its 2 px frame clearance sit in an adjacent reserved lane; chat
+        // starts 8 px beyond the bar. At 800x600 this leaves a 170 px chat.
+        let usable_width = width - ROSTER_SCROLL_LANE_W - ROOM_CHAT_LAYOUT_GAP;
+        let narrow_chat = usable_width - CHAT_W.0;
         let chat_w = if RosterColumns::new(RectPx::new(left, 0, narrow_chat, 0)).pairs() {
             CHAT_W.0
         } else {
-            (width * CHAT_SHARE.0 / CHAT_SHARE.1).clamp(CHAT_W.0, CHAT_W.1)
+            (usable_width * CHAT_SHARE.0 / CHAT_SHARE.1).clamp(CHAT_W.0, CHAT_W.1)
         };
-        let roster_w = width - ROOM_GAP - chat_w;
+        let roster_w = usable_width - chat_w;
         let chat_x = right - chat_w;
         // Where the shell's menu boxes sit on the 800x600 page, centred
         // left of its right panel: as far again left as the window reaches.
@@ -1743,7 +1806,7 @@ impl MultiplayerSetupLayout {
         let area = RectPx::new(
             left,
             ROSTER_TOP - my,
-            roster_w,
+            roster_w + ROSTER_SCROLL_LANE_W,
             ROSTER_BOTTOM - ROSTER_TOP + 2 * my,
         );
         self.roster_area = scale.scale_rect(area);
@@ -1868,7 +1931,9 @@ impl MultiplayerSetupLayout {
                     .and_then(|header| header.as_ref())
                     .and_then(|header| header.join.as_deref());
                 let join_w = columns.join_w(label);
-                let join_x = x + columns.w + ROSTER_BOX_MARGIN.0 - ROSTER_JOIN_INSET - join_w;
+                let join_x = x + columns.w + ROSTER_BOX_MARGIN.0 + ROSTER_BOX_RIGHT_EXTRA
+                    - ROSTER_JOIN_INSET
+                    - join_w;
                 let join_y = y + (ROSTER_HEADER_H - ROSTER_JOIN_H).div_euclid(2);
                 self.header_controls[position] = (
                     rect(join_x, join_y, join_w, ROSTER_JOIN_H),
@@ -1880,35 +1945,46 @@ impl MultiplayerSetupLayout {
                     .cells
                     .map(|(dx, w)| rect(x + dx, y, w, ROSTER_ROW_H));
                 self.roster_rows[position] = rect(x, y, columns.w, ROSTER_ROW_H);
-                // The side picture inside the Side cell's face, at its left.
+                // The full side badge inside the Side cell's face, at its left.
                 let side = self.combos[position][SetupColumn::Country as usize];
-                self.side_picture[position] = scale.derive_rect(side, |side| {
-                    RectPx::new(side.x + SIDE_PICTURE_AT, side.y, SIDE_PICTURE_W, side.h)
-                });
-                // The row's icons: status, rank and flag in the margin left
-                // of the name, the ping at the Player cell's right end.
-                let band = self.roster_rows[position];
-                let player = self.combos[position][SetupColumn::Player as usize];
-                let slot = |index: i32| {
-                    scale.derive_rect(band, |band| {
-                        RectPx::new(
-                            band.x + ROW_ICON_STEP * index,
-                            player.y,
-                            ROW_ICON_W,
-                            player.h,
-                        )
-                    })
-                };
-                self.row_status[position] = slot(0);
-                self.row_rank[position] = slot(1);
-                self.row_flag[position] = slot(2);
-                self.row_ping[position] = scale.derive_rect(player, |player| {
+                let vertical_offset = side_picture_vertical_offset(place);
+                let side_picture = scale.derive_rect(side, |side| {
                     RectPx::new(
-                        player.x + player.w - ROW_ICON_W - COMBO_ARROW_RESERVE - PING_ARROW_GAP,
+                        side.x + SIDE_PICTURE_AT,
+                        side.y + 1 + vertical_offset,
+                        SIDE_PICTURE_W,
+                        side.h - 2,
+                    )
+                });
+                self.side_picture[position] = side_picture;
+                // The row's status and rank pictures share the gutter just
+                // left of the Player face. The busy hourglass takes priority.
+                let player = self.combos[position][SetupColumn::Player as usize];
+                let badge_slot = scale.derive_rect(player, |player| {
+                    RectPx::new(player.x - ROW_BADGE_GUTTER, player.y, ROW_ICON_W, player.h)
+                });
+                self.row_status[position] = badge_slot;
+                self.row_rank[position] = badge_slot;
+                // The online room hides the separate locale flag. Keep its
+                // historic rect available for the shared layout API.
+                self.row_flag[position] = scale.derive_rect(player, |player| {
+                    RectPx::new(
+                        player.x + 2 + ROW_ICON_STEP * 2,
                         player.y,
                         ROW_ICON_W,
                         player.h,
                     )
+                });
+                let compact_ping = self.compact_ping_after_rank();
+                self.row_ping[position] = scale.derive_rect(player, |player| {
+                    let x = if compact_ping {
+                        // At the compact size, put signal bars directly after
+                        // the rank/status slot, before the player's name.
+                        player.x
+                    } else {
+                        player.x + player.w - ROW_ICON_W - COMBO_ARROW_RESERVE - PING_ARROW_GAP
+                    };
+                    RectPx::new(x, player.y, ROW_ICON_W, player.h)
                 });
             }
         }
@@ -1935,20 +2011,24 @@ impl MultiplayerSetupLayout {
             self.group_boxes[position] = Some(rect(
                 columns.x - mx,
                 place.y - my,
-                columns.w + 2 * mx,
+                columns.w + 2 * mx + ROSTER_BOX_RIGHT_EXTRA,
                 last - place.y + 2 * my,
             ));
         }
     }
     /// VERA's roster: where the badge ([`SetupRowIcon::badge`]) of the
-    /// player in Player cell `control` stands, in front of the name: the rank
-    /// slot, after the status slot, so names line up with or without one and
-    /// keep their whole cell. `None` for a row without a badge.
+    /// player in Player cell `control` stands, in the left gutter beside the
+    /// name. A busy hourglass takes this slot instead. `None` for a row
+    /// without a badge or while busy.
     pub fn badge_rect(&self, view: &SetupView, control: u16) -> Option<RectPx> {
         let (SetupColumn::Player, row) = SetupColumn::decode(control)? else {
             return None;
         };
-        view.row_icons.get(row)?.as_ref()?.badge?;
+        let icon = view.row_icons.get(row)?.as_ref()?;
+        icon.badge?;
+        if icon.busy.is_some() {
+            return None;
+        }
         self.roster.then(|| self.row_rank[row])
     }
     /// VERA's roster: the status slot of a row, the hourglass's place.
@@ -1964,18 +2044,27 @@ impl MultiplayerSetupLayout {
     pub fn ping_rect(&self, row: usize) -> Option<RectPx> {
         self.roster.then(|| self.row_ping[row])
     }
-    /// In VERA's roster, the name's left inset in a row, past the status and
-    /// rank slots and the country flag slot while the room shows flags, and
-    /// its right one, past the ping. The slots are reserved per room, not per
-    /// row, so every name lines up whether or not its row has the icon.
-    pub fn name_inset(&self, view: &SetupView, _row: usize) -> RectPx {
-        let flag = view.country_flags;
-        RectPx::new(
-            2 * ROW_ICON_STEP + if flag { ROW_ICON_STEP } else { 0 },
-            0,
-            COMBO_ARROW_RESERVE + PING_ARROW_GAP + ROW_ICON_W + 2,
-            0,
-        )
+    /// In VERA's roster, the name starts just inside its field because the
+    /// rank/status pictures live in the left gutter. Its right inset stays
+    /// past the ping, consistently across rows.
+    pub fn name_inset(&self, _view: &SetupView, _row: usize) -> RectPx {
+        if self.compact_ping_after_rank() {
+            // The rank/status and signal bars now sit to the left of the
+            // name, so only a small right pad is needed.
+            RectPx::new(ROW_ICON_W + 5, 0, 2, 0)
+        } else {
+            RectPx::new(
+                5,
+                0,
+                COMBO_ARROW_RESERVE + PING_ARROW_GAP + ROW_ICON_W + 2,
+                0,
+            )
+        }
+    }
+    /// At the compact room size, the ping bars follow the rank/status icon in
+    /// the left gutter. Wider layouts keep the bars at the name's right end.
+    fn compact_ping_after_rank(&self) -> bool {
+        self.roster && self.page.scale.factor() <= 1.0
     }
     /// Make room for navigation only on an extended roster. Resource placement
     /// of all ordinary <=8-player dialogs remains unchanged.
@@ -2422,7 +2511,15 @@ fn painted_rect(
                 layout.badge_rect(view, SetupColumn::Player.control(row))
             } else if let Some(row) = page_row(id, ROW_FLAG) {
                 icon(row)
-                    .is_some_and(|icon| icon.country.is_some())
+                    .is_some_and(|icon| {
+                        icon.country.as_deref().is_some_and(|country| {
+                            // The observer selection has no playable-side
+                            // picture. `obsi.pcx` is a narrow insignia and
+                            // reads as a stray bracket in the small roster
+                            // face, so leave this slot empty.
+                            !layout.roster || !country.eq_ignore_ascii_case("obsi.pcx")
+                        })
+                    })
                     .then(|| {
                         if layout.roster {
                             layout.side_picture[row]
@@ -2432,16 +2529,17 @@ fn painted_rect(
                     })
             } else if let Some(row) = page_row(id, ROW_STATUS) {
                 if layout.roster {
-                    icon(row).and_then(|_| layout.status_rect(row))
+                    icon(row)
+                        .filter(|icon| icon.busy.is_some())
+                        .and_then(|_| layout.status_rect(row))
                 } else {
                     icon(row).map(|_| layout.acceptance[row])
                 }
             } else if let Some(row) = page_row(id, ROW_PING) {
                 icon(row).and_then(|_| layout.ping_rect(row))
-            } else if let Some(row) = page_row(id, ROW_COUNTRY) {
-                (layout.roster && view.country_flags && icon(row).is_some())
-                    .then(|| layout.locale_flag_rect(row))
-                    .flatten()
+            } else if page_row(id, ROW_COUNTRY).is_some() {
+                // Hide per-player flags in the room to reclaim name width.
+                None
             } else {
                 return None;
             }
@@ -2722,24 +2820,58 @@ fn props(
             (Prop::VisibleRows, Value::Int(cap as i32)),
         ]);
         if layout.roster
-            && let Some((SetupColumn::Country, row)) = SetupColumn::decode(id)
-            && view
-                .row_icons
-                .get(row)
-                .and_then(|icon| icon.as_ref())
-                .is_some_and(|icon| icon.country.is_some())
+            && let Some((column, row)) = SetupColumn::decode(id)
         {
-            // The side picture takes the face's left edge; the name follows.
-            props.push((
-                Prop::TextInset,
-                Value::Rect(RectPx::new(SIDE_PICTURE_TEXT_INSET, 0, 0, 0)),
-            ));
-        }
-        if layout.roster
-            && let Some((SetupColumn::Player, row)) = SetupColumn::decode(id)
-        {
-            // The name starts past the status and rank slots (and the flag).
-            props.push((Prop::TextInset, Value::Rect(layout.name_inset(view, row))));
+            let opens = roster_cell_opens(combo);
+            let random_face = combo
+                .selected
+                .and_then(|selected| combo.choices.get(selected))
+                .is_some_and(|choice| match column {
+                    SetupColumn::Color => choice.swatch.is_none(),
+                    SetupColumn::Start => {
+                        choice.value
+                            == crate::skirmish_launch::LaunchStartPosition::Auto.shell_value()
+                    }
+                    _ => false,
+                });
+            if random_face {
+                props.push((Prop::Align, centred()));
+            }
+            match column {
+                SetupColumn::Player => {
+                    // Keep the name clear of the status, rank and ping icons.
+                    props.push((Prop::TextInset, Value::Rect(layout.name_inset(view, row))));
+                }
+                SetupColumn::Country
+                    if view
+                        .row_icons
+                        .get(row)
+                        .and_then(|icon| icon.as_ref())
+                        .is_some_and(|icon| icon.country.is_some()) =>
+                {
+                    // Side text starts after the picture with a 3 px visual
+                    // gap and stays clear of the arrow when the list opens.
+                    props.push((
+                        Prop::TextInset,
+                        Value::Rect(RectPx::new(
+                            SIDE_PICTURE_TEXT_INSET + 6,
+                            0,
+                            if opens { COMBO_ARROW_RESERVE + 3 } else { 0 },
+                            0,
+                        )),
+                    ));
+                }
+                SetupColumn::Color | SetupColumn::Start | SetupColumn::Team if opens => {
+                    // Values sit inside the field with a 3 px left pad and
+                    // leave the native arrow reserve clear.
+                    let left_pad = if column == SetupColumn::Start { 3 } else { 6 };
+                    props.push((
+                        Prop::TextInset,
+                        Value::Rect(RectPx::new(left_pad, 0, COMBO_ARROW_RESERVE + 3, 0)),
+                    ));
+                }
+                _ => {}
+            }
         }
         // A colour row's swatch, by its colour index.
         let swatches = combo.choices.iter().map(|choice| {
@@ -3166,6 +3298,198 @@ mod tests {
         );
     }
 
+    #[test]
+    fn one_choice_roster_cells_stay_plain() {
+        let view = vera_room_view();
+        for column in [
+            SetupColumn::Player,
+            SetupColumn::Country,
+            SetupColumn::Color,
+            SetupColumn::Start,
+            SetupColumn::Team,
+        ] {
+            let combo = SetupCombo {
+                id: column.control(0),
+                row: 0,
+                enabled: false,
+                visible: true,
+                selected: Some(0),
+                choices: vec![SetupChoice {
+                    value: 0,
+                    text: "Only choice".into(),
+                    swatch: (column == SetupColumn::Color).then_some(0),
+                    greyed: false,
+                }],
+                list_w: 0,
+            };
+            assert!(
+                !roster_cell_faced(&view, &combo),
+                "{column:?} has no choices to open and should stay plain"
+            );
+        }
+    }
+
+    #[test]
+    fn roster_choice_cells_get_faces_and_room_for_their_values() {
+        let columns = RosterColumns::new(RectPx::new(0, 0, 400, 0));
+        for column in [SetupColumn::Color, SetupColumn::Start, SetupColumn::Team] {
+            let (_, width) = columns.cells[column as usize];
+            assert!(width >= 38, "{column:?} face is too narrow: {width}px");
+        }
+        let combo = SetupCombo {
+            id: SetupColumn::Team.control(0),
+            row: 0,
+            enabled: false,
+            visible: true,
+            selected: Some(0),
+            choices: vec![
+                SetupChoice {
+                    value: 0,
+                    text: "A".into(),
+                    swatch: None,
+                    greyed: false,
+                },
+                SetupChoice {
+                    value: 1,
+                    text: "B".into(),
+                    swatch: None,
+                    greyed: false,
+                },
+            ],
+            list_w: 0,
+        };
+        assert!(roster_cell_faced(&vera_room_view(), &combo));
+    }
+
+    #[test]
+    fn roster_columns_move_width_from_player_to_side_without_moving_other_fields() {
+        let columns = RosterColumns::across(0, ROSTER_W);
+        let (team_x, team_w) = columns.cells[SetupColumn::Team as usize];
+        assert!(
+            team_x + team_w <= columns.w + 1,
+            "Team should keep an inset from the group edge"
+        );
+        assert_eq!(columns.cells[SetupColumn::Player as usize], (18, 255));
+        assert_eq!(columns.cells[SetupColumn::Country as usize], (281, 219));
+        assert_eq!(columns.cells[SetupColumn::Color as usize], (506, 74));
+        assert_eq!(columns.cells[SetupColumn::Start as usize], (584, 74));
+        assert_eq!(columns.cells[SetupColumn::Team as usize], (662, 74));
+        assert_eq!(columns.caption_w, 255);
+        assert_eq!(columns.add_ai, (281, 140));
+    }
+
+    #[test]
+    fn roster_team_field_and_add_ai_keep_room_at_both_scales() {
+        let view = vera_room_view();
+        let headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
+        let places = [
+            RosterPlace {
+                item: 0,
+                y: ROSTER_TOP,
+                header: true,
+                blank: false,
+                first_in_group: false,
+                last_in_group: false,
+                span: RosterSpan::Full,
+            },
+            RosterPlace {
+                item: 1,
+                y: ROSTER_TOP + ROSTER_HEADER_H,
+                header: false,
+                blank: false,
+                first_in_group: true,
+                last_in_group: true,
+                span: RosterSpan::Full,
+            },
+        ];
+        for (width, height, min_gap) in [(800, 600, 4), (1100, 825, 5)] {
+            let mut layout = MultiplayerSetupLayout::new(view.dialog, width, height, false);
+            layout.arrange_roster(&places, &headers);
+            let group = layout.group_boxes[0].unwrap();
+            let team = layout.combos[1][SetupColumn::Team as usize];
+            assert!(
+                group.x + group.w - team.x - team.w >= min_gap,
+                "{width}x{height}: Team field {team:?} should sit inside group {group:?}"
+            );
+            let add_ai = layout.header_controls[0].1;
+            assert!(
+                add_ai.w >= 64,
+                "{width}x{height}: Add AI face is too narrow: {add_ai:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn roster_only_pairs_when_each_column_is_at_least_400_pixels_wide() {
+        let just_too_narrow = RosterColumns::across(0, 2 * 399 + ROSTER_PAIR_GAP);
+        let exactly_wide_enough = RosterColumns::across(0, 2 * 400 + ROSTER_PAIR_GAP);
+        assert!(!just_too_narrow.pairs());
+        assert!(exactly_wide_enough.pairs());
+    }
+
+    #[test]
+    fn roster_scrollbar_has_a_lane_between_team_frames_and_chat() {
+        for (width, height) in [(800, 600), (1280, 720)] {
+            let mut layout = MultiplayerSetupLayout::new(
+                dialog(true, SetupFlavor::Wol, true),
+                width,
+                height,
+                true,
+            );
+            let mut headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] =
+                std::array::from_fn(|_| None);
+            headers[0] = Some(SetupHeader {
+                group: SetupGroup::Team(0),
+                member_colors: Vec::new(),
+                caption: "Team A".into(),
+                join: Some("Join".into()),
+                join_help: None,
+                join_enabled: true,
+            });
+            let places: Vec<_> = std::iter::once(RosterPlace {
+                item: 0,
+                y: ROSTER_TOP,
+                header: true,
+                blank: false,
+                first_in_group: false,
+                last_in_group: false,
+                span: RosterSpan::Full,
+            })
+            .chain((0..8).map(|row| RosterPlace {
+                item: row + 1,
+                y: ROSTER_TOP + ROSTER_HEADER_H + row as i32 * ROSTER_ROW_H,
+                header: false,
+                blank: false,
+                first_in_group: true,
+                last_in_group: false,
+                span: RosterSpan::Full,
+            }))
+            .collect();
+            layout.arrange_roster(&places, &headers);
+
+            let mut view = vera_room_view();
+            view.roster_scroll = (30, 22);
+            let scroll = layout
+                .roster_scroll(&view)
+                .and_then(|geometry| geometry.scrollbar)
+                .expect("30 entries need the reserved scrollbar");
+            let frame = layout.group_boxes[0].expect("the Team A frame");
+            let scale = layout.page.scale;
+            let expected_frame_gap = scale
+                .scale_rect(RectPx::new(0, 0, ROSTER_SCROLL_FRAME_GAP, 1))
+                .w;
+            let expected_chat_gap = scale
+                .scale_rect(RectPx::new(0, 0, ROOM_SCROLLBAR_CHAT_GAP, 1))
+                .w;
+
+            assert!(
+                scroll.x - (frame.x + frame.w) >= expected_frame_gap,
+                "{width}x{height}: scrollbar should stay outside the team frame"
+            );
+            assert_eq!(layout.chat_log.x - (scroll.x + scroll.w), expected_chat_gap);
+        }
+    }
+
     /// A header's Join button is as wide as its word (at least the minimum)
     /// and kept inside its group box, centred on the header.
     #[test]
@@ -3186,6 +3510,9 @@ mod tests {
             item: 0,
             y: ROSTER_TOP,
             header: true,
+            blank: false,
+            first_in_group: false,
+            last_in_group: false,
             span: RosterSpan::Full,
         }];
         layout.arrange_roster(&places, &headers);
@@ -3207,10 +3534,10 @@ mod tests {
         );
     }
 
-    /// The name inset reserves the flag slot for every row while the room
-    /// shows flags, and none when it does not.
+    /// The name inset stays the same with locale flags enabled because the
+    /// room no longer draws player country flags.
     #[test]
-    fn roster_names_reserve_the_flag_slot_for_the_whole_room() {
+    fn roster_names_keep_flag_space_for_the_player_name() {
         let layout =
             MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
         let mut view = vera_room_view();
@@ -3228,38 +3555,228 @@ mod tests {
         view.row_icons[1] = Some(icon(None));
         view.country_flags = true;
         assert_eq!(layout.name_inset(&view, 0), layout.name_inset(&view, 1));
-        assert_eq!(layout.name_inset(&view, 0).x, 3 * ROW_ICON_STEP);
+        assert_eq!(layout.name_inset(&view, 0).x, 5);
         view.country_flags = false;
-        assert_eq!(layout.name_inset(&view, 0).x, 2 * ROW_ICON_STEP);
+        assert_eq!(layout.name_inset(&view, 0).x, 5);
     }
 
-    /// The ping stands left of the cell's arrow reserve, not on it.
     #[test]
-    fn a_roster_ping_clears_the_cells_arrow() {
-        let mut layout =
-            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+    fn room_country_flag_image_is_hidden_even_when_locale_flags_are_available() {
+        let mut view = vera_room_view();
+        view.country_flags = true;
+        view.row_icons[0] = Some(SetupRowIcon {
+            country: None,
+            host: false,
+            accepted: false,
+            badge: None,
+            busy: None,
+            ping_ms: None,
+            locale: Some(2),
+            local: false,
+        });
+        let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+        assert_eq!(control_rect(&view, &layout, ROW_COUNTRY), None);
+    }
+
+    /// Compact rows place ping after rank; wide rows keep it by the arrow.
+    #[test]
+    fn roster_ping_follows_rank_when_compact_and_clears_arrow_when_wide() {
         let headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
         let places = [
             RosterPlace {
                 item: 0,
                 y: ROSTER_TOP,
                 header: true,
+                blank: false,
+                first_in_group: false,
+                last_in_group: false,
                 span: RosterSpan::Full,
             },
             RosterPlace {
                 item: 1,
                 y: ROSTER_TOP + ROSTER_HEADER_H,
                 header: false,
+                blank: false,
+                first_in_group: true,
+                last_in_group: true,
                 span: RosterSpan::Full,
             },
         ];
-        layout.arrange_roster(&places, &headers);
-        let ping = layout.ping_rect(1).expect("the row's ping");
-        let player = layout.combos[1][SetupColumn::Player as usize];
+        let mut compact =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+        compact.arrange_roster(&places, &headers);
+        let ping = compact.ping_rect(1).expect("the row's ping");
+        let player = compact.combos[1][SetupColumn::Player as usize];
+        assert_eq!(ping.x, player.x);
+        assert_eq!(compact.name_inset(&vera_room_view(), 1).x, ROW_ICON_W + 5);
+
+        let mut wide =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 1280, 720, true);
+        wide.arrange_roster(&places, &headers);
+        let ping = wide.ping_rect(1).expect("the row's ping");
+        let player = wide.combos[1][SetupColumn::Player as usize];
         assert_eq!(
             ping.x + ping.w,
             player.x + player.w - COMBO_ARROW_RESERVE - PING_ARROW_GAP
         );
+    }
+
+    #[test]
+    fn roster_icon_slots_stay_on_the_row_at_scaled_size() {
+        let view = vera_room_view();
+        let headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
+        let places = [
+            RosterPlace {
+                item: 0,
+                y: ROSTER_TOP,
+                header: true,
+                blank: false,
+                first_in_group: false,
+                last_in_group: false,
+                span: RosterSpan::Full,
+            },
+            RosterPlace {
+                item: 1,
+                y: ROSTER_TOP + ROSTER_HEADER_H,
+                header: false,
+                blank: false,
+                first_in_group: true,
+                last_in_group: true,
+                span: RosterSpan::Full,
+            },
+        ];
+        for (width, height) in [(800, 600), (1100, 825)] {
+            let mut layout = MultiplayerSetupLayout::new(view.dialog, width, height, false);
+            layout.arrange_roster(&places, &headers);
+            let player = layout.combos[1][SetupColumn::Player as usize];
+            assert_eq!(
+                layout.status_rect(1).unwrap().x,
+                player.x - ROW_BADGE_GUTTER
+            );
+            assert_eq!(layout.row_rank[1].x, layout.status_rect(1).unwrap().x);
+            for icon in [
+                layout.status_rect(1).unwrap(),
+                layout
+                    .badge_rect(&view, SetupColumn::Player.control(1))
+                    .unwrap_or(layout.row_rank[1]),
+                layout.locale_flag_rect(1).unwrap(),
+            ] {
+                assert_eq!(icon.y, player.y, "{width}x{height}: {icon:?} vs {player:?}");
+                assert_eq!(icon.h, player.h, "{width}x{height}: {icon:?} vs {player:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn side_emblems_are_vertically_centered_in_group_cell_interiors() {
+        let view = vera_room_view();
+        let headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
+        let places = [
+            RosterPlace {
+                item: 0,
+                y: ROSTER_TOP,
+                header: true,
+                blank: false,
+                first_in_group: false,
+                last_in_group: false,
+                span: RosterSpan::Full,
+            },
+            RosterPlace {
+                item: 1,
+                y: ROSTER_TOP + ROSTER_HEADER_H,
+                header: false,
+                blank: false,
+                first_in_group: true,
+                last_in_group: false,
+                span: RosterSpan::Full,
+            },
+            RosterPlace {
+                item: 2,
+                y: ROSTER_TOP + ROSTER_HEADER_H + ROSTER_ROW_H,
+                header: false,
+                blank: false,
+                first_in_group: false,
+                last_in_group: false,
+                span: RosterSpan::Full,
+            },
+            RosterPlace {
+                item: 3,
+                y: ROSTER_TOP + ROSTER_HEADER_H + 2 * ROSTER_ROW_H,
+                header: false,
+                blank: false,
+                first_in_group: false,
+                last_in_group: true,
+                span: RosterSpan::Full,
+            },
+        ];
+        let mut layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+        layout.arrange_roster(&places, &headers);
+
+        for (position, expected_offset) in [(1, 2), (2, 3), (3, 4)] {
+            assert_eq!(
+                layout.side_picture[position].y - layout.roster_rows[position].y,
+                expected_offset,
+                "row {position} should center its visible emblem inside the framed cell"
+            );
+        }
+    }
+
+    #[test]
+    fn side_emblem_offsets_follow_each_visible_group_on_every_scroll_page() {
+        let items: Vec<_> = (0..5)
+            .flat_map(|_| {
+                std::iter::once(RosterItem::Header(SetupGroup::Team(0))).chain(
+                    std::iter::repeat_n(RosterItem::Row, 3)
+                        .chain(std::iter::repeat_n(RosterItem::Blank, 2)),
+                )
+            })
+            .collect();
+        let headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
+        let view = vera_room_view();
+
+        for (width, height) in [(800, 600), (1280, 720)] {
+            let mut layout = MultiplayerSetupLayout::new(view.dialog, width, height, true);
+            layout.fit_team_bar(view.dialog, true, true);
+            let frame = layout.roster_frame();
+            for top in 0..items.len() {
+                let places = roster_page(&items, top, frame);
+                layout.arrange_roster(&places, &headers);
+
+                for (position, place) in places
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, place)| !place.header && !place.blank)
+                {
+                    let team = place.item / 6;
+                    let group_rows: Vec<_> = places
+                        .iter()
+                        .filter(|row| !row.header && !row.blank && row.item / 6 == team)
+                        .collect();
+                    let first_y = group_rows.iter().map(|row| row.y).min().unwrap();
+                    let last_y = group_rows.iter().map(|row| row.y).max().unwrap();
+                    let first_row = place.first_in_group && place.y == first_y;
+                    let last_row = place.last_in_group && place.y == last_y;
+                    let row_offset = if first_row && last_row {
+                        2
+                    } else if first_row {
+                        1
+                    } else if last_row {
+                        3
+                    } else {
+                        2
+                    };
+                    let expected_y = layout
+                        .page
+                        .scale
+                        .scale_rect(RectPx::new(0, place.y + 1 + row_offset, 0, 0))
+                        .y;
+                    assert_eq!(
+                        layout.side_picture[position].y, expected_y,
+                        "{width}x{height}, page top {top}, team {team}, row {place:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Every seated row's Side cell gets its own side picture: the nodes are

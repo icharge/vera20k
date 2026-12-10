@@ -358,6 +358,7 @@ pub fn room_listing(
         let items: Vec<RosterItem> = (0..row_count)
             .map(|position| match listing.row_at(position) {
                 Some(Listed::Header(group, _)) => RosterItem::Header(group),
+                Some(Listed::Blank) => RosterItem::Blank,
                 _ => RosterItem::Row,
             })
             .collect();
