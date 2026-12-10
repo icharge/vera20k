@@ -369,6 +369,8 @@ pub fn room_listing(
             dialog,
             grouped,
             room_size_shown(ctx.protocol, session),
+            ctx.multiplayer_setup
+                .is_some_and(|ui| ui.chat_log_expanded),
         );
         let scroll = roster_scroll(&items, frame);
         // Its scrollbar node keeps the place (none before the room's dialog
