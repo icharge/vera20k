@@ -435,7 +435,13 @@ pub fn render_multiplayer_setup(
         ..room_style
     };
     if !leaving && ui.notice.is_none() {
-        let statics = paint_node(nodes.labels, room_text);
+        let statics = paint_node(
+            nodes.labels,
+            GuiStyle {
+                fit_text: true,
+                ..room_text
+            },
+        );
         texts.extend(statics.texts);
         if view.pages.len() > 1 {
             // Ordinary MNBTTN buttons, as Game Options' OK; one with no page
@@ -468,6 +474,7 @@ pub fn render_multiplayer_setup(
                 let join = team_join(row);
                 let lit = look.pressed(join) || look.target == Some(join);
                 let style = GuiStyle {
+                    buttons: ButtonArt::ModalSliced,
                     rgb: if !header.join_enabled {
                         ROOM_CLOSED_TEXT_RGB
                     } else if lit {
@@ -572,8 +579,10 @@ pub fn render_multiplayer_setup(
         // size), their open lists in the room's text at the roster's size.
         let face_style = GuiStyle {
             combos: ComboArt::Plain,
+            slice_face: true,
             ..combo_style
         };
+        let colour = |id: u16| matches!(SetupColumn::decode(id), Some((SetupColumn::Color, _)));
         for (ids, style) in [
             (ids(&|id| !faced(id)), combo_style),
             (
@@ -583,7 +592,17 @@ pub fn render_multiplayer_setup(
                     ..face_style
                 },
             ),
-            (ids(&|id| faced(id) && !team_bar(id)), face_style),
+            (
+                ids(&|id| faced(id) && !team_bar(id) && colour(id)),
+                GuiStyle {
+                    square_swatch: true,
+                    ..face_style
+                },
+            ),
+            (
+                ids(&|id| faced(id) && !team_bar(id) && !colour(id)),
+                face_style,
+            ),
         ] {
             let combos = paint_ids(page_root, &ids, scale, style);
             controls.extend(combos.lane(Material::Controls).copied());
@@ -1127,6 +1146,11 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
         let icon = view.row_icons[row].as_ref()?;
         return Some(Picture::Ping(ping_level(icon.ping_ms)));
     }
+    if let Some(row) = painted_row(id, ROW_COUNTRY) {
+        let locale = view.row_icons[row].as_ref()?.locale?;
+        let file = crate::ui::wol_lobby::country_flags::for_locale(locale)?;
+        return Some(Picture::CountryFlag(file));
+    }
     if let Some(row) = painted_row(id, ROW_STATUS) {
         let icon = view.row_icons[row].as_ref()?;
         if view.dialog.modern {
@@ -1296,5 +1320,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The busy hourglass, the ping bars and the country flag resolve from a
+    /// row's test data, and an unknown locale shows no flag.
+    #[test]
+    fn busy_ping_and_country_icons_resolve_to_their_pictures() {
+        let view = |locale| SetupView {
+            campaign: false,
+            first_row: 0,
+            row_count: 8,
+            pages: vec![0],
+            places: Vec::new(),
+            page_len: 8,
+            country_flags: true,
+            roster_scroll: (0, 0),
+            dialog: SetupDialog {
+                host: true,
+                flavor: SetupFlavor::Wol,
+                modern: true,
+            },
+            locked: false,
+            short_game_locked: false,
+            team_header: true,
+            accept_enabled: false,
+            start_rules_ready: true,
+            start_requested: false,
+            combos: Vec::new(),
+            trackbars: Vec::new(),
+            checks: [false; 5],
+            session_checks: [false; 5],
+            room_checks: [false; 8],
+            row_icons: std::array::from_fn(|row| {
+                (row == 0).then_some(SetupRowIcon {
+                    country: None,
+                    host: false,
+                    accepted: false,
+                    badge: None,
+                    busy: Some(RoomBusy::ScoreScreen),
+                    ping_ms: Some(400),
+                    locale,
+                    local: false,
+                })
+            }),
+            headers: std::array::from_fn(|_| None),
+            lobby_enabled: false,
+            drag_rows: Vec::new(),
+            mode_label: String::new(),
+            map_label: String::new(),
+            selected_map_index: None,
+            cooperative: false,
+            cooperative_description: None,
+        };
+        let known = view(Some(2));
+        assert!(matches!(
+            room_picture(&known, i32::from(ROW_STATUS)),
+            Some(Picture::Hourglass(_))
+        ));
+        assert!(matches!(
+            room_picture(&known, i32::from(ROW_PING)),
+            Some(Picture::Ping(1))
+        ));
+        assert!(matches!(
+            room_picture(&known, i32::from(ROW_COUNTRY)),
+            Some(Picture::CountryFlag("flag/us"))
+        ));
+        let unknown = view(Some(99));
+        assert!(room_picture(&unknown, i32::from(ROW_COUNTRY)).is_none());
     }
 }

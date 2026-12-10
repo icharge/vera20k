@@ -127,6 +127,7 @@ pub fn player_help(
                 crate::ui::multiplayer_setup::ROW_FLAG,
                 crate::ui::multiplayer_setup::ROW_STATUS,
                 crate::ui::multiplayer_setup::ROW_PING,
+                crate::ui::multiplayer_setup::ROW_COUNTRY,
             ]
             .into_iter()
             .find_map(|first| crate::ui::multiplayer_setup::painted_row(control, first))?,
@@ -1139,6 +1140,11 @@ pub fn view(
         roster_scroll: listing.roster_scroll,
         pages: listing.pages,
         places: listing.places,
+        country_flags: dialog.wol()
+            && frontend
+                .wol
+                .as_ref()
+                .is_some_and(|wol| wol.shows_roster_country_flags()),
         dialog,
         locked: protocol.locked,
         // C2's lockout (0x78F85E..0x78F907, 0x79132A..0x7913D1): Short Game

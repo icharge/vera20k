@@ -189,6 +189,9 @@ pub struct SkirmishShellChromeAtlas {
     /// the ping bars for 0 (unknown) through 4 ([`push_room_icons`]).
     hourglass_frames: [Option<SkirmishShellChromeEntry>; 4],
     ping_icons: [Option<SkirmishShellChromeEntry>; 5],
+    /// VERA's room roster: the member country flags, by the lobby's file
+    /// names (`flag/us`..), from the same Flagpedia strip the lobby draws.
+    country_flags: Vec<(&'static str, SkirmishShellChromeEntry)>,
     pub lower_side_640_lwscrns: Option<SkirmishShellChromeEntry>,
     pub lower_side_large_lwscrnl: Option<SkirmishShellChromeEntry>,
     mode_two_dialog_backgrounds: [Option<SkirmishShellChromeEntry>; 4],
@@ -349,6 +352,14 @@ impl SkirmishShellChromeAtlas {
     /// VERA's room roster: the ping bars of `level` (0 unknown, 4 best).
     pub fn ping(&self, level: u8) -> Option<SkirmishShellChromeEntry> {
         self.ping_icons[usize::from(level).min(4)]
+    }
+
+    /// VERA's room roster: the country flag named by the lobby's `file`.
+    pub fn country_flag(&self, file: &str) -> Option<SkirmishShellChromeEntry> {
+        self.country_flags
+            .iter()
+            .find(|(name, _)| *name == file)
+            .map(|(_, entry)| *entry)
     }
 
     /// BB5DAFE0 gives the host glyph precedence, then accepted, else no icon.
@@ -769,6 +780,10 @@ pub fn build_skirmish_shell_chrome_atlas(
             .collect(),
         hourglass_frames: labels.frames("hourglass"),
         ping_icons: labels.frames("ping"),
+        country_flags: crate::ui::wol_lobby::country_flags::IMAGES
+            .iter()
+            .filter_map(|name| Some((*name, get(name)?)))
+            .collect(),
         lower_side_640_lwscrns: first("lwscrns.shp"),
         lower_side_large_lwscrnl: first("lwscrnl.shp"),
         mode_two_dialog_backgrounds: mode_two_dialog_labels(
@@ -870,6 +885,29 @@ fn push_room_icons(art: &mut ChromeArt<'_>) {
             width: icon.width(),
             height: icon.height(),
             rgba: icon.into_raw(),
+        });
+    }
+    // The lobby's country flags, so a room row shows the same flag: one
+    // 16 px column, a square per WOL locale from 02.
+    use crate::ui::wol_lobby::country_flags::{HEIGHT, IMAGES, WIDTH};
+    let Ok(strip) = image::load_from_memory_with_format(
+        include_bytes!("wol_country_flags.png"),
+        image::ImageFormat::Png,
+    ) else {
+        return;
+    };
+    let width = WIDTH as u32;
+    if strip.width() != width || strip.height() != HEIGHT * IMAGES.len() as u32 {
+        return;
+    }
+    let rgba = strip.into_rgba8();
+    for (index, label) in IMAGES.iter().enumerate() {
+        let flag = image::imageops::crop_imm(&rgba, 0, index as u32 * HEIGHT, width, HEIGHT);
+        art.push(ChromePiece {
+            label: (*label).to_owned(),
+            width,
+            height: HEIGHT,
+            rgba: flag.to_image().into_raw(),
         });
     }
 }

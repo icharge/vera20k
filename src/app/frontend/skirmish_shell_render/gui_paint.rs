@@ -137,6 +137,10 @@ pub enum ButtonArt {
     /// Owner-draw type-3 buttons (MNBTTN), pushed under the pointer, with
     /// their caption centred.
     Modal,
+    /// [`Self::Modal`]'s MNBTTN art 3-sliced into the button's rect (its
+    /// bevel ends kept, its middle stretched), so a button is as wide as its
+    /// word (VERA's roster headers).
+    ModalSliced,
     /// [`Self::Modal`]'s art with its caption centred on the whole rect,
     /// pressed or not (VERA's team bar).
     ModalCentred,
@@ -177,6 +181,10 @@ pub enum ButtonArt {
     ModalBox,
 }
 
+/// The native columns MNBTTN keeps at its left and right when a Join button
+/// is 3-sliced to its word.
+const JOIN_BUTTON_CAPS: (i32, i32) = (12, 12);
+
 impl ButtonArt {
     /// The button that shows pushed: the Modal and Side buttons' only while
     /// the pointer is still on it (`held`, 612B70), the others' while their
@@ -184,6 +192,7 @@ impl ButtonArt {
     fn pushed(self, held: Option<NodeId>, captured: Option<NodeId>) -> Option<NodeId> {
         match self {
             ButtonArt::Modal
+            | ButtonArt::ModalSliced
             | ButtonArt::ModalCentred
             | ButtonArt::ModalSqueezed
             | ButtonArt::ModalType2
@@ -211,7 +220,7 @@ impl ButtonArt {
                 && standard_panel_art
                 && scale.base_rect(rect).w >= SDBTNANM_CELL_W_NARROW);
         match (self, own_align) {
-            (ButtonArt::Modal, _) => (
+            (ButtonArt::Modal | ButtonArt::ModalSliced, _) => (
                 crate::app::frontend::shell_pass::owner_draw_button_label_rect(rect, pressed),
                 centred,
             ),
@@ -341,6 +350,9 @@ pub enum Picture {
     /// The ping bars of `level` (0 unknown, all grey, to 4), drawn as the
     /// hourglass.
     Ping(u8),
+    /// A room member's country flag by the lobby's file name, from the
+    /// Flagpedia strip, drawn as the hourglass.
+    CountryFlag(&'static str),
     /// C2/C9's emote pictures (`wodact` released, `wouact` pressed).
     Emote,
     /// An image button's PCX faces on the page art ([`GuiStyle::art`]),
@@ -454,6 +466,16 @@ pub struct GuiStyle<'a> {
     /// Combo faces show their caption whole in the arrow-reserved text
     /// rect, clipped there, rather than squeezed and cut (BC6's).
     pub clipped_faces: bool,
+    /// A text is squeezed to its node's width (and only then cut) instead of
+    /// overflowing: VERA's roster's column headings, each over its own cell.
+    pub(crate) fit_text: bool,
+    /// A combo's colour swatch is a 12x12 chip in the field, not the whole
+    /// field stretched (VERA's roster's Colour cell).
+    pub(crate) square_swatch: bool,
+    /// A combo's face is a horizontal 3-slice of the widest face art that
+    /// fits, keeping its bevel ends, rather than the whole face stretched
+    /// (VERA's roster's cells).
+    pub(crate) slice_face: bool,
     /// Owner-draw combos, by id, whose face centres its caption left of the
     /// arrow. None on every page but VERA's wide Skirmish.
     pub centred_faces: Option<&'a dyn Fn(i32) -> bool>,
@@ -531,6 +553,9 @@ impl Default for GuiStyle<'_> {
             focus_of: None,
             ime_target: None,
             clipped_faces: false,
+            fit_text: false,
+            square_swatch: false,
+            slice_face: false,
             centred_faces: None,
             edit_inset: None,
             hint_of: None,
@@ -1300,6 +1325,23 @@ pub fn paint_gui_into(
                             ))
                         });
                     }
+                    (ButtonArt::ModalSliced, Some(atlas)) => {
+                        // The same MNBTTN frames, 3-sliced into the rect so
+                        // the button is as wide as its word.
+                        let frames = super::type3_button_frames(atlas);
+                        if let Some(entry) = frames.select(pressed, enabled) {
+                            paint.draw(Material::Controls, |out, _| {
+                                shell_paint::push_entry_sliced(
+                                    out,
+                                    entry,
+                                    rect,
+                                    JOIN_BUTTON_CAPS,
+                                    scale,
+                                    SHELL_CONTROL_DEPTH,
+                                )
+                            });
+                        }
+                    }
                     (ButtonArt::Plate, Some(atlas)) => {
                         paint.draw(Material::Controls, |out, _| {
                             super::chrome::push_solid_rect(
@@ -1738,6 +1780,22 @@ pub fn paint_gui_into(
                             return;
                         }
                     }
+                    if style.fit_text && reveal.is_none() {
+                        let fit = (at.w as f32 / scale.factor()).round().max(0.0) as u32;
+                        fit_owner_draw_label(font, &label, fit, |label| {
+                            paint.texts.push(weighted_text(
+                                bit_font,
+                                label,
+                                at,
+                                align,
+                                glyph,
+                                rgb(),
+                                depth,
+                                weight,
+                            ));
+                        });
+                        return;
+                    }
                     paint.texts.push(match reveal {
                         Some(reveal) => shell_text::draw_in_rect_path_a_weighted(
                             font,
@@ -2116,6 +2174,11 @@ fn push_picture(
                 push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
             }
         }
+        Picture::CountryFlag(file) => {
+            if let Some(entry) = atlas.country_flag(file) {
+                push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
+            }
+        }
         // On the page art: [`push_page_icon`].
         Picture::Icon { .. } | Picture::Glyph(_) => {}
         Picture::Emote => {
@@ -2475,6 +2538,17 @@ fn paint_combo(
             swatch: face_swatch,
             open: popup_rows.is_some(),
             disabled: !enabled,
+            square_swatch: style.square_swatch,
+            ring: enabled
+                .then(|| {
+                    style
+                        .rgb_of
+                        .zip(gui.id_of(node))
+                        .and_then(|(rgb_of, id)| rgb_of(id))
+                        .or((popup_rows.is_some()).then_some([1.0, 1.0, 1.0]))
+                })
+                .flatten(),
+            slice_face: style.slice_face,
         };
         paint.draw(Material::Controls, |out, _| {
             paint_control(out, &atlas.control_chrome(), control, scale)
@@ -2504,8 +2578,8 @@ fn paint_combo(
         } else if let Some(face) = face.filter(|_| caption) {
             // Cut to gamemd's arrow reserve (`0x00617250`), squeezed first;
             // drawn in the face less its `TextInset` when it has one.
-            let centred = (style.centred_faces.zip(gui.id_of(node)))
-                .is_some_and(|(centred, id)| centred(id));
+            let centred =
+                (style.centred_faces.zip(gui.id_of(node))).is_some_and(|(centred, id)| centred(id));
             let (at, align) = if centred {
                 let at = crate::ui::skirmish_shell::combo_centred_text_rect(rect, scale);
                 (at, ShellAlign::H_CENTER | ShellAlign::V_CENTER)
@@ -2781,8 +2855,7 @@ mod tests {
         let layout = allied_fixture_layout(640, 480);
         let mut font = crate::render::bit_font::tests::make_vector_test_font();
         font.set_noto(true);
-        let caption =
-            "Queue a building behind the one being built. From next game; a room uses the host's setting.";
+        let caption = "Queue a building behind the one being built. From next game; a room uses the host's setting.";
         let unbounded = font.build_text_weighted(
             caption,
             [0.0; 2],

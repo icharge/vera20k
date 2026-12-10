@@ -18,9 +18,10 @@ use crate::ui::skirmish_shell::{
 use vera20k_gui::shell::trackbar::{PLAQUE_RESERVE, THUMB_W};
 
 use super::chrome::{
-    push_entry, push_entry_grown, push_entry_top_clipped, push_entry_wrapped_centered,
-    push_ownerdraw_two_pixel_bevel_frame, push_ownerdraw_two_pixel_bevel_frame_px, push_solid_rect,
-    push_solid_rect_px, push_tinted_entry,
+    push_entry, push_entry_grown, push_entry_sliced, push_entry_top_clipped,
+    push_entry_wrapped_centered, push_ownerdraw_two_pixel_bevel_frame,
+    push_ownerdraw_two_pixel_bevel_frame_px, push_solid_rect, push_solid_rect_px,
+    push_tinted_entry,
 };
 use super::{
     OWNERDRAW_SELECTED_RGB_FROM_DAT_00AC4604_PACKED_000000FF, SHELL_CONTROL_DEPTH,
@@ -238,12 +239,21 @@ pub fn push_new_edit_caret(
     }
 }
 
+/// The native columns a 3-sliced combo face keeps at its left and right
+/// ends (the right one holds the arrow's bevel).
+const SLICED_FACE_CAPS: (i32, i32) = (8, 12);
+
 pub fn combo_face_entry(
     chrome: &ControlChrome,
     rect: RectPx,
     scale: ShellScale,
 ) -> Option<SkirmishShellChromeEntry> {
-    match scale.base_rect(rect).w {
+    combo_face_by_width(chrome, scale.base_rect(rect).w)
+}
+
+/// The combo face art authored `width` wide.
+fn combo_face_by_width(chrome: &ControlChrome, width: i32) -> Option<SkirmishShellChromeEntry> {
+    match width {
         249 => chrome.combo_face_249,
         207 => chrome.combo_face_207,
         180 => chrome.combo_face_180,
@@ -258,6 +268,22 @@ pub fn combo_face_entry(
         38 => chrome.combo_face_38,
         _ => None,
     }
+}
+
+/// The widest face art that still fits `rect`'s base width, for a cell no
+/// face was authored for: its bevel ends are kept and its middle stretched
+/// ([`push_entry_sliced`]).
+fn combo_face_entry_fitting(
+    chrome: &ControlChrome,
+    rect: RectPx,
+    scale: ShellScale,
+) -> Option<SkirmishShellChromeEntry> {
+    const WIDTHS: [i32; 12] = [249, 207, 180, 151, 150, 118, 117, 44, 42, 39, 38, 213];
+    let width = scale.base_rect(rect).w;
+    WIDTHS
+        .into_iter()
+        .filter(|authored| *authored <= width)
+        .find_map(|authored| combo_face_by_width(chrome, authored))
 }
 
 pub fn push_scrollbar_thumb(
@@ -521,6 +547,12 @@ pub enum ControlPaint {
         swatch: Option<[f32; 3]>,
         open: bool,
         disabled: bool,
+        /// The swatch is a 12x12 chip in the field, not the field stretched.
+        square_swatch: bool,
+        /// The chip's ring colour while the cell is lit.
+        ring: Option<[f32; 3]>,
+        /// 3-slice the face art that fits, instead of stretching one face.
+        slice_face: bool,
     },
     ScrollBar {
         scrollbar: RectPx,
@@ -617,22 +649,49 @@ pub fn paint_control(
             swatch,
             open,
             disabled,
+            square_swatch,
+            ring,
+            slice_face,
         } => {
             // Emission order preserved byte-for-byte from the pre-seam
             // push_combo_face: face glyph → swatch (color faces only) → arrow, at
             // the same depths. The caller resolves the swatch RGB so the arm stays
             // chrome-only.
-            if let Some(face) = combo_face_entry(chrome, rect, scale) {
+            if slice_face {
+                // The face keeps its bevel ends at any cell width.
+                if let Some(face) = combo_face_entry_fitting(chrome, rect, scale) {
+                    let face_rect = combo_face_rect(rect, scale);
+                    push_entry_sliced(
+                        out,
+                        face,
+                        face_rect,
+                        (SLICED_FACE_CAPS.0, SLICED_FACE_CAPS.1),
+                        scale,
+                        SHELL_CONTROL_DEPTH,
+                    );
+                }
+            } else if let Some(face) = combo_face_entry(chrome, rect, scale) {
                 push_entry(out, face, combo_face_rect(rect, scale), SHELL_CONTROL_DEPTH);
             }
             if let (Some(tint), Some(white)) = (swatch, chrome.white_pixel) {
-                push_tinted_entry(
-                    out,
-                    white,
-                    combo_swatch_rect(rect, scale),
-                    tint,
-                    SHELL_SWATCH_DEPTH,
-                );
+                if square_swatch {
+                    let chip = scale.derive_rect(rect, |rect| {
+                        RectPx::new(rect.x + 3, rect.y + (rect.h - 12).div_euclid(2), 12, 12)
+                    });
+                    if let Some(ring) = ring {
+                        let ring_rect = RectPx::new(chip.x - 1, chip.y - 1, chip.w + 2, chip.h + 2);
+                        push_tinted_entry(out, white, ring_rect, ring, SHELL_SWATCH_DEPTH);
+                    }
+                    push_tinted_entry(out, white, chip, tint, SHELL_SWATCH_DEPTH);
+                } else {
+                    push_tinted_entry(
+                        out,
+                        white,
+                        combo_swatch_rect(rect, scale),
+                        tint,
+                        SHELL_SWATCH_DEPTH,
+                    );
+                }
             }
             let arrow = match (disabled, open) {
                 (true, true) => chrome.combo_arrow_down_gray_pressed,
@@ -956,6 +1015,9 @@ mod tests {
                                 swatch: None,
                                 open: false,
                                 disabled,
+                                square_swatch: false,
+                                ring: None,
+                                slice_face: false,
                             },
                             layout.page.scale,
                         );
@@ -990,6 +1052,9 @@ mod tests {
                 swatch: None,
                 open: false,
                 disabled: false,
+                square_swatch: false,
+                ring: None,
+                slice_face: false,
             },
             crate::ui::shell::geom::RETAIL_SCALE,
         );
@@ -1075,6 +1140,9 @@ mod tests {
                 swatch: Some(tint),
                 open: true,
                 disabled: false,
+                square_swatch: false,
+                ring: None,
+                slice_face: false,
             },
             crate::ui::shell::geom::RETAIL_SCALE,
         );
@@ -1097,6 +1165,9 @@ mod tests {
                 swatch: Some(tint),
                 open: false,
                 disabled: false,
+                square_swatch: false,
+                ring: None,
+                slice_face: false,
             },
             crate::ui::shell::geom::RETAIL_SCALE,
         );
@@ -1116,6 +1187,9 @@ mod tests {
                 swatch: None,
                 open: false,
                 disabled: false,
+                square_swatch: false,
+                ring: None,
+                slice_face: false,
             },
             crate::ui::shell::geom::RETAIL_SCALE,
         );
@@ -1133,6 +1207,9 @@ mod tests {
                 swatch: None,
                 open: false,
                 disabled: true,
+                square_swatch: false,
+                ring: None,
+                slice_face: false,
             },
             crate::ui::shell::geom::RETAIL_SCALE,
         );
@@ -1154,6 +1231,9 @@ mod tests {
                 swatch: None,
                 open: false,
                 disabled: false,
+                square_swatch: false,
+                ring: None,
+                slice_face: false,
             },
             double,
         );
@@ -1174,6 +1254,9 @@ mod tests {
                 swatch: Some(tint),
                 open: true,
                 disabled: false,
+                square_swatch: false,
+                ring: None,
+                slice_face: false,
             },
             crate::ui::shell::geom::RETAIL_SCALE,
         );
