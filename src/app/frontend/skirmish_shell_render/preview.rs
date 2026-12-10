@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::app::frontend::shell_art::{ShellArt, SkirmishPreviewTexture};
+use crate::app::frontend::shell_art::{EmptyMapPreview, ShellArt, SkirmishPreviewTexture};
 use crate::app::frontend::state::FrontendState;
 use crate::app::input::state::MatchInputState;
 use crate::app::loading::init::MapMenuEntry;
@@ -193,6 +193,18 @@ pub(super) fn selected_preview_texture_is_current(
             settings.shows_hd_map_previews(platform.capture.choices()),
             (preview_box.w, preview_box.h),
         )
+            // The black awaiting the map's picture stands only while the
+            // picture is drawn: a run that failed, or stopped as a match
+            // began, leaves the map's own preview or a new run to show.
+            && (!cached.awaits_picture() || drawing_picture(maps, selected_map_idx))
+    })
+}
+
+/// Whether VERA's picture of the catalog's map `map` is being drawn or waits
+/// for its turn ([`crate::app::map_picture::drawing_map`]).
+fn drawing_picture(maps: &Maps, map: usize) -> bool {
+    maps.catalog().records().get(map).is_some_and(|record| {
+        crate::app::map_picture::drawing_map(maps.pictures(), &record.file_name)
     })
 }
 
@@ -423,20 +435,27 @@ pub(super) fn ensure_map_preview_texture(
     let selected_is_random_sentinel = selected_entry
         .as_ref()
         .is_some_and(is_random_map_sentinel_entry);
+    let hd_setting = settings.shows_hd_map_previews(platform.capture.choices());
+    let menus_draw = crate::app::shell_maps::menus_draw_pictures(frontend);
+    let empty = EmptyMapPreview {
+        map: selected_map_idx,
+        hd_setting,
+        preview_box: (preview_box.w, preview_box.h),
+        menus_draw,
+    };
     if !selected_is_random_sentinel
-        && selected_preview_texture_is_current(
-            platform,
-            shell_art.map_preview(),
-            settings,
-            maps,
-            selected_map_idx,
-            preview_box,
-        )
+        && (shell_art.shows_empty_map_preview(empty)
+            || selected_preview_texture_is_current(
+                platform,
+                shell_art.map_preview(),
+                settings,
+                maps,
+                selected_map_idx,
+                preview_box,
+            ))
     {
         return;
     }
-    let hd_setting = settings.shows_hd_map_previews(platform.capture.choices());
-    let menus_draw = crate::app::shell_maps::menus_draw_pictures(frontend);
     let ra2_dir = crate::app::state::ra2_dir(config, process_assets);
     let decoded = selected_entry
         .as_ref()
@@ -480,10 +499,43 @@ pub(super) fn ensure_map_preview_texture(
         );
         return;
     }
-    // The map's own preview, from its file, shows while the HD picture is
-    // drawn and after a run fails. A map with no preview shows nothing
-    // rather than a black box.
-    shell_art.show_map_thumbnail(renderer, selected_map_idx, hd_setting, decoded);
+    // Until that picture comes the menus show the map's own, smaller preview.
+    // A map without one shows black where its picture will go, which stays
+    // while the picture is drawn. A co-op score page, where no picture is
+    // drawn, shows the preview.
+    if hd_setting
+        && !selected_is_random_sentinel
+        && menus_draw
+        && decoded.is_none()
+        && drawing_picture(maps, selected_map_idx)
+    {
+        // Such a map is drawn over `[Header]`'s preview rectangle, or without
+        // one as far as the camera shows: the black takes that rectangle's
+        // shape, or the whole box.
+        let header = || {
+            let bounds = selected_entry.as_ref()?.preview_source_bounds.as_ref()?;
+            let area = crate::app::map_picture::canvas::WorldRect::of_preview_bounds(bounds)?;
+            Some((area.w, area.h))
+        };
+        let whole_box = || {
+            Some((
+                u32::try_from(preview_box.w).ok()?,
+                u32::try_from(preview_box.h).ok()?,
+            ))
+        };
+        let shape = header().or_else(whole_box);
+        shell_art.show_map_awaiting_picture(renderer, selected_map_idx, shape);
+    } else {
+        shell_art.show_map_thumbnail(renderer, selected_map_idx, hd_setting, decoded);
+    }
+    // A box stays as made, an empty one too: made again every frame, it would
+    // read the map's file each time and warn each time of a `[PreviewPack]`
+    // that does not decode. With HD Map Previews on it would also look for the
+    // picture each time: decode a kept one too large to show, or ask again for
+    // one waiting to be drawn, which on Android restarts the helper's delay.
+    if !selected_is_random_sentinel && shell_art.map_preview().is_none() {
+        shell_art.show_empty_map_preview(empty);
+    }
 }
 
 /// The briefing box's least distance from the enlarged picture's edges, and
@@ -586,8 +638,8 @@ pub(super) fn ensure_zoom_texture(
     let area = RectPx::new(
         margin,
         margin,
-        renderer.render_width(&frontend.screen) as i32 - 2 * margin,
-        renderer.render_height(&frontend.screen) as i32 - 2 * margin,
+        renderer.window_chrome_width(&frontend.screen) as i32 - 2 * margin,
+        renderer.window_chrome_height(&frontend.screen) as i32 - 2 * margin,
     );
     // The briefing is read the first time the enlarged preview shows it.
     if shown {
@@ -685,8 +737,8 @@ pub(super) fn zoom_draws(
         RectPx::new(
             0,
             0,
-            renderer.render_width(screen) as i32,
-            renderer.render_height(screen) as i32,
+            renderer.window_chrome_width(screen) as i32,
+            renderer.window_chrome_height(screen) as i32,
         ),
     );
     frame(&mut backdrop, fitted);

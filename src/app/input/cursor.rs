@@ -270,6 +270,18 @@ fn find_cursor_feedback_kind(
     if current_sidebar_view_hit(platform, renderer, &frontend.screen, match_state, settings) {
         return match_state.input.sidebar_cursor();
     }
+    if match_state
+        .match_presentation
+        .sidebar_projection
+        .view()
+        .is_some()
+        && match_state
+            .match_presentation
+            .left_sw_bar
+            .contains_point(match_state.input.cursor_x, match_state.input.cursor_y)
+    {
+        return Some(CursorFeedbackKind::Default);
+    }
     let (x, y) = crate::app::presentation::super_timers::cursor_in_view(
         platform,
         renderer,
@@ -1398,7 +1410,8 @@ pub(super) fn capability_cursor_for_hover(
         }
 
         // 5. Entry: a Unit's Select over a friendly building it may enter
-        //    (refinery, Service Depot, Tank Bunker, Grinder), an Infantryman's
+        //    (refinery, Service Depot, Tank Bunker, Grinder; in RA2 mode
+        //    any base action that reaches it, Alt's Move included), an Infantryman's
         //    over a Grinding= building, either's over a friendly passenger
         //    carrier, Alt's Move included, an Aircraft's NoEnter over a
         //    UnitRepair= building and a Carryall's Tote over a Unit

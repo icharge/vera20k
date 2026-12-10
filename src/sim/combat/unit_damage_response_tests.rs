@@ -4,6 +4,7 @@
 //! Rust regression tests of the response and the war-factory return through
 //! the production receiver on retail rules.
 
+use crate::sim::team_script_vm::passes::TeamRosterVm;
 use super::unit_damage_response::{CrushCharge, crush_distance};
 use crate::rules::retail_ini_fixture::retail_unlayered_rules;
 use crate::rules::ruleset::RuleSet;
@@ -170,6 +171,7 @@ fn computer_crusher_charges_a_crushable_attacker() {
     };
     let charge = |damage: i32, setup: &dyn Fn(&mut Simulation, u64, u64) -> u64| {
         let mut sim = arena(&rules);
+        crate::sim::team_script_vm::attach(&mut sim);
         let rhino = spawn(&mut sim, &rules, "HTNK", "Russians", (10, 10));
         let gi = spawn(&mut sim, &rules, "E1", "Americans", (11, 10));
         let source = setup(&mut sim, rhino, gi);
@@ -198,6 +200,7 @@ fn computer_crusher_charges_a_crushable_attacker() {
         let owner = sim.interner.get("Russians").unwrap();
         let script = sim.interner.intern("Script");
         sim.team_script_vm
+            .vm_mut()
             .create_team(owner, script, vec![rhino], 0);
         gi
     }));

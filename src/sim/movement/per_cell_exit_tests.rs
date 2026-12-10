@@ -1,6 +1,7 @@
 //! Foot PerCell4D8D67..4D8DA4: a promoted mobile outside the playfield
 //! asks its class IsLeavingMap before UnInit, then skips the Techno tail.
 
+use crate::sim::team_script_vm::passes::TeamRosterVm;
 use super::*;
 use crate::rules::team_ai_ini::TeamAiDefinitionSource;
 use crate::sim::combat::TargetKind;
@@ -49,13 +50,19 @@ fn retreat(sim: &mut Simulation, id: u64) {
 fn team(sim: &mut Simulation, id: u64, action: TeamScriptAction) -> u64 {
     let owner = sim.substrate.entities.get(id).unwrap().owner();
     let script = sim.interner.intern("EXIT-CONTROL");
-    sim.team_script_vm.register_script(TeamScriptDefinition {
-        id: script,
-        source: TeamAiDefinitionSource::FixedAimd,
-        actions: vec![action],
-    });
     sim.team_script_vm
-        .create_team(owner, script, vec![id], sim.session.binary_frame() as i32)
+        .vm_mut()
+        .register_script(TeamScriptDefinition {
+            id: script,
+            source: TeamAiDefinitionSource::FixedAimd,
+            actions: vec![action],
+        });
+    sim.team_script_vm.vm_mut().create_team(
+        owner,
+        script,
+        vec![id],
+        sim.session.binary_frame() as i32,
+    )
 }
 
 /// The stored membership is the earlier promotion, not a fresh geometry test.
@@ -148,6 +155,7 @@ fn inside_ingress_guard_team_and_turn_completion_do_not_remove_the_grizzly() {
         ("turn", (20, 20), true, false, PerCellReason::TurnComplete),
     ] {
         let mut sim = arena(&rules);
+        crate::sim::team_script_vm::attach(&mut sim);
         let id = grizzly(&mut sim, &rules, cell);
         sim.set_playfield_bounds_for_test(Some(PLAYFIELD));
         sim.substrate
@@ -302,6 +310,7 @@ fn a_retail_grizzly_team_walks_out_and_retires_through_the_production_tick() {
         return;
     };
     let mut sim = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     sim.set_playfield_bounds_for_test(Some(PLAYFIELD));
     let id = grizzly(&mut sim, &rules, (12, 12));
     sim.spawn_object_at_height("E1", "Americans", 8, 16, 0, 0, &rules)
@@ -323,7 +332,7 @@ fn a_retail_grizzly_team_walks_out_and_retires_through_the_production_tick() {
             argument: 0,
         },
     );
-    sim.team_script_vm.seek_line_for_test(team, 0);
+    sim.team_script_vm.vm_mut().seek_line_for_test(team, 0);
     let grid = path_grid_snapshot(&sim.map.path_grid).unwrap();
     let mut moved = false;
     let mut last = None;

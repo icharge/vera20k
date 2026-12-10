@@ -2,8 +2,9 @@
 //! planning and defense, waves, game end and result flags, lighting,
 //! difficulty and extra registered Houses.
 
+use crate::sim::team_script_vm::passes::TeamRosterVm;
 use super::*;
-use crate::sim::team_script_vm::suspend_teams_for_base_defense;
+use crate::sim::teams::suspend_teams_for_base_defense;
 use crate::sim::world::flag_house_to_die;
 
 #[test]
@@ -240,6 +241,7 @@ fn gsi_04_05_base_plan_and_building_facts_roundtrip_current_snapshot() {
 #[test]
 fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
     let mut sim = Simulation::new();
+    crate::sim::team_script_vm::attach(&mut sim);
     let owner = sim.interner.intern("Computer1");
     let mut house = crate::sim::house_state::HouseState::new(owner, 0, None, false, 10_000, 10);
     house.strategy_emergency_mut().set_state_four();
@@ -274,6 +276,7 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
         id: member_type,
     };
     sim.team_script_vm
+        .vm_mut()
         .register_script(crate::sim::team_script_vm::TeamScriptDefinition {
             id: script_id,
             source: crate::rules::team_ai_ini::TeamAiDefinitionSource::FixedAimd,
@@ -282,8 +285,8 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
                 argument: 0,
             }],
         });
-    sim.team_script_vm
-        .register_task_force(crate::sim::team_script_vm::TeamTaskForceDefinition {
+    sim.team_script_vm.vm_mut().register_task_force(
+        crate::sim::team_script_vm::TeamTaskForceDefinition {
             id: task_force_id,
             source: crate::rules::team_ai_ini::TeamAiDefinitionSource::FixedAimd,
             group: 7,
@@ -291,9 +294,10 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
                 member_type: member_identity,
                 count: 1,
             }],
-        });
-    sim.team_script_vm
-        .register_team_type(crate::sim::team_script_vm::TeamTypeDefinition {
+        },
+    );
+    sim.team_script_vm.vm_mut().register_team_type(
+        crate::sim::team_script_vm::TeamTypeDefinition {
             id: team_type_id,
             script_id,
             task_force_id,
@@ -304,9 +308,10 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
             combined_movement_zone: crate::rules::locomotor_type::MovementZone::Amphibious,
             base_zone_relation_enforced: false,
             transport_crossing_required: true,
-        });
-    sim.team_script_vm
-        .register_ai_trigger(crate::sim::team_script_vm::TeamAiTriggerDefinition {
+        },
+    );
+    sim.team_script_vm.vm_mut().register_ai_trigger(
+        crate::sim::team_script_vm::TeamAiTriggerDefinition {
             id: ai_trigger_id,
             tokens: std::array::from_fn(|index| format!("raw-token-{index}")),
             display_name: "Base defense trigger".to_string(),
@@ -330,8 +335,9 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
             secondary_team_type: None,
             difficulty_enabled: [true, false, true],
             source: crate::rules::team_ai_ini::TeamAiDefinitionSource::FixedAimd,
-        });
-    let team_id = sim.team_script_vm.create_team_from_type(
+        },
+    );
+    let team_id = sim.team_script_vm.vm_mut().create_team_from_type(
         owner,
         team_type_id,
         &[crate::sim::team_script_vm::TeamScriptMember {
@@ -346,7 +352,7 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
         &mut sim.substrate.call_follow_ups,
         &sim.session,
         &sim.object_placement_scope,
-        &mut sim.team_script_vm,
+        &mut *sim.team_script_vm,
         &sim.houses,
         &mut sim.trigger_runtime,
         owner,
@@ -363,7 +369,8 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
         GameSnapshot::read_header(&bytes).unwrap().layout,
         super::snapshot_layout()
     );
-    let restored = GameSnapshot::load(&bytes).expect("v102 snapshot").sim;
+    let mut restored = GameSnapshot::load(&bytes).expect("v102 snapshot").sim;
+    crate::sim::team_script_vm::attach(&mut restored);
     let emergency = restored.houses[&owner].strategy_emergency();
     assert_eq!(emergency.mode(), 4);
     assert!(emergency.all_to_hunt_bias());
@@ -385,11 +392,16 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
         response.cooldown(),
         crate::sim::timer::CdTimer::started(-11, 225)
     );
-    let team = restored.team_script_vm.team(team_id).unwrap();
+    let team = restored.team_script_vm.vm().team(team_id).unwrap();
     assert_eq!(team.member_count(), 0);
-    assert_eq!(restored.team_script_vm.registry_counts(), (1, 1, 1, 1));
+    assert_eq!(
+        restored.team_script_vm.vm().definitions().registry_counts(),
+        (1, 1, 1, 1)
+    );
     let restored_team_type = restored
         .team_script_vm
+        .vm()
+        .definitions()
         .team_type(team_type_id)
         .expect("persisted TeamType");
     assert_eq!(
@@ -398,11 +410,30 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
     );
     assert!(!restored_team_type.base_zone_relation_enforced);
     assert!(restored_team_type.transport_crossing_required);
-    assert_eq!(restored.team_script_vm.script_order(), &[script_id]);
-    assert_eq!(restored.team_script_vm.task_force_order(), &[task_force_id]);
-    assert_eq!(restored.team_script_vm.ai_trigger_order(), &[ai_trigger_id]);
+    assert_eq!(
+        restored.team_script_vm.vm().definitions().script_order(),
+        &[script_id]
+    );
+    assert_eq!(
+        restored
+            .team_script_vm
+            .vm()
+            .definitions()
+            .task_force_order(),
+        &[task_force_id]
+    );
+    assert_eq!(
+        restored
+            .team_script_vm
+            .vm()
+            .definitions()
+            .ai_trigger_order(),
+        &[ai_trigger_id]
+    );
     let restored_script = restored
         .team_script_vm
+        .vm()
+        .definitions()
         .script(script_id)
         .expect("persisted ScriptType");
     assert_eq!(
@@ -414,6 +445,8 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
     assert_eq!(restored_script.actions[0].argument, 0);
     let restored_task_force = restored
         .team_script_vm
+        .vm()
+        .definitions()
         .task_force(task_force_id)
         .expect("persisted TaskForce");
     assert_eq!(
@@ -426,6 +459,8 @@ fn gsi_04_05_house_and_techno_base_defense_state_roundtrip_with_hash() {
     assert_eq!(restored_task_force.group, 7);
     let restored_trigger = restored
         .team_script_vm
+        .vm()
+        .definitions()
         .ai_trigger(ai_trigger_id)
         .expect("persisted typed AITriggerType");
     assert_eq!(restored_trigger.tokens[11], "raw-token-11");
@@ -1061,6 +1096,7 @@ fn a_saved_task_force_past_the_team_slots_is_refused() {
         TASK_FORCE_SLOTS, TeamMemberTypeIdentity, TeamTaskForceDefinition, TeamTaskForceEntry,
     };
     let mut sim = Simulation::new();
+    crate::sim::team_script_vm::attach(&mut sim);
     let entry = TeamTaskForceEntry {
         member_type: TeamMemberTypeIdentity {
             category: crate::rules::object_type::ObjectCategory::Infantry,
@@ -1069,6 +1105,7 @@ fn a_saved_task_force_past_the_team_slots_is_refused() {
         count: 1,
     };
     sim.team_script_vm
+        .vm_mut()
         .register_task_force(TeamTaskForceDefinition {
             id: sim.interner.intern("WIDE"),
             source: crate::rules::team_ai_ini::TeamAiDefinitionSource::FixedAimd,

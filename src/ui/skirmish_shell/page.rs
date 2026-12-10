@@ -624,6 +624,11 @@ fn handle(
                 });
                 if let (Some(combo), Some(item)) = (combo, item) {
                     apply_combo_selection(state, combo, item);
+                    // VERA: playing again after Observer gives the map's
+                    // extra computer row back to its starts.
+                    if combo == SkirmishComboId::Side(0) {
+                        super::state::fit_rows_to_selected_map(state, maps);
+                    }
                 }
             }
             // A pointer-driven change clicks (`0x0061E6DD`); the dialog has no
@@ -880,6 +885,10 @@ pub fn hover_target(
     y: i32,
 ) -> Option<Target> {
     if state.choose_map_modal.is_some() || state.validation_modal.is_some() {
+        return None;
+    }
+    // The Superweapons page covers Game Options and keeps its own hover.
+    if state.superweapons.is_some() {
         return None;
     }
     if state.game_options.is_some() {

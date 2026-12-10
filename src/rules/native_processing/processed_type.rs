@@ -549,14 +549,12 @@ pub struct ProcessedType {
     pub(super) super_weapon_phobos_availability: PhobosSuperWeaponAvailability,
     pub(super) additional_super_weapons: Vec<String>,
     /// Phobos `UnitTypeExt`'s three `OreGathering.*` vectors.
-    #[cfg(feature = "phobos")]
     #[serde(default)]
     pub(super) ore_gathering: crate::rules::object_type::PhobosOreGathering,
     /// Phobos `TechnoTypeExt::LoadFromINIFile`'s insignia block. Its
     /// `InsigniaType=` resolution and direct keys are read per reached pass on
     /// the same live TechnoType, so this accumulates instead of projecting a
     /// final merged section.
-    #[cfg(feature = "phobos")]
     #[serde(default)]
     pub(super) phobos_insignia: crate::rules::insignia_type::PhobosInsignia,
     /// Ares `TechnoTypeExt`'s insignia keys, read on every reached pass of
@@ -1183,9 +1181,7 @@ impl ProcessedType {
             #[cfg(feature = "phobos")]
             super_weapon_phobos_availability: PhobosSuperWeaponAvailability::default(),
             additional_super_weapons: Vec::new(),
-            #[cfg(feature = "phobos")]
             ore_gathering: crate::rules::object_type::PhobosOreGathering::default(),
-            #[cfg(feature = "phobos")]
             phobos_insignia: Default::default(),
             ares_insignia: Default::default(),
             generic_super_weapon_warhead: None,

@@ -114,8 +114,8 @@ pub(super) struct UiInstances {
     pub ground_marks: Vec<SpriteInstance>,
     pub ground_strokes: Vec<SurfaceStroke>,
     pub placement: Vec<SpriteInstance>,
-    /// Phobos placement preview artwork, drawn after the PLACE cells.
-    #[cfg(feature = "phobos")]
+    /// Phobos placement preview artwork, drawn after the PLACE cells when
+    /// Phobos plays.
     pub placement_ghost: Vec<SpriteInstance>,
     pub target_line: Vec<SurfaceStroke>,
     pub tactical_line_calls: Vec<crate::app::presentation::airstrike_lines::TacticalLineCall>,
@@ -146,18 +146,17 @@ pub(super) struct SidebarInstances {
     pub label_overlay: Vec<SpriteInstance>,
     pub label_text: Vec<SpriteInstance>,
     pub text: Vec<SpriteInstance>,
-    #[cfg(feature = "phobos")]
     pub sw_sidebar_chrome: Vec<SpriteInstance>,
-    #[cfg(feature = "phobos")]
     pub sw_sidebar_cameo: Vec<SpriteInstance>,
-    #[cfg(feature = "phobos")]
+    pub sw_sidebar_darken: Vec<SpriteInstance>,
     pub sw_sidebar_gclock: Vec<SpriteInstance>,
-    #[cfg(feature = "phobos")]
     pub sw_sidebar_hover: Vec<SpriteInstance>,
-    #[cfg(feature = "phobos")]
     pub sw_sidebar_overlay: Vec<SpriteInstance>,
-    #[cfg(feature = "phobos")]
     pub sw_sidebar_text: Vec<SpriteInstance>,
+    /// VERA experimental `PerFactoryQueues=yes`: the bottom production bar's
+    /// screen-fixed lanes (`presentation::per_factory_bar`).
+    pub per_factory: crate::app::presentation::per_factory_bar::PerFactoryBarInstances,
+    pub left_sw_bar: crate::app::presentation::left_sw_bar::LeftSwBarInstances,
     pub minimap: Vec<SpriteInstance>,
     pub viewport_rect: Vec<SpriteInstance>,
     pub content_boundary: Vec<SpriteInstance>,
@@ -573,6 +572,12 @@ pub(super) fn build_world_instances(
         let stats = Some(&mut particle_build);
         #[cfg(not(feature = "perf"))]
         let stats = None;
+        super::building_anim_depth::constrain_tesla_body_anims(
+            input.sim,
+            input.frame,
+            &planned_objects,
+            &mut prepared_building_anims,
+        );
         particle_draws = instances::build_display_effect_instances_with_stats(
             input,
             &mut planned_objects,
@@ -1570,7 +1575,6 @@ pub(super) fn build_ui_instances(
         ground_marks,
         ground_strokes,
         placement: placement_preview.cells,
-        #[cfg(feature = "phobos")]
         placement_ghost: placement_preview.ghost,
         target_line,
         tactical_line_calls,
@@ -1658,10 +1662,9 @@ fn build_beacon_instances(match_state: &MatchState) -> Vec<Vec<SpriteInstance>> 
     rows
 }
 
-/// The PLACE cells and, in Phobos builds, the preview artwork drawn after them.
+/// The PLACE cells and, when Phobos plays, the preview artwork drawn after them.
 struct PlacementPreviewInstances {
     cells: Vec<SpriteInstance>,
-    #[cfg(feature = "phobos")]
     ghost: Vec<SpriteInstance>,
 }
 
@@ -1670,7 +1673,6 @@ struct PlacementPreviewInstances {
 /// or the pending frame1. Keep one ordered stream rather than regrouping
 /// overlapping cells by admitted color. `process_assets` serves the Phobos
 /// ghost only, and `high_terrain` places it.
-#[cfg_attr(not(feature = "phobos"), allow(unused_variables))]
 fn build_placement_preview(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -1683,7 +1685,6 @@ fn build_placement_preview(
 ) -> PlacementPreviewInstances {
     let mut out = PlacementPreviewInstances {
         cells: Vec::new(),
-        #[cfg(feature = "phobos")]
         ghost: Vec::new(),
     };
     let current = match_state.input.building_placement_preview.as_ref();
@@ -1706,21 +1707,12 @@ fn build_placement_preview(
         .and_then(|overlay| overlay.placement_shape());
     // Phobos `0x47EFAE` selects the grid translucency from the rules global
     // plus the client switch, independently of the per-type preview gate.
-    #[cfg(feature = "phobos")]
-    let alpha = rules.map_or(1.0, |rules| {
-        rules
-            .placement_preview_globals()
-            .effective_grid_translucency(match_state.match_presentation.show_placement_preview)
-            .opacity()
-    });
-    #[cfg(not(feature = "phobos"))]
-    let alpha = 1.0;
+    let alpha = placement_grid_alpha(rules, match_state.match_presentation.show_placement_preview);
     if let Some(shape) = shape {
         out.cells = shape.build_building_preview(&draws, alpha);
     }
     // The ghost (`0x6D528A`) follows the current grid, inside the same
     // tactical-rect gate.
-    #[cfg(feature = "phobos")]
     if let Some(preview) = current.filter(|_| cursor_in) {
         out.ghost = build_placement_ghost(
             renderer,
@@ -1734,10 +1726,25 @@ fn build_placement_preview(
     out
 }
 
+/// Phobos `0x47EFAE` grid alpha. A stock game, or one whose master switch
+/// keeps Phobos off, keeps the stock opaque grid.
+fn placement_grid_alpha(
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+    client_switch: bool,
+) -> f32 {
+    match rules {
+        Some(rules) if rules.phobos() => rules
+            .placement_preview_globals()
+            .effective_grid_translucency(client_switch)
+            .opacity(),
+        _ => 1.0,
+    }
+}
+
 /// Phobos `TacticalClass_DrawPlacement_PlacementPreview 0x6D528A`: the
 /// per-type preview image at the current placement cell. The rules global,
-/// the client switch and the type's own `PlacementPreview=` must all admit it.
-#[cfg(feature = "phobos")]
+/// the client switch and the type's own `PlacementPreview=` must all admit it;
+/// the per-game Phobos switch also has to be on.
 fn build_placement_ghost(
     renderer: &RendererState,
     match_state: &MatchState,
@@ -1749,6 +1756,9 @@ fn build_placement_ghost(
     let Some(rules) = rules else {
         return Vec::new();
     };
+    if !rules.phobos() {
+        return Vec::new();
+    }
     let globals = rules.placement_preview_globals();
     if !globals.enabled || !match_state.match_presentation.show_placement_preview {
         return Vec::new();
@@ -1825,6 +1835,56 @@ pub(super) fn build_sidebar_instances(
     strings: &Strings,
     settings: &RetailOptionsProfile,
 ) -> SidebarInstances {
+    let per_factory = {
+        let rules = crate::app::shell_rules::active_rules(
+            rules_source,
+            shell_rules,
+            &match_state.sim_runtime,
+        );
+        let six_tabs = settings.effective_six_tabs();
+        let chrome =
+            crate::app::presentation::sidebar_render::current_sidebar_chrome(match_state, rules);
+        let tab_arts = crate::ui::sidebar::SidebarTab::all_six()
+            .map(|tab| crate::app::presentation::per_factory_bar::tab_art(chrome, tab, six_tabs));
+        // An Ares extra side draws a stock side's geometry and theme.
+        let extra_side_accent = chrome
+            .filter(|_| {
+                crate::app::presentation::sidebar_render::current_sidebar_side(match_state, rules)
+                    > 2
+            })
+            .and_then(|chrome| chrome.accent());
+        let frame = crate::app::state::sidebar_frame(
+            platform,
+            settings,
+            renderer,
+            &frontend.screen,
+            &match_state.match_presentation.sidebar_layout_spec,
+        );
+        let command_bar = crate::app::presentation::sidebar_build::command_bar::layout_and_slots(
+            platform,
+            renderer,
+            frontend,
+            match_state,
+            rules,
+            settings,
+        );
+        let screen = renderer.render_size(&frontend.screen);
+        crate::app::presentation::per_factory_bar::build_instances(
+            renderer,
+            crate::app::presentation::per_factory_bar::BarParts {
+                presentation: &mut match_state.match_presentation,
+                sim: &mut match_state.sim_runtime,
+                input: &match_state.input,
+                frame,
+                command_bar,
+                screen: (screen.0 as f32, screen.1 as f32),
+                six_tabs,
+                tab_arts,
+                extra_side_accent,
+            },
+            strings.table(),
+        )
+    };
     // Nothing below changes the retained view; the minimap build and the
     // font raster switches write other fields, so the view is read again
     // after each instead of being copied.
@@ -2047,7 +2107,6 @@ pub(super) fn build_sidebar_instances(
             )
         })
         .unwrap_or_default();
-    #[cfg(feature = "phobos")]
     let sw_sidebar = crate::app::presentation::sw_sidebar_build::build(
         renderer,
         match_state,
@@ -2178,6 +2237,60 @@ pub(super) fn build_sidebar_instances(
         ),
     );
     match_state.match_presentation.sidebar_huds = huds;
+    let left_sw_bar = {
+        let active = current_sidebar_view(&match_state.match_presentation).is_some()
+            && !platform.capture.map_picture()
+            && !platform.capture.running()
+            && settings.effective_left_sw_bar();
+        let theme = match_state.match_presentation.sidebar_layout_spec.theme;
+        let cursor = (match_state.input.cursor_x, match_state.input.cursor_y);
+        let camera = [
+            match_state.input.camera_x.round(),
+            match_state.input.camera_y.round(),
+        ];
+        let rules = crate::app::shell_rules::active_rules(
+            rules_source,
+            shell_rules,
+            &match_state.sim_runtime,
+        );
+        let side_index =
+            crate::app::presentation::sidebar_render::current_sidebar_side(match_state, rules);
+        let custom_side_tint = (side_index >= 3)
+            .then(|| rules.and_then(|rules| rules.side_tooltip_color(side_index)))
+            .flatten()
+            .map(|rgb| rgb.map(|c| f32::from(c) / 255.0));
+        let presentation = &mut match_state.match_presentation;
+        let gclock_frames: &[crate::render::sidebar_chrome::SidebarChromeEntry] = presentation
+            .sidebar_chrome
+            .as_ref()
+            .and_then(|set| set.resolve_side(side_index))
+            .map(|resolved| resolved.atlas.gclock_frames.as_slice())
+            .unwrap_or(&[]);
+        let texts = &presentation.status_texts;
+        let labels = crate::app::presentation::sidebar_build::CameoStatusLabels {
+            ready: &texts.ready,
+            hold: &texts.hold,
+            charging: &texts.charging,
+            active: &texts.active,
+            ares: presentation.ares_status_texts.as_ref(),
+        };
+        crate::app::presentation::left_sw_bar::build_instances(
+            &mut presentation.left_sw_bar,
+            crate::app::presentation::left_sw_bar::LeftSwBuildParams {
+                active,
+                theme,
+                custom_side_tint,
+                cursor,
+                camera,
+                font: &renderer.bit_font,
+                cameo_atlas: presentation.sidebar_cameo_atlas.as_ref(),
+                gclock_frames,
+                labels,
+                ready_tint,
+                has_darken: renderer.bit_font.darken_texture().is_some(),
+            },
+        )
+    };
     let smooth_chrome = crate::app::presentation::sidebar_render::current_sidebar_chrome(
         match_state,
         crate::app::shell_rules::active_rules(rules_source, shell_rules, &match_state.sim_runtime),
@@ -2238,18 +2351,15 @@ pub(super) fn build_sidebar_instances(
         label_overlay: cameo_layers.label_overlay,
         label_text,
         text: status_text,
-        #[cfg(feature = "phobos")]
         sw_sidebar_chrome: sw_sidebar.chrome,
-        #[cfg(feature = "phobos")]
         sw_sidebar_cameo: sw_sidebar.cameo,
-        #[cfg(feature = "phobos")]
+        sw_sidebar_darken: sw_sidebar.darken,
         sw_sidebar_gclock: sw_sidebar.gclock,
-        #[cfg(feature = "phobos")]
         sw_sidebar_hover: sw_sidebar.hover,
-        #[cfg(feature = "phobos")]
         sw_sidebar_overlay: sw_sidebar.overlay,
-        #[cfg(feature = "phobos")]
         sw_sidebar_text: sw_sidebar.text,
+        per_factory,
+        left_sw_bar,
         minimap,
         viewport_rect,
         content_boundary,
@@ -2534,5 +2644,31 @@ mod tests {
                 uv_size: [1.0, 1.0],
             })
         );
+    }
+
+    #[test]
+    fn placement_grid_alpha_keeps_stock_opaque_and_follows_phobos_switches() {
+        let stock = crate::rules::ruleset::RuleSet::from_ini(
+            &crate::rules::ini_parser::IniFile::from_str(""),
+        )
+        .expect("empty rules");
+        assert_eq!(placement_grid_alpha(Some(&stock), true), 1.0);
+
+        let disabled =
+            crate::rules::ruleset::RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+                "[General]\nPhobos=no\n[AudioVisual]\nPlacementGrid.Translucency=75\n\
+                 PlacementGrid.TranslucencyWithPreview=25\n",
+            ))
+            .expect("disabled rules");
+        assert_eq!(placement_grid_alpha(Some(&disabled), true), 1.0);
+
+        let enabled =
+            crate::rules::ruleset::RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+                "[AudioVisual]\nPlacementPreview=yes\nPlacementGrid.Translucency=75\n\
+                 PlacementGrid.TranslucencyWithPreview=25\n",
+            ))
+            .expect("enabled rules");
+        assert_eq!(placement_grid_alpha(Some(&enabled), false), 0.25);
+        assert_eq!(placement_grid_alpha(Some(&enabled), true), 0.75);
     }
 }

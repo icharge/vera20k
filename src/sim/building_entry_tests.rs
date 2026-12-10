@@ -4,6 +4,7 @@
 //! `tank_bunker`, under Unicorn); the production callers below are Rust
 //! regression tests.
 
+use crate::sim::team_script_vm::passes::TeamRosterVm;
 use serde_json::{Value, json};
 
 use super::*;
@@ -225,22 +226,26 @@ fn run_until(
 /// `members`.
 fn seek_team(sim: &mut Simulation, action_id: i32, members: Vec<u64>) -> u64 {
     let script = sim.interner.intern(&format!("SEEK {action_id}"));
-    sim.team_script_vm.register_script(TeamScriptDefinition {
-        id: script,
-        source: TeamAiDefinitionSource::FixedAimd,
-        actions: vec![
-            TeamScriptAction {
-                action_id,
-                argument: 0,
-            },
-            TeamScriptAction {
-                action_id: 49,
-                argument: 0,
-            },
-        ],
-    });
+    sim.team_script_vm
+        .vm_mut()
+        .register_script(TeamScriptDefinition {
+            id: script,
+            source: TeamAiDefinitionSource::FixedAimd,
+            actions: vec![
+                TeamScriptAction {
+                    action_id,
+                    argument: 0,
+                },
+                TeamScriptAction {
+                    action_id: 49,
+                    argument: 0,
+                },
+            ],
+        });
     let owner = sim.interner.intern("YuriCountry");
-    sim.team_script_vm.create_team(owner, script, members, 0)
+    sim.team_script_vm
+        .vm_mut()
+        .create_team(owner, script, members, 0)
 }
 
 fn garrison_seek(sim: &mut Simulation, rules: &RuleSet, id: u64) -> bool {
@@ -691,6 +696,7 @@ fn the_latches_are_saved_and_hashed() {
 fn script_action_62_sends_the_members_a_reactor_takes() {
     let rules = rules();
     let (mut sim, _) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let _reactor = spawn(&mut sim, &rules, "YAPOWR", "YuriCountry", 18, 10);
     let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
     let tank = spawn(&mut sim, &rules, "LTNK", "YuriCountry", 10, 12);
@@ -698,7 +704,7 @@ fn script_action_62_sends_the_members_a_reactor_takes() {
 
     sim.run_team_ai_pass(&rules, None, &mut FrameEffects::default());
 
-    let state = sim.team_script_vm.team(team).unwrap();
+    let state = sim.team_script_vm.vm().team(team).unwrap();
     assert_eq!(state.members().collect::<Vec<_>>(), [tank]);
     assert!(state.advance_pending());
     assert_eq!(sim.team_script_vm.team_for_member(infantry), None);
@@ -725,6 +731,7 @@ fn script_action_62_sends_the_members_a_reactor_takes() {
 fn a_seeking_foot_is_not_recruited() {
     let rules = rules();
     let (mut sim, _) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
     let team = seek_team(&mut sim, 62, Vec::new());
     assert_eq!(
@@ -732,7 +739,7 @@ fn a_seeking_foot_is_not_recruited() {
             sim.object_placement_scope_depth(),
             &sim.substrate.entities,
             &sim.interner,
-            &sim.team_script_vm,
+            sim.team_script_vm.vm(),
             team,
             infantry,
             true,
@@ -748,7 +755,7 @@ fn a_seeking_foot_is_not_recruited() {
             sim.object_placement_scope_depth(),
             &sim.substrate.entities,
             &sim.interner,
-            &sim.team_script_vm,
+            sim.team_script_vm.vm(),
             team,
             infantry,
             true,
@@ -765,6 +772,7 @@ fn ra2_recruits_a_seeking_foot() {
     let mut rules = rules();
     rules.set_ra2_for_test(true);
     let (mut sim, _) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
     let team = seek_team(&mut sim, 62, Vec::new());
     set_should_enter_absorber_for_test(sim.substrate.entities.get_mut(infantry).unwrap(), true);
@@ -783,7 +791,7 @@ fn ra2_recruits_a_seeking_foot() {
             sim.object_placement_scope_depth(),
             &sim.substrate.entities,
             &sim.interner,
-            &sim.team_script_vm,
+            sim.team_script_vm.vm(),
             team,
             infantry,
             true,
@@ -1227,6 +1235,7 @@ fn absorbed_infantry_tracking_is_restored_after_building_death_and_sale() {
 fn a_seeker_whose_reactor_dies_gives_up_and_can_be_recruited() {
     let rules = rules();
     let (mut sim, grid) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let reactor = spawn(&mut sim, &rules, "YAPOWR", "YuriCountry", 24, 10);
     let infantry = spawn(&mut sim, &rules, "INIT", "YuriCountry", 10, 10);
     let _team = seek_team(&mut sim, 62, vec![infantry]);
@@ -1251,7 +1260,7 @@ fn a_seeker_whose_reactor_dies_gives_up_and_can_be_recruited() {
             sim.object_placement_scope_depth(),
             &sim.substrate.entities,
             &sim.interner,
-            &sim.team_script_vm,
+            sim.team_script_vm.vm(),
             team,
             infantry,
             true,
@@ -1271,6 +1280,7 @@ fn a_seeker_whose_reactor_dies_gives_up_and_can_be_recruited() {
 fn a_seeker_beaten_to_the_last_slot_gives_up() {
     let rules = rules();
     let (mut sim, grid) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let reactor = spawn(&mut sim, &rules, "YAPOWR", "YuriCountry", 16, 10);
     absorb(&mut sim, &rules, reactor, 4);
     let near = spawn(&mut sim, &rules, "INIT", "YuriCountry", 12, 10);
@@ -1401,6 +1411,7 @@ fn the_nearest_own_bunker_with_room_takes_an_occupier() {
 fn script_action_63_sends_the_members_a_bunker_admits() {
     let rules = rules();
     let (mut sim, _) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let _bunker = spawn(&mut sim, &rules, "NABNKR", "YuriCountry", 18, 10);
     let infantry = spawn(&mut sim, &rules, "E1", "YuriCountry", 10, 10);
     let tank = spawn(&mut sim, &rules, "LTNK", "YuriCountry", 10, 12);
@@ -1408,7 +1419,7 @@ fn script_action_63_sends_the_members_a_bunker_admits() {
 
     sim.run_team_ai_pass(&rules, None, &mut FrameEffects::default());
 
-    let state = sim.team_script_vm.team(team).unwrap();
+    let state = sim.team_script_vm.vm().team(team).unwrap();
     assert_eq!(state.members().collect::<Vec<_>>(), [tank]);
     assert!(state.advance_pending());
     assert_eq!(sim.team_script_vm.team_for_member(infantry), None);
@@ -1494,6 +1505,7 @@ fn occupants_are_admitted_in_order_and_a_human_drops_its_seek() {
 fn two_occupiers_garrison_in_arrival_order_and_fire_in_that_order() {
     let rules = rules();
     let (mut sim, grid) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let bunker = spawn(&mut sim, &rules, "NABNKR", "YuriCountry", 16, 10);
     let near = spawn(&mut sim, &rules, "E1", "YuriCountry", 13, 10);
     let far = spawn(&mut sim, &rules, "E1", "YuriCountry", 8, 12);
@@ -1526,6 +1538,7 @@ fn two_occupiers_garrison_in_arrival_order_and_fire_in_that_order() {
 fn an_occupier_turned_away_at_a_full_bunker_gives_up() {
     let rules = rules();
     let (mut sim, grid) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let bunker = spawn(&mut sim, &rules, "NABNKR", "YuriCountry", 16, 10);
     let infantry = spawn(&mut sim, &rules, "E1", "YuriCountry", 10, 10);
     let _team = seek_team(&mut sim, 63, vec![infantry]);
@@ -1831,6 +1844,7 @@ fn of_equidistant_tank_bunkers_the_later_built_takes_the_tank() {
 fn script_action_61_sends_the_members_a_tank_bunker_takes() {
     let rules = rules();
     let (mut sim, _) = arena(&rules);
+    crate::sim::team_script_vm::attach(&mut sim);
     let bunker = spawn(&mut sim, &rules, "NATBNK", "YuriCountry", 18, 10);
     let first = spawn(&mut sim, &rules, "YTNK", "YuriCountry", 10, 10);
     let drone = spawn(&mut sim, &rules, "CAOS", "YuriCountry", 10, 12);
@@ -1839,7 +1853,7 @@ fn script_action_61_sends_the_members_a_tank_bunker_takes() {
 
     sim.run_team_ai_pass(&rules, None, &mut FrameEffects::default());
 
-    let state = sim.team_script_vm.team(team).unwrap();
+    let state = sim.team_script_vm.vm().team(team).unwrap();
     assert_eq!(state.members().collect::<Vec<_>>(), [drone, second]);
     assert!(state.advance_pending());
     assert_eq!(sim.team_script_vm.team_for_member(first), None);

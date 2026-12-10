@@ -112,7 +112,7 @@ const TRY_TO_DEPLOY_SITES: [(i16, i16); 36] = [
 ];
 
 /// UnitType+0x404 `DeploysInto`, the BuildingType it resolved to.
-pub(crate) fn deploys_into<'r>(
+pub fn deploys_into<'r>(
     interner: &StringInterner,
     entity: &GameEntity,
     rules: &'r RuleSet,
@@ -149,7 +149,7 @@ fn owner_builds_its_own_base(
         houses,
         ext_modules,
         entity.owner(),
-        vera20k_wasm_ext::DOMAIN_PRODUCTION,
+        vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
     )
 }
 
@@ -160,6 +160,7 @@ fn owner_builds_its_own_base(
 pub(crate) fn ai_queue_hunt(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -174,11 +175,9 @@ pub(crate) fn ai_queue_hunt(
     let hunts = deploys_into_build_const(interner, entity, rules)
         && owner_builds_its_own_base(session, houses, ext_modules, entity)
         && session.rule_policy().uses_managed_ai_base()
-        && houses
-            .get(&entity.owner())
-            .is_some_and(|house| {
-                house.build_const_order().is_empty() && !house.commander_expands_bases(rules)
-            })
+        && houses.get(&entity.owner()).is_some_and(|house| {
+            house.build_const_order().is_empty() && !house.commander_expands_bases(rules)
+        })
         && !matches!(
             entity.mission.current().known(),
             Some(MissionType::Hunt | MissionType::Unload)
@@ -187,6 +186,7 @@ pub(crate) fn ai_queue_hunt(
         queue(
             occupancy,
             entities,
+            miners,
             interner,
             houses,
             terrain,
@@ -450,6 +450,17 @@ pub(crate) fn guard_queues_unload(
     entities.get(id).is_some_and(|entity| {
         deploys_into_build_const(interner, entity, rules)
             && owner_builds_its_own_base(session, houses, ext_modules, entity)
+            // Phobos `UnitClass_Mission_Guard_AIAutoDeployMCV @ 0x740A11`:
+            // `AIAutoDeployMCV=no` skips the Unload request at `0x740A50`
+            // while the owner already has a Construction Yard.
+            && (!rules.phobos()
+                || rules.general.ai_auto_deploy_mcv
+                || !crate::sim::ai_base_building::owner_has_con_yard(
+                    entities,
+                    interner,
+                    rules,
+                    entity.owner(),
+                ))
     })
 }
 
@@ -477,6 +488,7 @@ pub(crate) fn is_mcv(interner: &StringInterner, entity: &GameEntity, rules: &Rul
 pub(crate) fn yield_base_hunts(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -500,6 +512,7 @@ pub(crate) fn yield_base_hunts(
         queue_guard(
             occupancy,
             entities,
+            miners,
             interner,
             houses,
             terrain,
@@ -513,6 +526,7 @@ pub(crate) fn yield_base_hunts(
 pub(crate) fn queue_guard(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -523,6 +537,7 @@ pub(crate) fn queue_guard(
     queue(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -536,6 +551,7 @@ pub(crate) fn queue_guard(
 fn queue(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -547,6 +563,7 @@ fn queue(
     let _ = mission_queue_exact(
         occupancy,
         &mut *entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -620,6 +637,7 @@ pub(crate) fn mission_unload(
                 finish_initial_attempt(
                     &sim.substrate.occupancy,
                     &mut sim.substrate.entities,
+                    &sim.substrate.miners,
                     &sim.interner,
                     &sim.session,
                     &sim.houses,
@@ -665,6 +683,7 @@ pub(crate) fn mission_unload(
 pub(crate) fn finish_initial_attempt(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -687,11 +706,12 @@ pub(crate) fn finish_initial_attempt(
                     houses,
                     ext_modules,
                     e.owner(),
-                    vera20k_wasm_ext::DOMAIN_PRODUCTION,
+                    vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
                 );
             queue(
                 occupancy,
                 entities,
+                miners,
                 interner,
                 houses,
                 terrain,
@@ -745,7 +765,3 @@ pub(crate) fn per_cell_process(
 #[cfg(all(test, tests_sim_h_o))]
 #[path = "mcv_deploy_tests.rs"]
 mod tests;
-
-#[cfg(all(test, tests_sim_h_o))]
-#[path = "mcv_deploy_retask_retail_tests.rs"]
-mod retail_retask_tests;

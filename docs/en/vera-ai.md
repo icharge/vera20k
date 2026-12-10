@@ -5,8 +5,10 @@ game's AI with VERA's own values for some of the rules keys it reads. It sends
 teams out more often, builds more base defenses, repairs sooner and spots
 a firing Mirage Tank more often, and it builds more war factories when it has
 money to spare. In new games the Brutal VERA commander plays with the same
-starting cash, ore value, combat multipliers and production limits as a human
-of the same country. Medium, Easy and Original AI use the retail difficulty rules.
+starting cash, sell refunds, combat multipliers and production limits as a human
+of the same country, plus 1 virtual Ore Purifier (`VirtualPurifiers=1`, +25% on
+ore and gems under retail `PurifierBonus=.25`, instead of Original Brutal's 4).
+Medium, Easy and Original AI use the retail difficulty rules.
 
 VERA AI is a VERA improvement and the default. The original game's AI is one
 switch away.
@@ -61,13 +63,17 @@ Each key below is a rules key the original AI already reads. A computer that
 plays VERA AI reads VERA's value in its place; all else is the original
 game's AI and the match's rules. The values are built into the game
 (`src/rules/vera_ai.ini`); a mod or map does not change them. Lists run hardest
-first, as the rules' own lists do: Brutal, Medium, Easy.
+first, as the rules' own lists do: Brutal, Medium, Easy. Retail writes
+`TeamDelays=` easy first, and the difficulty table reads it hardest first.
+`RepairDelay=` comes from the difficulty sections, where `SetDifficulty`
+(`0x4F6EC0`) gives Hard the `[Easy]` row and Easy the `[Difficult]` row; the
+Retail column lists what each difficulty plays, hardest first.
 
 | Key | VERA AI | Retail | What it decides |
 | --- | --- | --- | --- |
 | `TeamDelays=` | 900,1500,3000 | 2000,2500,3500 | Frames between team-creation checks, so how often teams set out. The first check still adds the house's phase, 175 frames per house. |
 | `TotalAITeamCap=` | 45,35,30 | 30,30,30 | The most teams the house runs at once. |
-| `AlliedBaseDefenseCounts=` | 30,22,6 | 25,20,6 | Base defenses in an Allied base plan. |
+| `AlliedBaseDefenseCounts=` | 30,22,6 | 25,20,6 | Base-defense nodes an Allied base plan inserts. |
 | `SovietBaseDefenseCounts=` | 30,24,6 | 25,22,6 | The same for the Soviets. |
 | `ThirdBaseDefenseCounts=` | 30,24,6 | 25,22,6 | The same for Yuri. |
 | `RepairDelay=` | .01,.015,.05 | .02,.02,.05 | Minutes a damaged building waits before the house decides on its repair again. Retail has one value in each difficulty section. |
@@ -156,9 +162,11 @@ At Brutal, a VERA AI computer is played by VERA's own commander in place of
 the match's AI teams (`Brain=1,0,0`); Medium and Easy computers keep the
 teams. The commander plays as a player would: it gives its units the orders a
 player gives, its factories build what its player may build, and it sees only
-what its own units see. Its starting balance and ore deposits follow the
-player rules. It can earn an ore bonus by building or capturing a real Ore
-Purifier. Its units use the player's difficulty multipliers, including the
+what its own units see. Its starting balance follows the player rules, while
+its ore and gems deposits receive 1 virtual Ore Purifier (`VirtualPurifiers=1`,
++25% under retail `PurifierBonus=.25`, compared with 4 for Original Brutal AI),
+stacking with any real Ore Purifier it builds or captures. Its units use the
+player's difficulty multipliers, including the
 weapon firing interval. Sales pay the player's refund, and each production
 category can work on one item at a time. If a factory is lost, its order keeps
 its progress while another eligible factory remains. The commander can retry a
@@ -331,9 +339,11 @@ fall between two of those think together on the next one.
   (`HuntExposed=`). With `BlowBridges=yes`, tanks and other units with
   suitable shells can fire on a bridge carrying an enemy force. This is off
   by default. In a 96-match test round, all 15 attempts ended with the
-  bridge still standing. `AirDrops=` has its Nighthawks drop infantry by enemy
-  buildings, and `DropLessons=` has it shun a landing where a drop failed; drops
-  are off, since in matches between VERA AIs they cost more than they won.
+  bridge still standing. `AirDrops=` stages up to 3 Nighthawks loaded with
+  combat infantry (GIs, Guardian GIs, SEALs, Tanya — no engineers), randomly
+  deciding per phase whether to commit, flying together around known AA fire to
+  spaced rear-base landings and unloading simultaneously; `DropLessons=` shuns
+  landings where a drop failed.
 - **Coordinates multi-tactic play (`MultiTactics=`).** During large advances it
   splits a fast 3–6 unit flanking wing onto an outer secondary target away from
   the main front and varies main-army flanking routes even with `Routes=yes`;
@@ -442,10 +452,11 @@ All eight undecided games against the previous VERA AI were played as Yuri.
   (`base_plan_generation.rs`), extra war factories (`vera_extra_factory` in
   `ai_base_building.rs`), superweapon defense (`superweapon/fire.rs`),
   disguise detection (`combat/greatest_threat.rs`), infantry auto-deploy
-  (`techno_ai/mission_handlers.rs`), the war factory harvester's no-ore
-  miss (`vera_ai_ignores_factory_miss` in `miner/miner_system.rs`) and the
-  no-ore rescan (`miner/no_ore_rescan.rs`, run from the house update in
-  `world/house_defeat.rs`).
+  (`techno_ai/mission_handlers.rs`), the Brutal commander's virtual ore purifier
+  (`effective_purifier_count` in `miner/miner_system.rs`), the war factory
+  harvester's no-ore miss (`vera_ai_ignores_factory_miss` in
+  `miner/miner_system.rs`) and the no-ore rescan (`miner/no_ore_rescan.rs`, run
+  from the house update in `world/house_defeat.rs`).
 - `PersonalRules::original_ai` and `vera_ai::mod_scenario_root`: the Original AI
   box and the default for a mod's own rules (`AssetManager::mod_supplies`), both
   composed into the scenario's rules root.

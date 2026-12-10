@@ -54,6 +54,8 @@ impl Simulation {
 /// every object side by side before it publishes the marks.
 pub(super) fn quiet_candidate(
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
+    miners: &crate::sim::miner::MinerStore,
     slot: crate::sim::entity_store::EntitySlot,
     entity: &GameEntity,
     object: &ObjectType,
@@ -75,6 +77,8 @@ pub(super) fn quiet_candidate(
     rests(
         entity,
         entities,
+        slave_managers,
+        miners,
         slot,
         object,
         speed,
@@ -90,10 +94,16 @@ pub(super) fn quiet_candidate(
 /// `wake_slot`), so [`super::steady_ai::mark_resting_after_pass`] can skip
 /// loading its cold record on subsequent ticks while it remains steady.
 ///
-/// Only checks immutable type flags and state fields that cannot clear without
-/// a mutable hand-out to `entity` (never time-dependent fields or external
-/// stores such as `bombs`).
-pub(super) fn quiet_impossible(entity: &GameEntity, object: &ObjectType, rules: &RuleSet) -> bool {
+/// Only checks immutable type flags, entity fields a hand-out clears, and the
+/// slave manager record, whose appearance or removal wakes the entity; never
+/// time-dependent fields or other external stores such as `bombs`.
+pub(super) fn quiet_impossible(
+    entity: &GameEntity,
+    object: &ObjectType,
+    rules: &RuleSet,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
+    miners: &crate::sim::miner::MinerStore,
+) -> bool {
     object.is_gattling
         || object.turret_spins
         || object.idle_rate != 0
@@ -105,13 +115,15 @@ pub(super) fn quiet_impossible(entity: &GameEntity, object: &ObjectType, rules: 
         || entity.lifecycle.in_limbo()
         || entity.death.is_dying()
         || entity.active_tube().is_some()
-        || entity.slave_manager().is_some()
+        || slave_managers.get(entity.stable_id()).is_some()
         || entity.capture_manager().is_some()
         || entity.spawn_manager().is_some()
         || entity.cloak().is_some()
         || entity.pending_entry().is_some()
         || entity.parasite.eater().is_some()
-        || entity.miner().is_some_and(|miner| miner.harvesting())
+        || miners
+            .get(entity.stable_id())
+            .is_some_and(|miner| miner.harvesting())
         || extension_ai_acts(entity, object, rules)
 }
 
@@ -119,6 +131,8 @@ pub(super) fn quiet_impossible(entity: &GameEntity, object: &ObjectType, rules: 
 #[cfg(debug_assertions)]
 pub(super) fn check_quiet(
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
+    miners: &crate::sim::miner::MinerStore,
     bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     houses: &Houses,
@@ -141,6 +155,8 @@ pub(super) fn check_quiet(
         rests(
             entity,
             entities,
+            slave_managers,
+            miners,
             slot,
             object,
             speed,
@@ -163,6 +179,8 @@ pub(super) fn check_quiet(
 pub(crate) fn rests(
     entity: &GameEntity,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
+    miners: &crate::sim::miner::MinerStore,
     slot: crate::sim::entity_store::EntitySlot,
     object: &ObjectType,
     speed: SpeedRules<'_>,
@@ -221,7 +239,7 @@ pub(crate) fn rests(
         && !entity.navigation.destination_setter_owed()
         // The bomb, the managers and the cloak steps.
         && !bombed
-        && entity.slave_manager().is_none()
+        && slave_managers.get(entity.stable_id()).is_none()
         && entity.capture_manager().is_none()
         && entity.spawn_manager().is_none()
         && entity.cloak().is_none()
@@ -234,13 +252,16 @@ pub(crate) fn rests(
         && entity.pending_entry().is_none()
         && entity.parasite.eater().is_none()
         // UnitClass::AI's harvesting clear.
-        && entity.miner().is_none_or(|miner| !miner.harvesting())
+        && miners
+            .get(entity.stable_id())
+            .is_none_or(|miner| !miner.harvesting())
         // The fire visit's Facing slot has nothing to do.
         && super::unit_post::facing_rests(
             entity,
             entities.turret_rotation_latch_at(slot),
             object.turret_rot,
             frame,
+            rules.ra2(),
         )
         // VERA's Extra Upgrade Crates: the self-heal step heals passengers
         // that took a Healing crate.

@@ -64,6 +64,7 @@ pub(crate) struct BuildingPlacementInputView<'a> {
 /// than inferring the target from the failing event's type.
 struct SavedBuildingPlacement {
     target: BuildingPlacementTarget,
+    category: Option<crate::sim::production::ProductionCategory>,
     retry_preview: Option<BuildingPlacementPreview>,
     pending_preview: Option<BuildingPlacementPreview>,
 }
@@ -174,6 +175,7 @@ impl PreparedSavedLocalView {
         sidebar.power_mode_on = false;
         sidebar.command_bar_closed = modes.command_bar_closed;
         input.targeting_mode = self.targeting;
+        input.armed_super_weapon_building.clear();
         input.skirmish_spawn = None;
         // The preview is derived from the cursor; the next tactical frame
         // recomputes it. RESIDUAL: the BandBoxLeftUp retry copy (+1190..+1198)
@@ -343,6 +345,10 @@ pub(crate) struct MatchInputState {
     /// placement OR superweapon). Right-click clears; Options preserves it. Arming one
     /// kind clears the other.
     pub(crate) targeting_mode: Option<crate::app::types::TargetingMode>,
+    /// Closed owner for the provider building id armed from the experimental
+    /// Left Support Powers bar (`SuperWeaponPerBuilding=yes`) so firing launches
+    /// and recharges that exact silo.
+    pub(crate) armed_super_weapon_building: ArmedSuperWeaponBuilding,
     /// An unconfirmed offline chat order temporarily owns the mouse without
     /// disturbing selected units or a ready sidebar product.
     pub(crate) skirmish_spawn: Option<super::chat::SpawnOrder>,
@@ -354,6 +360,30 @@ pub(crate) struct MatchInputState {
     /// one's type: what a client module's `PlacementEnded` reports
     /// (`ui_modules`), however many render frames it missed.
     building_placement_submits: (u32, Option<String>),
+}
+
+/// Owner for the specific provider building id selected when arming a
+/// multi-silo (`SuperWeaponPerBuilding=yes`) superweapon from the experimental
+/// Left Support Powers bar.
+#[derive(Debug, Default)]
+pub(crate) struct ArmedSuperWeaponBuilding {
+    armed: Option<(String, u64)>,
+}
+
+impl ArmedSuperWeaponBuilding {
+    pub(crate) fn arm(&mut self, section: &str, building_id: Option<u64>) {
+        self.armed = building_id.map(|bid| (section.to_owned(), bid));
+    }
+
+    pub(crate) fn take_for(&mut self, section: &str) -> Option<u64> {
+        self.armed
+            .take()
+            .and_then(|(armed_sw, bid)| armed_sw.eq_ignore_ascii_case(section).then_some(bid))
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.armed = None;
+    }
 }
 
 /// `DisplayClass +0x1174`, kept here as the foundation's top-left Cell, and `+0x1181`,
@@ -709,6 +739,7 @@ impl MatchInputState {
             build_repeat: Default::default(),
             follow_target: None,
             targeting_mode: None,
+            armed_super_weapon_building: ArmedSuperWeaponBuilding::default(),
             skirmish_spawn: None,
             building_placement_preview: None,
             foundation_latch: FoundationLatch::default(),
@@ -883,6 +914,7 @@ impl MatchInputState {
         &mut self,
         sidebar: &mut crate::app::sidebar_projection::SidebarModel,
         pending_preview: Option<BuildingPlacementPreview>,
+        category: Option<crate::sim::production::ProductionCategory>,
     ) {
         if let Some(crate::app::types::TargetingMode::BuildingPlacement(target)) =
             &self.targeting_mode
@@ -898,6 +930,7 @@ impl MatchInputState {
                 );
                 self.saved_building_placement = Some(SavedBuildingPlacement {
                     target,
+                    category,
                     retry_preview: self.building_placement_preview.take(),
                     pending_preview,
                 });
@@ -932,11 +965,30 @@ impl MatchInputState {
         true
     }
 
-    /// HousePlace4FB328..4FB33F clears both current and saved building
+    /// HousePlace4FB328..4FB35A clears both current and saved building
     /// placement after successful Unlimbo and BuildingSlam.
     pub(crate) fn finish_building_placement(&mut self) {
         self.clear_building_placement();
         self.saved_building_placement = None;
+    }
+
+    /// Drop only a matching saved pending foundation after an early building
+    /// PLACE refusal (`0x004FB0E0 -> 0x004FB512`), leaving any active cursor
+    /// (`targeting_mode`) and any unrelated tab/cell pending foundation intact.
+    pub(crate) fn drop_refused_saved_building_placement(
+        &mut self,
+        category: crate::sim::production::ProductionCategory,
+        cell: (u16, u16),
+    ) {
+        if self.saved_building_placement.as_ref().is_some_and(|saved| {
+            saved.category.is_none_or(|saved_cat| saved_cat == category)
+                && saved
+                    .pending_preview
+                    .as_ref()
+                    .is_none_or(|preview| (preview.rx, preview.ry) == cell)
+        }) {
+            self.saved_building_placement = None;
+        }
     }
 
     /// Consume the ordered native lifecycle facts through this input owner.
@@ -953,6 +1005,16 @@ impl MatchInputState {
             }
             LifecycleOutput::BuildingPlacementSucceeded { owner } if local_house == Some(owner) => {
                 self.finish_building_placement();
+            }
+            // A non-sentinel building PLACE whose ready product or yard was
+            // already gone resolves nothing to retry: drop only the matching
+            // saved pending foundation without touching active targeting_mode.
+            LifecycleOutput::BuildingPlacementRefused {
+                owner,
+                category,
+                cell,
+            } if local_house == Some(owner) => {
+                self.drop_refused_saved_building_placement(category, cell);
             }
             LifecycleOutput::BuildingProductionAbandoned { owner }
             | LifecycleOutput::ConstructionYardCaptured { owner }

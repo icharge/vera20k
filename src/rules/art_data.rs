@@ -347,6 +347,13 @@ pub struct ArtEntry {
     pub is_anim_delayed_fire: bool,
     /// BuildingType+16A8, ART ReadBool461169, constructor45E0BA false.
     pub silo_damage: bool,
+    /// Phobos `Refinery.UseNormalActiveAnim=` (BuildingType ART, default
+    /// false): a refinery with it fills the ordinary `IdleAnim`/`ActiveAnim`
+    /// slots at opening and keeps them as storage changes, instead of showing
+    /// one storage-tier active anim. Read by
+    /// `BuildingTypeExt::LoadFromINIFile`; consumed by the hooks at
+    /// `0x445FE4` and `0x450DAA` (`src/Ext/Building/Hooks.Refinery.cpp`).
+    pub refinery_use_normal_active_anim: bool,
     /// Signed number of Building AI visits used by the delayed-fire latch.
     pub delayed_fire_delay: i32,
     /// SHP vehicle: walk animation frame count per facing (from `WalkFrames=`).
@@ -527,7 +534,7 @@ pub struct AnimTypeRuntimeConfig {
     /// Phobos `AnimTypeExt::HideIfNoOre_Threshold` (`src/Ext/AnimType/Body.h`,
     /// read as a `Valueable<int>` with constructor default 0): the smallest
     /// contained tiberium value at which a `HideIfNoOre=` anim still draws.
-    #[cfg(feature = "phobos")]
+    /// Read in every build; only a game with Phobos on uses it.
     pub hide_if_no_ore_threshold: i32,
     /// Fixed ARTMD `IsAnimatedTiberium=`, AnimType+0x360: constructor427530
     /// defaults false; ReadINI427D00 retains the prior bool on absent input.
@@ -754,7 +761,6 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
             tiberium_chain_reaction,
             is_tiberium,
             hide_if_no_ore,
-            #[cfg(feature = "phobos")]
             hide_if_no_ore_threshold,
             is_animated_tiberium,
             tiberium_spread_radius,
@@ -838,8 +844,13 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
         tiberium_chain_reaction.hash(state);
         is_tiberium.hash(state);
         hide_if_no_ore.hash(state);
-        #[cfg(feature = "phobos")]
-        hide_if_no_ore_threshold.hash(state);
+        // Phobos `HideIfNoOre.Threshold=`: zero is the constructor default and
+        // leaves the stock `== 0` test, so an absent key adds nothing and a
+        // stock game keeps its configuration identity.
+        if *hide_if_no_ore_threshold != 0 {
+            b"phobos-hide-if-no-ore-threshold-v1".hash(state);
+            hide_if_no_ore_threshold.hash(state);
+        }
         is_animated_tiberium.hash(state);
         tiberium_spread_radius.hash(state);
         tiberium_spawn_type.hash(state);
@@ -1162,10 +1173,11 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
         tiberium_chain_reaction: section.read_bool("TiberiumChainReaction", false),
         is_tiberium: section.read_bool("IsTiberium", false),
         hide_if_no_ore: section.read_bool("HideIfNoOre", false),
-        #[cfg(feature = "phobos")]
-        hide_if_no_ore_threshold: crate::rules::ares_switch::not_ares_read(|| {
-            section.read_ares_int("HideIfNoOre.Threshold", 0)
-        }),
+        // Phobos `AnimTypeExt::HideIfNoOre_Threshold` is a `Valueable<int>`
+        // with constructor default 0. Read in every build; ART reads do not
+        // decide the Phobos switch, so a mod that only sets this key asks for
+        // Phobos with `[General] Phobos=yes`.
+        hide_if_no_ore_threshold: section.read_phobos_int("HideIfNoOre.Threshold", 0),
         is_animated_tiberium: section.read_bool("IsAnimatedTiberium", false),
         tiberium_spread_radius: section.read_int("TiberiumSpreadRadius", 0),
         // The Type references (`TiberiumSpawnType=`, `Spawns=`, `Warhead=`,
@@ -1915,6 +1927,8 @@ impl ArtRegistry {
                     primary_fire_dual_offset,
                     is_anim_delayed_fire,
                     silo_damage: section.read_bool("SiloDamage", false),
+                    refinery_use_normal_active_anim: section
+                        .read_bool("Refinery.UseNormalActiveAnim", false),
                     delayed_fire_delay,
                     walk_frames,
                     firing_frames,

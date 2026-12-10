@@ -1,6 +1,7 @@
 //! Action6's original selector/ordinary Foot controls. Native Team/queue
 //! callbacks are bounded leaves; the connected retail test exercises their
 //! existing Rust owners, not a complete native ALL06 mission.
+use crate::sim::team_script_vm::passes::TeamRosterVm;
 use super::*;
 use crate::map::entities::EntityCategory;
 use crate::rules::rule_policy::RulePolicy;
@@ -42,6 +43,7 @@ fn all_to_hunt_action_matches_original_selector_mode_timer_and_ordinary_foot() {
     for control in controls {
         let input = &control["input"];
         let mut sim = Simulation::with_seed(31);
+        crate::sim::team_script_vm::attach(&mut sim);
         intern_rule_type_ids(&mut sim.interner, &rules);
         sim.resolve_type_handles(&rules);
         let houses: Vec<_> = native["country_priors"]
@@ -130,14 +132,16 @@ fn all_to_hunt_action_matches_original_selector_mode_timer_and_ordinary_foot() {
                 sim.substrate.entities.insert(entity);
                 if actor["team"].as_bool().unwrap() {
                     let script = sim.interner.intern("SUPPLIED_TEAM");
-                    sim.team_script_vm.register_script(
+                    sim.team_script_vm.vm_mut().register_script(
                         crate::sim::team_script_vm::TeamScriptDefinition {
                             id: script,
                             source: crate::rules::team_ai_ini::TeamAiDefinitionSource::FixedAimd,
                             actions: vec![],
                         },
                     );
-                    sim.team_script_vm.create_team(owner, script, vec![id], 0);
+                    sim.team_script_vm
+                        .vm_mut()
+                        .create_team(owner, script, vec![id], 0);
                 }
                 id
             })
@@ -320,6 +324,7 @@ fn all06_elapsed_enable_chain(with_enemy: bool) {
     let roster =
         crate::map::houses::parse_house_roster(&map.ini, &rules.color_schemes, Some(&rules));
     let mut sim = Simulation::with_seed(31);
+    crate::sim::team_script_vm::attach(&mut sim);
     crate::sim::scenario_bootstrap::initialize_map_roster_houses(
         &mut sim,
         &roster,
@@ -362,7 +367,7 @@ fn all06_elapsed_enable_chain(with_enemy: bool) {
     );
     install_team_ai_registry(
         &mut sim.interner,
-        &mut sim.team_script_vm,
+        &mut *sim.team_script_vm,
         &mut sim.trigger_runtime,
         &teams,
         &rules,
@@ -408,7 +413,7 @@ fn all06_elapsed_enable_chain(with_enemy: bool) {
         &sim.interner,
         &sim.session,
         &mut sim.scenario_rng,
-        &mut sim.team_script_vm,
+        sim.team_script_vm.vm_mut(),
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
         &mut sim.trigger_runtime,
@@ -427,7 +432,7 @@ fn all06_elapsed_enable_chain(with_enemy: bool) {
                 sim.playfield_bounds(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &mut sim.substrate.entities,
+                &mut sim.substrate.entities, &mut sim.substrate.slave_managers,
                 &mut sim.substrate.call_follow_ups,
                 &sim.substrate.voxel_anims,
                 &sim.interner,
@@ -438,7 +443,7 @@ fn all06_elapsed_enable_chain(with_enemy: bool) {
                 &sim.object_placement_scope,
                 &sim.fog,
                 &sim.house_alliances,
-                &mut sim.team_script_vm,
+                sim.team_script_vm.vm_mut(),
                 &sim.houses,
                 &sim.map,
                 &sim.ares_firestorm,

@@ -1,3 +1,4 @@
+use crate::sim::team_script_vm::passes::TeamRosterVm;
 use super::*;
 use crate::map::entities::EntityCategory;
 use crate::rules::ini_parser::IniFile;
@@ -415,6 +416,7 @@ fn damage_gates_match_original_execution() {
         let owner = victim.owner();
         let type_ref = victim.type_ref();
         let mut sim = sim_with(victim);
+        crate::sim::team_script_vm::attach(&mut sim);
         let mut house = HouseState::new(owner, 0, None, flag("human", false), 0, 10);
         house.set_player_control_for_test(flag("player_control", false));
         sim.houses.register(house);
@@ -425,7 +427,9 @@ fn damage_gates_match_original_execution() {
             )),
         );
         if flag("team", false) {
-            sim.team_script_vm.create_team(owner, type_ref, vec![1], 0);
+            sim.team_script_vm
+                .vm_mut()
+                .create_team(owner, type_ref, vec![1], 0);
         }
         let admitted = sim
             .infantry_scatter_admitted(

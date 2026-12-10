@@ -8,7 +8,7 @@
 //! a match's start drops it ([`ShellArt::release_chrome`]), and a lost
 //! device drops what holds its resources ([`ShellArt::drop_device_art`]).
 //! The pages decide which preview the box shows; this owner makes and keeps
-//! its texture.
+//! its texture, or that the map has none to show.
 
 use std::path::{Path, PathBuf};
 
@@ -40,15 +40,43 @@ pub(crate) struct ShellArt {
     in_game_pictures: PlayerPictures,
     /// The selected map's preview, drawn by Skirmish, the setup room, the
     /// co-op score page and the enlarged preview.
-    map_preview: Option<SkirmishPreviewTexture>,
+    map_preview: Option<MapPreview>,
+}
+
+/// What a page made the map preview box show.
+enum MapPreview {
+    Texture(Box<SkirmishPreviewTexture>),
+    /// Nothing, for a chooser map with no preview to show
+    /// ([`ShellArt::show_empty_map_preview`]).
+    Empty(EmptyMapPreview),
+}
+
+impl From<SkirmishPreviewTexture> for MapPreview {
+    fn from(texture: SkirmishPreviewTexture) -> Self {
+        Self::Texture(Box::new(texture))
+    }
+}
+
+/// What a chooser map's empty preview box was made for: the map, Options' HD
+/// Map Previews, the box's size, and whether the screen draws map pictures
+/// (`app::shell_maps::menus_draw_pictures`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EmptyMapPreview {
+    pub(crate) map: usize,
+    pub(crate) hd_setting: bool,
+    pub(crate) preview_box: (i32, i32),
+    pub(crate) menus_draw: bool,
 }
 
 /// The texture the map preview box shows, and what it was made from.
 pub(crate) struct SkirmishPreviewTexture {
     selected_map_idx: usize,
     texture: BatchTexture,
-    /// The size the preview box fits. VERA's HD picture uses the map's
-    /// thumbnail size when it shows the same area.
+    /// The size the preview box fits: the texture's own, or for VERA's
+    /// picture of the map the size of the map's own preview whose place it
+    /// shows, so both fill the same rectangle. For a map without an own
+    /// preview, the black awaiting its picture takes the picture's coming
+    /// shape.
     width: u32,
     height: u32,
     /// Set when the texture holds a random-map setup preview rather than a
@@ -64,6 +92,10 @@ pub(crate) struct SkirmishPreviewTexture {
     /// (`app::map_picture`) rather than the map's `[PreviewPack]`, the size
     /// of the preview box it was shrunk for.
     hd_picture: Option<(i32, i32)>,
+    /// Set when the texture is black, for a map without a `[PreviewPack]`,
+    /// while VERA's picture of the map is drawn
+    /// ([`ShellArt::show_map_awaiting_picture`]).
+    awaits_picture: bool,
     /// The picture the texture was made from, at its own size, for the
     /// enlarged preview (`frontend::preview_zoom`).
     source: DecodedPreview,
@@ -101,7 +133,17 @@ impl ShellArt {
 
     /// The map preview box's texture, while it shows one.
     pub(crate) fn map_preview(&self) -> Option<&SkirmishPreviewTexture> {
-        self.map_preview.as_ref()
+        match self.map_preview.as_ref() {
+            Some(MapPreview::Texture(texture)) => Some(texture),
+            _ => None,
+        }
+    }
+
+    fn map_preview_mut(&mut self) -> Option<&mut SkirmishPreviewTexture> {
+        match self.map_preview.as_mut() {
+            Some(MapPreview::Texture(texture)) => Some(texture),
+            _ => None,
+        }
     }
 
     /// The main menu's chrome atlas, built here unless it is there.
@@ -215,15 +257,18 @@ impl ShellArt {
     }
 
     /// A map's picture finished drawing (`app::map_picture`): a chooser
-    /// preview made with HD Map Previews on that shows the map's own preview
-    /// goes, so the page makes it again, with the picture when it is that
-    /// map's.
+    /// preview made with HD Map Previews on that shows the map's own preview,
+    /// black while it waits, or nothing, goes, so the page makes it again,
+    /// with the picture when it is that map's.
     pub(crate) fn map_picture_drawn(&mut self) {
-        if self
-            .map_preview
-            .as_ref()
-            .is_some_and(|texture| texture.hd_setting && texture.hd_picture.is_none())
-        {
+        let made_again = match &self.map_preview {
+            Some(MapPreview::Texture(texture)) => {
+                texture.hd_setting && texture.hd_picture.is_none()
+            }
+            Some(MapPreview::Empty(empty)) => empty.hd_setting,
+            None => false,
+        };
+        if made_again {
             self.map_preview = None;
         }
     }
@@ -242,8 +287,7 @@ impl ShellArt {
             return;
         };
         if self
-            .map_preview
-            .as_ref()
+            .map_preview()
             .is_some_and(|texture| texture.received_preview == Some(arrival))
         {
             return;
@@ -251,13 +295,13 @@ impl ShellArt {
         // Network admission bounds the format; the live device can request a
         // smaller edge limit, and an unavailable surface is refused.
         let preview = preview.clone();
-        self.map_preview = SkirmishPreviewTexture::upload(renderer, preview).map(|texture| {
-            SkirmishPreviewTexture {
+        self.map_preview = SkirmishPreviewTexture::upload(renderer, preview)
+            .map(|texture| SkirmishPreviewTexture {
                 received_preview: Some(arrival),
                 briefing: Some(None),
                 ..texture
-            }
-        });
+            })
+            .map(MapPreview::from);
     }
 
     /// The random-map setup dialog's generated image of `map`
@@ -275,8 +319,7 @@ impl ShellArt {
             return;
         };
         if self
-            .map_preview
-            .as_ref()
+            .map_preview()
             .is_some_and(|texture| texture.setup_preview_generation == Some(generation))
         {
             return;
@@ -286,14 +329,14 @@ impl ShellArt {
             height: preview.height,
             rgba: preview.rgba.clone(),
         };
-        self.map_preview = SkirmishPreviewTexture::upload(renderer, source).map(|texture| {
-            SkirmishPreviewTexture {
+        self.map_preview = SkirmishPreviewTexture::upload(renderer, source)
+            .map(|texture| SkirmishPreviewTexture {
                 selected_map_idx: map,
                 setup_preview_generation: Some(generation),
                 briefing: Some(None),
                 ..texture
-            }
-        });
+            })
+            .map(MapPreview::from);
     }
 
     /// `map`'s own preview, `thumbnail` at its own size, or nothing without
@@ -312,7 +355,55 @@ impl ShellArt {
                 selected_map_idx: map,
                 hd_setting,
                 ..texture
-            });
+            })
+            .map(MapPreview::from);
+    }
+
+    /// Black in the shape the picture of `map`, a map without a preview of its
+    /// own, will fill, `shape`, while VERA's picture of the map is drawn with
+    /// HD Map Previews on: the start markers stand where the picture puts
+    /// them. Nothing without a shape.
+    pub(crate) fn show_map_awaiting_picture(
+        &mut self,
+        renderer: &RendererState,
+        map: usize,
+        shape: Option<(u32, u32)>,
+    ) {
+        // One black texel, which the box stretches over that shape's
+        // rectangle as it would a picture.
+        let black = DecodedPreview {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        };
+        self.map_preview = shape
+            .filter(|&(width, height)| width != 0 && height != 0)
+            .and_then(|(width, height)| {
+                let texture = SkirmishPreviewTexture::upload(renderer, black)?;
+                Some(SkirmishPreviewTexture {
+                    selected_map_idx: map,
+                    width,
+                    height,
+                    hd_setting: true,
+                    awaits_picture: true,
+                    ..texture
+                })
+            })
+            .map(MapPreview::from);
+    }
+
+    /// Nothing, for the chooser map `empty.map`, which has no preview to show:
+    /// it stays while the page shows the box for the same ([`EmptyMapPreview`])
+    /// and goes with another preview, the page's clear, or, when made with HD
+    /// Map Previews on, a drawn picture ([`Self::map_picture_drawn`]).
+    pub(crate) fn show_empty_map_preview(&mut self, empty: EmptyMapPreview) {
+        self.map_preview = Some(MapPreview::Empty(empty));
+    }
+
+    /// Whether the box shows nothing for `empty`
+    /// ([`Self::show_empty_map_preview`]).
+    pub(crate) fn shows_empty_map_preview(&self, empty: EmptyMapPreview) -> bool {
+        matches!(&self.map_preview, Some(MapPreview::Empty(shown)) if *shown == empty)
     }
 
     /// VERA's own picture of `map` ([`picture_fits`]), for a preview box
@@ -329,7 +420,7 @@ impl ShellArt {
         preview_box: (i32, i32),
     ) {
         let texture = picture_texture(renderer, &picture, shown);
-        self.map_preview = Some(SkirmishPreviewTexture {
+        self.map_preview = Some(MapPreview::from(SkirmishPreviewTexture {
             selected_map_idx: map,
             texture,
             width: fit.0,
@@ -338,16 +429,17 @@ impl ShellArt {
             received_preview: None,
             hd_setting,
             hd_picture: Some(preview_box),
+            awaits_picture: false,
             source: picture,
             zoom: None,
             briefing: None,
-        });
+        }));
     }
 
     /// The preview's map briefing, read with `read` of its map the first
     /// time the enlarged preview shows it.
     pub(crate) fn read_map_briefing(&mut self, read: impl FnOnce(usize) -> Option<String>) {
-        if let Some(preview) = self.map_preview.as_mut()
+        if let Some(preview) = self.map_preview_mut()
             && preview.briefing.is_none()
         {
             preview.briefing = Some(read(preview.selected_map_idx));
@@ -357,7 +449,7 @@ impl ShellArt {
     /// The enlarged preview's texture of the picture, made for drawing it
     /// `shown` large unless the one there was.
     pub(crate) fn make_zoom_texture(&mut self, renderer: &RendererState, shown: (i32, i32)) {
-        let Some(preview) = self.map_preview.as_mut() else {
+        let Some(preview) = self.map_preview_mut() else {
             return;
         };
         let size = (shown.0 as u32, shown.1 as u32);
@@ -373,7 +465,7 @@ impl ShellArt {
 
     /// The enlarged preview closed: its texture goes.
     pub(crate) fn release_zoom_texture(&mut self) {
-        if let Some(preview) = self.map_preview.as_mut() {
+        if let Some(preview) = self.map_preview_mut() {
             preview.zoom = None;
         }
     }
@@ -408,6 +500,7 @@ impl SkirmishPreviewTexture {
             received_preview: None,
             hd_setting: false,
             hd_picture: None,
+            awaits_picture: false,
             source,
             zoom: None,
             briefing: None,
@@ -446,6 +539,11 @@ impl SkirmishPreviewTexture {
     /// Whether it holds the random-map setup dialog's generated image.
     pub(crate) fn is_generated(&self) -> bool {
         self.setup_preview_generation.is_some()
+    }
+
+    /// Whether it is black while VERA's picture of its map is drawn.
+    pub(crate) fn awaits_picture(&self) -> bool {
+        self.awaits_picture
     }
 
     /// Whether it is the chooser's own preview of `map`, made with HD Map
@@ -525,5 +623,61 @@ mod tests {
         assert!(!preview_fits_texture(1, 1024, 4096, 1023));
         assert!(!preview_fits_texture(1024, 1, 4095, 1024));
         assert!(!preview_fits_texture(0, 1, 0, 1024));
+    }
+
+    const EMPTY: EmptyMapPreview = EmptyMapPreview {
+        map: 3,
+        hd_setting: false,
+        preview_box: (200, 150),
+        menus_draw: true,
+    };
+
+    #[test]
+    fn an_empty_map_preview_stays_only_for_what_it_was_made_for() {
+        let mut art = ShellArt::default();
+        assert!(!art.shows_empty_map_preview(EMPTY), "a box not made yet");
+        art.show_empty_map_preview(EMPTY);
+        assert!(art.shows_empty_map_preview(EMPTY));
+        assert!(art.map_preview().is_none(), "nothing to draw or enlarge");
+        for other in [
+            EmptyMapPreview { map: 4, ..EMPTY },
+            EmptyMapPreview {
+                hd_setting: true,
+                ..EMPTY
+            },
+            EmptyMapPreview {
+                preview_box: (200, 151),
+                ..EMPTY
+            },
+            EmptyMapPreview {
+                menus_draw: false,
+                ..EMPTY
+            },
+        ] {
+            assert!(!art.shows_empty_map_preview(other), "{other:?}");
+        }
+        art.clear_map_preview();
+        assert!(!art.shows_empty_map_preview(EMPTY), "the page's clear");
+    }
+
+    #[test]
+    fn a_drawn_picture_ends_an_empty_map_preview_made_with_hd_map_previews_on() {
+        let mut art = ShellArt::default();
+        art.show_empty_map_preview(EMPTY);
+        art.map_picture_drawn();
+        assert!(
+            art.shows_empty_map_preview(EMPTY),
+            "no picture shows with HD off"
+        );
+        let hd = EmptyMapPreview {
+            hd_setting: true,
+            ..EMPTY
+        };
+        art.show_empty_map_preview(hd);
+        art.map_picture_drawn();
+        assert!(
+            !art.shows_empty_map_preview(hd),
+            "the picture can be this map's"
+        );
     }
 }

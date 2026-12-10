@@ -2,6 +2,8 @@
 //! Find_Path, its hierarchy/precheck, A* and both native finishing owners.
 //! This contrast is not a native whole-route golden; exact arithmetic and
 //! coefficient/Team reader/getter controls are pinned in astar_threat_inputs.
+use crate::sim::team_script_vm::passes::SimTeamMembership;
+use crate::sim::team_script_vm::passes::TeamRosterVm;
 use super::*;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::rule_policy::RulePolicy;
@@ -78,6 +80,7 @@ fn live_avoid_threats_membership_reads_admitted_house_grid_through_search_and_sn
     let (mut sim, rules, registry) = crate::sim::world::entry_test_fixture::fixture_with_rules(
         "[VehicleTypes]\n0=MTNK\n[MTNK]\nStrength=400\nSpeed=6\nSpeedType=Track\nMovementZone=Normal\nThreatPosed=100\nLocomotor={4A582741-9839-11D1-B709-00A024DDAFD1}\n",
     );
+    crate::sim::team_script_vm::attach(&mut sim);
     let american = sim.interner.intern("Americans");
     let russian = sim.interner.intern("Russians");
     for owner in [american, russian] {
@@ -130,14 +133,14 @@ fn live_avoid_threats_membership_reads_admitted_house_grid_through_search_and_sn
     let (vm, diagnostics) =
         TeamScriptVm::from_ini_registry(&team_registry, &mut sim.interner, &rules);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    sim.team_script_vm = vm;
+    sim.team_script_vm = vm.into();
     let team_type = sim.interner.get("AVOID").unwrap();
     let team = create_team(
         sim.object_placement_scope_depth(),
         &sim.interner,
         &sim.session,
         &mut sim.scenario_rng,
-        &mut sim.team_script_vm,
+        sim.team_script_vm.vm_mut(),
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
         &mut sim.trigger_runtime,
@@ -150,7 +153,7 @@ fn live_avoid_threats_membership_reads_admitted_house_grid_through_search_and_sn
         sim.playfield_bounds(),
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
-        &mut sim.substrate.entities,
+        &mut sim.substrate.entities, &mut sim.substrate.slave_managers,
         &mut sim.substrate.call_follow_ups,
         &sim.substrate.voxel_anims,
         &sim.interner,
@@ -161,7 +164,7 @@ fn live_avoid_threats_membership_reads_admitted_house_grid_through_search_and_sn
         &sim.object_placement_scope,
         &sim.fog,
         &sim.house_alliances,
-        &mut sim.team_script_vm,
+        sim.team_script_vm.vm_mut(),
         &sim.houses,
         &sim.map,
         &sim.ares_firestorm,
@@ -189,6 +192,7 @@ fn live_avoid_threats_membership_reads_admitted_house_grid_through_search_and_sn
         .collect::<Vec<_>>();
     let bytes = GameSnapshot::save(&sim, 0, 0, "AvoidThreats Move prestate", 0);
     let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
+    crate::sim::team_script_vm::attach(&mut restored);
     restored.restore_after_snapshot_load().unwrap();
     restored.rebuild_caches_after_load(
         terrain,
