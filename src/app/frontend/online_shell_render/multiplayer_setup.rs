@@ -696,62 +696,33 @@ pub fn render_multiplayer_setup(
         };
         let chat_style = GuiStyle {
             rows_of: Some(&chat_rows),
-            control_lists: true,
+            solid_lists: layout.chat_log_expanded(),
             text_factor: Some(scale.factor() * layout.chat_text_scale()),
             rgb: label_rgb,
             ..GuiStyle::default()
         };
         if layout.chat_log.h > 0 {
+            if layout.chat_log_expanded() {
+                // Text is composited after control sprites, so an opaque
+                // panel alone cannot cover roster labels underneath it.
+                // Drop those underlying text draws where their clip overlaps
+                // the expanded chat rectangle; chat rows are appended after.
+                let panel = layout.chat_log;
+                texts.retain(|draw| {
+                    let clip = draw.scissor;
+                    let left = clip.x as i32;
+                    let top = clip.y as i32;
+                    let right = left + clip.w as i32;
+                    let bottom = top + clip.h as i32;
+                    right <= panel.x
+                        || left >= panel.x + panel.w
+                        || bottom <= panel.y
+                        || top >= panel.y + panel.h
+                });
+            }
             let chat = paint_ids(page_root, &[CHAT_LOG], scale, chat_style);
             controls.extend(chat.lane(Material::Controls).copied());
             texts.extend(chat.texts);
-        }
-        // Expand/collapse the transcript without giving up room in the
-        // editable chat line. The button is drawn here with the same sliced
-        // art as the other small room controls.
-        let toggle_style = GuiStyle {
-            buttons: ButtonArt::ModalSliced,
-            rgb: ROOM_TEXT_RGB,
-            ..room_style
-        };
-        let toggle = paint_ids(page_root, &[CHAT_LOG_TOGGLE], scale, toggle_style);
-        controls.extend(toggle.lane(Material::Controls).copied());
-        // The retail bitmap font has no dependable plus/minus glyph. Draw a
-        // crisp geometric mark over the button face instead of shrinking or
-        // substituting an unrelated character.
-        let toggle_rect = scale.base_rect(layout.chat_log_toggle);
-        let mark_w = 8;
-        let mark_h = 8;
-        let stroke = 2;
-        let mark_x = toggle_rect.x + (toggle_rect.w - mark_w) / 2;
-        let mark_y = toggle_rect.y + (toggle_rect.h - mark_h) / 2;
-        let horizontal = scale.scale_rect(RectPx::new(
-            mark_x,
-            mark_y + (mark_h - stroke) / 2,
-            mark_w,
-            stroke,
-        ));
-        super::chrome::push_solid_rect_px(
-            &mut controls,
-            atlas.white_pixel,
-            horizontal,
-            ROOM_TEXT_RGB,
-            SHELL_CONTROL_TEXT_DEPTH,
-        );
-        if !ui.chat_log_expanded {
-            let vertical = scale.scale_rect(RectPx::new(
-                mark_x + (mark_w - stroke) / 2,
-                mark_y,
-                stroke,
-                mark_h,
-            ));
-            super::chrome::push_solid_rect_px(
-                &mut controls,
-                atlas.white_pixel,
-                vertical,
-                ROOM_TEXT_RGB,
-                SHELL_CONTROL_TEXT_DEPTH,
-            );
         }
         if !sliding {
             if let Some(preview) = shell_art.map_preview() {
