@@ -1005,6 +1005,7 @@ pub fn view(
                 // does, the room shows no hourglass, grey ping bars and no
                 // country flag.
                 busy: None,
+                ai: ai.is_some(),
                 ping_ms: None,
                 locale: human.and_then(|(_, human)| {
                     ctx.wol

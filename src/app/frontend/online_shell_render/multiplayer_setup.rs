@@ -576,7 +576,8 @@ pub fn render_multiplayer_setup(
             else {
                 return false;
             };
-            roster_random_marker(column, choice)
+            matches!(column, SetupColumn::Start | SetupColumn::Team)
+                || roster_random_marker(column, choice)
         };
         // VERA's roster's cells show only their value or swatch.
         let combo_style = GuiStyle {
@@ -620,7 +621,7 @@ pub fn render_multiplayer_setup(
             (
                 ids(&|id| faced(id) && !team_bar(id) && colour(id)),
                 GuiStyle {
-                    square_swatch: true,
+                    square_swatch: false,
                     ..face_style
                 },
             ),
@@ -1193,6 +1194,10 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
     }
     if let Some(row) = painted_row(id, ROW_PING) {
         let icon = view.row_icons[row].as_ref()?;
+        if icon.ai {
+            return None;
+        }
+        icon.ping_ms?;
         return Some(Picture::Ping(ping_level(icon.ping_ms)));
     }
     if let Some(row) = painted_row(id, ROW_COUNTRY) {
@@ -1442,6 +1447,7 @@ mod tests {
                     accepted: false,
                     badge: Some("badge-12"),
                     busy: Some(RoomBusy::ScoreScreen),
+                    ai: false,
                     ping_ms: Some(400),
                     locale,
                     local: false,
@@ -1465,6 +1471,14 @@ mod tests {
             room_picture(&known, i32::from(ROW_PING)),
             Some(Picture::Ping(1))
         ));
+        let mut no_ping = known.clone();
+        no_ping.row_icons[0].as_mut().unwrap().ping_ms = None;
+        assert!(room_picture(&no_ping, i32::from(ROW_PING)).is_none());
+        let mut ai_ping = known.clone();
+        let ai = ai_ping.row_icons[0].as_mut().unwrap();
+        ai.ai = true;
+        ai.ping_ms = Some(400);
+        assert!(room_picture(&ai_ping, i32::from(ROW_PING)).is_none());
         assert!(matches!(
             room_picture(&known, i32::from(ROW_COUNTRY)),
             Some(Picture::CountryFlag("flag/us"))

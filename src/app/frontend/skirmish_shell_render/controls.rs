@@ -716,10 +716,11 @@ pub fn paint_control(
                     let face = combo_face_rect(rect, scale);
                     let arrow_bounds = scale.derive_rect(face, |face| {
                         RectPx::new(
-                            face.x + face.w - vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W,
-                            face.y,
-                            vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W,
-                            face.h,
+                            face.x + face.w - vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W
+                                + 1,
+                            face.y + 1,
+                            vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W - 2,
+                            (face.h - 2).max(0),
                         )
                     });
                     push_entry_fitted(
