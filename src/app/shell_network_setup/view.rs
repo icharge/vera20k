@@ -1145,9 +1145,8 @@ pub fn view(
         pages: listing.pages,
         places: listing.places,
         country_flags: dialog.wol()
-            && frontend
+            && ctx
                 .wol
-                .as_ref()
                 .is_some_and(|wol| wol.shows_roster_country_flags()),
         dialog,
         locked: protocol.locked,
