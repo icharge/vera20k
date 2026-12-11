@@ -163,16 +163,16 @@ const ROSTER_SWATCH_LIST_W: i32 = 40;
 const TEAM_BAR_ROW_H: i32 = 25;
 const TEAM_BAR_MENU_ROW_H: i32 = 30;
 const TEAM_BAR_INSET: i32 = 8;
-const TEAM_BAR_GAP: i32 = 12;
-const TEAM_BAR_LABEL: RectPx = RectPx::new(0, 3, 90, 18);
-const TEAM_BAR_TRACKBAR: RectPx = RectPx::new(92, 4, 151, 17);
-/// The team bar's trackbar window: the room's 129x21 half again as wide,
+const TEAM_BAR_GAP: i32 = 8;
+const TEAM_BAR_LABEL: RectPx = RectPx::new(0, 3, 60, 18);
+const TEAM_BAR_TRACKBAR: RectPx = RectPx::new(64, 4, 130, 17);
+/// The team bar's trackbar window: wider than the room's 129x21 control,
 /// its plaque the same, so its rail is longer. It has its own frame
 /// (`render::skirmish_shell_chrome::TRACKBAR_FRAMES`).
-const TEAM_BAR_TRACKBAR_WINDOW: (i32, i32) = (194, 21);
+const TEAM_BAR_TRACKBAR_WINDOW: (i32, i32) = (172, 21);
 /// The host's lists at the shell's own size, on a face the shell has art
 /// for (`combo_face_150`).
-const TEAM_BAR_MENU: RectPx = RectPx::new(0, 3, 150, 24);
+const TEAM_BAR_MENU: RectPx = RectPx::new(0, 3, 132, 24);
 /// The chat's log ends here, its edit line under it.
 const CHAT_LOG_BOTTOM: i32 = 526;
 
@@ -892,6 +892,9 @@ pub struct SetupRowIcon {
     /// hourglass in the shared left-gutter icon slot and the state in the bottom bar. `None`
     /// when the server sends nothing, and nothing shows.
     pub busy: Option<RoomBusy>,
+    /// This row belongs to a computer player. Latency bars are for human
+    /// room members only, even if a server supplies a ping value for the slot.
+    pub ai: bool,
     /// The player's round-trip time in milliseconds, from the server; the
     /// ping picture and the bottom bar. `None` when unknown.
     pub ping_ms: Option<u16>,
@@ -1612,6 +1615,9 @@ impl MultiplayerSetupLayout {
         let rects = layout_data::place(section, scale, width, height);
         let at = |id| rects.get(id).unwrap_or_default();
         page.title = at(0x694);
+        if host {
+            page.title.y -= scale.scale_rect(RectPx::new(0, 0, 0, 2)).h;
+        }
         page.status_help = at(0x695);
         let combos = std::array::from_fn(|row| {
             std::array::from_fn(|column| {
@@ -2084,7 +2090,7 @@ impl MultiplayerSetupLayout {
                 let side_picture = scale.derive_rect(side, |side| {
                     RectPx::new(
                         side.x + SIDE_PICTURE_AT,
-                        side.y + 1 + vertical_offset,
+                        side.y + vertical_offset,
                         SIDE_PICTURE_W,
                         side.h - 2,
                     )
@@ -3349,6 +3355,16 @@ mod tests {
     }
 
     #[test]
+    fn host_room_heading_is_raised_two_pixels() {
+        let layout =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+        let authored = layout_data::place("0xC2", layout.page.scale, 800, 600)
+            .get(0x694)
+            .expect("host heading");
+        assert_eq!(layout.page.title.y, authored.y - 2);
+    }
+
+    #[test]
     fn the_room_looks_for_each_maps_briefing_once() {
         let mut room = MultiplayerSetupState::default();
         assert!(room.first_briefing_check("normandy.yrm"));
@@ -3668,6 +3684,7 @@ mod tests {
             accepted: false,
             badge: None,
             busy: None,
+            ai: false,
             ping_ms: None,
             locale,
             local: false,
@@ -3714,7 +3731,18 @@ mod tests {
             for layout in [&collapsed, &expanded] {
                 let team_bar = layout.team_bar.expect("modern host team bar");
                 assert!(team_bar.x + team_bar.w <= layout.chat_log.x);
-                assert_eq!(team_bar.y + team_bar.h, layout.chat.y + layout.chat.h);
+                // push_new_edit paints its frame 2px above and 3px below
+                // the logical chat rect. Compare the team bar with that
+                // visible edge, allowing one pixel for scaled rounding.
+                let chat_frame = layout.page.scale.derive_rect(layout.chat, |chat| {
+                    RectPx::new(chat.x - 2, chat.y - 2, chat.w + 5, chat.h + 5)
+                });
+                let team_bar_bottom = team_bar.y + team_bar.h;
+                let chat_frame_bottom = chat_frame.y + chat_frame.h;
+                assert!(
+                    team_bar_bottom.abs_diff(chat_frame_bottom) <= 1,
+                    "team bar bottom {team_bar_bottom}, painted chat frame bottom {chat_frame_bottom}"
+                );
             }
             assert!(expanded.chat_hover_area_contains(
                 expanded.chat_log.x + expanded.chat_log.w / 2,
@@ -3738,6 +3766,7 @@ mod tests {
             accepted: false,
             badge: None,
             busy: None,
+            ai: false,
             ping_ms: None,
             locale: Some(2),
             local: false,
@@ -3892,7 +3921,7 @@ mod tests {
         let mut layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
         layout.arrange_roster(&places, &headers);
 
-        for (position, expected_offset) in [(1, 2), (2, 3), (3, 4)] {
+        for (position, expected_offset) in [(1, 1), (2, 2), (3, 3)] {
             assert_eq!(
                 layout.side_picture[position].y - layout.roster_rows[position].y,
                 expected_offset,
@@ -3948,7 +3977,7 @@ mod tests {
                     let expected_y = layout
                         .page
                         .scale
-                        .scale_rect(RectPx::new(0, place.y + 1 + row_offset, 0, 0))
+                        .scale_rect(RectPx::new(0, place.y + row_offset, 0, 0))
                         .y;
                     assert_eq!(
                         layout.side_picture[position].y, expected_y,
@@ -3972,6 +4001,7 @@ mod tests {
                 accepted: false,
                 badge: None,
                 busy: None,
+                ai: false,
                 ping_ms: None,
                 locale: None,
                 local: false,
@@ -4176,7 +4206,7 @@ mod tests {
         let small = popup_layout.control_scale(TEAM_COUNT);
         let base = small.base_rect(teams);
         assert!(
-            base.w > 190
+            base.w == TEAM_BAR_TRACKBAR_WINDOW.0
                 && crate::ui::shell::trackbar_frames::drawn_trackbar_frame_slot(
                     true, base.w, base.h, small
                 )
@@ -4196,6 +4226,26 @@ mod tests {
         no_teams.fit_team_bar(dialog(true, SetupFlavor::Wol, true), false, true);
         let room = no_teams.control_rect(ROOM_SIZE).unwrap();
         assert!(room.w > 0 && no_teams.team_bar.unwrap().y < room.y);
+        let no_teams_bar = no_teams.team_bar.unwrap();
+        assert!(
+            room.x >= no_teams_bar.x && room.x + room.w <= no_teams_bar.x + no_teams_bar.w,
+            "Room size {room:?} escapes team bar {no_teams_bar:?}"
+        );
+        assert!(room.y >= no_teams_bar.y && room.y + room.h <= no_teams_bar.y + no_teams_bar.h);
+        let room_base = small.base_rect(room);
+        let room_frame = small.scale_rect(RectPx::new(
+            room_base.x - 2,
+            room_base.y - 2,
+            TEAM_BAR_TRACKBAR_WINDOW.0,
+            TEAM_BAR_TRACKBAR_WINDOW.1,
+        ));
+        assert!(
+            room_frame.x >= no_teams_bar.x
+                && room_frame.x + room_frame.w <= no_teams_bar.x + no_teams_bar.w
+                && room_frame.y >= no_teams_bar.y
+                && room_frame.y + room_frame.h <= no_teams_bar.y + no_teams_bar.h,
+            "Room size frame {room_frame:?} escapes team bar {no_teams_bar:?}"
+        );
         assert_eq!(no_teams.control_rect(TEAM_COUNT).unwrap().w, 0);
         assert_eq!(no_teams.control_rect(TEAM_MENU), None);
         assert!(no_teams.control_rect(SEAT_MENU).is_some());
