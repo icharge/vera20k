@@ -680,6 +680,10 @@ pub fn render_multiplayer_setup(
         let chat_edit = GuiStyle {
             focus_of: Some(&chat_focus),
             caret_of: Some(&chat_caret),
+            // A whole authored pixel scales to two device pixels at 1.8x,
+            // but the reference leaves a one-device-pixel-wide frame
+            // adjustment beyond the 1.2x layout.
+            edit_frame_right_px: (scale.factor() - 1.2).max(0.0).round() as i32,
             #[cfg(not(target_os = "android"))]
             ime_target: Some(crate::app::types::ImeTarget::SetupChat),
             rgb: label_rgb,
