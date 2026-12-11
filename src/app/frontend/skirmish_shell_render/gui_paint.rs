@@ -397,7 +397,7 @@ pub struct GuiStyle<'a> {
     /// The buttons' art and caption.
     pub buttons: ButtonArt,
     /// Grey the disabled MNBTTN face for room Join/Watch controls only.
-    pub(crate) grey_disabled_sliced_buttons: bool,
+    pub grey_disabled_sliced_buttons: bool,
     /// A button's own art by its `Id`, in place of `buttons`.
     pub art_of: Option<&'a dyn Fn(i32) -> Option<ButtonArt>>,
     /// The host's text for a node by its `Id` (a status, a name), in place
@@ -462,7 +462,7 @@ pub struct GuiStyle<'a> {
     pub rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
     /// A face caption's host colour by its `Id`, independent of a cell's
     /// highlight/ring colour (for example a busy roster name).
-    pub(crate) text_rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
+    pub text_rgb_of: Option<&'a dyn Fn(i32) -> Option<[f32; 3]>>,
     /// The picture an `Image` node or an image button shows by its `Id`,
     /// in place of its `Art` flag.
     pub picture_of: Option<&'a dyn Fn(i32) -> Option<Picture>>,
@@ -477,14 +477,14 @@ pub struct GuiStyle<'a> {
     pub clipped_faces: bool,
     /// A text is squeezed to its node's width (and only then cut) instead of
     /// overflowing: VERA's roster's column headings, each over its own cell.
-    pub(crate) fit_text: bool,
+    pub fit_text: bool,
     /// A combo's colour swatch is a 12x12 chip in the field, not the whole
     /// field stretched (VERA's roster's Colour cell).
-    pub(crate) square_swatch: bool,
+    pub square_swatch: bool,
     /// A combo's face is a horizontal 3-slice of the widest face art that
     /// fits, keeping its bevel ends, rather than the whole face stretched
     /// (VERA's roster's cells).
-    pub(crate) slice_face: bool,
+    pub slice_face: bool,
     /// Owner-draw combos, by id, whose face centres its caption left of the
     /// arrow. None on every page but VERA's wide Skirmish.
     pub centred_faces: Option<&'a dyn Fn(i32) -> bool>,
@@ -493,7 +493,7 @@ pub struct GuiStyle<'a> {
     /// rect for its hits and its caret's scrolling.
     pub edit_inset: Option<i32>,
     /// Physical-pixel right-edge correction for scaled NewEdit frame art.
-    pub(crate) edit_frame_right_px: i32,
+    pub edit_frame_right_px: i32,
     /// An edit's hint by its `Id` while it shows nothing (the host's word),
     /// with its left inset in base pixels: drawn in the edit's rect less
     /// that inset, vertically centred in the style's colour, after the

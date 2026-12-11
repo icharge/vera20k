@@ -298,12 +298,6 @@ pub fn apply_action(
             }
             Ok(())
         }
-        SetupAction::ToggleChatLog => {
-            if let Some(ui) = multiplayer_setup.as_mut() {
-                ui.chat_log_expanded = !ui.chat_log_expanded;
-            }
-            Ok(())
-        }
         SetupAction::Toggle { control } => toggle(
             renderer,
             wol.as_ref(),

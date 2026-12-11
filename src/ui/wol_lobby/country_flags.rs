@@ -1,9 +1,9 @@
 //! Country images for WOL:Locale02 through WOL:Locale37, in protocol order.
 
-pub(crate) const WIDTH: i32 = 16;
-pub(crate) const HEIGHT: u32 = 16;
+pub const WIDTH: i32 = 16;
+pub const HEIGHT: u32 = 16;
 
-pub(crate) const IMAGES: [&str; 36] = [
+pub const IMAGES: [&str; 36] = [
     "flag/us", "flag/ca", "flag/gb", "flag/de", "flag/fr", "flag/es", "flag/nl", "flag/be",
     "flag/at", "flag/ch", "flag/it", "flag/dk", "flag/se", "flag/no", "flag/fi", "flag/il",
     "flag/za", "flag/jp", "flag/kr", "flag/cn", "flag/sg", "flag/tw", "flag/my", "flag/au",
@@ -11,7 +11,7 @@ pub(crate) const IMAGES: [&str; 36] = [
     "flag/pt", "flag/mx", "flag/ru", "flag/tr",
 ];
 
-pub(crate) fn for_locale(locale: i32) -> Option<&'static str> {
+pub fn for_locale(locale: i32) -> Option<&'static str> {
     let index = usize::try_from(locale.checked_sub(2)?).ok()?;
     IMAGES.get(index).copied()
 }

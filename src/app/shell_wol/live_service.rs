@@ -34,6 +34,7 @@ use std::sync::{
 };
 
 pub use crate::app::lobby_http::lobby_get;
+use crate::app::lobby_http::PUBLIC_LOBBY_URL;
 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
 use crate::app::lobby_http::DEFAULT_LOBBY_URL;
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -421,7 +422,7 @@ pub struct LiveService {
 }
 
 impl LiveService {
-    pub(super) fn shows_roster_country_flags(&self) -> bool {
+    pub fn shows_roster_country_flags(&self) -> bool {
         !self.lobby.eq_ignore_ascii_case(PUBLIC_LOBBY_URL)
     }
 }
