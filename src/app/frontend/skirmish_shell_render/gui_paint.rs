@@ -492,6 +492,8 @@ pub struct GuiStyle<'a> {
     /// its one-pixel resource frame, BC6's chat); the node keeps the whole
     /// rect for its hits and its caret's scrolling.
     pub edit_inset: Option<i32>,
+    /// Physical-pixel right-edge correction for scaled NewEdit frame art.
+    pub(crate) edit_frame_right_px: i32,
     /// An edit's hint by its `Id` while it shows nothing (the host's word),
     /// with its left inset in base pixels: drawn in the edit's rect less
     /// that inset, vertically centred in the style's colour, after the
@@ -569,6 +571,7 @@ impl Default for GuiStyle<'_> {
             slice_face: false,
             centred_faces: None,
             edit_inset: None,
+            edit_frame_right_px: 0,
             hint_of: None,
             edit_face_of: None,
             empty_of: None,
@@ -1746,6 +1749,7 @@ pub fn paint_gui_into(
                             caret,
                             rgb,
                             depth,
+                            style.edit_frame_right_px,
                             scale,
                         )
                     });

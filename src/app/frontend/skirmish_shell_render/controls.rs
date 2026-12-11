@@ -133,9 +133,11 @@ pub fn push_new_edit(
     caret_visible: bool,
     rgb: [f32; 3],
     text_depth: f32,
+    frame_right_px: i32,
     scale: ShellScale,
 ) {
     let frame = scale.derive_rect(rect, |r| RectPx::new(r.x - 2, r.y - 2, r.w + 5, r.h + 5));
+    let frame = RectPx::new(frame.x, frame.y, frame.w + frame_right_px, frame.h);
     let field = scale.derive_rect(rect, |r| RectPx::new(r.x + 2, r.y, r.w - 1, r.h + 1));
     let (rects, look) = ((frame, field), (caret_visible, rgb, text_depth));
     push_framed_edit(

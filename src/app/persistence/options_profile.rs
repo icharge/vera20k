@@ -80,13 +80,17 @@ pub const VERA_LAUNCH_WINDOW_SIZE: ScreenSize = ScreenSize {
 
 /// The size the player's window opens at, and the Esc menu's Set Window Size
 /// button and Full Screen going off return to, for gamemd's startup shell
-/// size: [`VERA_LAUNCH_WINDOW_SIZE`] for the 800x600 shell, while the 640x480
-/// one a player asks for with `AllowModeToggle` stays.
+/// size: [`VERA_LAUNCH_WINDOW_SIZE`] for the 800x600 shell. The shell may still
+/// load its internal 640x480 art path, but VERA's player window is at least
+/// 800x600.
 pub fn player_launch_window_size(startup_shell_screen: ScreenSize) -> ScreenSize {
     if startup_shell_screen == RETAIL_SHELL_SIZE {
         VERA_LAUNCH_WINDOW_SIZE
     } else {
-        startup_shell_screen
+        ScreenSize {
+            width: startup_shell_screen.width.max(RETAIL_SHELL_SIZE.width),
+            height: startup_shell_screen.height.max(RETAIL_SHELL_SIZE.height),
+        }
     }
 }
 
@@ -599,7 +603,7 @@ impl Default for RetailOptionsProfile {
             fix_original_bugs: false,
             skirmish_cheats: false,
             superweapon_limit: 0,
-        superweapon_limits: std::collections::BTreeMap::new(),
+            superweapon_limits: std::collections::BTreeMap::new(),
             wasm_budget: 0,
             autosave_minutes: 0,
             save_compression: false,
@@ -2408,6 +2412,37 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
+
+    #[test]
+    fn player_window_size_never_offers_the_retail_640_by_480_mode() {
+        assert_eq!(
+            player_launch_window_size(ScreenSize {
+                width: 640,
+                height: 480,
+            }),
+            RETAIL_SHELL_SIZE
+        );
+        assert_eq!(
+            player_launch_window_size(ScreenSize {
+                width: 640,
+                height: 720,
+            }),
+            ScreenSize {
+                width: 800,
+                height: 720,
+            }
+        );
+        assert_eq!(
+            player_launch_window_size(ScreenSize {
+                width: 1280,
+                height: 720,
+            }),
+            ScreenSize {
+                width: 1280,
+                height: 720,
+            }
+        );
+    }
 
     #[test]
     fn client_font_round_trips_and_defaults_to_classic() {

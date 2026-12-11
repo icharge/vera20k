@@ -153,7 +153,6 @@ const ROSTER_JOIN_CHAR_W: i32 = 6;
 /// The arrow reserve at a cell's right end, and the gap a roster row keeps
 /// between its ping and it.
 const COMBO_ARROW_RESERVE: i32 = 20;
-const PING_ARROW_GAP: i32 = 3;
 /// A list opened from VERA's roster is at least as wide as its widest text,
 /// with this margin at each side, and as a colour swatch this wide.
 const ROSTER_LIST_MARGIN: i32 = 3;
@@ -1887,6 +1886,13 @@ impl MultiplayerSetupLayout {
         self.roster_clip_bottom = log_bottom - CHAT_LOG_REST_H - CHAT_DRAWER_GAP - my;
         self.chat_log = base(chat_x, log_top, chat_width, log_bottom - log_top);
         self.arrange_team_bar(true, host, host);
+        // Use the scrollbar child geometry itself as the right-column anchor.
+        // The two pixels at its right are the list frame; the light line is
+        // the track's shared visible edge.
+        let roster_scroll =
+            ShellListGeometry::scrollbar_rect(self.roster_area, ListMetrics::scaled(scale), 1);
+        let shared_right = roster_scroll.x + roster_scroll.w - 2;
+        self.chat_log.w += shared_right - (self.chat_log.x + self.chat_log.w);
         if chat_log_expanded {
             // Align the visible list frame to the roster frame using the
             // already-scaled roster edge, avoiding a second rounding of its
@@ -1909,14 +1915,27 @@ impl MultiplayerSetupLayout {
             emote.y -= 3;
         }
         if online {
+            // The atlas sprite sits a couple of authored pixels inside its
+            // control rectangle. Preserve the established 800/1280 placement;
+            // compensate only for the extra scale rounding at larger sizes.
+            let button_rounding = scale.scale_rect(RectPx::new(0, 0, 2, 0)).w - 2;
+            if let Some(emote) = &mut self.emote {
+                emote.x += button_rounding;
+                self.chat.w += button_rounding;
+            }
             // Keep the edit frame aligned with the transcript. Its retail
             // frame paints one pixel to the left of the control rect, so
             // compensate there and reclaim four authored pixels from the
             // native emote slot for the reference's narrow input-to-key gap.
             let input_inset = scale.scale_rect(RectPx::new(0, 0, 1, 0)).w;
             let input_extension = scale.scale_rect(RectPx::new(0, 0, 4, 0)).w;
+            // At the 1.8x layout and above, scaling those four authored pixels
+            // widens the physical gap beyond the four-pixel reference. Keep
+            // the 800/1280 captures intact and compensate for the excess
+            // relative to the established 1.2x baseline.
+            let input_gap_rounding = ((scale.factor() - 1.2).max(0.0) * 4.0).round() as i32;
             self.chat.x += input_inset;
-            self.chat.w += input_extension;
+            self.chat.w += input_extension + input_gap_rounding;
         }
         // The status line along the bottom from the window's left edge.
         self.page.status_help = scale.derive_rect(self.page.status_help, |line| {
@@ -2089,16 +2108,11 @@ impl MultiplayerSetupLayout {
                         player.h,
                     )
                 });
-                let compact_ping = self.compact_ping_after_rank();
                 self.row_ping[position] = scale.derive_rect(player, |player| {
-                    let x = if compact_ping {
-                        // At the compact size, put signal bars directly after
-                        // the rank/status slot, before the player's name.
-                        player.x
-                    } else {
-                        player.x + player.w - ROW_ICON_W - COMBO_ARROW_RESERVE - PING_ARROW_GAP
-                    };
-                    RectPx::new(x, player.y, ROW_ICON_W, player.h)
+                    // The ping keeps the same scaled icon slot it had at the
+                    // right of wide rows; only its position moves. At 800x600
+                    // this is already the existing mini-icon position.
+                    RectPx::new(player.x, player.y, ROW_ICON_W, player.h)
                 });
             }
         }
@@ -2159,26 +2173,11 @@ impl MultiplayerSetupLayout {
         self.roster.then(|| self.row_ping[row])
     }
     /// In VERA's roster, the name starts just inside its field because the
-    /// rank/status pictures live in the left gutter. Its right inset stays
-    /// past the ping, consistently across rows.
+    /// rank/status pictures and the optional signal icon live in the left
+    /// gutter. The fixed signal slot keeps the name start the same in every
+    /// row, whether or not ping data is available.
     pub fn name_inset(&self, _view: &SetupView, _row: usize) -> RectPx {
-        if self.compact_ping_after_rank() {
-            // The rank/status and signal bars now sit to the left of the
-            // name, so only a small right pad is needed.
-            RectPx::new(ROW_ICON_W + 5, 0, 2, 0)
-        } else {
-            RectPx::new(
-                5,
-                0,
-                COMBO_ARROW_RESERVE + PING_ARROW_GAP + ROW_ICON_W + 2,
-                0,
-            )
-        }
-    }
-    /// At the compact room size, the ping bars follow the rank/status icon in
-    /// the left gutter. Wider layouts keep the bars at the name's right end.
-    fn compact_ping_after_rank(&self) -> bool {
-        self.roster && self.page.scale.factor() <= 1.0
+        RectPx::new(ROW_ICON_W + 5, 0, 2, 0)
     }
     /// Make room for navigation only on an extended roster. Resource placement
     /// of all ordinary <=8-player dialogs remains unchanged.
@@ -3747,9 +3746,11 @@ mod tests {
         assert_eq!(control_rect(&view, &layout, ROW_COUNTRY), None);
     }
 
-    /// Compact rows place ping after rank; wide rows keep it by the arrow.
+    /// Signal occupies a fixed left slot without changing its scaled size:
+    /// the 800x600 placement stays as-is, while wide layouts move the existing
+    /// bars left of the name.
     #[test]
-    fn roster_ping_follows_rank_when_compact_and_clears_arrow_when_wide() {
+    fn roster_ping_uses_a_fixed_left_slot_at_every_size() {
         let headers: [Option<SetupHeader>; MODERN_SETUP_ROWS] = std::array::from_fn(|_| None);
         let places = [
             RosterPlace {
@@ -3771,28 +3772,33 @@ mod tests {
                 span: RosterSpan::Full,
             },
         ];
-        let mut compact =
-            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
-        compact.arrange_roster(&places, &headers);
-        let ping = compact.ping_rect(1).expect("the row's ping");
-        let player = compact.combos[1][SetupColumn::Player as usize];
-        assert_eq!(ping.x, player.x);
-        assert_eq!(compact.name_inset(&vera_room_view(), 1).x, ROW_ICON_W + 5);
-
-        let mut wide =
-            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 1280, 720, true);
-        wide.arrange_roster(&places, &headers);
-        let ping = wide.ping_rect(1).expect("the row's ping");
-        let player = wide.combos[1][SetupColumn::Player as usize];
-        assert_eq!(
-            ping.x + ping.w,
-            player.x + player.w
-                - wide
+        let mut expected_name_inset = None;
+        for (width, height) in [(800, 600), (1280, 720), (1920, 1080)] {
+            let mut layout = MultiplayerSetupLayout::new(
+                dialog(true, SetupFlavor::Wol, true),
+                width,
+                height,
+                width >= 1280,
+            );
+            layout.arrange_roster(&places, &headers);
+            let ping = layout.ping_rect(1).expect("the row's ping");
+            let player = layout.combos[1][SetupColumn::Player as usize];
+            assert_eq!(ping.x, player.x, "{width}x{height}");
+            assert_eq!(ping.y, player.y, "{width}x{height}");
+            assert_eq!(ping.h, player.h, "{width}x{height}");
+            assert_eq!(
+                ping.w,
+                layout
                     .page
                     .scale
-                    .scale_rect(RectPx::new(0, 0, COMBO_ARROW_RESERVE + PING_ARROW_GAP, 0))
-                    .w
-        );
+                    .scale_rect(RectPx::new(0, 0, ROW_ICON_W, 0))
+                    .w,
+                "the ping keeps its normal scaled width at {width}x{height}"
+            );
+            let name_inset = layout.name_inset(&vera_room_view(), 1).x;
+            assert_eq!(name_inset, ROW_ICON_W + 5, "{width}x{height}");
+            assert_eq!(expected_name_inset.get_or_insert(name_inset), &name_inset);
+        }
     }
 
     #[test]
