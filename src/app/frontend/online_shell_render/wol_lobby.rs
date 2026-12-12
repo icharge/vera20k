@@ -375,7 +375,7 @@ fn player_cells(
         .collect()
 }
 
-#[cfg(all(test, tests_app_frontend))]
+#[cfg(all(test, tests_app_online))]
 mod tests {
     use super::*;
 
