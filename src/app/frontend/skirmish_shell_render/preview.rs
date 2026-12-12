@@ -492,37 +492,46 @@ pub(super) fn ensure_map_preview_texture(
         );
         return;
     }
-    // Until that picture comes the menus show black where the map's own,
-    // smaller preview would, and that preview only once the picture cannot be
-    // drawn. A co-op score page, where no picture is drawn, shows the preview.
+    // Keep the map's own thumbnail visible until the HD picture is ready.
+    // Maps without one still need a surface for the numbered starts.
     if hd_setting
         && !selected_is_random_sentinel
         && menus_draw
         && drawing_picture(maps, selected_map_idx)
     {
-        // A map without a preview of its own is drawn over `[Header]`'s
-        // preview rectangle, or without one as far as the camera shows: the
-        // black takes that rectangle's shape, or the whole box.
-        let header = || {
-            let bounds = selected_entry.as_ref()?.preview_source_bounds.as_ref()?;
-            let area = crate::app::map_picture::canvas::WorldRect::of_preview_bounds(bounds)?;
-            Some((area.w, area.h))
-        };
-        let whole_box = || {
-            Some((
-                u32::try_from(preview_box.w).ok()?,
-                u32::try_from(preview_box.h).ok()?,
-            ))
-        };
-        let shape = (decoded.as_ref())
-            .map(|own| (own.width, own.height))
-            .or_else(header)
-            .or_else(whole_box);
-        shell_art.show_map_awaiting_picture(renderer, selected_map_idx, shape);
-        return;
+        let thumbnail = decoded
+            .as_ref()
+            .filter(|image| crate::app::frontend::shell_art::picture_fits(renderer, image));
+        let bounds = selected_entry
+            .as_ref()
+            .and_then(|entry| entry.preview_source_bounds.as_ref());
+        if let Some(shape) = pending_picture_shape(thumbnail, bounds, preview_box) {
+            shell_art.show_map_awaiting_picture(renderer, selected_map_idx, shape);
+            return;
+        }
     }
 
     shell_art.show_map_thumbnail(renderer, selected_map_idx, hd_setting, decoded);
+}
+
+fn pending_picture_shape(
+    thumbnail: Option<&DecodedPreview>,
+    bounds: Option<&PreviewSourceBounds>,
+    preview_box: RectPx,
+) -> Option<(u32, u32)> {
+    if thumbnail.is_some() {
+        return None;
+    }
+    // Match the picture's `[Header]` preview rectangle when there is one.
+    if let Some(area) =
+        bounds.and_then(crate::app::map_picture::canvas::WorldRect::of_preview_bounds)
+    {
+        return Some((area.w, area.h));
+    }
+    Some((
+        preview_box.w.try_into().ok()?,
+        preview_box.h.try_into().ok()?,
+    ))
 }
 
 /// The briefing box's least distance from the enlarged picture's edges, and
@@ -883,6 +892,24 @@ fn picture_instance(rect: RectPx, depth: f32) -> SpriteInstance {
 #[cfg(all(test, tests_app_frontend))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_hd_placeholder_is_only_needed_without_a_thumbnail() {
+        let preview_box = RectPx::new(0, 0, 144, 112);
+        let thumbnail = DecodedPreview {
+            width: 2,
+            height: 1,
+            rgba: vec![0, 128, 0, 255, 0, 255, 0, 255],
+        };
+        assert_eq!(
+            pending_picture_shape(Some(&thumbnail), None, preview_box),
+            None
+        );
+        assert_eq!(
+            pending_picture_shape(None, None, preview_box),
+            Some((144, 112))
+        );
+    }
 
     #[test]
     fn the_briefing_box_hugs_its_lines_in_the_pictures_middle_and_cuts_what_does_not_fit() {

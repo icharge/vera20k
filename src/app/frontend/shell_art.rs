@@ -47,10 +47,9 @@ pub(crate) struct ShellArt {
 pub(crate) struct SkirmishPreviewTexture {
     selected_map_idx: usize,
     texture: BatchTexture,
-    /// The size the preview box fits: the texture's own, or for VERA's
-    /// picture of the map, and the black awaiting it, the size of the map's
-    /// own preview whose place it shows, so all fill the same rectangle.
-    /// Without an own preview the black takes the picture's coming shape.
+    /// The size the preview box fits. VERA's HD picture uses the map's
+    /// thumbnail size when it shows the same area. The black placeholder
+    /// for a map without a thumbnail takes the picture's coming shape.
     width: u32,
     height: u32,
     /// Set when the texture holds a random-map setup preview rather than a
@@ -66,8 +65,7 @@ pub(crate) struct SkirmishPreviewTexture {
     /// (`app::map_picture`) rather than the map's `[PreviewPack]`, the size
     /// of the preview box it was shrunk for.
     hd_picture: Option<(i32, i32)>,
-    /// Set when the texture is black in the shape of the map's `[PreviewPack]`
-    /// while VERA's picture of the map is drawn
+    /// Set when a map without a thumbnail shows black while VERA draws it
     /// ([`ShellArt::show_map_awaiting_picture`]).
     awaits_picture: bool,
     /// The picture the texture was made from, at its own size, for the
@@ -321,16 +319,18 @@ impl ShellArt {
             });
     }
 
-    /// Black in the shape the picture of `map` will fill, `shape` (the map's
-    /// own preview's size where it has one), while VERA's picture of the map
-    /// is drawn with HD Map Previews on: the start markers stand where the
-    /// picture puts them. Nothing without a shape.
+    /// Black in the shape the HD picture of `map` will fill while VERA draws
+    /// it. The start markers stay visible for maps without a thumbnail.
     pub(crate) fn show_map_awaiting_picture(
         &mut self,
         renderer: &RendererState,
         map: usize,
-        shape: Option<(u32, u32)>,
+        (width, height): (u32, u32),
     ) {
+        if width == 0 || height == 0 {
+            self.clear_map_preview();
+            return;
+        }
         // One black texel, which the box stretches over that shape's
         // rectangle as it would a picture.
         let black = DecodedPreview {
@@ -338,18 +338,14 @@ impl ShellArt {
             height: 1,
             rgba: vec![0, 0, 0, 255],
         };
-        self.map_preview = shape
-            .filter(|&(width, height)| width != 0 && height != 0)
-            .and_then(|(width, height)| {
-                let texture = SkirmishPreviewTexture::upload(renderer, black)?;
-                Some(SkirmishPreviewTexture {
-                    selected_map_idx: map,
-                    width,
-                    height,
-                    hd_setting: true,
-                    awaits_picture: true,
-                    ..texture
-                })
+        self.map_preview =
+            SkirmishPreviewTexture::upload(renderer, black).map(|texture| SkirmishPreviewTexture {
+                selected_map_idx: map,
+                width,
+                height,
+                hd_setting: true,
+                awaits_picture: true,
+                ..texture
             });
     }
 

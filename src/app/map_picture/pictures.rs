@@ -61,6 +61,7 @@ struct Identity {
 #[cfg(not(target_os = "android"))]
 struct Running {
     sha256: String,
+    output: PathBuf,
     child: std::process::Child,
     started: Instant,
 }
@@ -187,21 +188,24 @@ impl MapPictures {
         let Some(running) = self.running.as_mut() else {
             return (None, false);
         };
-        let (drawn, overdue) = match running.child.try_wait() {
-            Ok(Some(status)) => (status.success(), false),
+        let overdue = match running.child.try_wait() {
+            Ok(Some(_)) => false,
             Ok(None) if running.started.elapsed() < RUN_TIMEOUT => {
                 return (Some(Instant::now() + POLL_INTERVAL), false);
             }
-            Ok(None) => (false, true),
+            Ok(None) => true,
             Err(error) => {
                 log::warn!("Lost the map picture run: {error}");
-                (false, false)
+                false
             }
         };
         let running = self.running.take().expect("checked above");
         if overdue {
             end(running.child);
         }
+        // The worker publishes the PNG atomically before it shuts down.
+        // A shutdown error can still leave a complete picture to display.
+        let drawn = running.output.is_file();
         if !drawn {
             log::warn!(
                 "Could not draw the map picture {} (logs/map-picture.log has why)",
@@ -350,6 +354,7 @@ fn start_wanted(pictures: &mut MapPictures) {
             log::info!("Drawing the picture of {}", request.map);
             pictures.running = Some(Running {
                 sha256: request.sha256,
+                output: request.output,
                 child,
                 started: Instant::now(),
             });
@@ -400,8 +405,8 @@ fn end(mut child: std::process::Child) {
 /// Whether the picture of `file_name` is being drawn, by the helper process on
 /// Android or the child run on the desktop, or waits for its turn: the
 /// picture of its bytes as [`MapPictures::picture_for_map`] last read them,
-/// which a copy under another name shares. The menus' preview box shows
-/// black while it is, not the map's own smaller preview.
+/// which a copy under another name shares. Maps without a thumbnail show a
+/// black placeholder while they wait.
 pub(crate) fn drawing_map(pictures: &MapPictures, file_name: &str) -> bool {
     let Some(identity) = pictures.identities.get(&file_name.to_ascii_lowercase()) else {
         return false;
