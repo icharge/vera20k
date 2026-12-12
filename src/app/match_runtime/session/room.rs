@@ -606,13 +606,26 @@ impl MatchSession {
     }
 
     /// The host's own Player choice for a row (`0x005EC9F0`), after which a
-    /// VERA room places its open spectator row again.
+    /// VERA room places its open spectator row again. In a VERA room an AI
+    /// whose difficulty changes keeps its team, so it stays in its team box:
+    /// `0x005EC9F0` resets every choice of the new AI, the team too.
     pub fn choose_network_row_kind(
         &mut self,
         row: u8,
         kind: NetworkRowKind,
     ) -> anyhow::Result<Option<crate::skirmish_launch::SkirmishHumanSlot>> {
+        let kept_team = (matches!(kind, NetworkRowKind::Ai(_))
+            && self.network_several_observers()
+            && self.network_display_ai(row).is_some())
+        .then(|| self.network_row_choices(row).map(|slot| slot.team))
+        .flatten();
         let removed = self.set_network_row_kind(row, kind)?;
+        if let Some(team) = kept_team
+            && let Some(mut slot) = self.network_row_choices(row)
+        {
+            slot.team = team;
+            self.set_network_row_choices(row, slot)?;
+        }
         self.keep_spectator_row()?;
         self.keep_players_on_teams()?;
         Ok(removed)
