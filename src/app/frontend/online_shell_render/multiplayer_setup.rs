@@ -715,28 +715,17 @@ pub fn render_multiplayer_setup(
         };
         if layout.chat_log.h > 0 {
             if layout.chat_log_expanded() {
-                // Text is composited after control sprites, so an opaque
-                // panel alone cannot cover roster labels underneath it.
-                // Drop those underlying text draws where their clip overlaps
-                // the expanded chat rectangle; chat rows are appended after.
-                let panel = layout.chat_log;
-                texts.retain(|draw| {
-                    let clip = draw.scissor;
-                    let left = clip.x as i32;
-                    let top = clip.y as i32;
-                    let right = left + clip.w as i32;
-                    let bottom = top + clip.h as i32;
-                    right <= panel.x
-                        || left >= panel.x + panel.w
-                        || bottom <= panel.y
-                        || top >= panel.y + panel.h
-                });
+                // Text is composited after control sprites, so the shade
+                // cannot darken roster labels underneath it: darken their
+                // glyphs under the panel as the shade would. The chat's own
+                // rows are appended after and stay bright.
+                shade_texts_under(&mut texts, layout.chat_log, CHAT_DRAWER_SHADE);
             }
             if let Some(pixel) = atlas.white_pixel {
                 controls.push(crate::render::shell_paint::wide_shade(
                     pixel,
                     layout.chat_log,
-                    0.52,
+                    CHAT_DRAWER_SHADE,
                     SHELL_CONTROL_DEPTH + 0.00001,
                 ));
             }
@@ -1124,6 +1113,23 @@ fn room_preview_starts(
 /// A roster row's height in 800x600 pixels, for the name a drag carries.
 const ROSTER_LINE_H: f32 = 20.0;
 
+/// VERA: how dark the open chat drawer's backing is over the roster; the
+/// roster still shows faintly through it.
+const CHAT_DRAWER_SHADE: f32 = 0.82;
+
+/// Darkens the glyphs of `texts` whose centre lies under `panel` (screen
+/// pixels) as a black shade of opacity `shade` drawn over them would.
+fn shade_texts_under(texts: &mut [shell_text::ShellTextDraw], panel: RectPx, shade: f32) {
+    let keep = 1.0 - shade.clamp(0.0, 1.0);
+    for glyph in texts.iter_mut().flat_map(|draw| draw.instances.iter_mut()) {
+        let cx = (glyph.position[0] + glyph.size[0] * 0.5) as i32;
+        let cy = (glyph.position[1] + glyph.size[1] * 0.5) as i32;
+        if panel.contains(cx, cy) {
+            glyph.tint = glyph.tint.map(|c| c * keep);
+        }
+    }
+}
+
 /// VERA's room's own text: the shell's yellow, and a dim yellow on what is
 /// closed or busy (the roster's redesign).
 const ROOM_TEXT_RGB: [f32; 3] = SHELL_LABEL_TEXT_RGB;
@@ -1360,6 +1366,31 @@ fn option_ids(view: &SetupView, layout: &MultiplayerSetupLayout) -> Vec<u16> {
 mod tests {
     use super::*;
     use crate::map::preview::PreviewStartPoint;
+
+    /// Roster text under the open chat drawer stays drawn, darkened as the
+    /// drawer's shade darkens what is under it; text beside it is untouched.
+    /// The drawer used to drop every text whose clip touched it.
+    #[test]
+    fn open_chat_drawer_darkens_roster_text_under_it_without_hiding_it() {
+        let glyph = |x: f32| SpriteInstance {
+            position: [x, 100.0],
+            size: [8.0, 12.0],
+            tint: [1.0, 1.0, 0.0],
+            alpha: 1.0,
+            ..SpriteInstance::default()
+        };
+        let mut texts = vec![shell_text::ShellTextDraw {
+            // One clip across the whole roster, as a row's text has.
+            scissor: shell_text::ScissorRect { x: 0, y: 90, w: 800, h: 30 },
+            instances: vec![glyph(100.0), glyph(500.0)],
+        }];
+        shade_texts_under(&mut texts, RectPx::new(400, 40, 380, 300), CHAT_DRAWER_SHADE);
+        assert_eq!(texts[0].instances.len(), 2, "no text is dropped");
+        let [beside, under] = [texts[0].instances[0], texts[0].instances[1]];
+        assert_eq!(beside.tint, [1.0, 1.0, 0.0]);
+        assert!(under.tint[0] > 0.0 && under.tint[0] < 0.25, "{:?}", under.tint);
+        assert_eq!(under.tint[2], 0.0);
+    }
 
     #[test]
     fn random_colour_and_auto_start_use_a_single_question_mark() {
