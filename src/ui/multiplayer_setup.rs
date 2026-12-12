@@ -83,9 +83,22 @@ pub const ROOM_FRAME_W: i32 = 9;
 const ROOM_RIGHT_PANEL_W: i32 = 168;
 /// The visible chat panel's resting height, matching the room reference image.
 const CHAT_LOG_REST_H: i32 = 96;
+/// The Host Screen's chat drawer expands and collapses over this duration.
+const CHAT_LOG_EXPANSION_MS: u64 = 240;
 const CHAT_DRAWER_GAP: i32 = 6;
 const CHAT_PANEL_GAP: i32 = 8;
 const CHAT_INPUT_GAP: i32 = 3;
+
+/// Interpolate the chat drawer's height while keeping its lower edge fixed.
+pub fn interpolate_chat_log(rest: RectPx, expanded: RectPx, progress: f32) -> RectPx {
+    let t = progress.clamp(0.0, 1.0);
+    let height = (rest.h as f32 + (expanded.h - rest.h) as f32 * t).round() as i32;
+    RectPx {
+        y: rest.y + rest.h - height,
+        h: height,
+        ..rest
+    }
+}
 /// VERA's roster: the top of its first entry and the bottom of its last,
 /// the heights of a player's row and of a header, and its column labels'
 /// top and height.
@@ -1313,6 +1326,9 @@ pub struct MultiplayerSetupState {
     pub chat: LanChatState,
     /// Whether the modern room's bottom transcript drawer is open.
     pub chat_log_expanded: bool,
+    /// The start and progress at which the current chat-drawer transition began.
+    chat_log_expansion_started: Option<Instant>,
+    chat_log_expansion_from: f32,
     /// The chat's draft and view while the room hides behind the lobby
     /// (its dialog is torn down), for when it shows again.
     pub parked_chat: Option<crate::ui::lan_shell::ParkedChat>,
@@ -1345,6 +1361,8 @@ impl Default for MultiplayerSetupState {
             parked_roster_top: None,
             chat: LanChatState::default(),
             chat_log_expanded: false,
+            chat_log_expansion_started: None,
+            chat_log_expansion_from: 0.0,
             parked_chat: None,
             notice: None,
             popup_row: None,
@@ -1360,6 +1378,39 @@ impl Default for MultiplayerSetupState {
     }
 }
 impl MultiplayerSetupState {
+    /// Begin (or reverse) the room chat drawer's hover animation.
+    pub fn set_chat_log_expanded(&mut self, expanded: bool, now: Instant) {
+        if self.chat_log_expanded == expanded {
+            return;
+        }
+        self.chat_log_expansion_from = self.chat_log_expansion_progress(now);
+        self.chat_log_expanded = expanded;
+        self.chat_log_expansion_started = Some(now);
+    }
+
+    /// The eased open fraction, including smooth reversals while the pointer moves.
+    pub fn chat_log_expansion_progress(&self, now: Instant) -> f32 {
+        let target = if self.chat_log_expanded { 1.0 } else { 0.0 };
+        let Some(started) = self.chat_log_expansion_started else {
+            return target;
+        };
+        let elapsed = now.saturating_duration_since(started).as_millis() as f32;
+        let t = (elapsed / CHAT_LOG_EXPANSION_MS as f32).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.chat_log_expansion_from + (target - self.chat_log_expansion_from) * eased
+    }
+
+    /// Next repaint while the panel is opening or closing.
+    pub fn poll_chat_log_expansion(&mut self, now: Instant) -> Option<Instant> {
+        let started = self.chat_log_expansion_started?;
+        if now.saturating_duration_since(started).as_millis() >= u128::from(CHAT_LOG_EXPANSION_MS) {
+            self.chat_log_expansion_started = None;
+            None
+        } else {
+            Some(now + crate::util::time::Duration::from_millis(16))
+        }
+    }
+
     /// The page showing, of the pages starting at rows `pages`.
     fn page(&self, pages: &[usize]) -> usize {
         pages
@@ -1537,6 +1588,8 @@ pub struct MultiplayerSetupLayout {
     pub acceptance: [RectPx; MODERN_SETUP_ROWS],
     /// C2/C9 emote button; `None` on BC/BD.
     pub emote: Option<RectPx>,
+    /// The LAN room's send key, in the online room's emote slot; `None` online.
+    send_key: Option<RectPx>,
     pub chat: RectPx,
     pub chat_log: RectPx,
     /// In the room, or in [`Self::game_options`] when it is `Some`, with
@@ -1658,6 +1711,7 @@ impl MultiplayerSetupLayout {
                 }
             }),
             emote: rects.get(EMOTE),
+            send_key: None,
             chat: at(CHAT),
             chat_log: at(CHAT_LOG),
             checkboxes: CHECKBOXES.map(at),
@@ -1695,7 +1749,23 @@ impl MultiplayerSetupLayout {
             map_label: at(0x5A8),
         };
         if dialog.modern {
-            layout.move_options_into_popup(dialog.wol(), host, chat_log_expanded);
+            // Retail's guest dialogs seat the chat edit two pixels lower than
+            // the host's; VERA's room keeps one chat row for every seat.
+            if !host
+                && let Some(host_chat) = layout_data::place("0xC2", scale, width, height).get(CHAT)
+            {
+                layout.chat.y = host_chat.y;
+                layout.chat.h = host_chat.h;
+            }
+            // The LAN room's chat row is the online room's: its send key takes
+            // the emote button's authored slot, so both rooms lay out alike.
+            let send_template = (!dialog.wol())
+                .then(|| {
+                    layout_data::place(if host { "0xC2" } else { "0xC9" }, scale, width, height)
+                        .get(EMOTE)
+                })
+                .flatten();
+            layout.move_options_into_popup(send_template, host, chat_log_expanded);
         }
         layout
     }
@@ -1726,7 +1796,11 @@ impl MultiplayerSetupLayout {
 
     /// The chat edit leaves room for the LAN send button when it is shown.
     pub fn chat_text(&self, dialog: SetupDialog) -> RectPx {
-        if self.shows_chat_send(dialog) {
+        // The room's chat row is the same online and on the LAN: `chat` is
+        // already narrowed for the key beside it.
+        if self.roster {
+            self.chat
+        } else if self.shows_chat_send(dialog) {
             // Share the chat log's right edge with the send key. These are
             // authored-size dimensions so the same gap and key scale with
             // the room at every window size.
@@ -1746,13 +1820,20 @@ impl MultiplayerSetupLayout {
 
     /// VERA's send key beside the chat edit, when this platform shows it.
     pub fn chat_send(&self, dialog: SetupDialog) -> Option<RectPx> {
+        if self.roster {
+            return self
+                .shows_chat_send(dialog)
+                .then_some(self.send_key)
+                .flatten();
+        }
         self.shows_chat_send(dialog).then(|| {
             let scale = self.page.scale;
             let key = scale.scale_rect(RectPx::new(0, 0, 23, 20));
-            let vertical_offset = scale.scale_rect(RectPx::new(0, 0, 0, 7)).h;
+            // Sit on the input's own row, as the online room's emote button
+            // does, rather than rising into the transcript's scroll lane.
             RectPx::new(
                 self.chat_log.x + self.chat_log.w - key.w,
-                self.chat.y - vertical_offset,
+                self.chat.y,
                 key.w,
                 key.h,
             )
@@ -1767,6 +1848,8 @@ impl MultiplayerSetupLayout {
         }
         let left = self.chat.x.min(self.chat_log.x);
         let right = (self.chat.x + self.chat.w).max(self.chat_log.x + self.chat_log.w);
+        // The drawer's own top: the roster's cells above a resting drawer must
+        // not open it, and a pointer inside a growing drawer stays inside.
         let top = self.chat.y.min(self.chat_log.y);
         let bottom = (self.chat.y + self.chat.h).max(self.chat_log.y + self.chat_log.h);
         x >= left && x < right && y >= top && y < bottom
@@ -1775,8 +1858,17 @@ impl MultiplayerSetupLayout {
     /// VERA's room: a full-width roster, with team controls and an expandable
     /// chat panel sharing the bottom row. Options stay in Game Options,
     /// centred over the room.
-    fn move_options_into_popup(&mut self, online: bool, host: bool, chat_log_expanded: bool) {
+    fn move_options_into_popup(
+        &mut self,
+        send_template: Option<RectPx>,
+        host: bool,
+        chat_log_expanded: bool,
+    ) {
         let scale = self.page.scale;
+        let lan = send_template.is_some();
+        if lan {
+            self.emote = send_template;
+        }
         let base = |x, y, w, h| scale.scale_rect(RectPx::new(x, y, w, h));
         // The window in the shell's 800x600 pixels: on a wider one, the
         // shell stands at its right edge and the spare width is at the left.
@@ -1909,8 +2001,7 @@ impl MultiplayerSetupLayout {
         }
         // The chat editor spans the room's lower edge. The log is revealed
         // by hovering the chat area, so no separate toggle takes editor width.
-        let emote_w = if online { 34 } else { 5 };
-        self.chat = base(chat_x, chat.y - 3, chat_width - emote_w, chat.h);
+        self.chat = base(chat_x, chat.y - 3, chat_width - 34, chat.h);
         if let Some(emote) = &mut self.emote {
             *emote = scale.derive_rect(*emote, |emote| {
                 RectPx::new(right - 26, emote.y, emote.w, emote.h)
@@ -1920,28 +2011,29 @@ impl MultiplayerSetupLayout {
             // 1280x720 doesn't turn it into four pixels.
             emote.y -= 3;
         }
-        if online {
-            // The atlas sprite sits a couple of authored pixels inside its
-            // control rectangle. Preserve the established 800/1280 placement;
-            // compensate only for the extra scale rounding at larger sizes.
-            let button_rounding = scale.scale_rect(RectPx::new(0, 0, 2, 0)).w - 2;
-            if let Some(emote) = &mut self.emote {
-                emote.x += button_rounding;
-                self.chat.w += button_rounding;
-            }
-            // Keep the edit frame aligned with the transcript. Its retail
-            // frame paints one pixel to the left of the control rect, so
-            // compensate there and reclaim four authored pixels from the
-            // native emote slot for the reference's narrow input-to-key gap.
-            let input_inset = scale.scale_rect(RectPx::new(0, 0, 1, 0)).w;
-            let input_extension = scale.scale_rect(RectPx::new(0, 0, 4, 0)).w;
-            // At the 1.8x layout and above, scaling those four authored pixels
-            // widens the physical gap beyond the four-pixel reference. Keep
-            // the 800/1280 captures intact and compensate for the excess
-            // relative to the established 1.2x baseline.
-            let input_gap_rounding = ((scale.factor() - 1.2).max(0.0) * 4.0).round() as i32;
-            self.chat.x += input_inset;
-            self.chat.w += input_extension + input_gap_rounding;
+        // The atlas sprite sits a couple of authored pixels inside its
+        // control rectangle. Preserve the established 800/1280 placement;
+        // compensate only for the extra scale rounding at larger sizes.
+        let button_rounding = scale.scale_rect(RectPx::new(0, 0, 2, 0)).w - 2;
+        if let Some(emote) = &mut self.emote {
+            emote.x += button_rounding;
+            self.chat.w += button_rounding;
+        }
+        // Keep the edit frame aligned with the transcript. Its retail
+        // frame paints one pixel to the left of the control rect, so
+        // compensate there and reclaim four authored pixels from the
+        // native emote slot for the reference's narrow input-to-key gap.
+        let input_inset = scale.scale_rect(RectPx::new(0, 0, 1, 0)).w;
+        let input_extension = scale.scale_rect(RectPx::new(0, 0, 4, 0)).w;
+        // At the 1.8x layout and above, scaling those four authored pixels
+        // widens the physical gap beyond the four-pixel reference. Keep
+        // the 800/1280 captures intact and compensate for the excess
+        // relative to the established 1.2x baseline.
+        let input_gap_rounding = ((scale.factor() - 1.2).max(0.0) * 4.0).round() as i32;
+        self.chat.x += input_inset;
+        self.chat.w += input_extension + input_gap_rounding;
+        if lan {
+            self.send_key = self.emote.take();
         }
         // The status line along the bottom from the window's left edge.
         self.page.status_help = scale.derive_rect(self.page.status_help, |line| {
@@ -2782,6 +2874,23 @@ fn control_rect(view: &SetupView, layout: &MultiplayerSetupLayout, id: u16) -> O
     layout.control_rect(id).filter(|_| shows)
 }
 
+/// The room's chat log list under its page `root`.
+fn chat_log_node(gui: &Gui, root: NodeId) -> Option<NodeId> {
+    let children = gui.tree().children(root).ok()?;
+    children
+        .iter()
+        .copied()
+        .find(|node| gui.id_of(*node) == Some(i32::from(CHAT_LOG)))
+}
+
+/// Whether the chat log list shows its last row (or has nothing to scroll).
+fn chat_log_at_bottom(gui: &Gui, log: NodeId) -> bool {
+    match (gui.list_view(log), gui.list_geometry(log)) {
+        (Some(view), Some(geometry)) => view.top >= geometry.max_top,
+        _ => false,
+    }
+}
+
 /// Builds the room's widgets under the controller's page dialog (made the
 /// active dialog first with `activate`) and the boxes open over it, puts
 /// them on `layout` and shows the session; closes a list whose row moved
@@ -2836,6 +2945,12 @@ pub fn sync(
         controller.set_scale_in(dialog, scale);
         let gui = controller.gui_mut();
         let built = page_nodes::ensure_built(gui, root, spec);
+        // A transcript showing its last row keeps showing it while the drawer
+        // grows or shrinks; one scrolled up stays where the player left it.
+        let following_log = (dialog == page)
+            .then(|| chat_log_node(gui, root))
+            .flatten()
+            .filter(|log| chat_log_at_bottom(gui, *log));
         // The Game Options box shows its page's controls.
         let box_page = (dialog == GAME_OPTIONS_BOX).then_some(ui.game_options_page);
         page_nodes::sync_rects(gui, root, |id| {
@@ -2848,6 +2963,11 @@ pub fn sync(
             }
             Some(rect)
         });
+        if let Some(log) = following_log
+            && let Some(geometry) = gui.list_geometry(log)
+        {
+            let _ = gui.set(log, Prop::Top, Value::Int(geometry.max_top as i32));
+        }
         let nodes: Vec<(NodeId, u16)> = gui
             .tree()
             .children(root)
@@ -3314,6 +3434,29 @@ pub fn tooltip_key(dialog: SetupDialog, control: u16) -> Option<String> {
 #[cfg(all(test, tests_ui))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_drawer_animates_upward_and_reverses_smoothly() {
+        let rest = RectPx::new(120, 420, 520, 96);
+        let expanded = RectPx::new(120, 40, 520, 476);
+        let halfway = interpolate_chat_log(rest, expanded, 0.5);
+        assert!(halfway.h > rest.h && halfway.h < expanded.h);
+        assert_eq!(halfway.y + halfway.h, rest.y + rest.h);
+
+        let start = Instant::now();
+        let mut ui = MultiplayerSetupState::default();
+        ui.set_chat_log_expanded(true, start);
+        assert_eq!(ui.chat_log_expansion_progress(start), 0.0);
+        let mid = start + crate::util::time::Duration::from_millis(120);
+        let progress = ui.chat_log_expansion_progress(mid);
+        assert!(progress > 0.5 && progress < 1.0);
+        ui.set_chat_log_expanded(false, mid);
+        assert_eq!(ui.chat_log_expansion_progress(mid), progress);
+        assert_eq!(
+            ui.chat_log_expansion_progress(mid + crate::util::time::Duration::from_millis(240)),
+            0.0
+        );
+    }
 
     fn dialog(host: bool, flavor: SetupFlavor, modern: bool) -> SetupDialog {
         SetupDialog {
@@ -3984,6 +4127,94 @@ mod tests {
                         "{width}x{height}, page top {top}, team {team}, row {place:?}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The chat log keeps following its last row through a hover expansion
+    /// and back, while a transcript the player scrolled up stays put.
+    #[test]
+    fn chat_log_follows_the_bottom_through_drawer_resizes() {
+        let view = vera_room_view();
+        let dialog = view.dialog;
+        let resting = MultiplayerSetupLayout::new_with_chat_log(dialog, 1024, 768, false, false);
+        let drawer = MultiplayerSetupLayout::new_with_chat_log(dialog, 1024, 768, false, true);
+        let mut ui = MultiplayerSetupState::default();
+        let mut controller = DialogController::default();
+        sync(&mut controller, &ui, &view, &resting, true);
+        let page = dialog.page().dialog;
+        let log = controller.control(page, CHAT_LOG).expect("the chat log");
+        for n in 0..40u16 {
+            let line = crate::ui::lan_shell::LanChatLine {
+                text: format!("line {n}").encode_utf16().collect(),
+                color: 0,
+            };
+            ui.chat.append_message(
+                line,
+                400,
+                |_| 10,
+                crate::ui::lan_shell::log_to(controller.gui_mut(), Some(log)),
+            );
+        }
+        let at_bottom = |controller: &DialogController| {
+            let gui = controller.gui();
+            let view = gui.list_view(log).expect("log view");
+            let geometry = gui.list_geometry(log).expect("log geometry");
+            (view.top, geometry.max_top)
+        };
+        let (top, max) = at_bottom(&controller);
+        assert_eq!(top, max, "new lines follow the resting log");
+        for layout in [&drawer, &resting, &drawer, &resting] {
+            sync(&mut controller, &ui, &view, layout, true);
+            let (top, max) = at_bottom(&controller);
+            assert_eq!(top, max, "the log still shows its last row");
+        }
+        controller
+            .gui_mut()
+            .set(log, Prop::Top, Value::Int(3))
+            .unwrap();
+        for layout in [&drawer, &resting] {
+            sync(&mut controller, &ui, &view, layout, true);
+            assert_eq!(at_bottom(&controller).0, 3, "a scrolled-up log stays put");
+        }
+    }
+
+    /// Only the drawer and its editor open the chat: the roster's cells above
+    /// a resting drawer, even in its columns, do not.
+    #[test]
+    fn roster_cells_above_a_resting_drawer_do_not_open_it() {
+        let dialog = dialog(true, SetupFlavor::Wol, true);
+        let rest = MultiplayerSetupLayout::new_with_chat_log(dialog, 1024, 768, true, false);
+        let (x, over_roster) = (rest.chat_log.x + 10, rest.roster_area.y + 10);
+        assert!(
+            over_roster < rest.chat_log.y,
+            "the roster lies above the drawer"
+        );
+        assert!(!rest.chat_hover_area_contains(x, over_roster));
+        assert!(rest.chat_hover_area_contains(x, rest.chat_log.y + 2));
+        assert!(rest.chat_hover_area_contains(x, rest.chat.y + 2));
+    }
+
+    /// The LAN room's chat row is the online room's: the same input, and the
+    /// send key where the online room's emote button is, clear of the input.
+    #[test]
+    fn lan_chat_row_matches_the_online_room_at_every_size() {
+        for (w, h) in [(800, 600), (1024, 768), (1280, 720), (1920, 1080)] {
+            for host in [true, false] {
+                let online =
+                    MultiplayerSetupLayout::new(dialog(host, SetupFlavor::Wol, true), w, h, true);
+                let lan_dialog = dialog(host, SetupFlavor::Lan, true);
+                let lan = MultiplayerSetupLayout::new(lan_dialog, w, h, true);
+                let at = format!("{w}x{h} host={host}");
+                assert_eq!(lan.chat_log, online.chat_log, "{at}: log");
+                assert_eq!(lan.chat_text(lan_dialog), online.chat, "{at}: input");
+                assert_eq!(lan.chat_send(lan_dialog), online.emote, "{at}: send key");
+                let input = lan.chat_text(lan_dialog);
+                let key = lan.chat_send(lan_dialog).expect("the LAN send key");
+                assert!(
+                    input.x + input.w <= key.x,
+                    "{at}: the key is clear of the input"
+                );
             }
         }
     }

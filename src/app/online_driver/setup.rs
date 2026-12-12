@@ -887,7 +887,12 @@ pub(crate) fn poll(state: &mut AppState) -> Option<Instant> {
     let (view, _) = synced_room(state, false)?;
     let deadline = multiplayer_setup::poll_room(&mut state.dialogs, &view)?;
     handle_events(state, &view);
-    deadline
+    let animation_deadline = state
+        .frontend
+        .multiplayer_setup
+        .as_mut()
+        .and_then(|ui| ui.poll_chat_log_expansion(Instant::now()));
+    [deadline, animation_deadline].into_iter().flatten().min()
 }
 
 /// Route wheel input to VERA's room when it owns the pointer.
