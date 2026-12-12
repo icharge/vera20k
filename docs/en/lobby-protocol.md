@@ -124,10 +124,10 @@ set identity and flags from the authenticated membership, never from user payloa
 
 Member fields that may also appear, each optional and each absent when unknown:
 
-- `status`: `"Joining"` or `"MapDownload"` while the client reports it with `member_state`
-  (below); `"InMatch"` while the room's game runs; `"ScoreScreen"` once back in the room while
-  the others still play. A running match's `InMatch` or `ScoreScreen` wins over the client's
-  state. Absent otherwise.
+- `status`: `"MapDownload"` during map setup, `"Joining"` while loading into a match,
+  `"InMatch"` during the game, or `"ScoreScreen"` after returning while others still play.
+  `"Joining"` can appear after match admission and clears back to `"InMatch"` once
+  loading completes. Absent when no status applies.
 - `ping_ms`: the server's own WebSocket round trip to the player, in milliseconds. Sent with
   the roster and refreshed about every 10 seconds. Absent until measured.
 - `locale`: the player's WOL locale id, the country flag. Sent only while country flags are on.
@@ -765,23 +765,26 @@ version and, when the list holds none for the session, says how to start a game.
 
 ## Member fields and live updates
 
-The roster's optional member fields are listed in the member record near the top of this
-document. This section says how they change.
+This optional extension is implemented by YuriNET. Servers that do not support it may omit
+all three fields and never send `member_updated`.
 
-- **`member_state` (client to server).** The client reports its own pre-match state:
-  `{state:"Joining"}` while it joins the match's game, `{state:"MapDownload"}` while it
-  downloads the map from the host, and `{state:null}` when neither applies any more. The
-  server stores it for the player and sends `member_updated` to the room. Any other value
-  fails with 400 `invalid_request`. The state clears when the player joins, creates or
-  leaves a room, so a rejoin never shows an old state. The client sends it only when the
-  state changes. Servers that predate this command answer it with `invalid_request`, which
-  the client treats as no change.
-- **`member_updated` (server to room).** `{member:<Member>}` is sent to everyone in the room
-  when a member's `status`, `ping_ms` or `locale` changes, and to every member at match start
-  and at match end. A ping-only refresh carries `ping_only:true`. Clients replace that
-  member's entry with the new `member`. A ping-only update changes only the ping.
-- **Client rules.** A client ignores member fields and event kinds it does not know. It must
-  not fail a roster or an event because of them.
+- **`member_state` (client to server).** Send `{state:"MapDownload"}` when a map transfer
+  starts and `{state:"Joining"}` when loading into an admitted match. Send `{state:null}`
+  when neither applies, including when loading or a transfer is cancelled. Report changes
+  only. `map_status` reports map verification, so it does not tell the room when a download
+  is in progress. The server clears the last reported state when a player changes rooms
+  or at match start and finish. A supported server rejects other values with 400
+  `invalid_request`. An older YuriNET server returns `invalid_request` for the unknown
+  command, and an older vera-services server returns `unknown_operation`. Clients treat
+  either response to this optional command as a no-op.
+- **`member_updated` (server to room).** The server sends `{member:<Member>}` when a
+  member's displayed status, ping or locale changes. At match start and end it sends
+  one update per member. A live country-flags switch updates the roster by the next
+  probe, even for members without a measured ping. Replace the member by `player_id`
+  so an omitted field clears its previous value. The best-effort
+  `{member:<Member>,ping_only:true}` form refreshes only `ping_ms`.
+- **Older clients and servers.** Ignore unknown member fields and unknown event kinds.
+  With the optional fields absent, show no busy icon, grey ping bars and no country flag.
 
 ## Sign-in headers
 

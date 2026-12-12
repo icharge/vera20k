@@ -29,6 +29,7 @@ Befehle und ihre Nutzlasten:
 | `choices` | `{row,slot:<SkirmishLocalSlot>,observer}` |
 | `ready` | `{ready,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
 | `map_status` | `{status,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
+| `member_state` | `{state:"Joining" \| "MapDownload" \| null}` |
 | `advertise` | `{channel:<Channel>}` |
 | `start` | `{users:[name],revision,version,rules_digest,effective_map_digest,staging_digest}` |
 | `finish` | `{match_id,back_to_room?,result?,winners?,ended_ago?,network_quality?}` |
@@ -65,6 +66,7 @@ Ereignisarten und Nutzlasten:
 | `choices` | `{from,row,slot,observer}` |
 | `ready` | `{from,ready,revision}` |
 | `map_status` | `{from,status,revision}` |
+| `member_updated` | `{member:<Member>,ping_only?:true}` |
 | `chat` | `{from:<Member>,text,private,action,sent_at,ansi?,quick_match?,phrases?,visit?}` |
 | `game_started` | `{match_id,revision,version,rules_digest,seed,users:[{player_id,name,flags,source_index}],relay:<RelayGrant>}` |
 | `start_confirmed` | `{match_id}` |
@@ -125,6 +127,31 @@ Ein Client, der eine Version ([sign-in headers](#sign-in-headers)) nennt, die ä
 Während beide Spiele bei der Anmeldung (`Vera-Changes`, unten) benannt haben, was sie gegenüber dem Originalspiel geändert haben, steht in der Zeile stattdessen, was sich unterscheidet. Es beginnt mit `LobbyRulesDifferFromHost` oder `LobbyHostRulesDifferFromOthers` (nur `name`), verglichen mit dem Host oder, wenn der Host genannt wird, mit dem ersten anderen Spieler, dessen Regeln jeder andere Spieler teilt. Dann benennt `LobbyOnlyHas` (`name`, `changes`) das, was nur der genannte Spieler hat, und `LobbyOnlyHostHas` oder `LobbyOnlyOthersHave` (`changes`) was nur die andere Seite hat. Wenn keine Seite etwas hat, was der anderen fehlt, benennen `LobbyBothHave` oder `LobbyAllHave` (`name`, `changes`), was beide in unterschiedlichen Kopien haben, oder `LobbyNoChangesNamed` sagt, dass VERA bei beiden keine Änderungen nennt, sodass sich ihre installierten Spieldateien unterscheiden. `LobbySameRulesToStart` schließt die Zeile. `changes` ist eine `and` Liste von `LobbyChangeMod` (`name`, der Titel des Mods), `LobbyChangeIniRoots`, `LobbyChangeAresOn`, `LobbyChangeAresOff` und `LobbyChangeFiles` (`count` und `files`, also eine `unit` Liste mit bis zu sechs Dateinamen `LobbyMoreFiles` mit dem `count` links). Eine Mod- oder Ares-Einstellung unterscheidet sich, wenn die andere Seite eine andere oder keine hat; beim Vergleich der Dateinamen wird die Groß- und Kleinschreibung ignoriert. Wenn die andere Seite keine Dateien ändert, unterscheidet sich jede Datei des `count` der benannten Seite. Spiele ohne Schlüssel zeigen Englisch `text`. Der CnCNet-Client vergleicht die Dateien eines beitretenden Spielers sofort mit denen des Hosts, daher wird ein solches Mitglied genannt, sobald es und der Host `ready` oder `map_status` gesendet haben. VERA zeigt diese Zeilen wie die Versions- und Build-Zeilen oben in Rot an.
 
 Jedes `join` des öffentlichen Kanals gibt der Beitrittssitzung eine `chat` Zeile vom Absender der Benachrichtigung nach seinem `joined`. Die Zeile gibt an, wie viele Spieler online sind: im öffentlichen Kanal, in Spielräumen, beim Spielen, für Sitzungen, in denen Quick Match in ihrer Version gesucht wird, und anderswo. Es zählt auch die Spielräume, die die Liste für eine andere Version auslässt, und sagt, wie ein Spiel gestartet wird, wenn die Liste keinen für die Sitzung enthält.
+
+## Mitgliederfelder und Live-Updates <a id="member-fields-and-live-updates"></a>
+
+Diese optionale Erweiterung ist in YuriNET verfügbar. Andere Server können die Felder
+und das Ereignis weglassen.
+
+- `status` ist `MapDownload` während einer Kartenübertragung, `Joining` beim Laden in
+  ein zugelassenes Spiel, `InMatch` während des Spiels und `ScoreScreen` für
+  zurückgekehrte Spieler, solange andere noch spielen. Ohne aktiven Status fehlt das Feld.
+- `ping_ms` ist die vom Server gemessene WebSocket-Umlaufzeit in Millisekunden. Der
+  Server misst sie etwa alle zehn Sekunden. Bis zur ersten Messung fehlt das Feld.
+  `locale` ist die WOL-Länderkennung und erscheint nur bei aktivierten Länderflaggen
+  und bekannter Kennung.
+- Der Client sendet `member_state` mit `{state:"MapDownload"}` zu Beginn einer
+  Kartenübertragung, mit `{state:"Joining"}` beim Laden und mit `{state:null}`, sobald
+  beides nicht mehr zutrifft, auch nach einem Abbruch. `map_status` meldet die
+  Kartenprüfung. Der Server verwirft den gemeldeten Zustand beim Raumwechsel sowie
+  bei Matchbeginn und -ende. Ältere Server können auf den optionalen Befehl mit
+  `invalid_request` oder `unknown_operation` antworten. Der Client ignoriert diese
+  Antworten für diesen Befehl.
+- `member_updated` aktualisiert den Eintrag anhand von `player_id`. Fehlende optionale
+  Felder entfernen den bisherigen Wert. Bei `ping_only:true` ändert sich nur `ping_ms`.
+  Das Ereignis wird bei Änderungen sowie für jedes Mitglied bei Matchbeginn und -ende
+  gesendet. Änderungen der Länderflaggen werden spätestens bei der nächsten Messung
+  weitergegeben. Clients ignorieren unbekannte Felder und Ereignisse.
 
 ## Anmeldekopfzeilen <a id="sign-in-headers"></a>
 

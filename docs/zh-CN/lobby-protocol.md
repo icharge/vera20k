@@ -41,6 +41,7 @@ HTTP 路径保留 `/v1`。登录要求 `protocol:4`，其他值都会得到 426 
 | `choices` | `{row,slot:<SkirmishLocalSlot>,observer}` |
 | `ready` | `{ready,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
 | `map_status` | `{status,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
+| `member_state` | `{state:"Joining" \| "MapDownload" \| null}` |
 | `advertise` | `{channel:<Channel>}` |
 | `start` | `{users:[name],revision,version,rules_digest,effective_map_digest,staging_digest}` |
 | `finish` | `{match_id,back_to_room?,result?,winners?,ended_ago?,network_quality?}` |
@@ -95,6 +96,7 @@ HostOptions 是 `{launch,map_metadata,vacancies,observer_row,cooperative_difficu
 | `choices` | `{from,row,slot,observer}` |
 | `ready` | `{from,ready,revision}` |
 | `map_status` | `{from,status,revision}` |
+| `member_updated` | `{member:<Member>,ping_only?:true}` |
 | `chat` | `{from:<Member>,text,private,action,sent_at,ansi?,quick_match?,phrases?,visit?}` |
 | `game_started` | `{match_id,revision,version,rules_digest,seed,users:[{player_id,name,flags,source_index}],relay:<RelayGrant>}` |
 | `start_confirmed` | `{match_id}` |
@@ -193,6 +195,27 @@ V2 中继票据为 98 字节：版本 2 位于 0；对局 UUID 1..17；来源 17
 若两个游戏都在登录时标明了相对原版游戏的更改（`Vera-Changes`，见下文），则该线改为说明差异。它以 `LobbyRulesDifferFromHost` 或 `LobbyHostRulesDifferFromOthers`（只带 `name`）开头，与房主比较；若点名的是房主，则与第一个其他玩家比较，其他玩家都共享其规则。随后 `LobbyOnlyHas`（`name`、`changes`）列出只有被点名玩家拥有的更改，`LobbyOnlyHostHas` 或 `LobbyOnlyOthersHave`（`changes`）列出只有另一方拥有的更改。若双方都没有对方缺少的项，则 `LobbyBothHave` 或 `LobbyAllHave`（`name`、`changes`）点名双方都有但副本不同的项；或由 `LobbyNoChangesNamed` 说明 VERA 在双方都未点名任何更改，因此差异来自已安装的游戏文件。`LobbySameRulesToStart` 结束该线。`changes` 是 `LobbyChangeMod`（`name`，模组标题）、`LobbyChangeIniRoots`、`LobbyChangeAresOn`、`LobbyChangeAresOff` 和 `LobbyChangeFiles` 的 `and` 列表；`LobbyChangeFiles` 含 `count` 和 `files`（最多六个文件名的 `unit` 列表），剩余数量由 `LobbyMoreFiles` 带 `count` 表示。若另一方具有不同设置或没有该设置，则模组或 Ares 设置算作不同；文件名比较忽略大小写；若另一方未更改任何文件，则被点名一方 `count` 中的每个文件都算不同。没有对应键的游戏会显示英文 `text`。VERA 会像 CnCNet 客户端显示其修改文件警告那样，以红色显示这些线以及上面的版本和构建线；早于它的游戏则按大厅其他行显示。
 
 公共频道的每次 `join` 都会在 `joined` 之后，向加入会话发送一条来自通知发送者的 `chat` 行。该行说明在线人数：公共频道中、游戏房间中、正在游戏、正在其版本上进行快速匹配搜索的会话，以及其他位置。它还会计入列表因另一个版本而略去的游戏房间；当列表中没有该会话可加入的游戏房间时，它会说明如何开始游戏。
+
+## 成员字段与实时更新 <a id="member-fields-and-live-updates"></a>
+
+这是 YuriNET 支持的可选扩展。其他服务器可以省略这些字段和事件。
+
+- `status` 在传输地图时为 `MapDownload`，获准进入对局并开始加载时为
+  `Joining`，对局中为 `InMatch`。玩家已返回房间而其他玩家仍在对局中时，
+  为 `ScoreScreen`。没有适用状态时省略该字段。
+- `ping_ms` 是服务器测得的 WebSocket 往返时间，以毫秒为单位，约每十秒测量一次。
+  首次测量前省略该字段。`locale` 是 WOL 国家或地区编号，仅在服务器开启国旗
+  且编号已知时发送。
+- 地图开始传输时客户端发送 `member_state`，内容为 `{state:"MapDownload"}`。
+  获准进入对局并开始加载时发送 `{state:"Joining"}`。两种状态都不再适用时发送
+  `{state:null}`，取消传输或加载时也是如此。`map_status` 用于地图校验。
+  服务器在玩家更换房间以及对局开始和结束时清除客户端上报的状态。旧服务器
+  可能对这个可选命令返回 `invalid_request` 或 `unknown_operation`，客户端
+  忽略该命令收到的这两种响应。
+- `member_updated` 按 `player_id` 更新成员。省略的可选字段会清除旧值。
+  如果带有 `ping_only:true`，只更新 `ping_ms`。成员信息发生变化时发送该
+  事件，对局开始和结束时则为每位成员各发一次。国旗开关的变化在下一次测量
+  时更新。客户端忽略未知字段和事件。
 
 ## 登录请求头 <a id="sign-in-headers"></a>
 
