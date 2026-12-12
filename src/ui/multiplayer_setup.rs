@@ -3138,14 +3138,17 @@ fn props(
         // faces.
         // A cell that opens its list still carries the row for the host: the
         // press opens the list, and once the pointer leaves past the
-        // threshold the row is dragged.
+        // threshold the row is dragged. A Player cell with nothing else to
+        // choose (the host's own) still takes the press for the drag, but a
+        // plain click on it opens no one-line list.
         if layout.roster {
             let opens = view.enabled(id) && roster_cell_opens(combo);
-            props.push((Prop::PressThrough, Value::Bool(!opens)));
-            // The host carries a draggable row from a press that opens a
-            // cell's list, once it leaves the press.
-            let drags = opens && view.drag_rows.iter().any(|drag| drag.row == combo.row);
+            let draggable = view.drag_rows.iter().any(|drag| drag.row == combo.row);
+            let player = matches!(SetupColumn::decode(id), Some((SetupColumn::Player, _)));
+            let drags = draggable && (opens || player);
             props.extend([
+                (Prop::PressThrough, Value::Bool(!opens && !drags)),
+                (Prop::OpenAnywhere, Value::Bool(opens)),
                 (Prop::Draggable, Value::Bool(drags)),
                 (Prop::DragThreshold, Value::Int(ROW_DRAG_START)),
             ]);
@@ -3579,6 +3582,42 @@ mod tests {
             props.contains(&(Prop::DragThreshold, Value::Int(ROW_DRAG_START))),
             "the click-to-drag threshold is set: {props:?}"
         );
+    }
+
+    /// The host's own row: its Player cell has only the host to choose, so
+    /// it opens nothing, yet the press on the name must still carry the row.
+    /// It used to pass the press through, so the host row could not be
+    /// dragged.
+    #[test]
+    fn the_hosts_own_one_choice_name_cell_still_drags_its_row() {
+        let layout =
+            MultiplayerSetupLayout::new(dialog(true, SetupFlavor::Wol, true), 800, 600, false);
+        let row = 0u8;
+        let id = SetupColumn::Player.control(usize::from(row));
+        let mut view = vera_room_view();
+        view.combos.push(SetupCombo {
+            id,
+            row,
+            enabled: true,
+            visible: true,
+            selected: Some(0),
+            choices: vec![SetupChoice {
+                value: 0,
+                text: "Host".into(),
+                swatch: None,
+                greyed: false,
+            }],
+            list_w: 0,
+        });
+        view.drag_rows.push(DragRow {
+            row,
+            group: SetupGroup::Players,
+            may_watch: true,
+        });
+        let props = props(&MultiplayerSetupState::default(), &view, &layout, id);
+        assert!(props.contains(&(Prop::PressThrough, Value::Bool(false))), "{props:?}");
+        assert!(props.contains(&(Prop::Draggable, Value::Bool(true))), "{props:?}");
+        assert!(props.contains(&(Prop::OpenAnywhere, Value::Bool(false))), "{props:?}");
     }
 
     #[test]
