@@ -24,6 +24,8 @@
 //! considered-as list (a TechnoType's `TeamMember.ConsideredAs`), the fly
 //! wobble switch
 //! (`[AudioVisual] FlyNoWobbles` and an AircraftType's `FlyNoWobbles`), the
+//! aircraft attack scatter switch (`[General] AircraftFiringForceScatter` and
+//! an AircraftType's `FiringForceScatter`), the
 //! sinking rules (`[General] Sinkable`/`SinkSpeed`/`Sinkable.SquidGrab` and a
 //! VehicleType's same keys), the image swap (`[General] ArtImageSwap`), the
 //! airstrike flare colours
@@ -79,7 +81,8 @@
 //! keep-target-on-move latch (a VehicleType's `KeepTargetOnMove`,
 //! `KeepTargetOnMove.Weapon`, `KeepTargetOnMove.NoMorePursuit` and
 //! `KeepTargetOnMove.ExtraDistance`), the simple-deploy ammo change (a
-//! VehicleType's `Ammo.AddOnDeploy`), the
+//! VehicleType's `Ammo.AddOnDeploy`), the weapon recoil suppression (a
+//! WeaponType's `TurretRecoil.Suppress`), the
 //! per-projectile gravity (a
 //! `[Projectiles]` entry's `Gravity=`), custom explosion behaviour (`[General]
 //! Explodes.KillPassengers`/`Explodes.DuringBuildup` and a TechnoType's
@@ -89,7 +92,9 @@
 //! CrushSlowdownMultiplier`/`SkipCrushSlowdown` and a VehicleType's
 //! `TiltsWhenCrushes.Vehicles`/`TiltsWhenCrushes.Overlays`,
 //! `CrushForwardTiltPerFrame`, `CrushOverlayExtraForwardTilt`,
-//! `CrushSlowdownMultiplier` and `SkipCrushSlowdown`), and the power plant
+//! `CrushSlowdownMultiplier` and `SkipCrushSlowdown`), the per-mode IFV type
+//! selection (`[General] TypeSelectUseIFVMode` and a VehicleType's
+//! `WeaponGroupAsN`), and the power plant
 //! enhancers (a BuildingType's `PowerPlantEnhancer.*` keys and
 //! `PowerPlant.DamageFactor`,
 //! and `[AudioVisual] ShowPowerPlantEnhancerRange`), and custom pip sizes and
@@ -113,8 +118,10 @@
 //! `Conventional.IgnoreUnits`, `PlayAnimAboveSurface`, `PlayAnimUnderground`
 //! and `AnimZAdjust`, with the `[General]`
 //! `CreateAnimsOnZeroDamage`/`Conventional.IgnoreUnits` and `[AudioVisual]`
-//! `WarheadAnimZAdjust` fallbacks), and the beacon placement options (`[General]
-//! AllowBeaconHotKeyInSinglePlayer`/`AutoRemoveEarliestBeacon`).
+//! `WarheadAnimZAdjust` fallbacks), the powered spawner blackout (a
+//! BuildingType's `Powered.KillSpawns`) and the missile target cell
+//! (`[CombatDamage] MissileSpawnAttackCell`), and the beacon placement options
+//! (`[General] AllowBeaconHotKeyInSinglePlayer`/`AutoRemoveEarliestBeacon`).
 //! `AllowParallelAIQueues`, which Ares reads too, turns neither switch on.
 //! A semantic `Locomotor=` alias is a Phobos input value rather than an INI
 //! key: the shared locomotor resolver notes `[Locomotor] Alias` when it selects

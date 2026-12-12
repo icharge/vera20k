@@ -874,6 +874,16 @@ pub struct ObjectType {
     /// TechnoType+618: constructor711050 seeds -1; ReadINI712336 reads
     /// `FlightLevel`. Getter717800 uses General.FlightLevel only for -1.
     pub flight_level: i32,
+    /// Phobos `AircraftTypeExt::SpawnDistanceFromTarget`: a reinforcement
+    /// aircraft spawns this many leptons from its target instead of at the
+    /// PickEdgeCell result. `None` keeps the stock edge spawn. Read only from
+    /// `[AircraftTypes]` sections; `read_phobos_nullable_leptons` bounds the
+    /// value at 2048 characters and is cleared by the nullable tokens.
+    pub spawn_distance_from_target: Option<i32>,
+    /// Phobos `AircraftTypeExt::SpawnHeight`: the height a reinforcement
+    /// aircraft sets after Unlimbo, overriding its own `FlightLevel`. `None`
+    /// keeps the type's flight level. Read only from `[AircraftTypes]`.
+    pub spawn_height: Option<i32>,
     /// TechnoType+C95: ctor7113B9=false, ReadINI712350..712373 reads
     /// IsDropship; Fly4CDA28 selects its distinct vertical motion.
     pub is_dropship: bool,
@@ -882,6 +892,11 @@ pub struct ObjectType {
     /// `0x4CF8B1`. Unset defers to `[AudioVisual] FlyNoWobbles`, then to that
     /// retail rule; `rules::phobos_fly_wobble` owns the resolution.
     pub(crate) fly_no_wobbles: Option<bool>,
+    /// Phobos `AircraftTypeExt::FiringForceScatter`: whether this aircraft's
+    /// attack forces the target's cell to Scatter. Unset defers to
+    /// `[General] AircraftFiringForceScatter`; `rules::phobos_firing_force_scatter`
+    /// owns the resolution. Phobos reads the key only for AircraftTypes.
+    pub(crate) firing_force_scatter: Option<bool>,
     /// Phobos `TechnoTypeExt::LaserTargetColor` (`Nullable<int>`): the
     /// `[ColorAdd]` index whose word tints a Techno this type's airstrike
     /// targets. Unset takes `[AudioVisual] LaserTargetColor`
@@ -1781,6 +1796,26 @@ pub struct ObjectType {
     /// UnloadingClass. Empty/missing retains the prior pointer. AnimType
     /// FindOrAllocate428B80 owns registration, before the InitialAmmo read.
     pub deploying_anim: Option<String>,
+    /// Phobos `[VehicleType] DeployingAnims=`: directional deployment
+    /// animations in place of the single `DeployingAnim=`. A present key
+    /// replaces the whole list.
+    pub deploying_anims: Vec<String>,
+    /// Phobos `[VehicleType] DeployingAnim.KeepUnitVisible=`; default no.
+    pub deploying_anim_keep_unit_visible: bool,
+    /// Phobos `[VehicleType] DeployingAnim.ReverseForUndeploy=`; default yes.
+    pub deploying_anim_reverse_for_undeploy: bool,
+    /// Phobos `[VehicleType] DeployingAnim.UseUnitDrawer=`; default yes.
+    pub deploying_anim_use_unit_drawer: bool,
+    /// Phobos `[VehicleType] DeployingAnim.AllowAnyDirection=`: the deploying
+    /// animation imposes no facing restriction on ground units.
+    pub deploying_anim_allow_any_direction: bool,
+    /// Phobos `[VehicleType] DeployDir=` (`0..7`, or `-1` to disable the
+    /// restriction). `None` keeps the per-type default rule.
+    pub deploy_dir: Option<i32>,
+    /// Phobos `[VehicleType] IsSimpleDeployer.ConsiderPathfinding=`.
+    pub is_simple_deployer_consider_pathfinding: bool,
+    /// Phobos `IsSimpleDeployer.DisallowedLandTypes=`: bit `1 << LandType`.
+    pub is_simple_deployer_disallowed_land_types: Option<u16>,
     /// Shared TechnoType+684 count limit; -1 is unlimited. Aircraft use
     /// their release/dock owners; Unit Reload and Building refill read it live.
     pub ammo: i32,
@@ -2808,6 +2843,10 @@ pub struct ObjectType {
     pub powered: bool,
     /// BuildingType+1574, constructor45E051 and ReadBool46000A.
     pub powered_special: bool,
+    /// Phobos `[BuildingType] Powered.KillSpawns=`, default no. A powered
+    /// building whose owner loses power clears its spawn target and destroys
+    /// its attacking or returning aircraft.
+    pub phobos_powered_kill_spawns: bool,
 
     /// Whether this unit can use the disguise ability (Spy).
     /// Parsed from `CanDisguise=yes` in rules.ini. Enables `Disguise` cursor
