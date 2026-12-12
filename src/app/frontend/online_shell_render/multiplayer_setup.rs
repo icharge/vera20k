@@ -140,12 +140,19 @@ pub fn render_multiplayer_setup(
         session,
         session_mode,
     );
-    let layout = crate::app::input::multiplayer_setup::layout_of(
+    let now = crate::util::time::Instant::now();
+    let expanded = multiplayer_setup
+        .as_ref()
+        .is_some_and(|ui| ui.chat_log_expanded);
+    let progress = multiplayer_setup
+        .as_ref()
+        .map(|ui| ui.chat_log_expansion_progress(now))
+        .unwrap_or(if expanded { 1.0 } else { 0.0 });
+    let layout = crate::app::input::multiplayer_setup::layout_of_with_chat_progress(
         &renderer.gpu,
         &view,
-        multiplayer_setup
-            .as_ref()
-            .is_some_and(|ui| ui.chat_log_expanded),
+        expanded,
+        progress,
     )
     .with_touch_send(platform.touch_send());
     let scale = layout.page.scale;
@@ -701,7 +708,7 @@ pub fn render_multiplayer_setup(
         };
         let chat_style = GuiStyle {
             rows_of: Some(&chat_rows),
-            solid_lists: layout.chat_log_expanded(),
+            solid_lists: false,
             text_factor: Some(scale.factor() * layout.chat_text_scale()),
             rgb: label_rgb,
             ..GuiStyle::default()
@@ -724,6 +731,14 @@ pub fn render_multiplayer_setup(
                         || bottom <= panel.y
                         || top >= panel.y + panel.h
                 });
+            }
+            if let Some(pixel) = atlas.white_pixel {
+                controls.push(crate::render::shell_paint::wide_shade(
+                    pixel,
+                    layout.chat_log,
+                    0.52,
+                    SHELL_CONTROL_DEPTH + 0.00001,
+                ));
             }
             let chat = paint_ids(page_root, &[CHAT_LOG], scale, chat_style);
             controls.extend(chat.lane(Material::Controls).copied());

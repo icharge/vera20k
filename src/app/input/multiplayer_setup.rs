@@ -79,9 +79,12 @@ pub fn layout(
     process_assets: &ProcessAssets,
     strings: &Strings,
 ) -> MultiplayerSetupLayout {
-    let expanded = ctx
+    let now = Instant::now();
+    let expanded = ctx.multiplayer_setup.is_some_and(|ui| ui.chat_log_expanded);
+    let progress = ctx
         .multiplayer_setup
-        .is_some_and(|ui| ui.chat_log_expanded);
+        .map(|ui| ui.chat_log_expansion_progress(now))
+        .unwrap_or(if expanded { 1.0 } else { 0.0 });
     match crate::app::shell_network_setup::view(
         renderer,
         ctx,
@@ -92,7 +95,7 @@ pub fn layout(
         process_assets,
         strings,
     ) {
-        Some(view) => layout_of(&renderer.gpu, &view, expanded),
+        Some(view) => layout_of_with_chat_progress(&renderer.gpu, &view, expanded, progress),
         None => page_layout(&renderer.gpu, ctx.dialog(shell_layout), expanded),
     }
 }
@@ -113,6 +116,31 @@ pub fn layout_of(
     } else if view.pages.len() > 1 {
         layout.arrange_extended_rows();
     }
+    layout
+}
+
+/// The room layout with its chat drawer positioned at the current animation frame.
+pub fn layout_of_with_chat_progress(
+    gpu: &GpuContext,
+    view: &SetupView,
+    chat_log_expanded: bool,
+    progress: f32,
+) -> MultiplayerSetupLayout {
+    let mut layout = layout_of(gpu, view, chat_log_expanded);
+    // A settled drawer is exactly the layout's own rectangle; only a drawer
+    // on its way (including the first frame of an opening) is interpolated.
+    let settled = if chat_log_expanded {
+        progress >= 1.0
+    } else {
+        progress <= 0.0
+    };
+    if !view.dialog.modern || settled {
+        return layout;
+    }
+    let resting = layout_of(gpu, view, false).chat_log;
+    let expanded = layout_of(gpu, view, true).chat_log;
+    layout.chat_log =
+        crate::ui::multiplayer_setup::interpolate_chat_log(resting, expanded, progress);
     layout
 }
 
@@ -342,9 +370,8 @@ pub fn notice_active(multiplayer_setup: Option<&MultiplayerSetupState>) -> bool 
 /// Whether a modal message box, Game Options box, or missing-map offer takes
 /// keys ahead of the room's chat edit.
 pub fn boxed_active(multiplayer_setup: Option<&MultiplayerSetupState>) -> bool {
-    multiplayer_setup.is_some_and(|ui| {
-        ui.notice.is_some() || ui.game_options || ui.map_offer.is_some()
-    })
+    multiplayer_setup
+        .is_some_and(|ui| ui.notice.is_some() || ui.game_options || ui.map_offer.is_some())
 }
 
 /// [`key_press`] reaches the room: no verify box, page dialog or notice is
@@ -449,9 +476,7 @@ pub fn ime_chat_rect(
         .filter(|ui| routed && !ui.game_options && ui.map_offer.is_none())
         .map(|_| {
             let dialog = ctx.dialog(shell_layout);
-            let expanded = ctx
-                .multiplayer_setup
-                .is_some_and(|ui| ui.chat_log_expanded);
+            let expanded = ctx.multiplayer_setup.is_some_and(|ui| ui.chat_log_expanded);
             page_layout(&renderer.gpu, dialog, expanded).chat_text(dialog)
         })
 }
@@ -480,12 +505,13 @@ pub fn synced(
         process_assets,
         strings,
     )?;
-    let layout = layout_of(
-        &renderer.gpu,
-        &view,
-        ctx.multiplayer_setup
-            .is_some_and(|ui| ui.chat_log_expanded),
-    );
+    let now = Instant::now();
+    let expanded = ctx.multiplayer_setup.is_some_and(|ui| ui.chat_log_expanded);
+    let progress = ctx
+        .multiplayer_setup
+        .map(|ui| ui.chat_log_expansion_progress(now))
+        .unwrap_or(if expanded { 1.0 } else { 0.0 });
+    let layout = layout_of_with_chat_progress(&renderer.gpu, &view, expanded, progress);
     let ui = ctx.multiplayer_setup?;
     sync(dialogs, ui, &view, &layout, activate)?;
     // The preview box `0x468` is there only while it shows a picture.
@@ -555,11 +581,7 @@ fn pointer_target(
 /// The room loses the pointer: a box over it, a page of its roster or the
 /// missing-map offer takes it, or the window loses the focus. Its open list
 /// closes too, but for the focus.
-pub fn drop_pointer(
-    dialog: SetupDialog,
-    dialogs: &mut DialogController,
-    close_list: bool,
-) {
+pub fn drop_pointer(dialog: SetupDialog, dialogs: &mut DialogController, close_list: bool) {
     let page = dialog.page().dialog;
     if close_list && dialogs.top_id() == Some(page) {
         dialogs.gui_mut().close_popup();
@@ -724,7 +746,7 @@ pub fn cursor_moved_room(
         if expanded != should_expand
             && let Some(ui) = multiplayer_setup.as_mut()
         {
-            ui.chat_log_expanded = should_expand;
+            ui.set_chat_log_expanded(should_expand, Instant::now());
         }
     }
     // A held trackbar keeps the pointer from the status help too.
@@ -806,10 +828,7 @@ pub fn mouse_room(
 }
 
 /// Poll scrollbar timers when the room or one of its boxes is on top.
-pub fn poll_room(
-    dialogs: &mut DialogController,
-    view: &SetupView,
-) -> Option<Option<Instant>> {
+pub fn poll_room(dialogs: &mut DialogController, view: &SetupView) -> Option<Option<Instant>> {
     // Another screen's dialog over the room polls its own widgets.
     if ![view.page().dialog, GAME_OPTIONS_BOX, MAP_OFFER_BOX]
         .map(Some)
