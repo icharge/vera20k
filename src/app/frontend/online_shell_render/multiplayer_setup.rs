@@ -1242,6 +1242,13 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
             accepted: icon.accepted,
         });
     }
+    if let Some(row) = painted_row(id, ROW_READY) {
+        let icon = view.row_icons[row].as_ref()?;
+        return Some(Picture::Status {
+            host: icon.host,
+            accepted: icon.accepted,
+        });
+    }
     if let Some(row) = painted_row(id, BADGE) {
         return Some(Picture::Badge(view.row_icons[row].as_ref()?.badge?));
     }
@@ -1480,6 +1487,8 @@ mod tests {
             team_header: true,
             accept_enabled: false,
             start_rules_ready: true,
+            players_ready: true,
+            start_label: None,
             start_requested: false,
             combos: Vec::new(),
             trackbars: Vec::new(),

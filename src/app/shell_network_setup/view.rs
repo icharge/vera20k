@@ -127,6 +127,7 @@ pub fn player_help(
                 crate::ui::multiplayer_setup::ROW_FLAG,
                 crate::ui::multiplayer_setup::ROW_STATUS,
                 crate::ui::multiplayer_setup::ROW_PING,
+                crate::ui::multiplayer_setup::ROW_READY,
                 crate::ui::multiplayer_setup::ROW_COUNTRY,
             ]
             .into_iter()
@@ -161,8 +162,19 @@ pub fn player_help(
                 crate::app::shell_wol::lobby::badge_help(lobby_globals, strings, &human.name, badge)
             })
             .or_else(name)?,
-        // Only a badge's row has help in the classic rooms.
-        None if roster => name()?,
+        // Only a badge's row has help in the classic rooms. VERA's roster
+        // gives every person and AI the same "name: rank" opening.
+        None if roster => {
+            let name = name()?;
+            let ai = slot.is_some_and(|slot| {
+                u8::try_from(slot).is_ok_and(|slot| session.network_display_ai(slot).is_some())
+            });
+            match (human.is_some(), ai) {
+                (true, _) => format!("{name}: {}", crate::i18n::tr("VERA:PlayerUnranked")),
+                (false, true) => format!("{name}: {}", crate::i18n::tr("VERA:PlayerComputer")),
+                (false, false) => name,
+            }
+        }
         None => return None,
     };
     let mut line = first;
@@ -179,6 +191,8 @@ pub fn player_help(
             part(&mut line, crate::i18n::tr("VERA:RoomHost"));
         } else if icon.accepted {
             part(&mut line, crate::i18n::tr("VERA:RoomReady"));
+        } else if roster && human.is_some() {
+            part(&mut line, crate::i18n::tr("VERA:RoomNotReady"));
         }
         if let Some(locale) = icon.locale {
             let country = strings.label(&format!("WOL:Locale{locale:02}"), "");
@@ -506,8 +520,11 @@ pub fn view(
                 let (caption, button) = match group {
                     SetupGroup::Team(team) => (
                         crate::i18n::tr_fill(
-                            "VERA:TeamGroup",
-                            &[("letter", &team_letter(rules, strings, team))],
+                            "VERA:TeamGroupCount",
+                            &[
+                                ("letter", &team_letter(rules, strings, team)),
+                                ("count", &count.to_string()),
+                            ],
                         ),
                         joins(LaunchTeam::Team(team)).then(join),
                     ),
@@ -517,8 +534,23 @@ pub fn view(
                     // Only an older host seats players on no team.
                     SetupGroup::NoTeam => (fill("VERA:NoTeamGroup"), None),
                     SetupGroup::ClosedSeats => (fill("VERA:ClosedSeatsGroup"), None),
+                    // VERA's room also counts its players against the
+                    // places it has for them on the spectators' header.
                     SetupGroup::Spectators => (
-                        fill("VERA:SpectatorsGroup"),
+                        match session.network_player_places().filter(|_| dialog.modern) {
+                            Some((playing, places)) => format!(
+                                "{}   {}",
+                                fill("VERA:SpectatorsGroup"),
+                                crate::i18n::tr_fill(
+                                    "VERA:PlayerPlaces",
+                                    &[
+                                        ("playing", &playing.to_string()),
+                                        ("places", &places.to_string()),
+                                    ],
+                                ),
+                            ),
+                            None => fill("VERA:SpectatorsGroup"),
+                        },
                         if queued {
                             Some((crate::i18n::tr("VERA:LeaveQueue"), true))
                         } else {
@@ -1160,6 +1192,21 @@ pub fn view(
             session,
             process_assets,
         ),
+        // VERA's room greys Start while anyone is not ready yet, instead of
+        // answering the press with gamemd's GUI:HostGameStartHost line.
+        // A running countdown keeps it pressable, so the host can cancel.
+        players_ready: !dialog.modern
+            || (0..launch.humans.len()).all(|index| session.network_player_ready(index))
+            || ctx
+                .multiplayer_setup
+                .is_some_and(|ui| ui.start_countdown_left(crate::util::time::Instant::now()).is_some()),
+        start_label: dialog.modern.then(|| {
+            let now = crate::util::time::Instant::now();
+            match ctx.multiplayer_setup.and_then(|ui| ui.start_countdown_left(now)) {
+                Some(left) => crate::i18n::tr_fill("VERA:StartCancel", &[("seconds", &left)]),
+                None => "GUI:StartGame".to_owned(),
+            }
+        }),
         start_requested: protocol.start_requested
             && !session.network_player_ready(launch.local_player_index),
         combos,

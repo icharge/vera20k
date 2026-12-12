@@ -69,8 +69,8 @@ const TEAM_ADD_AI: u16 = 0x7180;
 /// chat drawer, in 800x600 pixels, from past the background's frame at the
 /// window's left edge to the shell's right panel
 /// ([`ShellScale::anchored_right`]). The scrollbar lane sits beside the team
-/// frames. The chat log appears above the full-width editor while the pointer
-/// hovers over either part of the chat area.
+/// frames. The chat log opens above the full-width editor on a press on the
+/// chat area or Enter, and closes on a press elsewhere.
 const ROOM_MARGIN: i32 = 20;
 const ROOM_EDGE_GAP: i32 = 8;
 const ROSTER_SCROLL_FRAME_GAP: i32 = 2;
@@ -83,8 +83,13 @@ pub const ROOM_FRAME_W: i32 = 9;
 const ROOM_RIGHT_PANEL_W: i32 = 168;
 /// The visible chat panel's resting height, matching the room reference image.
 const CHAT_LOG_REST_H: i32 = 96;
+/// VERA: the open chat drawer's height, about twice the resting panel, so
+/// the roster above it stays in view; it never reaches past the roster top.
+const CHAT_LOG_OPEN_H: i32 = 190;
 /// The Host Screen's chat drawer expands and collapses over this duration.
 const CHAT_LOG_EXPANSION_MS: u64 = 240;
+/// VERA: the seconds between the host's Start and the match starting.
+pub const START_COUNTDOWN_SECS: u64 = 5;
 const CHAT_DRAWER_GAP: i32 = 6;
 const CHAT_PANEL_GAP: i32 = 8;
 const CHAT_INPUT_GAP: i32 = 3;
@@ -1044,6 +1049,9 @@ pub const ROW_PING: u16 = 0x7380;
 /// VERA's roster: a row's country flag, from the member's locale, in the
 /// flag slot after the rank badge (only while the room shows flags).
 pub const ROW_COUNTRY: u16 = 0x73C0;
+/// VERA's roster: a row's host or accepted icon (`wolhost.pcx`,
+/// `wolacpt.pcx`), at the right end of its name.
+pub const ROW_READY: u16 = 0x71C0;
 /// The Difficulty trackbar's words and where they stand (800x600).
 const DIFFICULTY_WORDS: [(&str, i32); 3] =
     [("TXT_Easy", 170), ("TXT_Normal", 295), ("TXT_Hard", 430)];
@@ -1141,6 +1149,11 @@ pub struct SetupView {
     pub team_header: bool,
     pub accept_enabled: bool,
     pub start_rules_ready: bool,
+    /// VERA's room: every person in it is ready, so its host may start.
+    pub players_ready: bool,
+    /// VERA's room: the Start button's label, Cancel with the seconds left
+    /// while its countdown runs.
+    pub start_label: Option<String>,
     pub start_requested: bool,
     pub combos: Vec<SetupCombo>,
     pub trackbars: Vec<SetupTrackbar>,
@@ -1217,7 +1230,7 @@ impl SetupView {
         match id {
             BACK | CHAT | CHAT_LOG | GAME_OPTIONS => true,
             LOBBY => self.lobby_enabled,
-            START => self.dialog.host && self.start_rules_ready,
+            START => self.dialog.host && self.start_rules_ready && self.players_ready,
             CHOOSE_MAP => self.dialog.host && !self.campaign,
             PAGE => self.dialog.wol(),
             PREVIOUS_ROWS => self.first_row > 0,
@@ -1351,6 +1364,9 @@ pub struct MultiplayerSetupState {
     /// The maps whose briefing VERA's room has looked for, by file name, so
     /// it points each one out once while the room stays open.
     briefings_checked: Vec<String>,
+    /// VERA: when the host's Start began its countdown; the match starts
+    /// when it runs out, and another Start press cancels it.
+    start_countdown: Option<Instant>,
     /// The room's painted nodes, found when its page was built.
     pub room_nodes: std::cell::Cell<RoomNodes>,
 }
@@ -1373,12 +1389,13 @@ impl Default for MultiplayerSetupState {
             game_options_page: RoomBox::GameOptions,
             map_offer: None,
             briefings_checked: Vec::new(),
+            start_countdown: None,
             room_nodes: std::cell::Cell::default(),
         }
     }
 }
 impl MultiplayerSetupState {
-    /// Begin (or reverse) the room chat drawer's hover animation.
+    /// Begin (or reverse) the room chat drawer's open animation.
     pub fn set_chat_log_expanded(&mut self, expanded: bool, now: Instant) {
         if self.chat_log_expanded == expanded {
             return;
@@ -1409,6 +1426,39 @@ impl MultiplayerSetupState {
         } else {
             Some(now + crate::util::time::Duration::from_millis(16))
         }
+    }
+
+    /// VERA: begins the host's start countdown, or cancels a running one;
+    /// whether it is running now.
+    pub fn toggle_start_countdown(&mut self, now: Instant) -> bool {
+        self.start_countdown = match self.start_countdown {
+            Some(_) => None,
+            None => Some(now),
+        };
+        self.start_countdown.is_some()
+    }
+
+    /// The whole seconds left of the start countdown while it runs.
+    pub fn start_countdown_left(&self, now: Instant) -> Option<u64> {
+        let started = self.start_countdown?;
+        let elapsed = now.saturating_duration_since(started).as_millis() as u64;
+        Some(START_COUNTDOWN_SECS.saturating_sub(elapsed / 1000))
+    }
+
+    /// Ends a countdown that has run out, and says so: the caller starts
+    /// the match. Otherwise the next time its seconds change.
+    pub fn poll_start_countdown(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        let Some(started) = self.start_countdown else {
+            return (false, None);
+        };
+        let elapsed = now.saturating_duration_since(started);
+        let total = crate::util::time::Duration::from_secs(START_COUNTDOWN_SECS);
+        if elapsed >= total {
+            self.start_countdown = None;
+            return (true, None);
+        }
+        let next_second = crate::util::time::Duration::from_millis(1000 - (elapsed.as_millis() % 1000) as u64);
+        (false, Some(now + next_second))
     }
 
     /// The page showing, of the pages starting at rows `pages`.
@@ -1585,6 +1635,7 @@ pub struct MultiplayerSetupLayout {
     pub row_rank: [RectPx; MODERN_SETUP_ROWS],
     pub row_flag: [RectPx; MODERN_SETUP_ROWS],
     pub row_ping: [RectPx; MODERN_SETUP_ROWS],
+    pub row_ready: [RectPx; MODERN_SETUP_ROWS],
     pub acceptance: [RectPx; MODERN_SETUP_ROWS],
     /// C2/C9 emote button; `None` on BC/BD.
     pub emote: Option<RectPx>,
@@ -1703,6 +1754,7 @@ impl MultiplayerSetupLayout {
             row_rank: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             row_flag: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             row_ping: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
+            row_ready: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             acceptance: std::array::from_fn(|row| {
                 if dialog.wol() {
                     rect(50, icon_y(row), 16, 21)
@@ -1971,7 +2023,7 @@ impl MultiplayerSetupLayout {
         let scaled_frame_spacing = scale.scale_rect(RectPx::new(0, 0, 0, 3)).h;
         let log_bottom = CHAT_LOG_BOTTOM.min(chat.y - CHAT_INPUT_GAP) + scaled_frame_spacing - 3;
         let log_top = if chat_log_expanded {
-            ROSTER_TOP - my + 1
+            (log_bottom - CHAT_LOG_OPEN_H).max(ROSTER_TOP - my + 1)
         } else {
             log_bottom - CHAT_LOG_REST_H
         };
@@ -1979,7 +2031,7 @@ impl MultiplayerSetupLayout {
         // opens the transcript above the editor; it must not move the roster
         // or the controls beside it.
         self.roster_limit = chat.y + chat.h - my;
-        // Keep the resting chat panel below the roster. On hover the log grows
+        // Keep the resting chat panel below the roster. Open, the log grows
         // upward over the roster area without moving the teams or chat editor.
         self.roster_clip_bottom = log_bottom - CHAT_LOG_REST_H - CHAT_DRAWER_GAP - my;
         self.chat_log = base(chat_x, log_top, chat_width, log_bottom - log_top);
@@ -1991,14 +2043,6 @@ impl MultiplayerSetupLayout {
             ShellListGeometry::scrollbar_rect(self.roster_area, ListMetrics::scaled(scale), 1);
         let shared_right = roster_scroll.x + roster_scroll.w - 2;
         self.chat_log.w += shared_right - (self.chat_log.x + self.chat_log.w);
-        if chat_log_expanded {
-            // Align the visible list frame to the roster frame using the
-            // already-scaled roster edge, avoiding a second rounding of its
-            // authored top offset at 1280x720.
-            let bottom = self.chat_log.y + self.chat_log.h;
-            self.chat_log.y = self.roster_area.y + scale.scale_rect(RectPx::new(0, 0, 0, 1)).h;
-            self.chat_log.h = bottom - self.chat_log.y;
-        }
         // The chat editor spans the room's lower edge. The log is revealed
         // by hovering the chat area, so no separate toggle takes editor width.
         self.chat = base(chat_x, chat.y - 3, chat_width - 34, chat.h);
@@ -2212,6 +2256,11 @@ impl MultiplayerSetupLayout {
                     // this is already the existing mini-icon position.
                     RectPx::new(player.x, player.y, ROW_ICON_W, player.h)
                 });
+                // The ready mark at the right end of the name, as gamemd's
+                // room shows its host and accepted icons beside each row.
+                self.row_ready[position] = scale.derive_rect(player, |player| {
+                    RectPx::new(player.x + player.w - ROW_ICON_W - 2, player.y, ROW_ICON_W, player.h)
+                });
             }
         }
         // Each header's group: it and the rows under it, the entries up to
@@ -2266,6 +2315,10 @@ impl MultiplayerSetupLayout {
     pub fn locale_flag_rect(&self, row: usize) -> Option<RectPx> {
         self.roster.then(|| self.row_flag[row])
     }
+    /// VERA's roster: the ready mark's place at the right end of a row's name.
+    pub fn ready_rect(&self, row: usize) -> Option<RectPx> {
+        self.roster.then(|| self.row_ready[row])
+    }
     /// VERA's roster: the ping's place at the right end of a row's name.
     pub fn ping_rect(&self, row: usize) -> Option<RectPx> {
         self.roster.then(|| self.row_ping[row])
@@ -2275,7 +2328,7 @@ impl MultiplayerSetupLayout {
     /// gutter. The fixed signal slot keeps the name start the same in every
     /// row, whether or not ping data is available.
     pub fn name_inset(&self, _view: &SetupView, _row: usize) -> RectPx {
-        RectPx::new(ROW_ICON_W + 5, 0, 2, 0)
+        RectPx::new(ROW_ICON_W + 5, 0, ROW_ICON_W + 4, 0)
     }
     /// Make room for navigation only on an extended roster. Resource placement
     /// of all ordinary <=8-player dialogs remains unchanged.
@@ -2410,7 +2463,7 @@ impl MultiplayerSetupLayout {
         let metrics = ListMetrics::for_text(self.page.scale, self.chat_text_scale());
         ShellListGeometry::new(self.chat_log, 0, 0, metrics).visible_rows
     }
-    /// Whether the chat has grown up over the roster on hover.
+    /// Whether the chat drawer is open over the roster.
     pub fn chat_log_expanded(&self) -> bool {
         let resting_height = self
             .page
@@ -2544,6 +2597,8 @@ fn icons_spec(dialog: SetupDialog) -> NodeSpec {
             // The busy hourglass and the ping, which also name their player.
             node(NodeKind::Image, ROW_STATUS + row).with(Prop::PressThrough, Value::Bool(true)),
             node(NodeKind::Image, ROW_PING + row).with(Prop::PressThrough, Value::Bool(true)),
+            // The host or accepted icon at the right end of the name.
+            node(NodeKind::Image, ROW_READY + row).with(Prop::PressThrough, Value::Bool(true)),
             // The member's country flag, in the slot after the rank badge.
             node(NodeKind::Image, ROW_COUNTRY + row).with(Prop::PressThrough, Value::Bool(true)),
         ],
@@ -2733,15 +2788,9 @@ fn painted_rect(
                 layout.badge_rect(view, SetupColumn::Player.control(row))
             } else if let Some(row) = page_row(id, ROW_FLAG) {
                 icon(row)
-                    .is_some_and(|icon| {
-                        icon.country.as_deref().is_some_and(|country| {
-                            // The observer selection has no playable-side
-                            // picture. `obsi.pcx` is a narrow insignia and
-                            // reads as a stray bracket in the small roster
-                            // face, so leave this slot empty.
-                            !layout.roster || !country.eq_ignore_ascii_case("obsi.pcx")
-                        })
-                    })
+                    // A spectator's Side shows the Observer flag
+                    // (`obsi.pcx`) too, as the game room board asks.
+                    .is_some_and(|icon| icon.country.is_some())
                     .then(|| {
                         if layout.roster {
                             layout.side_picture[row]
@@ -2759,6 +2808,11 @@ fn painted_rect(
                 }
             } else if let Some(row) = page_row(id, ROW_PING) {
                 icon(row).and_then(|_| layout.ping_rect(row))
+            } else if let Some(row) = page_row(id, ROW_READY) {
+                // Not while busy: the hourglass says why they are not ready.
+                icon(row)
+                    .filter(|icon| icon.busy.is_none() && (icon.host || icon.accepted))
+                    .and_then(|_| layout.ready_rect(row))
             } else if page_row(id, ROW_COUNTRY).is_some() {
                 // Hide per-player flags in the room to reclaim name width.
                 None
@@ -3187,6 +3241,10 @@ fn props(
             (Prop::Selected, Value::Int(-1)),
             (Prop::RowHeight, Value::Int(row_h)),
         ]);
+    } else if id == START
+        && let Some(label) = &view.start_label
+    {
+        props.push((Prop::Label, Value::Text(label.clone())));
     } else if id == GAME_OPTIONS_PAGE {
         let label = ui.game_options_page.page_button_label();
         props.push((Prop::Label, Value::Text(label.into())));
@@ -3881,7 +3939,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_log_is_visible_at_reference_size_and_expands_up_on_hover() {
+    fn chat_log_is_visible_at_reference_size_and_opens_upward_short_of_the_roster() {
         let dialog = dialog(true, SetupFlavor::Wol, true);
         for (width, height, responsive) in [(800, 600, false), (1280, 720, true)] {
             let collapsed = MultiplayerSetupLayout::new(dialog, width, height, responsive);
@@ -3894,13 +3952,20 @@ mod tests {
                 .scale_rect(RectPx::new(0, 0, 10, CHAT_LOG_REST_H))
                 .h;
             assert_eq!(collapsed.chat_log.h, resting_log_h);
-            assert!(expanded.chat_log.h > collapsed.chat_log.h * 3);
+            // The open drawer is about twice the resting panel and keeps the
+            // roster's upper half in view; it used to reach the roster top.
+            let open_log_h = collapsed
+                .page
+                .scale
+                .scale_rect(RectPx::new(0, 0, 10, CHAT_LOG_OPEN_H))
+                .h;
+            assert!(expanded.chat_log.h.abs_diff(open_log_h) <= 2, "{}", expanded.chat_log.h);
             assert!(expanded.chat_log.x >= expanded.roster_area.x);
             assert!(
                 expanded.chat_log.x + expanded.chat_log.w
                     <= expanded.roster_area.x + expanded.roster_area.w
             );
-            assert!(expanded.chat_log.y <= expanded.roster_area.y + 4);
+            assert!(expanded.chat_log.y > expanded.roster_area.y + expanded.roster_area.h / 3);
             assert!(expanded.chat_log.y + expanded.chat_log.h < expanded.chat.y);
             assert_eq!(expanded.roster_bottom, collapsed.roster_bottom);
             assert_eq!(expanded.roster_area.h, collapsed.roster_area.h);
@@ -3955,6 +4020,61 @@ mod tests {
         });
         let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
         assert_eq!(control_rect(&view, &layout, ROW_COUNTRY), None);
+    }
+
+    /// VERA's roster shows the game's accepted icon at the right end of a
+    /// ready player's name, and none while the player is busy (the
+    /// hourglass says why) or not ready.
+    #[test]
+    fn a_ready_roster_row_shows_its_ready_mark_unless_busy() {
+        let mut view = vera_room_view();
+        let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+        let mut icon = SetupRowIcon {
+            country: None,
+            host: false,
+            accepted: true,
+            badge: None,
+            busy: None,
+            ai: false,
+            ping_ms: None,
+            locale: None,
+            local: false,
+        };
+        view.row_icons[0] = Some(icon.clone());
+        assert!(layout.ready_rect(0).is_some());
+        assert_eq!(control_rect(&view, &layout, ROW_READY), layout.ready_rect(0));
+        icon.busy = Some(RoomBusy::ScoreScreen);
+        view.row_icons[0] = Some(icon.clone());
+        assert_eq!(control_rect(&view, &layout, ROW_READY), None);
+        icon.busy = None;
+        icon.accepted = false;
+        view.row_icons[0] = Some(icon);
+        assert_eq!(control_rect(&view, &layout, ROW_READY), None);
+    }
+
+    /// VERA's room greys Start until every person is ready, and the host's
+    /// countdown runs five seconds, then says the match starts.
+    #[test]
+    fn start_waits_for_everyone_ready_and_its_countdown() {
+        let mut view = vera_room_view();
+        view.players_ready = false;
+        assert!(!view.enabled(START));
+        view.players_ready = true;
+        assert!(view.enabled(START));
+
+        let mut ui = MultiplayerSetupState::default();
+        let start = Instant::now();
+        assert!(ui.toggle_start_countdown(start));
+        assert_eq!(ui.start_countdown_left(start), Some(START_COUNTDOWN_SECS));
+        let almost = start + crate::util::time::Duration::from_millis(4_900);
+        assert_eq!(ui.poll_start_countdown(almost).0, false);
+        let due = start + crate::util::time::Duration::from_secs(START_COUNTDOWN_SECS);
+        assert_eq!(ui.poll_start_countdown(due), (true, None));
+        assert_eq!(ui.start_countdown_left(due), None);
+        // A second press cancels a running countdown.
+        assert!(ui.toggle_start_countdown(due));
+        assert!(!ui.toggle_start_countdown(due));
+        assert_eq!(ui.poll_start_countdown(due).0, false);
     }
 
     /// Signal occupies a fixed left slot without changing its scaled size:
@@ -4319,6 +4439,8 @@ mod tests {
             team_header: true,
             accept_enabled: false,
             start_rules_ready: true,
+            players_ready: true,
+            start_label: None,
             start_requested: false,
             combos: Vec::new(),
             trackbars: Vec::new(),

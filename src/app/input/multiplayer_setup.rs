@@ -732,23 +732,6 @@ pub fn cursor_moved_room(
     layout: MultiplayerSetupLayout,
 ) -> bool {
     let (x, y) = input.cursor_px();
-    // VERA's room: a pointer over the resting chat drawer expands it, and
-    // leaving it collapses it again; the next layout reads the flag.
-    let page = view.page().dialog;
-    if view.dialog.modern
-        && dialogs.top_id() == Some(page)
-        && crate::ui::multiplayer_setup::open_list(dialogs.gui()).is_none()
-    {
-        let expanded = multiplayer_setup
-            .as_ref()
-            .is_some_and(|ui| ui.chat_log_expanded);
-        let should_expand = layout.chat_hover_area_contains(x, y);
-        if expanded != should_expand
-            && let Some(ui) = multiplayer_setup.as_mut()
-        {
-            ui.set_chat_log_expanded(should_expand, Instant::now());
-        }
-    }
     // A held trackbar keeps the pointer from the status help too.
     let held = slider_held(dialogs) || notice_active(multiplayer_setup.as_ref());
     dialogs.on_pointer_move(x, y);
@@ -819,6 +802,17 @@ pub fn mouse_room(
         let Some(ui) = multiplayer_setup.as_mut() else {
             return SetupMouseOutcome::None;
         };
+        // VERA's room: a press on the resting chat drawer opens it, and a
+        // press anywhere else closes it again; the next layout reads the flag.
+        if view.dialog.modern
+            && dialogs.top_id() == Some(view.page().dialog)
+            && crate::ui::multiplayer_setup::open_list(dialogs.gui()).is_none()
+        {
+            let inside = layout.chat_hover_area_contains(x, y);
+            if inside != ui.chat_log_expanded {
+                ui.set_chat_log_expanded(inside, Instant::now());
+            }
+        }
         press(dialogs, ui, view, &layout, x, y);
     } else {
         // A carried roster row drops (`PageEvent::Dropped`).
