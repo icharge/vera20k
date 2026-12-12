@@ -280,7 +280,7 @@ fn combo_face_entry_fitting(
     rect: RectPx,
     scale: ShellScale,
 ) -> Option<SkirmishShellChromeEntry> {
-    const WIDTHS: [i32; 12] = [249, 207, 180, 151, 150, 118, 117, 44, 42, 39, 38, 213];
+    const WIDTHS: [i32; 12] = [249, 213, 207, 180, 151, 150, 118, 117, 44, 42, 39, 38];
     let width = scale.base_rect(rect).w;
     WIDTHS
         .into_iter()
@@ -1059,6 +1059,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn combo_face_fitting_uses_the_widest_face_that_fits() {
+        let face_207 = entry(0.2, 207.0, 24.0);
+        let face_213 = entry(0.3, 213.0, 24.0);
+        let chrome = ControlChrome {
+            combo_face_207: Some(face_207),
+            combo_face_213: Some(face_213),
+            ..Default::default()
+        };
+        let rect = RectPx::new(0, 0, 220, 24);
+
+        assert_eq!(
+            combo_face_entry_fitting(&chrome, rect, crate::ui::shell::geom::RETAIL_SCALE),
+            Some(face_213),
+        );
     }
 
     #[test]
