@@ -256,6 +256,9 @@ impl RadarMenuArt {
             return;
         }
         self.drawn_at = Some(step);
+        let [red, green, blue] = radar
+            .sweep_color
+            .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
         for (&(a, r), px) in self.cells.iter().zip(self.pixels.chunks_exact_mut(4)) {
             let r = usize::from(r);
             let alpha = if r < RADII {
@@ -265,7 +268,7 @@ impl RadarMenuArt {
             } else {
                 0
             };
-            px.copy_from_slice(&[255, 0, 0, alpha]);
+            px.copy_from_slice(&[red, green, blue, alpha]);
         }
         gpu.queue().write_texture(
             self.sweep_texture.as_image_copy(),

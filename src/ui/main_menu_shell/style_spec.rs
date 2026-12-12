@@ -152,6 +152,8 @@ pub(crate) struct RadarSpec {
     pub(crate) map: f32,
     pub(crate) grid: f32,
     pub(crate) sweep: f32,
+    /// The sweep's colour, each 0..=1 (`[Radar] SweepColor=`).
+    pub(crate) sweep_color: [f32; 3],
 }
 
 /// One menu style's layout and motion. Lengths are design pixels unless a
@@ -181,6 +183,13 @@ pub(crate) struct StyleSpec {
     pub(crate) button_gap: f32,
     /// The buttons' pictures' height, in their pixels.
     pub(crate) button_art_height: f32,
+    /// How much of a button picture's height each of its ends (its caps,
+    /// which keep their shape as the button stretches) takes, 0..=0.5.
+    pub(crate) button_cap: f32,
+    /// Whether the built-in panel and buttons are the see-through glass
+    /// ones (Radar's) rather than Steel's; a pack's own pictures replace
+    /// either.
+    pub(crate) panel_see_through: bool,
     pub(crate) logo_hold: LogoHold,
     /// The room the logo is given over the tallest panel.
     pub(crate) logo_room: f32,
@@ -221,8 +230,17 @@ static RADAR: LazyLock<StyleSpec> = LazyLock::new(|| built_in(&[&MODERN_INI, &RA
 /// one. Derived from the pack's file alone, which `render::menu_pack` owns:
 /// `set_own` is its only writer and replaces it whole whenever that file
 /// changes. Each replacement is leaked so that a layout can hold it
-/// (`ModernPanelLayout::spec`); that is one small struct per saved file.
+/// (`ModernPanelLayout::spec`), but only once per distinct layout
+/// ([`LEAKED`]): the folder is read again whenever any of its files is
+/// saved, and a picture saved over and over leaves the layout as it was.
 static OWN: RwLock<Option<(super::MenuStyle, &'static StyleSpec)>> = RwLock::new(None);
+
+/// Every layout [`StyleSpec::set_own`] has leaked, for a layout equal to
+/// one of them to reuse it. Bounded by the distinct layouts a session
+/// writes; [`MAX_LEAKED`] at most are compared.
+static LEAKED: std::sync::Mutex<Vec<&'static StyleSpec>> = std::sync::Mutex::new(Vec::new());
+/// The most leaked layouts compared against a new one.
+const MAX_LEAKED: usize = 64;
 
 /// The placement being tried in Edit Style, in place of the selected
 /// style's own, while the player drags: plain numbers, replaced whole by
@@ -294,6 +312,8 @@ impl StyleSpec {
         button_height: 40.0,
         button_gap: 6.0,
         button_art_height: 40.0,
+        button_cap: 0.3,
+        panel_see_through: false,
         logo_hold: LogoHold::OverPanel { widen: 1.0 },
         logo_room: 190.0,
         logo_gap: 26.0,
@@ -336,6 +356,7 @@ impl StyleSpec {
             map: 0.85,
             grid: 0.9,
             sweep: 0.85,
+            sweep_color: [1.0, 0.0, 0.0],
         },
     };
 
@@ -416,13 +437,27 @@ impl StyleSpec {
         let (own, problems) = match file {
             Some(bytes) => {
                 let (spec, problems) = Self::read_own(style, bytes);
-                let spec: &'static Self = Box::leak(Box::new(spec));
-                (Some((style, spec)), problems)
+                (Some((style, Self::interned(spec))), problems)
             }
             None => (None, Vec::new()),
         };
         *OWN.write().unwrap_or_else(PoisonError::into_inner) = own;
         problems
+    }
+
+    /// `spec` for the life of the process: a layout leaked before that is
+    /// equal to it, or else `spec` leaked now.
+    pub(crate) fn interned(spec: Self) -> &'static Self {
+        let mut leaked = LEAKED.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(same) = leaked.iter().rev().find(|old| ***old == spec) {
+            return same;
+        }
+        let spec: &'static Self = Box::leak(Box::new(spec));
+        if leaked.len() >= MAX_LEAKED {
+            leaked.remove(0);
+        }
+        leaked.push(spec);
+        spec
     }
 
     /// The layout a pack's own `menu.ini` (`file`, its bytes) gives when
@@ -482,6 +517,9 @@ impl StyleSpec {
         if let Some([x0, x1]) = r.lengths("Panel", "Column", 0.0) {
             art.column = (x0, x1);
         }
+        r.set(&mut spec.panel_see_through, |r| {
+            r.yes_no("Panel", "SeeThrough")
+        });
         r.set(&mut spec.panel_hold, |r| {
             r.word(
                 "Panel",
@@ -511,6 +549,7 @@ impl StyleSpec {
         r.set(&mut spec.button_art_height, |r| {
             r.length("Buttons", "ArtHeight", 1.0)
         });
+        r.set(&mut spec.button_cap, |r| r.share("Buttons", "Cap", 0.5));
 
         // `Widen` is OverPanel's alone; it is read whichever the file holds
         // to, so a file may write it before `Hold`.
@@ -589,6 +628,7 @@ impl StyleSpec {
         r.set(&mut radar.map, |r| r.share("Radar", "Map", 1.0));
         r.set(&mut radar.grid, |r| r.share("Radar", "Grid", 1.0));
         r.set(&mut radar.sweep, |r| r.share("Radar", "Sweep", 1.0));
+        r.set(&mut radar.sweep_color, |r| r.color("Radar", "SweepColor"));
         (spec, reader.problems)
     }
 }
@@ -837,6 +877,59 @@ mod tests {
         assert_eq!(radar.radar.blips[0], (709.0, 840.0));
         assert_eq!((radar.radar.turn_ms, radar.radar.edge_deg), (4500.0, 242.0));
         assert_eq!((radar.radar.blip_rest, radar.radar.map), (0.12, 0.85));
+        // Radar's panel is see-through glass, Modern's steel; both keep the
+        // red sweep and the same button caps.
+        assert_eq!(
+            (modern.panel_see_through, radar.panel_see_through),
+            (false, true)
+        );
+        assert_eq!(radar.radar.sweep_color, [1.0, 0.0, 0.0]);
+        assert_eq!((modern.button_cap, radar.button_cap), (0.3, 0.3));
+    }
+
+    #[test]
+    fn a_pack_colours_its_sweep_sets_its_button_caps_and_its_glass() {
+        let own = IniFile::from_str(
+            "[Radar]
+SweepColor=0,255,51
+[Buttons]
+Cap=25%
+[Panel]
+SeeThrough=yes
+",
+        );
+        let (spec, problems) = StyleSpec::read(&[&MODERN_INI, &own]);
+        assert_eq!(problems, []);
+        assert_eq!(spec.radar.sweep_color, [0.0, 1.0, 51.0 / 255.0]);
+        assert_eq!((spec.button_cap, spec.panel_see_through), (0.25, true));
+        // A cap over half the button's height leaves no middle, so it is
+        // refused and the one under it stays.
+        let wide = IniFile::from_str(
+            "[Buttons]
+Cap=60%
+",
+        );
+        let (spec, problems) = StyleSpec::read(&[&MODERN_INI, &wide]);
+        assert_eq!(spec.button_cap, 0.3);
+        assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn a_layout_saved_again_unchanged_reuses_the_one_kept_before() {
+        let (spec, _) = StyleSpec::read(&[
+            &MODERN_INI,
+            &IniFile::from_str(
+                "[Panel]
+Width=333
+",
+            ),
+        ]);
+        let first = StyleSpec::interned(spec.clone());
+        let again = StyleSpec::interned(spec.clone());
+        assert!(std::ptr::eq(first, again));
+        let mut other = spec;
+        other.panel_width = 334.0;
+        assert!(!std::ptr::eq(first, StyleSpec::interned(other)));
     }
 
     #[test]

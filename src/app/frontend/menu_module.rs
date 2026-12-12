@@ -12,10 +12,16 @@
 //! - add texts, pictures and buttons of its own (`Text`, `Image`,
 //!   `Button`), placed by `Hold`, `X`, `Y`, `Width` and `Height` in pixels
 //!   of the style's design window;
-//! - learn of a click on one of its buttons (`Click`);
+//! - learn of a click on one of its buttons (`Click`, when the left button
+//!   is let go over the button it went down on);
 //! - move the style's panel and logo (`Ui::find("Panel")`, `"Logo"`, then
 //!   `X` and `Y`: their offsets from where the style puts them), for
-//!   motion the style's keys do not have;
+//!   motion the style's keys do not have, and hold the panel at the
+//!   window's left, middle or right (the panel's `Hold`);
+//! - read the panel's size and its gap from the window's edge (`Width`,
+//!   `Height`, `Gap`) and the window's size and the page that shows
+//!   (`Ui::find("Window")`: `Width`, `Height`, `Index`), to place its own
+//!   nodes clear of the panel at any window size;
 //! - keep bytes between runs (storage) and write to the log.
 //!
 //! Presentation only: nothing here reaches the simulation or the rules
@@ -31,7 +37,8 @@ use vera20k_wasm_ext::{
 };
 
 use crate::app::ui_modules::storage::Storage;
-use crate::ui::main_menu_shell::{ModernPanelLayout, Placement, StyleSpec};
+use crate::render::modern_menu::ButtonLook;
+use crate::ui::main_menu_shell::{ModernPanelLayout, PanelHold, Placement, StyleSpec};
 use crate::ui::shell::geom::RectPx;
 
 /// The style's layout file's neighbour that holds the module.
@@ -43,6 +50,12 @@ const MAX_TEXT: usize = 128;
 /// The engine's own parts a module may find and move.
 const PANEL: u32 = 1;
 const LOGO: u32 = 2;
+/// The window itself, to read its size and page from.
+const WINDOW: u32 = 3;
+/// The pages a module runs on, as the window's `Index`.
+pub(crate) const PAGE_MAIN: i32 = 0;
+pub(crate) const PAGE_SINGLE_PLAYER: i32 = 1;
+pub(crate) const PAGE_MOVIES_AND_CREDITS: i32 = 2;
 /// The first serial of a module's own nodes.
 const FIRST_OWN: u32 = 16;
 
@@ -67,7 +80,7 @@ pub(crate) struct Node {
     y: i32,
     width: i32,
     height: i32,
-    hold: u8,
+    pub(crate) hold: u8,
     visible: bool,
     enabled: bool,
     clickable: bool,
@@ -87,6 +100,8 @@ enum Prop {
     Visible,
     Enabled,
     Clickable,
+    Gap,
+    Index,
 }
 
 fn prop_of(prop: i32) -> Result<Option<Prop>, Invalid> {
@@ -106,6 +121,8 @@ fn prop_of(prop: i32) -> Result<Option<Prop>, Invalid> {
         "Visible" => Prop::Visible,
         "Enabled" => Prop::Enabled,
         "Clickable" => Prop::Clickable,
+        "Gap" => Prop::Gap,
+        "Index" => Prop::Index,
         _ => return Ok(None),
     }))
 }
@@ -141,6 +158,27 @@ pub(crate) struct MenuNodes {
     placement: Placement,
     moved: bool,
     pointer: (f32, f32),
+    /// The button the left button went down on, until it is let go.
+    held: Option<u32>,
+    /// The pictures' sizes in their pixels, once the menu has read them:
+    /// a picture without a `Width` or `Height` takes its file's.
+    art_sizes: Vec<(String, (u32, u32))>,
+    /// What the module reads of the window this frame, in design pixels:
+    /// its size, the panel's size, the panel's gap from the window's edge,
+    /// and the page that shows (`PAGE_*`).
+    window: (i32, i32),
+    panel_size: (i32, i32),
+    gap: i32,
+    page: i32,
+}
+
+/// What a window event did to the module's buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ModuleInput {
+    /// The event was on one of the module's buttons: it goes nowhere else.
+    pub(crate) taken: bool,
+    /// It finished a click on one (the menu plays the button sound).
+    pub(crate) clicked: bool,
 }
 
 impl MenuNodes {
@@ -153,7 +191,44 @@ impl MenuNodes {
             placement,
             moved: false,
             pointer: (-1.0, -1.0),
+            held: None,
+            art_sizes: Vec::new(),
+            window: (0, 0),
+            panel_size: (0, 0),
+            gap: 0,
+            page: PAGE_MAIN,
         }
+    }
+
+    /// Note what the module reads of the window laid out as `layout`, on
+    /// `page` (`PAGE_*`).
+    fn measure(&mut self, layout: &ModernPanelLayout, page: i32) {
+        let unit = layout.unit.max(0.01);
+        let design = |v: i32| (v as f32 / unit).round() as i32;
+        self.window = (design(layout.screen.w), design(layout.screen.h));
+        self.panel_size = (design(layout.panel.w), design(layout.panel.h));
+        self.gap = design(layout.margin);
+        self.page = page;
+    }
+
+    /// `name`'s picture is `size` pixels: pictures without their own size
+    /// take it.
+    pub(crate) fn set_art_size(&mut self, name: &str, size: (u32, u32)) {
+        match self.art_sizes.iter_mut().find(|(known, _)| known == name) {
+            Some((_, known)) => *known = size,
+            None => self.art_sizes.push((name.to_owned(), size)),
+        }
+    }
+
+    /// The picture names the module's pictures show, each once.
+    pub(crate) fn pictures(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for node in &self.nodes {
+            if node.kind == Kind::Image && !node.art.is_empty() && !names.contains(&node.art) {
+                names.push(node.art.clone());
+            }
+        }
+        names
     }
 
     fn node(&self, serial: u32) -> Option<&Node> {
@@ -179,12 +254,35 @@ impl MenuNodes {
         self.nodes
             .iter()
             .filter(|node| node.visible)
-            .map(move |node| (node, node_rect(node, layout)))
+            .map(move |node| (node, self.node_rect(node, layout)))
     }
 
-    /// Whether the pointer is on one of the module's buttons, for its look.
-    pub(crate) fn hovered(&self, rect: RectPx) -> bool {
-        contains(rect, self.pointer)
+    /// A button's look: Disabled when it is not enabled, Pressed while the
+    /// left button that went down on it is held over it, Hover with the
+    /// pointer on it.
+    pub(crate) fn look(&self, node: &Node, rect: RectPx) -> ButtonLook {
+        let over = contains(rect, self.pointer);
+        if !node.enabled {
+            ButtonLook::Disabled
+        } else if over && self.held == Some(node.serial) {
+            ButtonLook::Pressed
+        } else if over && node.clickable {
+            ButtonLook::Hover
+        } else {
+            ButtonLook::Normal
+        }
+    }
+
+    /// A node's rectangle: its size (a text without one gets a line, a
+    /// button a row of the style's, a picture its file's, or 128 square
+    /// until the menu has read it) at its `Hold` of the window, `X` right
+    /// and `Y` down from there.
+    fn node_rect(&self, node: &Node, layout: &ModernPanelLayout) -> RectPx {
+        let art = (node.kind == Kind::Image)
+            .then(|| self.art_sizes.iter().find(|(name, _)| *name == node.art))
+            .flatten()
+            .map(|(_, (w, h))| (*w as f32, *h as f32));
+        node_rect(node, layout, art)
     }
 
     /// The pointer moved to `at`.
@@ -192,19 +290,38 @@ impl MenuNodes {
         self.pointer = at;
     }
 
-    /// A left press at the pointer: the topmost of the module's buttons
-    /// there gets a `Click`. Returns whether one took it.
-    fn press(&mut self, layout: &ModernPanelLayout) -> bool {
-        let hit = self
-            .nodes
+    /// The topmost of the module's buttons under the pointer that takes
+    /// the mouse (shows and is clickable, enabled or not).
+    fn button_at_pointer(&self, layout: &ModernPanelLayout) -> Option<&Node> {
+        self.nodes
             .iter()
             .rev()
-            .filter(|node| {
-                node.kind == Kind::Button && node.visible && node.enabled && node.clickable
-            })
-            .find(|node| contains(node_rect(node, layout), self.pointer))
-            .map(|node| node.serial);
-        if let Some(serial) = hit {
+            .filter(|node| node.kind == Kind::Button && node.visible && node.clickable)
+            .find(|node| contains(self.node_rect(node, layout), self.pointer))
+    }
+
+    /// The left button went down at the pointer: on one of the module's
+    /// buttons it is held there (an enabled one shows Pressed, a disabled
+    /// one never clicks) and the press goes nowhere else. Returns whether one took it.
+    fn press(&mut self, layout: &ModernPanelLayout) -> bool {
+        let Some(node) = self.button_at_pointer(layout) else {
+            return false;
+        };
+        self.held = Some(node.serial);
+        true
+    }
+
+    /// The left button was let go: over the enabled button it went down on,
+    /// that button gets a `Click`. A release after a press the module took
+    /// is the module's too.
+    fn release(&mut self, layout: &ModernPanelLayout) -> ModuleInput {
+        let Some(serial) = self.held.take() else {
+            return ModuleInput::default();
+        };
+        let clicked = self
+            .button_at_pointer(layout)
+            .is_some_and(|node| node.serial == serial && node.enabled);
+        if clicked {
             self.events.push(ClientEvent {
                 kind: client_event::CLICK,
                 source: Source::Mod,
@@ -214,7 +331,10 @@ impl MenuNodes {
                 data: Vec::new(),
             });
         }
-        hit.is_some()
+        ModuleInput {
+            taken: true,
+            clicked,
+        }
     }
 }
 
@@ -225,17 +345,18 @@ fn contains(rect: RectPx, at: (f32, f32)) -> bool {
         && at.1 < (rect.y + rect.h) as f32
 }
 
-/// A node's rectangle: its size (a text without one gets a line, a button
-/// a row of the style's, a picture what its file has) at its `Hold` of the
-/// window, `X` right and `Y` down from there.
-fn node_rect(node: &Node, layout: &ModernPanelLayout) -> RectPx {
+/// [`MenuNodes::node_rect`], with `art` the picture's size where known.
+/// Every page's layout has the same unit (`modern_panel_layout` fits it to
+/// the main menu's panel whatever the page's buttons), so a node stands in
+/// the same place on each page.
+fn node_rect(node: &Node, layout: &ModernPanelLayout, art: Option<(f32, f32)>) -> RectPx {
     let unit = layout.unit;
     let px = |v: i32| (v as f32 * unit).round() as i32;
     let spec = layout.spec;
     let (default_w, default_h) = match node.kind {
         Kind::Text => (400.0, spec.line_height),
         Kind::Button => (spec.panel_width * 0.6, spec.button_height),
-        Kind::Image => (128.0, 128.0),
+        Kind::Image => art.unwrap_or((128.0, 128.0)),
     };
     let w = if node.width > 0 {
         px(node.width)
@@ -307,18 +428,46 @@ impl ClientHost for Host<'_> {
         let Some(prop) = prop_of(prop)? else {
             return Ok((0, Status::Unsupported));
         };
-        let offset = match serial {
-            PANEL => Some(self.nodes.placement.panel_offset),
-            LOGO => Some(self.nodes.placement.logo_offset),
-            _ => None,
-        };
-        if let Some((x, y)) = offset {
-            return Ok(match prop {
-                Prop::X => (x.round() as i64, Status::Ok),
-                Prop::Y => (y.round() as i64, Status::Ok),
-                Prop::Visible => (1, Status::Ok),
-                _ => (0, Status::Unsupported),
-            });
+        let nodes = &*self.nodes;
+        let ok = |value: i32| (i64::from(value), Status::Ok);
+        match serial {
+            PANEL => {
+                let (x, y) = nodes.placement.panel_offset;
+                return Ok(match prop {
+                    Prop::X => (x.round() as i64, Status::Ok),
+                    Prop::Y => (y.round() as i64, Status::Ok),
+                    Prop::Visible => (1, Status::Ok),
+                    Prop::Hold => ok(match nodes.placement.panel_hold {
+                        PanelHold::Left => 0,
+                        PanelHold::Middle => 1,
+                        PanelHold::Right => 2,
+                    }),
+                    Prop::Width => ok(nodes.panel_size.0),
+                    Prop::Height => ok(nodes.panel_size.1),
+                    Prop::Gap => ok(nodes.gap),
+                    _ => (0, Status::Unsupported),
+                });
+            }
+            LOGO => {
+                let (x, y) = nodes.placement.logo_offset;
+                return Ok(match prop {
+                    Prop::X => (x.round() as i64, Status::Ok),
+                    Prop::Y => (y.round() as i64, Status::Ok),
+                    Prop::Visible => (1, Status::Ok),
+                    _ => (0, Status::Unsupported),
+                });
+            }
+            WINDOW => {
+                return Ok(match prop {
+                    Prop::X | Prop::Y => ok(0),
+                    Prop::Width => ok(nodes.window.0),
+                    Prop::Height => ok(nodes.window.1),
+                    Prop::Index => ok(nodes.page),
+                    Prop::Visible => (1, Status::Ok),
+                    _ => (0, Status::Unsupported),
+                });
+            }
+            _ => {}
         }
         let Some(node) = self.nodes.node(serial) else {
             return Ok((0, Status::Gone));
@@ -332,7 +481,9 @@ impl ClientHost for Host<'_> {
             Prop::Visible => i64::from(node.visible),
             Prop::Enabled => i64::from(node.enabled),
             Prop::Clickable => i64::from(node.clickable),
-            Prop::Name | Prop::Label | Prop::Art => return Ok((0, Status::Unsupported)),
+            Prop::Name | Prop::Label | Prop::Art | Prop::Gap | Prop::Index => {
+                return Ok((0, Status::Unsupported));
+            }
         };
         Ok((value, Status::Ok))
     }
@@ -355,11 +506,28 @@ impl ClientHost for Host<'_> {
         let Some(prop) = prop_of(prop)? else {
             return Ok(Status::Unsupported);
         };
+        if serial == WINDOW {
+            return Ok(Status::Refused);
+        }
         if matches!(serial, PANEL | LOGO) {
+            let placement = &mut self.nodes.placement;
+            if serial == PANEL && prop == Prop::Hold {
+                // A node's hold names a column too: 0, 3, 6 are the left.
+                placement.panel_hold = match u8::try_from(value).ok().filter(|hold| *hold < 9) {
+                    Some(hold) => match hold % 3 {
+                        0 => PanelHold::Left,
+                        1 => PanelHold::Middle,
+                        _ => PanelHold::Right,
+                    },
+                    None => return Err(Invalid(format!("Hold {value}"))),
+                };
+                self.nodes.moved = true;
+                return Ok(Status::Ok);
+            }
             let offset = if serial == PANEL {
-                &mut self.nodes.placement.panel_offset
+                &mut placement.panel_offset
             } else {
-                &mut self.nodes.placement.logo_offset
+                &mut placement.logo_offset
             };
             match prop {
                 Prop::X => offset.0 = place(value) as f32,
@@ -384,7 +552,9 @@ impl ClientHost for Host<'_> {
             Prop::Visible => node.visible = value != 0,
             Prop::Enabled => node.enabled = value != 0,
             Prop::Clickable => node.clickable = value != 0,
-            Prop::Name | Prop::Label | Prop::Art => return Ok(Status::Unsupported),
+            Prop::Name | Prop::Label | Prop::Art | Prop::Gap | Prop::Index => {
+                return Ok(Status::Unsupported);
+            }
         }
         Ok(Status::Ok)
     }
@@ -469,8 +639,8 @@ impl ClientHost for Host<'_> {
         self.nodes.nodes.retain(|node| node.serial != serial);
         Ok(if self.nodes.nodes.len() < before {
             Status::Ok
-        } else if matches!(serial, PANEL | LOGO) {
-            // The style's own parts stay.
+        } else if matches!(serial, PANEL | LOGO | WINDOW) {
+            // The style's own parts and the window stay.
             Status::Refused
         } else {
             Status::Gone
@@ -489,6 +659,7 @@ impl ClientHost for Host<'_> {
         Ok(match name {
             "Panel" => (handle(PANEL), Status::Ok),
             "Logo" => (handle(LOGO), Status::Ok),
+            "Window" => (handle(WINDOW), Status::Ok),
             _ => (0, Status::NotFound),
         })
     }
@@ -574,10 +745,17 @@ impl MenuModule {
         Ok(this)
     }
 
-    /// One drawn frame of the menu at `now_ms`: the module's start the
-    /// first time, then the clicks that wait and its render call. `Err` is
-    /// the line the menu shows: the module has faulted and must be dropped.
-    pub(crate) fn frame(&mut self, now_ms: u64) -> Result<(), String> {
+    /// One drawn frame of the menu at `now_ms`, in a window laid out as
+    /// `layout` on `page` (`PAGE_*`): the module's start the first time,
+    /// then the clicks that wait and its render call. `Err` is the line the
+    /// menu shows: the module has faulted and must be dropped.
+    pub(crate) fn frame(
+        &mut self,
+        now_ms: u64,
+        layout: &ModernPanelLayout,
+        page: i32,
+    ) -> Result<(), String> {
+        self.nodes.measure(layout, page);
         let dt = if self.last_ms == 0 {
             0.0
         } else {
@@ -610,46 +788,72 @@ impl MenuModule {
     pub(crate) fn press(&mut self, layout: &ModernPanelLayout) -> bool {
         self.nodes.press(layout)
     }
+
+    /// The left button let go: whether that was the module's, and a click.
+    pub(crate) fn release(&mut self, layout: &ModernPanelLayout) -> ModuleInput {
+        self.nodes.release(layout)
+    }
+}
+
+/// The page that shows, as the window's `Index` (`PAGE_*`).
+pub(crate) fn page_of(frontend: &crate::app::frontend::state::FrontendState) -> i32 {
+    use super::menu_page_render::FamilyPage;
+    match FamilyPage::menu_page(frontend) {
+        Some(FamilyPage::SinglePlayer) => PAGE_SINGLE_PLAYER,
+        Some(FamilyPage::MoviesAndCredits) => PAGE_MOVIES_AND_CREDITS,
+        _ => PAGE_MAIN,
+    }
 }
 
 /// A window event while a Modern or Radar page with a module shows: the
-/// pointer's moves are noted for its buttons' looks, and a left press on
-/// one of its buttons is that button's click (returns `true`: the event
-/// goes nowhere else). `window` is the window's size in the pixels the
-/// menu is laid out in.
+/// pointer's moves are noted for its buttons' looks, a left press on one of
+/// its buttons holds it, and letting go over the same button is its click.
+/// A taken event goes nowhere else; a click wants the button sound.
+/// `window` is the window's size in the pixels the menu is laid out in.
 pub(crate) fn takes_event(
     frontend: &mut crate::app::frontend::state::FrontendState,
     window: (u32, u32),
     event: &winit::event::WindowEvent,
-) -> bool {
+) -> ModuleInput {
     use winit::event::{ElementState, MouseButton, WindowEvent};
     if !super::modern_menu_render::panel_page(frontend) || super::modern_intro::hides_menu(frontend)
     {
-        return false;
+        return ModuleInput::default();
     }
     let style = frontend.menu_style;
     let Some(module) = frontend.menu_module.as_mut() else {
-        return false;
+        return ModuleInput::default();
+    };
+    // The module's nodes stand by the window, not the page's panel, and
+    // every page's layout has the main menu's unit: any button count lays
+    // them out the same.
+    let layout = || {
+        crate::ui::main_menu_shell::modern_panel_layout(
+            window.0 as i32,
+            window.1 as i32,
+            crate::ui::main_menu_shell::MAIN_MENU_BUTTONS,
+            style,
+        )
     };
     match event {
         WindowEvent::CursorMoved { position, .. } => {
             module.pointer_moved((position.x as f32, position.y as f32));
-            false
+            ModuleInput::default()
         }
         WindowEvent::MouseInput {
             state: ElementState::Pressed,
             button: MouseButton::Left,
             ..
-        } => {
-            let layout = crate::ui::main_menu_shell::modern_panel_layout(
-                window.0 as i32,
-                window.1 as i32,
-                crate::ui::main_menu_shell::MAIN_MENU_BUTTONS,
-                style,
-            );
-            module.press(&layout)
-        }
-        _ => false,
+        } => ModuleInput {
+            taken: module.press(&layout()),
+            clicked: false,
+        },
+        WindowEvent::MouseInput {
+            state: ElementState::Released,
+            button: MouseButton::Left,
+            ..
+        } => module.release(&layout()),
+        _ => ModuleInput::default(),
     }
 }
 
@@ -748,16 +952,137 @@ mod tests {
             rect,
             RectPx::new(px(20.0), 720 - px(40.0) + px(-30.0), px(200.0), px(40.0))
         );
-        // A press on the button is its click; one beside it is nobody's.
+        // A press beside the button is nobody's. One on it holds it, and
+        // letting go over it is its click.
         nodes.pointer_moved((500.0, 300.0));
         assert!(!nodes.press(&layout));
-        nodes.pointer_moved(((rect.x + 5) as f32, (rect.y + 5) as f32));
+        assert_eq!(nodes.release(&layout), ModuleInput::default());
+        let on = ((rect.x + 5) as f32, (rect.y + 5) as f32);
+        nodes.pointer_moved(on);
         assert!(nodes.press(&layout));
+        let swap = nodes.nodes[0].clone();
+        assert_eq!(nodes.look(&swap, rect), ButtonLook::Pressed);
+        assert!(nodes.events.is_empty());
+        // Dragged off and let go: no click, though the release is its.
+        nodes.pointer_moved((500.0, 300.0));
+        assert_eq!(nodes.look(&swap, rect), ButtonLook::Normal);
+        assert_eq!(
+            nodes.release(&layout),
+            ModuleInput {
+                taken: true,
+                clicked: false
+            }
+        );
+        assert!(nodes.events.is_empty());
+        nodes.pointer_moved(on);
+        assert_eq!(nodes.look(&swap, rect), ButtonLook::Hover);
+        assert!(nodes.press(&layout));
+        assert_eq!(
+            nodes.release(&layout),
+            ModuleInput {
+                taken: true,
+                clicked: true
+            }
+        );
         assert_eq!(nodes.events.len(), 1);
         assert_eq!(
             (nodes.events[0].kind, nodes.events[0].reference),
             (client_event::CLICK, button)
         );
+    }
+
+    #[test]
+    fn a_module_reads_the_window_and_panel_and_holds_the_panel_where_it_likes() {
+        let spec = StyleSpec::built_in(MenuStyle::Steel);
+        let mut nodes = MenuNodes::new(spec.own_placement());
+        let layout = modern_panel_layout(1600, 900, 7, MenuStyle::Steel);
+        nodes.measure(&layout, PAGE_SINGLE_PLAYER);
+        let design = |v: i32| (v as f32 / layout.unit).round() as i64;
+        let mut store = storage();
+        let mut host = Host {
+            nodes: &mut nodes,
+            storage: &mut store,
+            init: false,
+        };
+        let (window, status) = host.node_find("Window").unwrap();
+        assert_eq!(status, Status::Ok);
+        assert_eq!(
+            host.get(window, prop("Width")).unwrap(),
+            (design(1600), Status::Ok)
+        );
+        assert_eq!(
+            host.get(window, prop("Height")).unwrap(),
+            (design(900), Status::Ok)
+        );
+        assert_eq!(host.get(window, prop("Index")).unwrap(), (1, Status::Ok));
+        assert_eq!(host.set(window, prop("Width"), 5).unwrap(), Status::Refused);
+        assert_eq!(host.node_remove(window).unwrap(), Status::Refused);
+        let (panel, _) = host.node_find("Panel").unwrap();
+        assert_eq!(
+            host.get(panel, prop("Width")).unwrap(),
+            (design(layout.panel.w), Status::Ok)
+        );
+        assert_eq!(
+            host.get(panel, prop("Gap")).unwrap(),
+            (design(layout.margin), Status::Ok)
+        );
+        // Modern holds its panel at the right; the module moves it left.
+        assert_eq!(host.get(panel, prop("Hold")).unwrap(), (2, Status::Ok));
+        assert_eq!(host.set(panel, prop("Hold"), 6).unwrap(), Status::Ok);
+        assert_eq!(host.get(panel, prop("Hold")).unwrap(), (0, Status::Ok));
+        assert!(host.set(panel, prop("Hold"), 9).is_err());
+        assert_eq!(nodes.placement().unwrap().panel_hold, PanelHold::Left);
+    }
+
+    #[test]
+    fn a_picture_takes_its_files_size_and_a_disabled_button_takes_no_click() {
+        let spec = StyleSpec::built_in(MenuStyle::Steel);
+        let mut nodes = MenuNodes::new(spec.own_placement());
+        let mut store = storage();
+        let mut host = Host {
+            nodes: &mut nodes,
+            storage: &mut store,
+            init: false,
+        };
+        let (image, _) = host.node_create(node_kind::IMAGE, 0, &[]).unwrap();
+        host.set_bytes(image, prop("Art"), b"badge.png").unwrap();
+        let (button, _) = host
+            .node_create(
+                node_kind::BUTTON,
+                0,
+                &[NodeInit {
+                    prop: prop("Hold"),
+                    value: 4,
+                }],
+            )
+            .unwrap();
+        host.set(button, prop("Enabled"), 0).unwrap();
+        assert_eq!(nodes.pictures(), ["badge.png"]);
+        let layout = modern_panel_layout(1280, 720, 7, MenuStyle::Steel);
+        let px = |v: f32| (v * layout.unit).round() as i32;
+        let size = |nodes: &MenuNodes| {
+            let (_, rect) = nodes.placed(&layout).next().unwrap();
+            (rect.w, rect.h)
+        };
+        // 128 square until the menu has read it, then the file's own.
+        assert_eq!(size(&nodes), (px(128.0), px(128.0)));
+        nodes.set_art_size("badge.png", (64, 32));
+        assert_eq!(size(&nodes), (px(64.0), px(32.0)));
+        // A disabled button looks it, takes the press and never clicks.
+        let (node, rect) = nodes.placed(&layout).nth(1).unwrap();
+        let node = node.clone();
+        nodes.pointer_moved(((rect.x + 2) as f32, (rect.y + 2) as f32));
+        assert_eq!(nodes.look(&node, rect), ButtonLook::Disabled);
+        assert!(nodes.press(&layout));
+        assert_eq!(nodes.look(&node, rect), ButtonLook::Disabled);
+        assert_eq!(
+            nodes.release(&layout),
+            ModuleInput {
+                taken: true,
+                clicked: false
+            }
+        );
+        assert!(nodes.events.is_empty());
     }
 
     #[test]

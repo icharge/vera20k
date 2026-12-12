@@ -188,7 +188,7 @@ pub(crate) fn ensure_art(
             panel: layout.panel_scale,
             button: layout.button_scale,
             radar: 1.0,
-            see_through: frontend.menu_style == MenuStyle::Radar,
+            see_through: layout.spec.panel_see_through,
         },
         pack,
         layout.spec,
@@ -199,27 +199,31 @@ pub(crate) fn ensure_art(
     if !panel_page {
         return;
     }
+    let page = super::menu_module::page_of(frontend);
     let Some(module) = frontend.menu_module.as_mut() else {
         return;
     };
-    match module.frame(now_ms) {
+    match module.frame(now_ms, &layout, page) {
         Ok(()) => {
             if frontend.menu_edit.is_none()
                 && let Some(placement) = module.nodes.placement()
             {
                 crate::ui::main_menu_shell::StyleSpec::set_edit(Some(placement));
             }
-            // The pictures its nodes name, each read once from the folder.
-            for (node, _) in module.nodes.placed(&layout) {
-                let wanted = node.kind == super::menu_module::Kind::Image
-                    && !node.art.is_empty()
-                    && frontend.menu_module_images.len() < MAX_MODULE_IMAGES
-                    && !frontend
-                        .menu_module_images
-                        .iter()
-                        .any(|(name, _)| *name == node.art);
-                if wanted {
-                    let image = pack.own_picture(&node.art).map(|picture| {
+            // The pictures its nodes name, each read once from the folder
+            // (again after any file of it is saved); one that is missing or
+            // no PNG is a line at the top of the menu, for the style's maker.
+            for name in module.nodes.pictures() {
+                let known = frontend
+                    .menu_module_images
+                    .iter()
+                    .any(|(known, _)| *known == name);
+                if known || frontend.menu_module_images.len() >= MAX_MODULE_IMAGES {
+                    continue;
+                }
+                let image = match pack.module_picture(&name) {
+                    Ok(picture) => {
+                        module.nodes.set_art_size(&name, picture.dimensions());
                         let texture = renderer
                             .batch_renderer
                             .create_updatable_texture(
@@ -231,10 +235,15 @@ pub(crate) fn ensure_art(
                                 wgpu::FilterMode::Linear,
                             )
                             .1;
-                        (texture, picture.dimensions())
-                    });
-                    frontend.menu_module_images.push((node.art.clone(), image));
-                }
+                        Some((texture, picture.dimensions()))
+                    }
+                    Err(note) => {
+                        log::warn!("{folder} menu's {note}");
+                        frontend.menu_pack_notes.push(note);
+                        None
+                    }
+                };
+                frontend.menu_module_images.push((name, image));
             }
         }
         Err(note) => {
@@ -947,34 +956,50 @@ pub(crate) fn modern_frame<'a>(
         frontend.modern_frame.map_or(1.0, FrameFade::alpha),
     );
     // The style's own module's nodes, over the panel: its texts, its
-    // buttons in the style's button art, its pictures.
-    if let Some(module) = frontend.menu_module.as_ref() {
+    // buttons in the style's button art, its pictures. They come and go
+    // with the panel (its fade), and like the panel's their text shows once
+    // they are mostly in.
+    let fade = reveal
+        .clamp(0.0, 1.0)
+        .min(panel_in(frontend, crate::util::time::Instant::now()).clamp(0.0, 1.0));
+    if let Some(module) = frontend.menu_module.as_ref().filter(|_| fade > 0.0) {
         use super::menu_module::Kind;
-        let centred = ShellAlign::H_CENTER | ShellAlign::V_CENTER;
+        let colors = layout.spec.text;
         let mut faces = Vec::new();
         for (node, rect) in module.nodes.placed(&layout) {
+            // A text or caption lines up the way its node is held: at the
+            // window's left, middle or right.
+            let along = match node.hold % 3 {
+                0 => ShellAlign::V_CENTER,
+                1 => ShellAlign::H_CENTER | ShellAlign::V_CENTER,
+                _ => ShellAlign::H_RIGHT | ShellAlign::V_CENTER,
+            };
             match node.kind {
-                Kind::Text => paint.labels.push(PaintLabel {
+                Kind::Text => paint.labels.extend((fade >= 0.6).then(|| PaintLabel {
                     text: node.label.clone().into(),
                     rect,
-                    align: ShellAlign::V_CENTER,
-                    rgb: layout.spec.text.caption,
+                    align: along,
+                    rgb: colors.caption,
                     path_a_reveal: None,
-                }),
+                })),
                 Kind::Button => {
-                    let look = if module.nodes.hovered(rect) {
-                        ButtonLook::Hover
+                    let look = module.nodes.look(node, rect);
+                    modern_menu::row_slice(art.buttons[look as usize], rect, fade, &mut faces);
+                    let rgb = if look == ButtonLook::Disabled {
+                        colors.disabled
                     } else {
-                        ButtonLook::Normal
+                        colors.caption
                     };
-                    modern_menu::row_slice(art.buttons[look as usize], rect, 1.0, &mut faces);
-                    paint.labels.push(PaintLabel {
+                    // Pressed, the caption sinks a pixel with the face, as
+                    // the panel's buttons' do.
+                    let sink = i32::from(look == ButtonLook::Pressed) * (rect.h / 24).max(1);
+                    paint.labels.extend((fade >= 0.6).then(|| PaintLabel {
                         text: node.label.clone().into(),
-                        rect,
-                        align: centred,
-                        rgb: layout.spec.text.caption,
+                        rect: RectPx::new(rect.x, rect.y + sink, rect.w, rect.h),
+                        align: ShellAlign::H_CENTER | ShellAlign::V_CENTER,
+                        rgb,
                         path_a_reveal: None,
-                    });
+                    }));
                 }
                 Kind::Image => {
                     let picture = frontend
@@ -990,7 +1015,7 @@ pub(crate) fn modern_frame<'a>(
                                 [rect.w as f32, rect.h as f32],
                                 ([0.0, 0.0], [1.0, 1.0]),
                                 [1.0; 3],
-                                1.0,
+                                fade,
                                 crate::render::shell_paint::MOVIE_DEPTH,
                             )],
                         });
@@ -1015,9 +1040,9 @@ pub(crate) fn modern_frame<'a>(
         frame.labels.push(PaintLabel {
             text: text.into(),
             rect: RectPx::new(
-                layout.status.x,
+                layout.margin,
                 top,
-                (layout.screen.w - 2 * layout.status.x).max(0),
+                (layout.screen.w - 2 * layout.margin).max(0),
                 line,
             ),
             align: ShellAlign::V_CENTER,
@@ -1051,7 +1076,7 @@ fn pack_note_label(layout: &ModernPanelLayout, notes: &[String]) -> Option<Paint
         )
     };
     let line = layout.status.h.max(1);
-    let inset = layout.status.x;
+    let inset = layout.margin;
     let top = (layout.spec.frame.band * layout.frame_scale).round() as i32 + line / 2;
     Some(PaintLabel {
         text: text.into(),

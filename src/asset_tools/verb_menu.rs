@@ -8,10 +8,14 @@
 //! are laid out by `ui::main_menu_shell::buttons_fit`. Prints one JSON object,
 //! whose `ok` says whether the folder is sound and `problems` what is not,
 //! and exits nonzero when it is not.
+//!
+//! The style's module (`menu.wasm`) is loaded as the menu loads it, without
+//! being run, and every other PNG is taken as a picture the module may name:
+//! any size, but it must decode within the client art limits.
 
 use std::path::Path;
 
-use crate::render::menu_pack::picture_size;
+use crate::render::menu_pack::{MAX_MODULE_BYTES, MODULE_FILE, picture_size};
 use crate::ui::main_menu_shell::{MenuStyle, StyleSpec, buttons_fit, pack_name_ok};
 
 /// The style's layout file in its folder.
@@ -75,6 +79,7 @@ fn check(folder: &Path) -> Result<serde_json::Value, String> {
     problems.extend(buttons_fit(spec).map(|problem| format!("menu.ini: {problem}")));
 
     let mut pictures = Vec::new();
+    let mut module = None;
     let mut entries: Vec<_> = std::fs::read_dir(folder)
         .map_err(|e| format!("{}: {e}", folder.display()))?
         .filter_map(Result::ok)
@@ -88,10 +93,22 @@ fn check(folder: &Path) -> Result<serde_json::Value, String> {
         if file.eq_ignore_ascii_case(LAYOUT_FILE) || !path.is_file() {
             continue;
         }
-        let Some(size) = picture_size(file, spec) else {
-            problems.push(format!("{file}: not a file a menu style reads"));
+        if file.eq_ignore_ascii_case(MODULE_FILE) {
+            module = Some(check_module(&path, &mut problems));
             continue;
+        }
+        // A built-in picture's replacement has the size the layout says; any
+        // other PNG is one the module may show, at its own size.
+        let is_png = file.to_ascii_lowercase().ends_with(".png");
+        let size = match picture_size(file, spec) {
+            Some(size) => size,
+            None if is_png => crate::render::menu_pack::PictureSize::Any,
+            None => {
+                problems.push(format!("{file}: not a file a menu style reads"));
+                continue;
+            }
         };
+        let module_picture = picture_size(file, spec).is_none();
         match crate::render::shell_ui_style_assets::read_client_png(&path) {
             None => problems.push(format!("{file} could not be read as a PNG picture")),
             Some(picture) => {
@@ -106,6 +123,7 @@ fn check(folder: &Path) -> Result<serde_json::Value, String> {
                     "file": file,
                     "width": picture.width(),
                     "height": picture.height(),
+                    "module_picture": module_picture,
                 }));
             }
         }
@@ -119,9 +137,39 @@ fn check(folder: &Path) -> Result<serde_json::Value, String> {
         "base": base.ini_value(),
         "name_in_options": label,
         "pictures": pictures,
+        "module": module,
         "ok": problems.is_empty(),
         "problems": problems,
     }))
+}
+
+/// `menu.wasm` loaded the way the menu loads it (`frontend::menu_module`),
+/// without running it: its size, and whether it is a client module the
+/// game takes. What is wrong goes into `problems`; the report says what was
+/// looked at.
+fn check_module(path: &Path, problems: &mut Vec<String>) -> serde_json::Value {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            problems.push(format!("{MODULE_FILE} could not be read: {error}"));
+            return serde_json::json!({ "file": MODULE_FILE, "loads": false });
+        }
+    };
+    if bytes.len() as u64 > MAX_MODULE_BYTES {
+        problems.push(format!(
+            "{MODULE_FILE} is over {} MB, so the game skips it",
+            MAX_MODULE_BYTES / (1024 * 1024)
+        ));
+        return serde_json::json!({ "file": MODULE_FILE, "bytes": bytes.len(), "loads": false });
+    }
+    let loads = match vera20k_wasm_ext::ClientModule::load(&bytes, vera20k_wasm_ext::Limits::MOD) {
+        Ok(_) => true,
+        Err(error) => {
+            problems.push(format!("{MODULE_FILE} does not load: {error}"));
+            false
+        }
+    };
+    serde_json::json!({ "file": MODULE_FILE, "bytes": bytes.len(), "loads": loads })
 }
 
 #[cfg(all(test, tests_asset_tools))]
@@ -176,6 +224,40 @@ mod tests {
         ] {
             assert!(problems.contains(part), "{part}: {problems}");
         }
+        // A module's own pictures and its menu.wasm are the style's files
+        // too: a picture at any size, a module that must load.
+        let mut badge = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(5, 7, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut badge, image::ImageFormat::Png)
+            .unwrap();
+        let badge = badge.into_inner();
+        let moduled = folder(
+            "Green",
+            &[
+                (LAYOUT_FILE, b"[Style]\nBase=Steel\n".as_slice()),
+                ("badge.png", &badge),
+                ("broken.png", b"no"),
+                (MODULE_FILE, b"\0asm not really"),
+            ],
+        );
+        let report = check(&moduled).unwrap();
+        let problems = report["problems"].to_string();
+        assert!(!problems.contains("badge.png"), "{problems}");
+        assert!(
+            problems.contains("broken.png could not be read"),
+            "{problems}"
+        );
+        assert!(problems.contains("menu.wasm does not load"), "{problems}");
+        assert_eq!(report["module"]["loads"], false);
+        assert!(
+            report["pictures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["file"] == "badge.png"
+                    && p["module_picture"] == true
+                    && p["width"] == 5)
+        );
         // Not a style at all: a name the game would not list, and no file.
         let unnamed = folder("a.b", &[]);
         let problems = check(&unnamed).unwrap()["problems"].to_string();

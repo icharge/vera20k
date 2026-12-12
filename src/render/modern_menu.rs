@@ -49,10 +49,6 @@ const RADAR_BUTTON_PNGS: [&[u8]; 4] = [
     include_bytes!("radar_menu/button_disabled.png"),
 ];
 
-/// A button's caps (its chamfered ends and their bevel) as a share of its
-/// height.
-const BUTTON_CAP: f32 = 0.3;
-
 /// The four button looks, in `BUTTON_PNGS` order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ButtonLook {
@@ -229,7 +225,9 @@ impl ModernMenuArt {
         let (texture, entries) = pack_chrome_atlas(gpu, batch, "Modern menu art", &pieces)?;
         let edges = |edges: [f32; 4], scale: f32| edges.map(|e| (e * scale).round().max(1.0));
         let button = |i: usize| {
-            let cap = (entries[i].pixel_size[1] * BUTTON_CAP).round().max(1.0);
+            let cap = (entries[i].pixel_size[1] * spec.button_cap)
+                .round()
+                .max(1.0);
             Slice {
                 entry: entries[i],
                 edges: [cap, 0.0, cap, 0.0],

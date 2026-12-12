@@ -1,7 +1,8 @@
 //! VERA's Modern menus (`MenuStyle::Steel`, docs/menu-styles.md): where
 //! their art goes in a window of any size and shape. The battle fills the
 //! window inside the steel and red frame (its psi plate at the bottom left);
-//! the status help sits above the psi plate at the bottom left, and
+//! the status help sits above the psi plate beside the panel (on its
+//! wider side: the bottom left unless the panel is held left), and
 //! the game logo over the menu panel at the right, the page's heading in the
 //! panel's head, its buttons in the panel and the version under it.
 //!
@@ -28,6 +29,9 @@ pub(crate) struct ModernPanelLayout {
     pub(crate) button_scale: f32,
     /// The status help, above the frame's psi plate.
     pub(crate) status: RectPx,
+    /// How far a panel held at the window's side stands in from its edge
+    /// (the frame's band and the style's margin), in screen pixels.
+    pub(crate) margin: i32,
     /// Where the logo fits, above the panel; `None` with no room for it.
     pub(crate) logo: Option<RectPx>,
     pub(crate) panel: RectPx,
@@ -213,11 +217,21 @@ fn layout_of(
     };
     let logo =
         (logo_h >= u(30.0)).then(|| RectPx::new(px(logo_x), px(logo_top), px(logo_w), px(logo_h)));
+    // The status help stands beside the panel, on whichever side has more
+    // room: left of a panel held right or in the middle, right of one held
+    // left.
     let left_w = panel_x - 2.0 * margin;
+    let right_x = panel_x + panel_w + margin;
+    let right_w = w - right_x - margin;
+    let (status_x, status_w) = if right_w > left_w + 1.0 {
+        (right_x, right_w)
+    } else {
+        (margin, left_w)
+    };
     let status = RectPx::new(
-        px(margin),
+        px(status_x),
         px(h - frame_art.plate * frame_scale - u(6.0 + spec.line_height)),
-        px(left_w.max(0.0)),
+        px(status_w.max(0.0)),
         px(u(spec.line_height)),
     );
     ModernPanelLayout {
@@ -228,6 +242,7 @@ fn layout_of(
         panel_scale,
         button_scale: button_h / spec.button_art_height.max(1.0),
         status,
+        margin: px(margin),
         logo,
         panel,
         heading,
@@ -336,6 +351,24 @@ mod tests {
         assert_eq!(radar.buttons[0], rect(659, 404, 284, 43));
         assert_eq!(radar.buttons[6], rect(659, 703, 284, 43));
         assert_eq!(radar.logo, Some(rect(320, 64, 960, 209)));
+    }
+
+    /// A panel held left leaves the status help the window's right, where
+    /// there is room for it, rather than no width at all at its left.
+    #[test]
+    fn the_status_help_takes_the_wider_side_of_the_panel() {
+        use super::super::MenuStyle;
+        let steel = modern_panel_layout(1600, 900, 7, MenuStyle::Steel);
+        assert!(steel.status.x + steel.status.w <= steel.panel.x);
+        let mut left = StyleSpec::of(MenuStyle::Steel).clone();
+        left.panel_hold = PanelHold::Left;
+        let left = layout_of(StyleSpec::interned(left), 1600, 900, 7);
+        assert!(left.status.w > 400, "{:?}", left.status);
+        assert!(left.status.x >= left.panel.x + left.panel.w);
+        assert!(left.status.x + left.status.w <= 1600);
+        // Radar's panel stands in the middle: the left side, as before.
+        let radar = modern_panel_layout(1600, 900, 7, MenuStyle::Radar);
+        assert!(radar.status.x + radar.status.w <= radar.panel.x);
     }
 
     #[test]

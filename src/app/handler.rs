@@ -2551,17 +2551,27 @@ impl ApplicationHandler for App {
         {
             return;
         }
-        // A menu style's own module: a press on one of its buttons is that
-        // button's click.
-        if !shell_capture_active
-            && !hidden_run_active
-            && crate::app::frontend::menu_module::takes_event(
+        // A menu style's own module: a press on one of its buttons holds
+        // it, and letting go over it is that button's click, with the
+        // menu's button sound.
+        if !shell_capture_active && !hidden_run_active {
+            let input = crate::app::frontend::menu_module::takes_event(
                 &mut state.frontend,
                 crate::app::frontend::shell_layout::shell_screen_size(&state.renderer.gpu),
                 &event,
-            )
-        {
-            return;
+            );
+            if input.clicked {
+                play_ui_sounds(
+                    &state.frontend,
+                    &state.match_state,
+                    &state.process_assets,
+                    &mut state.audio.sfx_player,
+                    crate::app::ui_sound::UiSound::GuiMainButton.into(),
+                );
+            }
+            if input.taken {
+                return;
+            }
         }
         // VERA's Modern main menu: the input that reveals the menu is spent
         // on revealing it.

@@ -31,29 +31,22 @@ const LAYOUT_FILE: &str = "menu.ini";
 const MAX_LAYOUT_BYTES: u64 = 64 * 1024;
 /// How often the folders are looked at again, in milliseconds.
 const RECHECK_MS: u64 = 1000;
-/// Every file a style's folder may hold, for [`MenuPack::stamp`].
-const FILES: [&str; 16] = [
-    LAYOUT_FILE,
-    "frame.png",
-    "frame_grid.png",
-    "panel.png",
-    "button_normal.png",
-    "button_hover.png",
-    "button_pressed.png",
-    "button_disabled.png",
-    "map.png",
-    "grid.png",
-    "sweep.png",
-    "blip.png",
-    "pulse.png",
-    "logo_yr.png",
-    "logo_ra2.png",
-    MODULE_FILE,
-];
+/// The most files of a style's folder [`MenuPack::stamp`] looks at: the
+/// built-in pictures, `menu.ini`, `menu.wasm` and the module's own pictures
+/// fit well inside it.
+const MAX_WATCHED: usize = 64;
 /// The style's own Wasm module in its folder (`frontend::menu_module`).
-const MODULE_FILE: &str = "menu.wasm";
+pub(crate) const MODULE_FILE: &str = "menu.wasm";
 /// The largest `menu.wasm` read; a larger one is skipped.
-const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Whether `name` is a file a style's folder is watched for: its layout,
+/// its module, or a picture (a built-in one's replacement or one the
+/// module names).
+fn watched(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == LAYOUT_FILE || lower == MODULE_FILE || lower.ends_with(".png")
+}
 
 /// The size a replacement picture must have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,11 +160,30 @@ impl MenuPack {
     /// its place at any size, and that the game shows another way without
     /// one (the logo).
     pub(crate) fn own_picture(&self, name: &str) -> Option<RgbaImage> {
-        self.folders.iter().find_map(|folder| {
+        self.module_picture(name).ok()
+    }
+
+    /// A picture a style's module names (`menu.wasm`'s `Image` nodes): the
+    /// first folder's that decodes, at any size. Without one, the few words
+    /// the menu shows for its maker: the file is in no folder, or none of
+    /// them could be read as a PNG within the client art limits.
+    pub(crate) fn module_picture(&self, name: &str) -> Result<RgbaImage, String> {
+        let mut found = false;
+        for folder in &self.folders {
             let path = folder.join(name);
-            crate::util::file_system::is_file(&path)
-                .then(|| crate::render::shell_ui_style_assets::read_client_png(&path))
-                .flatten()
+            if !crate::util::file_system::is_file(&path) {
+                continue;
+            }
+            found = true;
+            if let Some(picture) = crate::render::shell_ui_style_assets::read_client_png(&path) {
+                return Ok(picture);
+            }
+            log::warn!("{} could not be read as a PNG picture", path.display());
+        }
+        Err(if found {
+            format!("{name} could not be read")
+        } else {
+            format!("{name} is not in the style's folder")
         })
     }
 
@@ -240,17 +252,29 @@ impl MenuPack {
         })
     }
 
-    /// What `folders` hold now: each known file's length and time of
-    /// writing, hashed. Equal stamps mean nothing a style reads changed.
+    /// What `folders` hold now: the name, length and time of writing of
+    /// each file a style reads (`menu.ini`, `menu.wasm` and every PNG, the
+    /// module's own pictures too), hashed in name order. Equal stamps mean
+    /// nothing a style reads changed.
     fn stamp(folders: &[PathBuf]) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for folder in folders {
-            for name in FILES {
-                let Ok(metadata) = crate::util::file_system::metadata(folder.join(name)) else {
+            let mut names: Vec<String> = crate::util::file_system::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| watched(name))
+                .collect();
+            // Directory order is the platform's: sort for a stable stamp.
+            names.sort();
+            names.truncate(MAX_WATCHED);
+            for name in names {
+                let Ok(metadata) = crate::util::file_system::metadata(folder.join(&name)) else {
                     continue;
                 };
-                (name, metadata.len()).hash(&mut hasher);
+                (&name, metadata.len()).hash(&mut hasher);
                 if let Ok(written) = metadata.modified() {
                     format!("{written:?}").hash(&mut hasher);
                 }
@@ -534,6 +558,34 @@ Width=420
             find().own_picture("logo_yr.png").unwrap().dimensions(),
             (6, 3)
         );
+        // A module's own picture is watched as well: saving it changes the
+        // stamp, so the menu reads it again.
+        let before_badge = find().stamp;
+        put(
+            settings.path(),
+            "Steel",
+            "badge.png",
+            &png(3, 3, [1, 2, 3, 255]),
+        );
+        let with_badge = find();
+        assert_ne!(with_badge.stamp, before_badge);
+        assert_eq!(
+            with_badge.module_picture("badge.png").unwrap().dimensions(),
+            (3, 3)
+        );
+        assert_eq!(
+            with_badge.module_picture("gone.png").unwrap_err(),
+            "gone.png is not in the style's folder"
+        );
+        put(settings.path(), "Steel", "broken.png", b"not a picture");
+        assert_eq!(
+            find().module_picture("broken.png").unwrap_err(),
+            "broken.png could not be read"
+        );
+        // A file the style never reads changes nothing.
+        let before_notes = find().stamp;
+        put(settings.path(), "Steel", "notes.txt", b"hello");
+        assert_eq!(find().stamp, before_notes);
         // A file far too large for a layout is skipped for the next one.
         put(
             mod_dir.path(),

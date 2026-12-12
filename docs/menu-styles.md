@@ -45,7 +45,7 @@ the game starts; the Options pages do not list it.
   the bezel encloses, less 22 native pixels). The controller, the press sounds and
   every action are the retail page's. The television keeps the movie's shape.
 
-  `[VERA] ModernTvPicture=` picks what lies over
+  `[VERA] BattleTvPicture=` picks what lies over
   the battle in it: **Clear** is the battle alone, **Crt** adds faint scanlines, and
   **CrtGrid** (the default) scanlines and a light red radar grid.
 
@@ -70,8 +70,9 @@ the game starts; the Options pages do not list it.
   under it with the page's buttons in capitals. Two lights run round the frame's red
   grid, lighting only its lines, and a chase runs along the digital bar by the psi
   plate.
-  The status help shows above the frame's psi plate at the bottom left and the
-  version under the panel. A click or key that reveals the menu only
+  The status help shows above the frame's psi plate beside the panel, on its wider
+  side (the bottom left, or the bottom right when a style holds the panel left), and
+  the version under the panel. A click or key that reveals the menu only
   reveals it, so it never presses a button the player has not seen. Left alone, the
   menu hides again and the logo comes back:
 
@@ -191,11 +192,11 @@ centred logo.
 | `[Frame]` | `Size`, `Slice` (left, top, right, bottom), `Band`, `Plate`, `Grid`, `Bar`, `Stripes`, `Show` (`yes` or `no`), `Fade` (out over a page in its own layout, and back in) |
 | `[ScanLights]` | `Count` (0 for none), `Period` (one round), `Length` (a share of the window's side), `Color` |
 | `[BarChase]` | `Period` (one run), `Segments`, `Trail` |
-| `[Panel]` | `Hold` (`Left`, `Middle` or `Right`), `X` and `Y` (how far it stands from where its hold puts it, right and down; a minus sign for left or up), `Enter` (`Slide` or `Unfold`), `PageTime` (a newly opened page's panel coming in), `Width`, `MaxWidth` (a share of the window, `46%`), `Margin`, `Pad`, `ArtWidth`, `Slice`, `Heading`, `Column` |
-| `[Buttons]` | `RowHeight`, `Gap`, `ArtHeight` |
+| `[Panel]` | `Hold` (`Left`, `Middle` or `Right`), `X` and `Y` (how far it stands from where its hold puts it, right and down; a minus sign for left or up), `Enter` (`Slide` or `Unfold`), `PageTime` (a newly opened page's panel coming in), `Width`, `MaxWidth` (a share of the window, `46%`), `Margin`, `Pad`, `ArtWidth`, `Slice`, `Heading`, `Column`, `SeeThrough` (`yes` draws the built-in panel and buttons as Radar's see-through glass, `no` as Steel's steel; your own `panel.png` and button pictures replace either) |
+| `[Buttons]` | `RowHeight`, `Gap`, `ArtHeight`, `Cap` (how much of a button picture's height each end takes, the part that keeps its shape as the button stretches: up to `50%`, `30%` unless set) |
 | `[Logo]` | `Hold` (`OverPanel` or `Centre`), `X` and `Y` (an offset, as the panel's), `Room`, `Gap`, `Widen`, `MaxWidth`, `Rest` (how far down the window it rests while the menu is hidden), `Glide` (settling on a new place) |
 | `[Text]` | `LineHeight`, and the colours `Caption`, `Disabled`, `Status`, `Heading` |
-| `[Radar]` | For a style that starts from Radar. `Turn` (one turn of the sweep), `Blips` (each `x,y` on the radar's 1920x1080 canvas, spaces between them, 32 at most), `BlipSize`, `PulseSize`, `BlipFade`, `Pulse`, `BlipRest`, how bright the `Map`, the `Grid` and the `Sweep` are drawn (`85%`), and for a `sweep.png` of your own the bearings `Edge` and `Peak` (degrees, 0 up, clockwise) of its sharp side and its brightest ray |
+| `[Radar]` | For a style that starts from Radar. `Turn` (one turn of the sweep), `Blips` (each `x,y` on the radar's 1920x1080 canvas, spaces between them, 32 at most), `BlipSize`, `PulseSize`, `BlipFade`, `Pulse`, `BlipRest`, how bright the `Map`, the `Grid` and the `Sweep` are drawn (`85%`), `SweepColor` (the sweep's colour, `255,0,0` unless set), and for a `sweep.png` of your own the bearings `Edge` and `Peak` (degrees, 0 up, clockwise) of its sharp side and its brightest ray |
 
 Times are milliseconds, at least 1. A colour is red, green and blue, each 0 to 255:
 `Heading=255,214,64`.
@@ -332,15 +333,25 @@ On the menu a module can:
 | --- | --- |
 | Add texts, pictures and buttons of its own | `Ui::create_with(NodeKind::Text, ...)`, `Image`, `Button`; `set_label`, `set_art` |
 | Place them | `Hold` (0 top left to 8 bottom right, 4 the middle), `X`, `Y`, `Width`, `Height`, in pixels of the style's design window |
+| Turn a button off (drawn in the style's disabled look, no click) | `Enabled` 0 |
 | Hear of a click on one of its buttons | the `Click` event |
 | Move the style's panel and logo, for motion the keys above don't have | `Ui::find("Panel")` or `"Logo"`, then `X` and `Y`: how far it stands from where the style puts it |
+| Hold the panel at the window's left, middle or right | the panel's `Hold`: 0, 1 or 2 (a node's hold works too: its column counts) |
+| Read the panel's size and its gap from the window's edge | the panel's `Width`, `Height` and `Gap` |
+| Read the window's size and the page that shows | `Ui::find("Window")`, then `Width`, `Height` and `Index` (0 the main menu, 1 Single Player, 2 Movies & Credits) |
 | Show and hide its parts | `set_visible` |
 | Keep a few bytes between runs | `Storage` |
 | Write a line to the game log | `client::log` |
 
-A picture is a PNG in the style's folder, named without a path (`badge.png`). A button
-is drawn in the style's own button pictures. A module holds at most 64 parts and 16
-pictures.
+A picture is a PNG in the style's folder, named without a path (`badge.png`), shown at
+its own size in design pixels unless the module sets `Width` and `Height`. A picture
+that is missing or no PNG is named in the line at the menu's top left. A button is
+drawn in the style's own button pictures, with their hover, pressed and disabled looks;
+it clicks when the left button is let go over it, with the menu's button sound, and a
+press dragged off it clicks nothing. A text or caption lines up with the side its
+`Hold` names (left, middle or right). The module's parts come and go with the panel:
+they fade and their text shows once the panel is mostly in. A module holds at most 64
+parts and 16 pictures.
 
 What belongs to a match is not there on the menu: reading units, sending orders or
 messages, the camera, sounds and hotkeys answer "not found", "refused" or "unsupported".
@@ -348,8 +359,10 @@ A module made for a match therefore loads on the menu and simply finds nothing. 
 module cannot press the menu's own buttons or open a page.
 
 [`sdk/examples/menu-swap`](../sdk/examples/menu-swap/src/lib.rs) is a sample: a line of
-text, a button that glides the panel to the other side of the window and remembers the
-side, and a logo that bobs. Build it and copy the result into a style's folder:
+text and a button in the top corner away from the panel, the button gliding the panel
+to the other side of the window (it reads the window's and the panel's size, so the
+glide lands at any window size, then holds the panel there) and remembering the side,
+and a logo that bobs. Build it and copy the result into a style's folder:
 
 ```sh
 cd sdk/examples/menu-swap
@@ -357,7 +370,8 @@ cargo build --release
 cp target/wasm32-unknown-unknown/release/menu_swap.wasm "<a style's folder>/menu.wasm"
 ```
 
-* The module loads with the style and again whenever its file is saved, like `menu.ini`.
+* The module loads with the style and again whenever its file is saved, like `menu.ini`;
+  saving one of its pictures reloads it too.
 * A module that cannot be loaded, or that crashes or runs past its limit, is switched
   off. The menu shows a line saying so and carries on without it.
 * While Edit Style is on, what the module does to the panel and the logo waits.
@@ -375,14 +389,16 @@ pictures, layout and `menu.wasm` work as on the desktop.
 `asset menu-check <folder>` reads a style's folder the way the game does and prints what
 is wrong with it: a key of `menu.ini` that takes no such value, a picture of the wrong
 size or one that is no PNG, a file no style reads, a folder name the game would not
-read, and a layout whose buttons do not fit their panel. It needs no game files.
+read, a layout whose buttons do not fit their panel, and a `menu.wasm` that is too big
+or does not load. A PNG of another name is taken as one of the module's pictures, at any
+size. It needs no game files.
 
 ```sh
 asset menu-check "Mods/My Mod/menus/Blue"
 ```
 
 It prints one JSON object. `ok` is `true` when the folder is sound and `problems` lists
-what is not; the tool exits with an error code when there are any, so a mod's build
+what is not; `module` tells whether a `menu.wasm` loads; the tool exits with an error code when there are any, so a mod's build
 script can stop on it.
 
 ## The battle behind the menu
