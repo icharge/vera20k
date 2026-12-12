@@ -394,6 +394,7 @@ fn stock_turreted_shp_pieces(carrier: Option<[f32; 2]>) -> Vec<ObjectPieceInstan
         },
         local_owner: Some("Americans"),
         ignore_visibility: true,
+        translucent_viewer: None,
         lighting: &crate::map::lighting::CellLightGrid::new(),
         house_colors: &colors,
         building_zshape: None,

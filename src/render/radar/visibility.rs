@@ -470,9 +470,13 @@ pub(super) fn build_radar_object_update(
                 resolved_terrain,
             )
         });
-    let fogged_over = conceal
-        && local_owner.is_some_and(|local_owner| {
-            foundation.is_some_and(|(width, height)| {
+    // A building the viewer sees any cell of stays, frozen or not, as the
+    // tactical view draws it live (`translucent_fog_sees_live`).
+    let building_fog =
+        local_owner
+            .filter(|_| conceal)
+            .zip(foundation)
+            .map(|(local_owner, (width, height))| {
                 let position = entity.position();
                 let (width, height) = (width.min(32) as u16, height.min(32) as u16);
                 let footprint: Vec<(u16, u16)> = (0..height)
@@ -485,9 +489,13 @@ pub(super) fn build_radar_object_update(
                         })
                     })
                     .collect();
-                fog.all_cells_object_fogged(local_owner, &footprint, cells)
-            })
-        });
+                let seen = fog.sees_any_cell(local_owner, &footprint, resolved_terrain);
+                (
+                    seen,
+                    !seen && fog.all_cells_object_fogged(local_owner, &footprint, cells),
+                )
+            });
+    let (seen_building, fogged_over) = building_fog.unwrap_or((false, false));
     let effective_type_invisible =
         object.is_some_and(|object| object.invisible || object.invisible_in_game);
     let fresh_in_playfield =
@@ -511,6 +519,7 @@ pub(super) fn build_radar_object_update(
             building_cloak_stage: entity.building_cloak_stage(),
             fogged: fogged_over
                 || !full_visibility
+                    && !seen_building
                     && local_owner
                         .is_some_and(|local| fog.is_object_fogged(local, entity.stable_id())),
             has_sensor,

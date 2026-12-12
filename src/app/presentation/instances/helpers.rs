@@ -239,12 +239,16 @@ pub(crate) fn drawn_type_uses_voxel(
 /// DrawIt entries without querying anchor shroud, and screen selection follows
 /// them; lifecycle and DrawState still own transport/cloak admission.
 /// Native controls: tools/procedural_drawing_oracle/{building_reveal,entity_reveal}.md.
+///
+/// `seen_live` ([`translucent_fog_sees_live`]) keeps a frozen building's live
+/// body for VERA's translucent fog while the viewer sees any of its cells.
 pub(crate) fn tactical_entity_admission(
     purpose: TacticalEntityPurpose,
     entity: &ObjectRecord,
     local_owner_id: Option<InternedId>,
     fog: &FogState,
     ignore_visibility: bool,
+    seen_live: bool,
     current_frame: u32,
     remap_row: u32,
     observer: crate::render::draw_state::ObserverDrawContext,
@@ -260,6 +264,7 @@ pub(crate) fn tactical_entity_admission(
         || (purpose != TacticalEntityPurpose::ScreenSelection
             && entity.category() == EntityCategory::Structure
             && !ignore_visibility
+            && !seen_live
             && local_owner_id
                 .is_some_and(|viewer| fog.is_object_fogged(viewer, entity.stable_id())))
         // BuildingClass::DrawIt (gamemd 0x0043D308..0x0043D316, RA2 game.exe
@@ -438,6 +443,7 @@ fn compose_tactical_screen_entity_encounter_order(
                         local_owner_id,
                         sim.fog(),
                         ignore_visibility,
+                        false,
                         sim.session().binary_frame(),
                         0,
                         entity.seen.observer,
@@ -689,11 +695,12 @@ pub(crate) fn translucent_fog_viewer(
 /// FogOfWar (`0x006924A4..0x006924FA`) only for a fogged Building (`+0x6E7`)
 /// on the clicked cell, and otherwise asks that same stub.
 ///
-/// A live building under FogOfWar does not follow current sight: it stays
+/// A live building under FogOfWar does not follow its anchor's current
+/// sight: it shows while the viewer sees any of its cells, and otherwise
 /// while its anchor is explored until fog has stamped its whole foundation
 /// (IsAllFogged `0x00457A10`), the moment FreezeInFog swaps in its saved
-/// picture. Following sight hid it from the first unseen frame until that
-/// picture appeared, and on and off at a moving sight edge.
+/// picture. Following anchor sight hid it from the first unseen frame until
+/// that picture appeared, and on and off at a moving sight edge.
 pub(crate) fn translucent_fog_conceals(
     sim: &crate::sim::world::Simulation,
     viewer: InternedId,
@@ -703,27 +710,60 @@ pub(crate) fn translucent_fog_conceals(
 ) -> bool {
     let interner = sim.interner();
     let fog_of_war = sim.session().game_options().fog_of_war;
+    let alliances = sim.house_alliances().as_map();
+    if crate::map::houses::is_allied_with(
+        alliances,
+        interner.resolve(viewer),
+        interner.resolve(owner),
+    ) {
+        return false;
+    }
     let building = sim
         .entities()
         .get(id)
         .filter(|entity| fog_of_war && entity.category() == EntityCategory::Structure);
-    let shown = object_shown_to_local_owner(
-        Some(interner.resolve(viewer)),
-        Some(viewer),
-        sim.fog(),
-        sim.house_alliances().as_map(),
-        position,
-        interner.resolve(owner),
-        fog_of_war && building.is_none(),
-        sim.resolved_terrain(),
-    );
-    let fogged_over = || {
-        building.is_some_and(|building| {
-            sim.fog()
-                .building_all_fogged(viewer, building, sim.resolved_terrain())
-        })
+    let explored = || {
+        object_shown_to_local_owner(
+            Some(interner.resolve(viewer)),
+            Some(viewer),
+            sim.fog(),
+            alliances,
+            position,
+            interner.resolve(owner),
+            fog_of_war && building.is_none(),
+            sim.resolved_terrain(),
+        )
     };
-    !shown || fogged_over()
+    let Some(building) = building else {
+        return !explored();
+    };
+    let (fog, terrain) = (sim.fog(), sim.resolved_terrain());
+    let shown = fog.sees_building(viewer, building, terrain)
+        || (explored() && !fog.building_all_fogged(viewer, building, terrain));
+    !shown
+}
+
+/// `seen_live` for [`tactical_entity_admission`]: under VERA's translucent
+/// fog (`viewer`, [`translucent_fog_viewer`]) and FogOfWar, a building the
+/// viewer sees any cell of draws live instead of its saved picture, which
+/// [`super::fogged::build_fogged_instances`] then leaves out. RegrowFog
+/// freezes a building on the sight edge while it is in sight, and a later
+/// reveal unfreezes it, so the two pictures traded places there.
+pub(crate) fn translucent_fog_sees_live(
+    sim: &crate::sim::world::Simulation,
+    viewer: Option<InternedId>,
+    id: u64,
+) -> bool {
+    let Some(viewer) = viewer else {
+        return false;
+    };
+    sim.session().game_options().fog_of_war
+        && sim.entities().get(id).is_some_and(|building| {
+            building.category() == EntityCategory::Structure
+                && sim
+                    .fog()
+                    .sees_building(viewer, building, sim.resolved_terrain())
+        })
 }
 
 /// Enemy weapon projectiles and their trails are hidden under the same rule.
@@ -1106,6 +1146,7 @@ mod tests {
                     Some(local),
                     &fog,
                     false,
+                    false,
                     0,
                     0,
                     crate::render::draw_state::ObserverDrawContext::default(),
@@ -1216,6 +1257,7 @@ mod tests {
                     &entity,
                     Some(local),
                     &fog,
+                    false,
                     false,
                     0,
                     0,
@@ -1450,6 +1492,14 @@ mod tests {
         sim.fog_mut_for_test()
             .set_cell_object_fogged_for_test(viewer, (3, 3), true);
         assert!(hidden(&sim, building));
+        assert!(!translucent_fog_sees_live(&sim, Some(viewer), building));
+
+        // RegrowFog stamps a sight-edge cell still in sight: the building
+        // draws live there, over its saved picture, and only with the option.
+        sim.fog_mut_for_test().mark_visible_for_owner(viewer, 3, 3);
+        assert!(!hidden(&sim, building));
+        assert!(translucent_fog_sees_live(&sim, Some(viewer), building));
+        assert!(!translucent_fog_sees_live(&sim, None, building));
     }
 
     #[test]

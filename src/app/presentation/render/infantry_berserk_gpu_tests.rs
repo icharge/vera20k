@@ -604,6 +604,7 @@ fn render_original_body_pixels(
                         axis: crate::render::batch::DepthAxis::NONE,
                         local_owner: Some("PreparedHouse"),
                         ignore_visibility: true,
+                        translucent_viewer: None,
                         lighting: &light_grid,
                         house_colors: &house_colors,
                         building_zshape: None,

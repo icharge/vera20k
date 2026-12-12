@@ -198,6 +198,7 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
         Some(owner_id),
         sim.fog(),
         false,
+        false,
         sim.session().binary_frame(),
         u32::from(house_color.0) + 1,
         observer,

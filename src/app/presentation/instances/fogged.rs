@@ -96,7 +96,17 @@ pub(crate) fn build_fogged_instances(
         );
         near
     };
-    let snapshots = fogged_draw_order(sim.fog().fogged_objects().values(), viewer, near_view);
+    // VERA's translucent fog draws a building the viewer sees live
+    // (`helpers::translucent_fog_sees_live`), so its saved picture stays out.
+    let translucent = super::helpers::translucent_fog_viewer(platform, match_state, sim)
+        .filter(|_| sim.session().game_options().fog_of_war);
+    let records = sim.fog().fogged_objects().values().filter(|record| {
+        translucent.is_none_or(|viewer| {
+            !sim.fog()
+                .sees_any_cell(viewer, &record.occupied_cells, sim.resolved_terrain())
+        })
+    });
+    let snapshots = fogged_draw_order(records, viewer, near_view);
     lower_fogged_object_pieces(
         snapshots
             .into_iter()

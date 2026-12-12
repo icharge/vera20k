@@ -660,6 +660,7 @@ fn admitted_techno_observer(
         local_owner_id,
         sim.fog(),
         false,
+        false,
         sim.session().binary_frame(),
         0,
         observer,

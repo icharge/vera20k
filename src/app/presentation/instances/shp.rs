@@ -77,6 +77,8 @@ pub(crate) struct ShpInputs<'a> {
     pub axis: DepthAxis,
     pub local_owner: Option<&'a str>,
     pub ignore_visibility: bool,
+    /// [`super::helpers::translucent_fog_viewer`].
+    pub translucent_viewer: Option<crate::sim::intern::InternedId>,
     pub lighting: &'a crate::map::lighting::CellLightGrid,
     pub house_colors: &'a crate::map::houses::HouseColorMap,
     /// The loaded BUILDNGZ frame's offset in its canvas.
@@ -164,6 +166,11 @@ pub(crate) fn shp_inputs<'a>(
         axis: depth_axis(&match_state.match_presentation),
         local_owner,
         ignore_visibility: match_state.sandbox_full_visibility,
+        translucent_viewer: super::helpers::translucent_fog_viewer(
+            platform,
+            match_state,
+            &runtime.simulation,
+        ),
         lighting: presentation.lighting.grid(),
         house_colors: presentation.effective_house_color_map(),
         building_zshape: presentation
@@ -377,6 +384,7 @@ pub(crate) fn shp_visitor<'a>(
     let local_owner = input.local_owner;
     let local_owner_id = local_owner.and_then(|o| sim.interner().get(o));
     let ignore_visibility = input.ignore_visibility;
+    let translucent_viewer = input.translucent_viewer;
     let art_reg = rules.map(|rules| rules.art());
 
     // Drawing borrows live map fields but uses its own small Dummy identity,
@@ -576,6 +584,11 @@ pub(crate) fn shp_visitor<'a>(
                 local_owner_id,
                 sim.fog(),
                 ignore_visibility,
+                super::helpers::translucent_fog_sees_live(
+                    sim,
+                    translucent_viewer,
+                    entity.stable_id(),
+                ),
                 sim.session().binary_frame(),
                 remap_row,
                 observer,

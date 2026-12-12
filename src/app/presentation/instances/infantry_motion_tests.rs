@@ -103,6 +103,7 @@ fn draw_parts(
         },
         local_owner: Some("Americans"),
         ignore_visibility: true,
+        translucent_viewer: None,
         lighting: &crate::map::lighting::CellLightGrid::new(),
         house_colors: &crate::map::houses::HouseColorMap::from([(
             "Americans".to_owned(),

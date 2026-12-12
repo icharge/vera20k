@@ -1203,6 +1203,36 @@ impl FogState {
         )
     }
 
+    /// VERA's translucent fog: whether `viewer` currently sees any of
+    /// `footprint` ([`Self::shows_objects_to`] under current sight). Native
+    /// has no such query; RegrowFog stamps a cell on the sight edge (not
+    /// fully open) while it is still in sight, so the saved picture and the
+    /// live building trade places there as the viewer's units move.
+    pub fn sees_any_cell(
+        &self,
+        viewer: InternedId,
+        footprint: &[(u16, u16)],
+        terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    ) -> bool {
+        footprint
+            .iter()
+            .any(|&(rx, ry)| self.shows_objects_to(viewer, rx, ry, true, terrain))
+    }
+
+    /// [`Self::sees_any_cell`] over a building's occupied cells.
+    pub fn sees_building(
+        &self,
+        viewer: InternedId,
+        building: &crate::sim::game_entity::GameEntity,
+        terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    ) -> bool {
+        self.sees_any_cell(
+            viewer,
+            &crate::sim::occupancy::entity_occupancy_cells(building),
+            terrain,
+        )
+    }
+
     /// Client-crate fixtures: stamp or clean one cell as FogCell/CleanFog do.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_cell_object_fogged_for_test(

@@ -246,6 +246,7 @@ impl Scene {
                 axis: DepthAxis::NONE,
                 local_owner: Some(OWNER),
                 ignore_visibility: true,
+                translucent_viewer: None,
                 lighting: light,
                 house_colors: colors,
                 building_zshape: None,

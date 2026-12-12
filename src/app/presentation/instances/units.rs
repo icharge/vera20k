@@ -719,6 +719,7 @@ pub(crate) fn unit_visitor<'a>(
     let local_owner = crate::app::input::commands::preferred_local_owner_name(match_state);
     let local_owner_id = local_owner.as_deref().and_then(|o| sim.interner().get(o));
     let ignore_visibility = match_state.sandbox_full_visibility;
+    let translucent_viewer = super::helpers::translucent_fog_viewer(platform, match_state, sim);
     let art_reg: Option<&crate::rules::art_data::ArtRegistry> =
         crate::app::state::active_rules(frontend, match_state).map(|rules| rules.art());
     // VERA-only, experimental (docs/picture-model-art.md): the rules when a
@@ -931,6 +932,11 @@ pub(crate) fn unit_visitor<'a>(
                         local_owner_id,
                         sim.fog(),
                         ignore_visibility,
+                        super::helpers::translucent_fog_sees_live(
+                            sim,
+                            translucent_viewer,
+                            entity.stable_id(),
+                        ),
                         sim.session().binary_frame(),
                         house_color_to_remap_row(hc),
                         observer,

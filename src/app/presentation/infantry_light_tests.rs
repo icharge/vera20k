@@ -239,6 +239,7 @@ fn shp_body_in_view(
             },
             local_owner: Some(owner_name),
             ignore_visibility: true,
+            translucent_viewer: None,
             lighting: light,
             house_colors: &colors,
             building_zshape: None,
