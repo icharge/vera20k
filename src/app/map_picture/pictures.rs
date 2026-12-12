@@ -26,7 +26,7 @@ const EXIT_WAIT: Duration = Duration::from_secs(1);
 
 /// What the menus know about map pictures during this run of the game.
 #[derive(Default)]
-pub(crate) struct MapPictures {
+pub struct MapPictures {
     /// Each shown map's SHA-256, by its name in lower case.
     identities: HashMap<String, Identity>,
     /// Maps whose picture could not be drawn, by SHA-256: not tried again
@@ -71,7 +71,7 @@ impl MapPictures {
     /// none. A local map without one gets a run that draws it when the screen
     /// showing it draws pictures (`draw`); a library map without a file shows
     /// a picture only when one is kept.
-    pub(crate) fn picture_for_map(
+    pub fn picture_for_map(
         &mut self,
         config: &crate::app::config::Config,
         mods: &crate::app::mods::Mods,
@@ -85,8 +85,7 @@ impl MapPictures {
             None => {
                 let paths = &config.game_config()?.paths;
                 let mod_folder = mods
-                    .active
-                    .as_ref()
+                    .active()
                     .map(|active| paths.mods_dir().join(&active.folder));
                 let folder = super::generation_folder(
                     &paths.map_pictures_dir(),
@@ -109,12 +108,12 @@ impl MapPictures {
             }
         };
         let output = super::picture_path(&folder, &sha256);
-        if let Some(picture) = super::read_png(&output) {
+        if let Some(picture) = super::read_kept_png(&output) {
             return Some(picture);
         }
         if let Some(map) = map.filter(|_| draw) {
             let mut request = MapPictureRequest::for_menus(map, sha256, output);
-            request.prepared_mod = mods.active.as_ref().and_then(|active| {
+            request.prepared_mod = mods.active().and_then(|active| {
                 active
                     .dir
                     .is_prepared()
@@ -169,7 +168,7 @@ impl MapPictures {
     /// which replaces the black, or the map's own preview, on the screen
     /// showing it.
     #[cfg(not(target_os = "android"))]
-    pub(crate) fn poll(
+    pub fn poll(
         &mut self,
         platform: &crate::app::PlatformState,
         settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
@@ -212,10 +211,12 @@ impl MapPictures {
         (next, drawn)
     }
 
+    #[cfg(not(target_os = "android"))]
     fn finish_picture(&mut self, sha256: String, output: &std::path::Path) -> bool {
-        // A file is not a picture: a run that failed can leave the corrupt
-        // picture it was to replace, and counting that as drawn would read it,
-        // fail to decode it, and start the run again, over and over.
+        // A file is not a picture: the corrupt picture a run was to replace
+        // stays when it could not be removed (`read_kept_png`), and counting
+        // that as drawn would read it, fail to decode it, and start the run
+        // again, over and over.
         let drawn = super::read_png(output).is_some();
         if !drawn {
             log::warn!("Could not draw the map picture {sha256} (logs/map-picture.log has why)");
@@ -234,7 +235,7 @@ impl MapPictures {
     /// responsive. A helper that ends without the file fails its map at the
     /// next call, and one that hangs is timed out like a desktop run.
     #[cfg(target_os = "android")]
-    pub(crate) fn poll_helper(
+    pub fn poll_helper(
         &mut self,
         platform: &crate::app::PlatformState,
         settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
@@ -254,8 +255,9 @@ impl MapPictures {
         if let Some((request, started)) = &self.pending {
             // The end first: a helper that has ended wrote its PNG before.
             let ended = super::helper_done_with_request();
-            // Decode it: a corrupt picture left by an earlier run is not a
-            // result, and must not keep a map from being drawn again.
+            // Decode it: a corrupt picture that could not be removed
+            // (`read_kept_png`) is not a result, and must not keep a map from
+            // being drawn again.
             let drawn = super::read_png(&request.output).is_some();
             if !drawn && !ended && started.elapsed() < RUN_TIMEOUT {
                 return (Some(Instant::now() + POLL_INTERVAL), false);
@@ -415,9 +417,9 @@ fn end(mut child: std::process::Child) {
 /// Whether the picture of `file_name` is being drawn, by the helper process on
 /// Android or the child run on the desktop, or waits for its turn: the
 /// picture of its bytes as [`MapPictures::picture_for_map`] last read them,
-/// which a copy under another name shares. Maps without a thumbnail show a
-/// black placeholder while they wait.
-pub(crate) fn drawing_map(pictures: &MapPictures, file_name: &str) -> bool {
+/// which a copy under another name shares. Meanwhile the menus' preview box
+/// shows the map's own preview, or nothing for a map without one.
+pub fn drawing_map(pictures: &MapPictures, file_name: &str) -> bool {
     let Some(identity) = pictures.identities.get(&file_name.to_ascii_lowercase()) else {
         return false;
     };
@@ -431,7 +433,7 @@ pub(crate) fn drawing_map(pictures: &MapPictures, file_name: &str) -> bool {
 
 /// Stop the run as the game quits; dropping it would leave it running. An
 /// Android helper finishes its picture and ends its own process.
-pub(crate) fn stop_for_exit(pictures: &mut MapPictures) {
+pub fn stop_for_exit(pictures: &mut MapPictures) {
     pictures.wanted = None;
     #[cfg(target_os = "android")]
     {
@@ -450,7 +452,7 @@ pub(crate) fn stop_for_exit(pictures: &mut MapPictures) {
     }
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
 

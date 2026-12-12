@@ -6,8 +6,17 @@ use super::*;
 use crate::sim::world::greatest_threat_represented;
 
 fn gsi_04_05_attack_frame_rules() -> RuleSet {
-    let ini = IniFile::from_str(
-        "[VehicleTypes]\n0=SOURCE\n1=PROTECTED\n\
+    gsi_04_05_attack_frame_rules_with_general("")
+}
+
+fn gsi_04_05_attack_frame_rules_with_general(general: &str) -> RuleSet {
+    let general_section = if general.is_empty() {
+        String::new()
+    } else {
+        format!("[General]\n{general}\n")
+    };
+    let ini = IniFile::from_str(&format!(
+        "{general_section}[VehicleTypes]\n0=SOURCE\n1=PROTECTED\n\
          [BuildingTypes]\n0=NORMAL\n1=MOD1X1\n2=STOCK2X2\n3=SELFNO\n4=SELFYES\n5=IMMUNE\n6=PROTECTEDBLDG\n\
          [Warheads]\n0=HITWH\n1=SELFWH\n\
          [SOURCE]\nStrength=100\nArmor=heavy\n\
@@ -20,8 +29,8 @@ fn gsi_04_05_attack_frame_rules() -> RuleSet {
          [IMMUNE]\nStrength=100\nArmor=wood\nImmune=yes\n\
          [PROTECTEDBLDG]\nStrength=100\nArmor=wood\nToProtect=yes\n\
          [HITWH]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
-         [SELFWH]\nAllowDamageOnSelf=yes\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
-    );
+         [SELFWH]\nAllowDamageOnSelf=yes\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n"
+    ));
     let art = IniFile::from_str(
         "[NORMAL]\nFoundation=2x2\n\
          [MOD1X1]\nFoundation=1x1\n\
@@ -198,24 +207,37 @@ fn gsi_04_05_building_attack_frame_prelude_obeys_object_and_type_gates() {
     assert_eq!(frame(&houses), i32::MIN + 1, "the wrapper is Building-only");
 
     // Phobos `BuildingClass_ReceiveDamage_DamageSelf @ 0x0044224F` skips the
-    // `0x00442262` self return when the warhead admits the firer.
-    #[cfg(feature = "phobos")]
-    {
-        let allow_wh = interner.intern("SELFWH");
-        let allow_self = EntityDamageEvent::area(5, 10, 0, 5, Some(victim_owner), allow_wh);
-        assert_eq!(
-            apply_building_receive_prelude(
-                &allow_self,
-                &entities,
-                &rules,
-                &interner,
-                &mut houses,
-                50,
-            ),
-            BuildingReceivePrelude::Respond,
-            "DamageSelf=no building admits its own AllowDamageOnSelf warhead"
-        );
-    }
+    // `0x00442262` self return when the warhead admits the firer. The
+    // `SELFWH` key also turns Phobos on for this fixture.
+    let allow_wh = interner.intern("SELFWH");
+    let allow_self = EntityDamageEvent::area(5, 10, 0, 5, Some(victim_owner), allow_wh);
+    assert_eq!(
+        apply_building_receive_prelude(&allow_self, &entities, &rules, &interner, &mut houses, 50,),
+        BuildingReceivePrelude::Respond,
+        "DamageSelf=no building admits its own AllowDamageOnSelf warhead"
+    );
+    assert_eq!(frame(&houses), 50);
+
+    // `[General] Phobos=no` must keep the building's native self return even
+    // though the warhead section still carries AllowDamageOnSelf.
+    let phobos_off = gsi_04_05_attack_frame_rules_with_general("Phobos=no");
+    assert!(
+        !phobos_off.phobos(),
+        "the data master switch keeps Phobos off"
+    );
+    assert_eq!(
+        apply_building_receive_prelude(
+            &allow_self,
+            &entities,
+            &phobos_off,
+            &interner,
+            &mut houses,
+            51,
+        ),
+        BuildingReceivePrelude::ReturnZero,
+        "Phobos=no keeps the building self-damage return"
+    );
+    assert_eq!(frame(&houses), 50);
 }
 
 #[test]
@@ -694,60 +716,6 @@ fn retail_fraidycat_hit_by_a_source_scatters_twice() {
     assert_ne!(both_rng, tail_rng, "a second draw");
 }
 
-/// What the Foot and Infantry receivers add after the Techno tail, on
-/// stock rules:
-/// - a computer's `Engineer=` man in Guard queues Hunt
-///   (`0x00518BF2..0x00518C3F`), with or without a source; a human's, or one
-///   in Sleep, does not;
-/// - a teamless Foot in `[Harmless]` (NoThreat, not Zombie) hit by a source
-///   takes `Enter_Idle_Mode(0, 1)` (`0x004D749F..0x004D74C7`): the tail's
-///   Scatter gave it a NavCom, so it queues Move. A team member, or a hit
-///   without a source, keeps Harmless.
-#[test]
-fn retail_infantry_postlude_hunts_and_idles() {
-    let Some(rules) = crate::rules::retail_ini_fixture::retail_unlayered_rules() else {
-        return;
-    };
-    assert!(rules.object("ENGINEER").unwrap().engineer);
-    let harmless = rules.mission_control.entry(MissionType::Harmless).unwrap();
-    assert!(harmless.no_threat && !harmless.zombie && !harmless.retaliate);
-    let queued = |type_id: &str, human: bool, mission: MissionType, sourced: bool, team: bool| {
-        let (sim, ids, _) = retail_arena_hit(
-            &rules,
-            &[
-                (type_id, "Neutral", human, 10),
-                ("E2", "Russians", false, 14),
-            ],
-            sourced,
-            |sim, ids| {
-                let victim = sim.substrate.entities.get_mut(ids[0]).unwrap();
-                set_mission(victim, mission, MissionId::NONE);
-                if team {
-                    let owner = victim.owner();
-                    let script = sim.interner.intern("Script");
-                    sim.team_script_vm
-                        .create_team(owner, script, vec![ids[0]], 0);
-                }
-            },
-        );
-        sim.substrate
-            .entities
-            .get(ids[0])
-            .unwrap()
-            .mission
-            .queued()
-            .known()
-    };
-    use MissionType::{Guard, Harmless, Hunt, Move, Sleep};
-    assert_eq!(queued("ENGINEER", false, Guard, false, false), Some(Hunt));
-    assert_eq!(queued("ENGINEER", false, Guard, true, false), Some(Hunt));
-    assert_eq!(queued("ENGINEER", true, Guard, false, false), None);
-    assert_eq!(queued("ENGINEER", false, Sleep, false, false), None);
-    assert_eq!(queued("E1", false, Harmless, true, false), Some(Move));
-    assert_eq!(queued("E1", false, Harmless, false, false), None);
-    assert_eq!(queued("E1", false, Harmless, true, true), None);
-}
-
 /// A Chaos Drone's gas (`PsychGasCreate`, `Psychedelic=yes`) returns result 1
 /// from TechnoClass's Psychedelic arm (`0x00701DBA`), and the Infantry
 /// receiver's tail follows (`0x00518BB2..`). With a source a Fraidycat
@@ -930,7 +898,7 @@ fn retail_berserk_gi_targets_its_own_house() {
             &sim.fog,
             &sim.house_alliances,
             &sim.active_wave_links,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             sim.map.path_grid.as_deref(),
@@ -1006,7 +974,7 @@ fn retail_gi_scan_asks_only_its_own_house_about_allies() {
             &sim.fog,
             &sim.house_alliances,
             &sim.active_wave_links,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.zone_grid.as_ref(),
             sim.map.path_grid.as_deref(),

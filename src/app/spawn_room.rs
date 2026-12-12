@@ -26,18 +26,29 @@ const MAX_ROOM_BYTES: u64 = 256 * 1024;
 
 /// What a launch plays of the room `[Relay] Room` describes.
 #[derive(Debug, Clone)]
-pub(crate) struct SpawnRoom {
+pub struct SpawnRoom {
     /// The release the lobby pinned for the room's mode
     /// (docs/en/lobby-protocol.md "Official online rulesets").
-    pub(crate) official_ruleset: OfficialRuleset,
+    pub official_ruleset: OfficialRuleset,
     /// The room's launch, which every in-game player's game plays.
-    pub(crate) launch: SkirmishLaunchSession,
+    pub launch: SkirmishLaunchSession,
+    /// The room's WOL start terms (`tournament` and `quick_coop`), matching
+    /// `watch_started` and in-game WOL's `start_terms` so spawned players and
+    /// watchers hash the same world state as in-game WOL players.
+    pub wol_start: crate::app::match_runtime::session::WolStartTerms,
 }
 
 #[derive(Deserialize)]
 struct RoomFile {
     official_ruleset: OfficialRuleset,
     options: RoomOptions,
+    /// Optional room tournament value (`channel.tournament` /
+    /// `watch_started.tournament`; 1 for Quick Match / tournament rooms).
+    #[serde(default)]
+    tournament: i32,
+    /// Optional Quick Co-op flag (`watch_started.quick_coop`).
+    #[serde(default)]
+    quick_coop: bool,
 }
 
 #[derive(Deserialize)]
@@ -52,7 +63,7 @@ struct RoomOptions {
 }
 
 impl SpawnRoom {
-    pub(crate) fn read(path: &Path) -> Result<Self> {
+    pub fn read(path: &Path) -> Result<Self> {
         let bytes = crate::util::file_system::read(path)
             .with_context(|| format!("cannot read room file {}", path.display()))?;
         ensure!(
@@ -65,7 +76,7 @@ impl SpawnRoom {
 
     /// The options are read as an in-game guest reads them, so a room this
     /// build cannot play is refused here, as it would be there.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self> {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
         let room: RoomFile = serde_json::from_slice(bytes)?;
         ensure!(
             room.options.campaign.is_none() && room.options.cooperative_campaign.is_none(),
@@ -76,7 +87,7 @@ impl SpawnRoom {
             .selected_map_file
             .as_deref()
             .context("the room names no map")?;
-        crate::app::shell_network_setup::maps::validate_room_map_name(file)?;
+        crate::app::match_protocol::maps::validate_room_map_name(file)?;
         launch
             .options
             .host_rules
@@ -86,13 +97,18 @@ impl SpawnRoom {
         Ok(Self {
             official_ruleset: room.official_ruleset,
             launch,
+            wol_start: crate::app::match_runtime::session::WolStartTerms {
+                tournament: room.tournament,
+                squad_lists: Default::default(),
+                quick_coop: room.quick_coop,
+            },
         })
     }
 
     /// The map's name in the room, which every player's world hashes; `None`
     /// for a random map (`randmap.sed`), whose generated file the launch
     /// names itself.
-    pub(crate) fn map_name(&self) -> Option<&str> {
+    pub fn map_name(&self) -> Option<&str> {
         self.launch
             .selected_map_file
             .as_deref()
@@ -113,7 +129,7 @@ impl SpawnRoom {
     /// the rows its host seated everyone on, which every player's start check
     /// binds; and its spectators take colour 0, where the room's take the
     /// observer's, and Houses are built in colour order.
-    pub(crate) fn apply(&self, launch: &mut SkirmishLaunchSession) -> Result<()> {
+    pub fn apply(&self, launch: &mut SkirmishLaunchSession) -> Result<()> {
         ensure!(
             self.launch.mode.id == launch.mode.id,
             "[Relay] Room plays GameMode={}, not GameMode={}",
@@ -167,10 +183,42 @@ impl SpawnRoom {
                 );
             }
         }
-        self.official_ruleset.validate(&launch.mode.override_file)?;
-        let mut mode = launch.mode.clone();
+        let mut mode = if self.official_ruleset.is_ra2() {
+            crate::skirmish_launch::SkirmishLaunchMode::stock_ra2(launch.mode.id).with_context(
+                || {
+                    format!(
+                        "[Relay] Room plays classic Red Alert 2 GameMode={}, which has no stock row",
+                        launch.mode.id
+                    )
+                },
+            )?
+        } else {
+            launch.mode.clone()
+        };
+        self.official_ruleset.validate(&mode.override_file)?;
         // An in-game player takes them as `MatchSession::apply_published_mode`.
         mode.apply_official_settings(&self.launch.mode);
+        // VERA: bot seats (RFC 0001 6j) are the room's, as its seats are. A
+        // spawn.ini may leave `[HouseBots]` out; one that names bots names
+        // the room's, computer player by computer player.
+        let bots = |launch: &SkirmishLaunchSession| {
+            let bots: Vec<_> = launch
+                .bot_houses()
+                .into_iter()
+                .map(|(seat, house)| format!("{house} {} ({})", seat.file, seat.sha256))
+                .collect();
+            if bots.is_empty() {
+                "none".to_owned()
+            } else {
+                bots.join(", ")
+            }
+        };
+        ensure!(
+            launch.bot_seats().is_empty() || bots(launch) == bots(&self.launch),
+            "[Relay] Room seats the bots {}, not spawn.ini's [HouseBots] {}",
+            bots(&self.launch),
+            bots(launch)
+        );
         let local_player_index = launch.local_player_index;
         let selected_map_file = launch.selected_map_file.take();
         *launch = self.launch.clone();
@@ -185,7 +233,7 @@ impl SpawnRoom {
 
 /// The folder official ruleset downloads are kept in, beside the game's
 /// settings: the in-game lobby's and the probe's.
-pub(crate) fn official_rules_cache(
+pub fn official_rules_cache(
     config: Option<&crate::util::config::GameConfig>,
 ) -> Option<PathBuf> {
     config.map(|config| config.paths.settings_dir().join("OfficialRules"))
@@ -194,7 +242,7 @@ pub(crate) fn official_rules_cache(
 /// Select `pin` for the room `session` holds, then take its files from this
 /// installation, else from the `cache` a download filled. False when neither
 /// holds them.
-pub(crate) fn take_official_rules(
+pub fn take_official_rules(
     session: &mut MatchSession,
     process_assets: &ProcessAssets,
     cache: Option<&Path>,
@@ -222,7 +270,7 @@ pub(crate) fn take_official_rules(
 /// /v1/rulesets/<version>/<sha256>`, 32 KiB at a time), verify them as the
 /// in-game lobby does and keep them in `cache`.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub(crate) fn download_official_rules(
+pub fn download_official_rules(
     service_url: &str,
     pin: &OfficialRuleset,
     mode: &str,
@@ -261,10 +309,7 @@ pub(crate) fn download_official_rules(
         );
         let mut response = agent
             .get(&url)
-            .header(
-                "User-Agent",
-                concat!("VERA20k/", env!("CARGO_PKG_VERSION"), " probe"),
-            )
+            .header("User-Agent", crate::app::lobby_http::PROBE_USER_AGENT)
             .call()
             .context("the lobby did not answer")?;
         let status = response.status().as_u16();
@@ -320,7 +365,7 @@ pub(crate) fn download_official_rules(
 
 /// A browser page has no room file to probe (`web.rs` passes none).
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub(crate) fn download_official_rules(
+pub fn download_official_rules(
     _service_url: &str,
     pin: &OfficialRuleset,
     _mode: &str,
@@ -332,7 +377,7 @@ pub(crate) fn download_official_rules(
     )
 }
 
-#[cfg(all(test, tests_app))]
+#[cfg(all(test, tests_app_services))]
 mod tests {
     use super::*;
 
@@ -368,6 +413,7 @@ mod tests {
         let room = SpawnRoom::parse(room_json().to_string().as_bytes()).unwrap();
         assert_eq!(room.official_ruleset.version, "test-yr-1");
         assert_eq!(room.map_name(), Some("XMP03T4.MAP"));
+        assert!(!room.official_ruleset.is_ra2());
         let mut launch = room.launch.clone();
         launch.options.host_rules = Default::default();
         launch.options.no_harvester_auto_attack = false;
@@ -500,7 +546,7 @@ mod tests {
             room.apply(&mut launch).unwrap();
         }
         let mut session = MatchSession::default();
-        crate::app::shell_network_setup::accept_external_session(
+        crate::app::match_protocol::network_setup::accept_external_session(
             &mut session,
             launch,
             crate::app::match_runtime::session::NetworkReturnContext::Wol,
@@ -677,7 +723,7 @@ mod tests {
             room.apply(&mut launch).unwrap();
         }
         let mut session = MatchSession::default();
-        crate::app::shell_network_setup::accept_external_session(
+        crate::app::match_protocol::network_setup::accept_external_session(
             &mut session,
             launch,
             crate::app::match_runtime::session::NetworkReturnContext::Wol,
@@ -704,14 +750,14 @@ mod tests {
         guest.select_official_ruleset(pin.clone()).unwrap();
         let local = process.local_official_pack(&pin, &mode).unwrap().unwrap();
         guest.accept_room_inis(Arc::new(local)).unwrap();
-        let in_game = agreement::local(None, &guest, &mut process)
+        let in_game = agreement::local("spawn-room-test", None, &guest, &mut process)
             .unwrap()
             .rules_digest;
 
         let mut spawned_digest = |apply: bool| {
             let mut session = spawned_session(&room, apply);
             assert!(take_official_rules(&mut session, &process, None, pin.clone()).unwrap());
-            agreement::local(None, &session, &mut process)
+            agreement::local("spawn-room-test", None, &session, &mut process)
                 .unwrap()
                 .rules_digest
         };
@@ -745,5 +791,47 @@ mod tests {
         pin.verify_and_cache_download(&download, &mode, Some(cache.path()))
             .unwrap();
         assert!(take(Some(cache.path())));
+    }
+
+    #[test]
+    fn a_classic_ra2_room_applies_ra2_stock_mode_over_yr_spawn_mode() {
+        let mut json = room_json();
+        json["official_ruleset"]["version"] = "ra2-1.006-v1".into();
+        json["official_ruleset"]["files"][0]["name"] = "rules.ini".into();
+        json["official_ruleset"]["files"][1]["name"] = "art.ini".into();
+        json["official_ruleset"]["files"][2]["name"] = "ai.ini".into();
+        json["official_ruleset"]["files"][3]["name"] = "mpbattle.ini".into();
+        json["options"]["launch"]["mode"]["override_file"] = "MPBattle.ini".into();
+
+        let room = SpawnRoom::parse(json.to_string().as_bytes()).unwrap();
+        assert!(room.official_ruleset.is_ra2());
+
+        let mut launch = room.launch.clone();
+        launch.mode = crate::skirmish_launch::SkirmishLaunchMode::stock(1).unwrap();
+        assert_eq!(launch.mode.override_file, "MPBattleMD.ini");
+        room.apply(&mut launch).unwrap();
+        assert_eq!(launch.mode.override_file, "MPBattle.ini");
+    }
+
+    #[test]
+    fn room_file_defaults_and_reads_wol_start_terms() {
+        let base = SpawnRoom::parse(room_json().to_string().as_bytes()).unwrap();
+        assert_eq!(
+            base.wol_start,
+            crate::app::match_runtime::session::WolStartTerms::default()
+        );
+
+        let mut qm = room_json();
+        qm["tournament"] = 1.into();
+        let qm_room = SpawnRoom::parse(qm.to_string().as_bytes()).unwrap();
+        assert_eq!(qm_room.wol_start.tournament, 1);
+        assert!(!qm_room.wol_start.quick_coop);
+        assert_eq!(qm_room.wol_start.squad_lists, [Vec::<String>::new(), Vec::new()]);
+
+        let mut coop = room_json();
+        coop["quick_coop"] = true.into();
+        let coop_room = SpawnRoom::parse(coop.to_string().as_bytes()).unwrap();
+        assert_eq!(coop_room.wol_start.tournament, 0);
+        assert!(coop_room.wol_start.quick_coop);
     }
 }

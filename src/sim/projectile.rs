@@ -64,17 +64,7 @@ use crate::sim::touch_log::{TouchLogs, Touched};
 /// The warhead ID the AI's impact compares against (`0x0081AF98`).
 const NUKE_WARHEAD: &str = "NUKE";
 
-/// Lepton-space position for an in-flight projectile.
-///
-/// Cells contain 256 leptons. Keeping the flight state in signed integer
-/// leptons avoids float math and makes the serialized state independent of
-/// render coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct ProjectileCoord {
-    pub x: i32,
-    pub y: i32,
-    pub z: i32,
-}
+pub use vera20k_sim_world::sim::projectile::ProjectileCoord;
 
 /// Native Bullet +E8/+F0/+F8 binary64 velocity, in leptons per frame.
 ///
@@ -195,23 +185,6 @@ impl ProjectileVisualState {
     }
 }
 
-impl ProjectileCoord {
-    pub const fn new(x: i32, y: i32, z: i32) -> Self {
-        Self { x, y, z }
-    }
-
-    /// YRpp's `CoordStruct::DistanceFromSquared`, the distance Phobos
-    /// compares: each component's int difference as a double, then the sum of
-    /// their squares. Phobos is built for SSE2, so Rust's f64 gives the same
-    /// result on every platform.
-    pub(crate) fn distance_from_squared(self, other: Self) -> f64 {
-        let dx = f64::from(self.x.wrapping_sub(other.x));
-        let dy = f64::from(self.y.wrapping_sub(other.y));
-        let dz = f64::from(self.z.wrapping_sub(other.z));
-        dx * dx + dy * dy + dz * dz
-    }
-}
-
 /// CellClass virtual +0x48 @ 0x00486840 of the cell `MapClass::Get_CellClass`
 /// (`0x005657A0`) gives for `(rx, ry)`, through the simulation's lookup
 /// ([`crate::sim::movement::target_cell_coord`]): a cell off the map is the
@@ -230,7 +203,7 @@ pub(crate) fn cell_ground_coord(
 /// gives for `(rx, ry)`, as [`cell_ground_coord`] looks it up. FireAt,
 /// Bullet::Fire and the final impact ladder all read this aim,
 /// independently of walkability.
-pub(crate) fn cell_target_coord(
+pub fn cell_target_coord(
     terrain: Option<&ResolvedTerrainGrid>,
     rx: u16,
     ry: u16,
@@ -346,7 +319,7 @@ impl ProjectileTarget {
 
     /// Stable identity of a represented Object pointer. IDs are unique across
     /// stores; retaining the enum kind still controls coordinate dispatch.
-    pub(crate) fn object_id(self) -> Option<u64> {
+    pub fn object_id(self) -> Option<u64> {
         match self {
             Self::Entity(id) | Self::Terrain(id) => Some(id),
             Self::Cell { .. } | Self::None | Self::DummyCell => None,
@@ -403,7 +376,6 @@ pub struct ProjectileCollisionPolicy {
     pub floater: bool,
     /// Phobos `[Projectile] Gravity=` (`BulletTypeExt::GetAdjustedGravity`):
     /// the type's gravity bits, or `None` for the live Rules value.
-    #[cfg(feature = "phobos")]
     #[serde(default)]
     pub gravity: Option<crate::util::native_x87::NativeF64Bits>,
     /// BulletType +2C8, retained as exact binary64 bits for Eq/hash/save.
@@ -431,7 +403,6 @@ impl ProjectileCollisionPolicy {
         explodes_airburst: None,
         inaccurate: false,
         floater: false,
-        #[cfg(feature = "phobos")]
         gravity: None,
         elasticity_bits: 0x3fe8_0000_0000_0000,
         arcing: false,
@@ -447,14 +418,8 @@ impl ProjectileCollisionPolicy {
     }
 
     /// Phobos `[Projectile] Gravity=` bits, or `None` on the stock path.
-    #[cfg(feature = "phobos")]
     pub(crate) const fn gravity(&self) -> Option<crate::util::native_x87::NativeF64Bits> {
         self.gravity
-    }
-
-    #[cfg(not(feature = "phobos"))]
-    pub(crate) const fn gravity(&self) -> Option<crate::util::native_x87::NativeF64Bits> {
-        None
     }
 }
 
@@ -714,9 +679,11 @@ pub(crate) fn projectile_slope_reflect_double(
 pub fn projectile_next_cluster_coord(
     grid: crate::map::cell_index::CellGrid,
     impact: ProjectileCoord,
+    scatter_min: i32,
+    scatter_max: i32,
     scenario_rng: &mut SimRng,
 ) -> ProjectileCoord {
-    let distance = scenario_rng.next_range_i32_inclusive(0x100, 0x200);
+    let distance = scenario_rng.next_range_i32_inclusive(scatter_min, scatter_max);
     let (x, y) = crate::sim::combat::inviso_scatter::random_direction_coord(
         grid,
         scenario_rng,
@@ -1007,7 +974,6 @@ pub struct ProjectilePayload {
     /// Phobos `BulletExt::FirepowerMult`, the firer's firepower multiplier at
     /// construction. `AirburstWeapon.ApplyFirepowerMult` scales child damage
     /// with it, and airburst children carry it onward.
-    #[cfg(feature = "phobos")]
     #[serde(default = "default_firepower_multiplier")]
     firepower_multiplier: crate::util::native_x87::NativeF64Bits,
     /// Phobos `BulletExt::Detonate`'s `pFiringHouse`: the House a simulated
@@ -1034,7 +1000,6 @@ pub struct ProjectilePayload {
     ares_range: Option<i32>,
 }
 
-#[cfg(feature = "phobos")]
 fn default_firepower_multiplier() -> crate::util::native_x87::NativeF64Bits {
     crate::util::native_x87::NativeF64Bits::ONE
 }
@@ -1057,7 +1022,6 @@ impl ProjectilePayload {
             installed_weapon: None,
             bright,
             damage_multiplier: Self::UNSCALED,
-            #[cfg(feature = "phobos")]
             firepower_multiplier: crate::util::native_x87::NativeF64Bits::ONE,
             source_house: None,
             ares_range: None,
@@ -1111,14 +1075,12 @@ impl ProjectilePayload {
     }
 
     /// The firer's firepower multiplier captured at construction.
-    #[cfg(feature = "phobos")]
     pub const fn firepower_multiplier(&self) -> crate::util::native_x87::NativeF64Bits {
         self.firepower_multiplier
     }
 
     /// Carry another bullet's captured firepower multiplier, as Phobos's
     /// airburst children do.
-    #[cfg(feature = "phobos")]
     pub fn with_firepower_multiplier(
         mut self,
         firepower_multiplier: crate::util::native_x87::NativeF64Bits,
@@ -1816,7 +1778,7 @@ impl ProjectileAdvanceResult {
 /// store, which notes it in a touch log.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectileStore {
-    projectiles: BTreeMap<u64, Projectile>,
+    projectiles: crate::util::dense_id_map::DenseIdMap<Projectile>,
     /// Original process vector89DE18: enrollment order, independently of
     /// Bullet storage/Logic order. Duplicate InitScalable calls append twice.
     scalable_members: Vec<u64>,
@@ -2244,7 +2206,6 @@ impl ProjectileStore {
 
     /// Phobos `BulletExt::InitializeState`'s `FirepowerMult`. A payload value
     /// other than 1.0 came from FireAt's launch capture and is kept.
-    #[cfg(feature = "phobos")]
     pub(crate) fn set_phobos_firepower_multiplier_if_default(
         &mut self,
         id: u64,
@@ -3116,17 +3077,17 @@ pub(crate) fn projectile_final_snap_admitted(
 }
 
 /// Live Rules +16B8 or the Phobos `[Projectile] Gravity=` bits, with the Type
-/// +295 Floater override (4671B9/48ACF0).
+/// +295 Floater override (4671B9/48ACF0). A non-finite authored value falls
+/// back to Rules gravity: Phobos accepts the binary32-cast infinity, while
+/// VERA's x87 subset has no infinities.
 pub fn projectile_gravity(
     rules_gravity: i32,
     type_gravity: Option<crate::util::native_x87::NativeF64Bits>,
     floater: bool,
 ) -> crate::util::native_x87::NativeF64Bits {
     use crate::util::native_x87::{NativeF64Bits, X87Chop53};
-    let gravity = match type_gravity {
-        Some(bits) => {
-            X87Chop53::load_f64(bits).expect("the Phobos Gravity= reader drops a non-finite value")
-        }
+    let gravity = match type_gravity.filter(|bits| bits.is_finite()) {
+        Some(bits) => X87Chop53::load_f64(bits).expect("a filtered finite Phobos Gravity= loads"),
         None => X87Chop53::load_i32(rules_gravity),
     };
     let gravity = if floater {
@@ -3171,6 +3132,7 @@ fn ordinary_motion_candidate(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[cfg(tests_sim_p_s)]
 #[test]
 fn original_ordinary_repeated_live_gravity_preserves_both_coordinate_versions() {
     use crate::util::native_x87::NativeF64Bits;
@@ -3272,6 +3234,7 @@ fn vertical_velocity_ramp(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[cfg(tests_sim_p_s)]
 #[test]
 fn original_vertical_repeated_motion_preserves_binary64_and_integer_add_order() {
     use crate::util::native_x87::NativeF64Bits;
@@ -3521,7 +3484,6 @@ mod tests {
     /// Phobos `BulletClass_AI_ApplyGravity` (0x4671B9): a type `Gravity`
     /// replaces the Rules integer in flight, but a Floater shell still takes
     /// Rules x 0.5 from 0x48ACF0.
-    #[cfg(feature = "phobos")]
     #[test]
     fn phobos_type_gravity_drives_flight_except_for_a_floater() {
         use crate::util::native_x87::NativeF64Bits;
@@ -3539,6 +3501,24 @@ mod tests {
         };
         assert_eq!(fall(false), -12.0);
         assert_eq!(fall(true), -3.0);
+    }
+
+    /// A `Gravity=` the binary32 reader casts to infinity has no finite x87
+    /// representation in VERA, so every consumer keeps `[AudioVisual] Gravity=`
+    /// (and still halves it for a Floater), as `weapon_speed_tests` does for
+    /// the rules-time speed.
+    #[test]
+    fn non_finite_type_gravity_keeps_the_rules_value() {
+        use crate::util::native_x87::NativeF64Bits;
+        let infinity = Some(NativeF64Bits::from_bits(f64::INFINITY.to_bits()));
+        assert_eq!(
+            f64::from_bits(projectile_gravity(6, infinity, false).bits()),
+            6.0
+        );
+        assert_eq!(
+            f64::from_bits(projectile_gravity(6, infinity, true).bits()),
+            3.0
+        );
     }
 
     #[test]

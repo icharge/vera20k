@@ -464,7 +464,6 @@ fn rgb565_word([red, green, blue]: [u8; 3]) -> u16 {
 
 /// `TechnoExt::ApplyCustomTintValues`'s viewer bucket: the owner's own draw
 /// takes Owner, an ally's Allies and anyone else's Enemies.
-#[cfg(feature = "phobos")]
 fn tint_bucket(
     owner: crate::sim::intern::InternedId,
     viewer: Option<crate::sim::intern::InternedId>,
@@ -491,37 +490,28 @@ pub(crate) fn shield_tint(
     simulation: &Simulation,
     rules: &RuleSet,
 ) -> (u16, i32) {
-    #[cfg(feature = "phobos")]
-    {
-        let Some(shield) = entity.shield().filter(|shield| shield.is_active()) else {
-            return (0, 0);
-        };
-        let Some(shield_type) = rules.shield_type(shield.type_name()) else {
-            return (0, 0);
-        };
-        if !shield_type.has_tint() {
-            return (0, 0);
-        }
-        let bucket = viewer_bucket(entity, simulation);
-        if !shield_type.tint_visible_to_houses().contains(bucket) {
-            return (0, 0);
-        }
-        let word = shield_type
-            .tint_color()
-            .map_or(0, |(red, green, blue)| rgb565_word([red, green, blue]));
-        let intensity = (shield_type.tint_intensity() * 1000.0) as i32;
-        (word, intensity)
+    let Some(shield) = entity.shield().filter(|shield| shield.is_active()) else {
+        return (0, 0);
+    };
+    let Some(shield_type) = rules.shield_type(shield.type_name()) else {
+        return (0, 0);
+    };
+    if !shield_type.has_tint() {
+        return (0, 0);
     }
-    #[cfg(not(feature = "phobos"))]
-    {
-        let _ = (entity, simulation, rules);
-        (0, 0)
+    let bucket = viewer_bucket(entity, simulation);
+    if !shield_type.tint_visible_to_houses().contains(bucket) {
+        return (0, 0);
     }
+    let word = shield_type
+        .tint_color()
+        .map_or(0, |(red, green, blue)| rgb565_word([red, green, blue]));
+    let intensity = (shield_type.tint_intensity() * 1000.0) as i32;
+    (word, intensity)
 }
 
 /// `ApplyCustomTintValues`'s viewer bucket: the current player sees its own
 /// objects as Owner, an ally's as Allies and anyone else's as Enemies.
-#[cfg(feature = "phobos")]
 fn viewer_bucket(
     entity: &crate::app::presentation::frame::ObjectRecord,
     simulation: &Simulation,
@@ -555,7 +545,6 @@ fn viewer_bucket(
 /// the owner's custom tint to an owner-attached animation; building slot anims
 /// already take it, ordinary attached anims (AttachEffect and parachutes) do
 /// not yet.
-#[cfg(feature = "phobos")]
 pub(crate) fn attach_effect_tint(
     entity: &crate::app::presentation::frame::ObjectRecord,
     simulation: &Simulation,
@@ -634,7 +623,6 @@ pub(crate) fn custom_tint(
     rules: &RuleSet,
 ) -> (u16, i32) {
     let base = shield_tint(entity, simulation, rules);
-    #[cfg(feature = "phobos")]
     let base = {
         let (effect_word, effect_intensity) = attach_effect_tint(entity, simulation, rules);
         (base.0 | effect_word, base.1 + effect_intensity)
@@ -738,26 +726,24 @@ pub(crate) fn techno_effect_light_without_tint(
     )
 }
 
-/// The Unit whose `DeployAnim` is `anim`, when Phobos' `AnimClass_Draw_TintColor`
-/// (`0x423420`) would take its Unit branch. `pUnit->DeployAnim == pThis` is
-/// the identity check; a Unit's ordinary owned anim is not enough.
+/// The Unit whose retained deployment animation is `anim`, when Phobos
+/// applies vehicle tinting and deployment lighting to the animation instead
+/// of ordinary animation lighting. An ordinary owned animation on the same
+/// vehicle does not qualify.
 pub(crate) fn phobos_deploying_anim_unit<'a>(
     anim: &crate::sim::anim_class::AnimObject,
     frame: &'a crate::app::presentation::frame::PresentationFrame,
-    sim: &Simulation,
     rules: &RuleSet,
 ) -> Option<&'a crate::app::presentation::frame::ObjectRecord> {
     if !rules.phobos() {
         return None;
     }
     let owner = anim.owner_entity()?;
-    let unit = sim.entities().get(owner)?;
-    if unit.category() != crate::map::entities::EntityCategory::Unit
-        || unit.deploy_anim() != Some(anim.stable_id())
-    {
+    if frame.deploy_animation(owner) != Some(anim.stable_id()) {
         return None;
     }
-    frame.object(owner)
+    let unit = frame.object(owner)?;
+    (unit.category() == crate::map::entities::EntityCategory::Unit).then_some(unit)
 }
 
 /// `GetDeployingAnimIntensity` (`Hooks.Tint.cpp`): a deployment animation
@@ -1382,7 +1368,7 @@ use crate::sim::scenario_session::ScenarioLightingState;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
-pub(crate) struct MatchLighting {
+pub struct MatchLighting {
     grid: CellLightGrid,
     config: LightingConfig,
     /// Replica of the simulation's building light sources
@@ -1435,19 +1421,19 @@ impl Default for MatchLighting {
 }
 
 impl MatchLighting {
-    pub(crate) fn saved_config(&self) -> &LightingConfig {
+    pub fn saved_config(&self) -> &LightingConfig {
         &self.config
     }
 
-    pub(crate) fn grid(&self) -> &CellLightGrid {
+    pub fn grid(&self) -> &CellLightGrid {
         &self.grid
     }
 
-    pub(crate) fn anim_intensities(&self) -> &BTreeMap<u64, i32> {
+    pub fn anim_intensities(&self) -> &BTreeMap<u64, i32> {
         &self.anim_intensities
     }
 
-    pub(crate) fn restore_anim_intensities(&mut self, saved: Vec<(u64, i32)>) {
+    pub fn restore_anim_intensities(&mut self, saved: Vec<(u64, i32)>) {
         self.anim_intensities = saved.into_iter().collect();
     }
 
@@ -1455,7 +1441,7 @@ impl MatchLighting {
     /// precede ordinary event publication. Replay that pending prefix into a
     /// temporary copy of this owner, leaving live state and the queue alone.
     /// AnimSave4253B0 -> AbstractSave410320 retains FC in the raw object.
-    pub(crate) fn saved_at(
+    pub fn saved_at(
         mut self,
         sim: &Simulation,
     ) -> (lighting::SavedCellLighting, Vec<(u64, i32)>) {
@@ -1471,7 +1457,7 @@ impl MatchLighting {
         (cells, anims)
     }
 
-    pub(crate) fn install(
+    pub fn install(
         &mut self,
         mut grid: CellLightGrid,
         config: LightingConfig,
@@ -1533,7 +1519,7 @@ impl MatchLighting {
     /// Replay native source/global ordering before a draw. Source changes can
     /// coalesce only between global operations or retained Anim reads; their dirty-area union
     /// survives even if the source registry returns to identical final values.
-    pub(crate) fn apply_events(&mut self, terrain: &ResolvedTerrainGrid, events: &[LightingEvent]) {
+    pub fn apply_events(&mut self, terrain: &ResolvedTerrainGrid, events: &[LightingEvent]) {
         let mut dirty = BTreeSet::new();
         let mut rad_sites: Vec<(RadSiteId, (u16, u16))> = Vec::new();
         for event in events {
@@ -1556,7 +1542,11 @@ impl MatchLighting {
                     self.queue_area(old.as_ref(), self.detail_level, &mut dirty);
                     self.queue_area(source.as_ref(), self.detail_level, &mut dirty);
                 }
-                LightingEvent::Radiation { site, center, source } => {
+                LightingEvent::Radiation {
+                    site,
+                    center,
+                    source,
+                } => {
                     let old = match source {
                         Some(source) => self.radiation.insert(*site, source.clone()),
                         None => self.radiation.remove(site),
@@ -1675,7 +1665,7 @@ impl MatchLighting {
     /// the scenario lighting from the simulation, relight what differs, then
     /// follow the detail option. Match frames never call this
     /// ([`Self::after_pass`]).
-    pub(crate) fn refresh(
+    pub fn refresh(
         &mut self,
         terrain: &ResolvedTerrainGrid,
         sim: &Simulation,
@@ -1759,7 +1749,7 @@ impl MatchLighting {
     /// The detail option: Display4AE450 ->545000 destroys only Cell Converts.
     /// The synchronous native iterator resample preserves ColorSchemes and
     /// every already copied Anim+FC.
-    pub(crate) fn set_detail_level(
+    pub fn set_detail_level(
         &mut self,
         terrain: &ResolvedTerrainGrid,
         sim: &Simulation,
@@ -1798,7 +1788,7 @@ impl MatchLighting {
     /// ClearScene539760 restores normal mode without replacing its RGB.
     /// The process value is projected on a clone, including pending writes;
     /// failed preparation cannot mutate outgoing Cells, events or Converts.
-    pub(crate) fn normal_scheme_for_user_load(
+    pub fn normal_scheme_for_user_load(
         &self,
         outgoing: Option<&Simulation>,
         incoming_theater: &str,
@@ -1818,7 +1808,7 @@ impl MatchLighting {
 
 /// Only incoming allocated Cell value authority is admitted. Native CellSave
 /// retains104/108/10A; pointers and outgoing palette history are separate.
-pub(crate) fn validate_saved_lighting(
+pub fn validate_saved_lighting(
     saved: &lighting::SavedCellLighting,
     sim: &Simulation,
 ) -> Result<(), crate::sim::snapshot::saved_local_view::SavedLocalViewError> {
@@ -1875,16 +1865,16 @@ fn scenario_profile(
 /// Fully-derived render-facing lighting view. The simulation owns only the
 /// scenario controller and source inputs; the per-cell grid remains app state.
 #[derive(Debug, PartialEq)]
-pub(crate) struct DerivedLightingView {
+pub struct DerivedLightingView {
     pub(crate) profile: CellRelightProfile,
     pub(crate) alternate_rgb: Option<[i32; 3]>,
     pub(crate) constructor_rgb: Option<[i32; 3]>,
-    pub(crate) point_lights: Vec<PointLight>,
+    pub point_lights: Vec<PointLight>,
     pub(crate) detail_level: u32,
 }
 
 /// Derive the complete visible lighting input from one committed world view.
-pub(crate) fn derive_lighting_view(
+pub fn derive_lighting_view(
     lighting_config: &LightingConfig,
     simulation: Option<&Simulation>,
     detail_level: u32,
@@ -1938,7 +1928,7 @@ pub(crate) fn build_lighting_grid_from_view(
 
 /// Rebuild transient app lighting from the selected scenario profile plus the
 /// current live building and radiation sources.
-pub(crate) fn rebuild_lighting_grid_from_sim(
+pub fn rebuild_lighting_grid_from_sim(
     resolved_terrain: &ResolvedTerrainGrid,
     lighting_config: &LightingConfig,
     simulation: Option<&Simulation>,

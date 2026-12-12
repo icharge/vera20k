@@ -36,7 +36,7 @@ use crate::sim::movement::tube_movement::track_tube_head;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::CallFollowUps;
@@ -50,6 +50,9 @@ use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::next_cell_object;
 use crate::sim::world::{FrameEffects, Simulation};
 use std::sync::Arc;
+
+#[path = "track_merge.rs"]
+mod track_merge;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackWorldEvent {
@@ -671,6 +674,37 @@ impl Simulation {
                 return Ok(pass);
             };
             if chain_allowed
+                && family == TrackFamily::Drive
+                && track_merge::at_fork(sample.raw_index, sample.cursor)
+                && rules.general.astar_corridor
+                && let Some(direction) = candidate_direction
+                && track_merge::try_file_merge(
+                    self.playfield_bounds(),
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &self.map,
+                    self.path_batch.as_ref(),
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.debug_tools,
+                    &self.fog,
+                    &self.house_alliances,
+                    &*self.team_script_vm,
+                    &self.houses,
+                    &self.ares_firestorm,
+                    id,
+                    &mut call,
+                    live,
+                    direction,
+                    xy,
+                    paid_facing,
+                    rules,
+                )?
+            {
+                chain_allowed = false;
+            }
+            if chain_allowed
                 && call.is_at_chain_cursor(&live)
                 && self.track_try_chain(
                     id,
@@ -718,7 +752,9 @@ impl Simulation {
         else {
             return Ok(pass);
         };
-        if let Some(step) = live.residual_step(family, current, stored_head) {
+        if let Some(step) =
+            super::track_process::residual_step(&live, family, current, stored_head)
+        {
             let identity = |coord: DriveCoord| {
                 self.map.resolved_terrain.as_ref().map(|terrain| {
                     terrain.native_cell_identity(((coord.x / 256) as i16, (coord.y / 256) as i16))
@@ -1171,21 +1207,29 @@ impl Simulation {
                     }
                     crate::map::cell_index::NativeCellIdentity::Dummy => false,
                 };
-            let tilt = object.tilts_when_crushes
-                && (slowdown
-                    || (wall
-                        && crate::sim::combat::veterancy::is_crusher(
-                            entity.veterancy.rank_kind(),
-                            object,
-                        )));
+            let crusher_on_wall = wall
+                && crate::sim::combat::veterancy::is_crusher(entity.veterancy.rank_kind(), object);
+            let vehicle_tilt = slowdown && object.tilts_when_crushes_vehicles(rules);
+            //The keys decide the whole scenario; VERA applies them to the Drive
+            //4B19F7 base write as well as the 73B05B extra, so false means the
+            //documented "does not tilt" answer in both places. The Ship base
+            //arm 6A108D is not connected yet (see the docs residual).
+            let overlay_tilt = crusher_on_wall && object.tilts_when_crushes_overlays(rules);
+            let tilt_rate = if vehicle_tilt {
+                Some(object.crush_forward_tilt_per_frame(rules, false, false))
+            } else if overlay_tilt {
+                Some(object.crush_forward_tilt_per_frame(rules, true, false))
+            } else {
+                None
+            };
             if let Some(entity) = self.substrate.entities.get_mut(id) {
                 // A failed gate retains the flag; there is no per-frame clear.
                 if slowdown {
                     entity.foot_speed.arm_crush_slowdown();
                 }
-                if tilt {
+                if let Some(rate) = tilt_rate {
                     entity.rocking_mut().set_vel_forwards_native(
-                        crate::util::native_x87::NativeF32Bits::from_bits(0xbd4c_cccd),
+                        crate::util::native_x87::NativeF32Bits::from_bits(rate.to_bits()),
                     );
                 }
             }
@@ -1366,13 +1410,14 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
             &self.debug_tools,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -1650,6 +1695,7 @@ impl Simulation {
         let ended = try_end_piggyback(
             &self.substrate.occupancy,
             &mut self.substrate.entities,
+            &self.substrate.miners,
             &self.interner,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
@@ -1900,8 +1946,9 @@ impl Simulation {
                 effective,
                 unit_idle_guard_pick(
                     &self.substrate.entities,
+                    &self.substrate.slave_managers,
                     &self.interner,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     id,
                     rules,
@@ -1933,7 +1980,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -2067,8 +2114,9 @@ mod force_tests;
 /// takes the IQ test too.
 fn unit_idle_guard_pick(
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     id: u64,
     rules: &RuleSet,
@@ -2089,7 +2137,7 @@ fn unit_idle_guard_pick(
     if wide
         && teams.team_for_member(id).is_none()
         && entity.seldom.slave.owner().is_none()
-        && entity.slave_manager().is_none()
+        && slave_managers.get(id).is_none()
         && entity.bunker.link().installed_in().is_none()
     {
         MissionType::AreaGuard

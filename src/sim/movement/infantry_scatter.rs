@@ -36,7 +36,7 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -147,8 +147,8 @@ impl Simulation {
     /// (`0x0051D115..0x0051D148`). Then [`infantry_scatter_gates_admit`] on
     /// the Doing the action left. Nothing here draws RNG.
     ///
-    #[cfg(test)]
-    pub(super) fn infantry_scatter_admitted(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn infantry_scatter_admitted_for_test(
         &mut self,
         id: u64,
         flags: ScatterFlags,
@@ -168,7 +168,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -205,7 +205,7 @@ pub(super) fn infantry_scatter_admitted(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -339,7 +339,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -398,13 +398,14 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
             &self.debug_tools,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -457,7 +458,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -480,6 +481,7 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
@@ -487,7 +489,7 @@ impl Simulation {
             &mut self.scenario_rng,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -520,6 +522,7 @@ fn select_infantry_scatter_away_from(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
@@ -527,7 +530,7 @@ fn select_infantry_scatter_away_from(
     rng: &mut SimRng,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -552,6 +555,7 @@ fn select_infantry_scatter_away_from(
         occupancy,
         raw_occupation,
         entities,
+        slave_managers,
         interner,
         terrain_objects,
         session,
@@ -607,7 +611,7 @@ impl Simulation {
         // 0x0051D478 is an immediate locomotor invocation, without another
         // object AI, mission timer, global animation tick or frame-tail
         // deletion.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if answered_process::answer(id) {
             return Ok(false);
         }
@@ -633,20 +637,20 @@ impl Simulation {
 /// replays of oracles that answer the Walk Process slot (`0x0075AC80`) as
 /// not moving: while installed, each Process is recorded and its body does
 /// not run.
-#[cfg(test)] // shared by test groups
-pub(crate) mod answered_process {
+#[cfg(any(test, feature = "test-support"))] // shared by test groups and crates
+pub mod answered_process {
     use std::cell::RefCell;
 
     thread_local! {
         static PROCESSED: RefCell<Option<Vec<u64>>> = const { RefCell::new(None) };
     }
 
-    pub(crate) fn install() {
+    pub fn install() {
         PROCESSED.with(|seam| *seam.borrow_mut() = Some(Vec::new()));
     }
 
     /// The objects whose Process was answered, in call order.
-    pub(crate) fn finish() -> Vec<u64> {
+    pub fn finish() -> Vec<u64> {
         PROCESSED.with(|seam| seam.borrow_mut().take().unwrap_or_default())
     }
 
@@ -925,7 +929,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -972,7 +976,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -1022,7 +1026,7 @@ impl Simulation {
                         &self.house_alliances,
                         &mut self.lifecycle_test_events,
                         &mut self.sound_events,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         &self.houses,
                         self.map.zone_grid.as_ref(),
                         &self.map.path_grid,
@@ -1047,11 +1051,12 @@ impl Simulation {
                 self.playfield_size_height(),
                 &self.substrate.occupancy,
                 &mut self.substrate.entities,
+                &self.substrate.miners,
                 &self.substrate.voxel_anims,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 self.map.resolved_terrain.as_ref(),
@@ -1075,7 +1080,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -1146,7 +1151,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -1164,7 +1169,10 @@ impl Simulation {
                 )?;
                 self.apply_call_follow_ups(rules, frame_effects);
                 let actor = self.substrate.entities.get_mut(id).unwrap();
-                super::DestinationTiming::from_rules(frame, rules).accept(actor);
+                super::movement_commands::accept_destination_timing(
+                    super::DestinationTiming::from_rules(frame, rules),
+                    actor,
+                );
                 Ok(accepted)
             }
             LocomotorKind::Jumpjet => Ok(jumpjet_foot_destination(
@@ -1206,8 +1214,10 @@ impl Simulation {
                         .map_err(|error| error.cause)?;
                 }
                 if let Some(actor) = self.substrate.entities.get_mut(id) {
-                    super::DestinationTiming::from_rules(self.session.binary_frame(), rules)
-                        .accept(actor);
+                    super::movement_commands::accept_destination_timing(
+                        super::DestinationTiming::from_rules(self.session.binary_frame(), rules),
+                        actor,
+                    );
                 }
                 Ok(true)
             }
@@ -1350,7 +1360,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -1396,7 +1406,7 @@ pub(crate) fn set_infantry_null_destination(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,

@@ -23,7 +23,7 @@ use crate::sim::movement::track_path::track_navcom_stop;
 use crate::sim::movement::track_path::track_zone_drop;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::CallFollowUps;
@@ -49,12 +49,7 @@ pub(super) fn sample(latched: &mut bool, rotating: bool) -> bool {
 /// clearing +4C, unless the descriptor (or Foot queue8) and turn gates admit.
 /// The world TrackProcess entry calls this once before the scalar prefix.
 pub(super) fn admit_track_entry(entity: &mut GameEntity, has_turret: bool) -> bool {
-    let queue_eight = entity
-        .navigation
-        .path_replay()
-        .remaining_directions()
-        .first()
-        == Some(&8);
+    let queue_eight = entity.navigation.path_replay().first_direction() == Some(8);
     let Some(loco) = entity.locomotor.as_mut() else {
         return false;
     };
@@ -125,7 +120,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -182,7 +177,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -240,7 +235,7 @@ impl Simulation {
             &self.interner,
             &self.terrain_objects,
             &self.session,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             self.map.zone_grid.as_ref(),
             self.map.resolved_terrain.as_ref(),
             id,
@@ -316,11 +311,7 @@ pub(crate) fn track_rest_speed_tail(entities: &mut EntityStore, id: u64) {
                     && entity.lifecycle.object_alive()
                     && loco.track_destination(family).is_none()
                     && loco.track_head(family).is_none()
-                    && entity
-                        .navigation
-                        .path_replay()
-                        .remaining_directions()
-                        .is_empty()
+                    && entity.navigation.path_replay().first_direction().is_none()
             })
         })
     }) {
@@ -343,7 +334,7 @@ fn track_movement_gates(
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     id: u64,
@@ -358,13 +349,7 @@ fn track_movement_gates(
     if (mission == Some(MissionType::Guard) && !moving) || mission == Some(MissionType::Unload) {
         return false;
     }
-    if !moving
-        && entity
-            .navigation
-            .path_replay()
-            .remaining_directions()
-            .is_empty()
-    {
+    if !moving && entity.navigation.path_replay().first_direction().is_none() {
         // 4B0921..4B096C: the +3CD (sinking) arm is unreachable, as
         // FootClass::AI runs no locomotor Process while sinking (4DA81A
         // skips 4DA877). 4B0971..4B09A6: a NavCom re-enters the

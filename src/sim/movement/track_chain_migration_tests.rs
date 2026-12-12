@@ -254,14 +254,14 @@ fn production_chain_clear_and_code2_share_admission_and_never_scatter_or_repath(
                 sim.object_placement_scope_depth(),
                 &sim.substrate.occupancy,
                 &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities,
+                &sim.substrate.entities, &sim.substrate.slave_managers,
                 &sim.interner,
                 &sim.terrain_objects,
                 &sim.session,
                 &sim.debug_tools,
                 &sim.fog,
                 &sim.house_alliances,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 sim.map.overlay_grid.as_ref(),
@@ -362,7 +362,7 @@ fn accepted_chain_per_cell_crush_finishes_lifecycle_in_list_order_before_continu
             EntityCategory::Infantry,
         );
         victim.set_is_voxel_for_test(false);
-        victim.set_sub_cell(Some(0));
+        victim.set_sub_cell_for_test(Some(0));
         victim.position = position;
         victim.seldom.crushable_facts.set_crushable_for_test(true);
         victim.lifecycle.set_object_alive_for_test(true);

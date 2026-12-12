@@ -33,20 +33,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
-
 mod transports;
 use transports::{air_drops, ferry};
 mod strikes;
 use strikes::{hold_drones, hunt_with_drones, lead_navy, strike_air};
 mod bridges;
 pub(crate) mod expand;
+pub(crate) mod obstacles;
 mod scouting;
 mod superweapons;
 pub(super) mod tactics;
+pub(crate) use obstacles::StructureAvoidance;
 use scouting::{ore_fields, scout};
 pub(crate) use bridges::{blew, hut_given_up};
-#[cfg(all(test, tests_sim_t_z))]
+#[cfg(all(test, tests_sim_commander))]
 use bridges::{HUT_SHUN_FRAMES, HUT_STALL_FRAMES, follow_hut_trips};
 use bridges::{blow_bridges, engineers};
 
@@ -69,34 +69,12 @@ use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::pathfinding::zone_map::{ZONE_INVALID, ZoneId, ZoneMap};
 use crate::sim::world::Simulation;
 
-/// What the land army is doing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) enum Mode {
-    #[default]
-    Gather,
-    Advance,
-    Retreat,
-}
-
-/// The last order a unit got.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct LastOrder {
-    pub kind: u8,
-    pub target: u64,
-    pub frame: u32,
-}
-
-/// An engineer's way to a bridge repair hut: the hut, where it stands,
-/// since when the engineer goes there, and the nearest it came to it
-/// (squared cells) and when.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct HutTrip {
-    pub hut: u64,
-    pub cell: (u16, u16),
-    pub since: u32,
-    pub nearest: i32,
-    pub nearer_at: u32,
-}
+pub(crate) use crate::sim::commander_state::{
+    ArmyState, AttackRecord, Drop, HutTrip, LastOrder, Leg, Mode, Repulse, Trip,
+};
+// Enemies destroyed this close to an attack's middle count as its
+// progress, as they do for kill credit (`commander_bridge`).
+use crate::sim::commander_state::PROGRESS_CELLS;
 
 const MOVE: u8 = 1;
 const ATTACK_MOVE: u8 = 2;
@@ -109,242 +87,6 @@ const DEPLOY_MCV: u8 = 8;
 const UNDEPLOY_BUILDING: u8 = 9;
 const PLANT_C4: u8 = 10;
 pub(super) const SIEGE_IDLE: u8 = 11;
-
-/// A leg of a transport's trip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) enum Leg {
-    /// Its passengers walk in.
-    Boarding,
-    /// Loaded, it waits for the others.
-    Ready,
-    /// It drives to the landing place.
-    Crossing,
-    /// It unloads there.
-    Landing,
-    /// It drives home.
-    Returning,
-}
-
-/// One transport's trip over the water.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct Trip {
-    pub transport: u64,
-    pub passengers: Vec<u64>,
-    pub leg: Leg,
-    /// When the leg began.
-    pub frame: u32,
-}
-
-/// A flying transport's drop ([`air_drops`]): the infantry it carries, the
-/// enemy building they go for, where it lands, its way there and how far it
-/// has got.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct Drop {
-    pub lift: u64,
-    pub passengers: Vec<u64>,
-    pub target: u64,
-    pub landing: (u16, u16),
-    /// The turns of its way to the landing, around the anti-aircraft fire it
-    /// knows of.
-    pub turns: Vec<(u16, u16)>,
-    pub leg: Leg,
-    /// When the leg began.
-    pub frame: u32,
-}
-
-/// A place where an attack was beaten back (`Repulses=`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct Repulse {
-    pub cell: (u16, u16),
-    pub frame: u32,
-    /// The enemy that beat it there: each unit's type and health.
-    pub enemy: Vec<(InternedId, i32)>,
-}
-
-/// The army's state between thinks.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct ArmyState {
-    pub mode: Mode,
-    pub mode_frame: u32,
-    /// The enemy building the attack aims at.
-    pub target: Option<u64>,
-    pub target_cell: (u16, u16),
-    /// The cell the army moves to now.
-    pub step: (u16, u16),
-    pub step_frame: u32,
-    pub rally: (u16, u16),
-    pub scout: Option<u64>,
-    pub scout_cell: (u16, u16),
-    pub scout_frame: u32,
-    /// Whether its land units reach the enemy base, and when it last looked.
-    pub land_reach: Option<bool>,
-    pub naval_reach: Option<bool>,
-    pub reach_frame: u32,
-    pub reach_cell: (u16, u16),
-    pub strike_target: Option<u64>,
-    pub naval_target: Option<u64>,
-    pub orders: BTreeMap<u64, LastOrder>,
-    pub factories_rally: (u16, u16),
-    /// Transports on their way.
-    pub trips: Vec<Trip>,
-    /// Where transports land their passengers, and the building it is for.
-    pub landing: Option<(u16, u16)>,
-    pub landing_target: Option<u64>,
-    /// The army found nothing more to look at: the commander forgets what
-    /// it explored and looks again, once in `EXPLORE_FRAMES`.
-    pub explore_again: bool,
-    pub explore_frame: u32,
-    /// When an attack last fell back.
-    pub retreat_frame: u32,
-    /// The attack under way, for its report when it ends.
-    pub attack: Option<AttackRecord>,
-    /// The units of the attack under way: those that set out and those that
-    /// caught up with them.
-    pub wave: Vec<u64>,
-    /// Units sent after the wave together.
-    pub relief: Vec<u64>,
-    /// When the attack last broke something or came closer to its target,
-    /// what the commander had destroyed then, and how far it was.
-    pub progress_frame: u32,
-    pub progress_destroyed: i64,
-    pub progress_distance: i32,
-    /// Targets an attack stalled at, and the frame until which the army
-    /// leaves each be.
-    pub avoid: Vec<(u64, u32)>,
-    /// How much better than `AttackPercent=` the odds must look, in percent:
-    /// attacks that lost more than they broke raise it, attacks that broke
-    /// twice what they lost lower it, and it wears off while the army waits.
-    pub doubt: i64,
-    /// When the doubt last changed.
-    #[serde(default)]
-    pub doubt_frame: u32,
-    /// The share of its attacks' odds it does not trust, in percent
-    /// (`TrustOdds=`): its attacks this match that lost more than they
-    /// broke raised it ([`trust_after`]). It wears off while the army
-    /// waits, as the doubt does.
-    #[serde(default)]
-    pub distrust: i64,
-    /// The leaning of the attack being prepared, rolled after each launch:
-    /// it picks among choices about equally good. 0: not rolled yet.
-    #[serde(default)]
-    pub lean: u32,
-    /// Where an attack comes in from a flank: the cell it passes first.
-    #[serde(default)]
-    pub via: Option<(u16, u16)>,
-    /// Its engineers on their way to mend a bridge, each by its id.
-    #[serde(default)]
-    pub hut_trips: BTreeMap<u64, HutTrip>,
-    /// Bridge repair huts an engineer gave up on its way to, and when:
-    /// its engineers leave them a while.
-    #[serde(default)]
-    pub hut_fails: Vec<(u64, u32)>,
-    /// Buildings an attack stalled at once, and those it stalled at twice:
-    /// the land army cannot get at them (a shipyard out on the water, a
-    /// building past a broken bridge), so only fliers, ships and transports
-    /// go for them.
-    #[serde(default)]
-    pub stalled: Vec<u64>,
-    #[serde(default)]
-    pub unreachable: Vec<u64>,
-    /// The turns left of the way the attack takes around the enemy defenses
-    /// (`Routes=`); the first is [`Self::via`].
-    #[serde(default)]
-    pub route: Vec<(u16, u16)>,
-    /// The ways into the base from the enemy: where each comes near it, the
-    /// shortest first, and when they were last found.
-    #[serde(default)]
-    pub gates: Vec<(u16, u16)>,
-    #[serde(default)]
-    pub gates_frame: u32,
-    /// The units that watch the ways in, each at its gate, and when the last
-    /// one was posted.
-    #[serde(default)]
-    pub pickets: Vec<(u64, (u16, u16))>,
-    #[serde(default)]
-    pub picket_frame: u32,
-    /// The map's ore fields, a cell of each block that holds ore, and when
-    /// they were last found.
-    #[serde(default)]
-    pub ore: Vec<(u16, u16)>,
-    #[serde(default)]
-    pub ore_frame: u32,
-    /// The victim each terror drone goes after.
-    #[serde(default)]
-    pub prey: BTreeMap<u64, u64>,
-    /// The worth of the biggest raid on the base lately, and when it came.
-    #[serde(default)]
-    pub raid: i64,
-    #[serde(default)]
-    pub raid_frame: u32,
-    /// The units kept home while the attack is out.
-    #[serde(default)]
-    pub guard: Vec<u64>,
-    /// Where the army gathers to clear the ground at a broken bridge's hut
-    /// that an engineer cannot get to alive, while that bridge is the land
-    /// army's only way to the enemy.
-    #[serde(default)]
-    pub escort: Option<(u16, u16)>,
-    /// Infantry on its way into a carrier it fires from ([`fill_carriers`]):
-    /// the carrier, and when it was sent.
-    #[serde(default)]
-    pub boarding: BTreeMap<u64, (u64, u32)>,
-    /// The frame each carrier began to wait at home for the infantry it
-    /// fires with ([`fill_carriers`]): a carrier waits once.
-    #[serde(default)]
-    pub crew_wait: BTreeMap<u64, u32>,
-    /// Flying transports' drops ([`air_drops`]).
-    #[serde(default)]
-    pub drops: Vec<Drop>,
-    /// Landings where a drop failed lately, and when (`DropLessons=`).
-    #[serde(default)]
-    pub drop_fails: Vec<((u16, u16), u32)>,
-    /// What its army was worth at the start of the match (`HiddenArmy=`).
-    #[serde(default)]
-    pub start_army: i64,
-    /// Infantry a drop set down, and the enemy building each goes for.
-    #[serde(default)]
-    pub raiders: BTreeMap<u64, u64>,
-    /// A drop would pay with a flying transport the army does not have:
-    /// its war factory builds one.
-    #[serde(default)]
-    pub lift_wanted: bool,
-    /// Where its attacks were beaten back lately, the latest last
-    /// (`Repulses=`).
-    #[serde(default)]
-    pub repulses: Vec<Repulse>,
-    /// The deck cell of the bridge it fires on to drop the enemy on it, and
-    /// since when (`BlowBridges=`).
-    #[serde(default)]
-    pub blowing: Option<((u16, u16), u32)>,
-    /// Bridges it broke, a deck cell of each and when: its engineers leave
-    /// them broken while its land army reaches the enemy.
-    #[serde(default)]
-    pub blown: Vec<((u16, u16), u32)>,
-    /// The enemy groups it has seen lately (`ReadGroups=`).
-    #[serde(default)]
-    pub groups: Vec<EnemyGroup>,
-    /// Its fast units' hunt under way (`HuntExposed=`).
-    #[serde(default)]
-    pub hunt: Option<Hunt>,
-    /// Where its hunts were called off lately, with when: the place the
-    /// hunters met the enemy, and their prey's.
-    #[serde(default)]
-    pub hunt_fails: Vec<((u16, u16), u32)>,
-}
-
-/// An attack as it set out.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct AttackRecord {
-    pub frame: u32,
-    pub units: Vec<u64>,
-    pub value: i64,
-    pub odds: i64,
-    /// [`Memory::destroyed`] then.
-    pub destroyed: i64,
-    /// The worth of the defense it weighed against.
-    #[serde(default)]
-    pub defense: i64,
-}
 
 /// Frames after a retreat before the army sets out again.
 const RETREAT_COOLDOWN: u32 = 450;
@@ -366,10 +108,6 @@ const DOUBT_FRAMES: u32 = 3600;
 const DISTRUST_MOST: i64 = 80;
 const DISTRUST_GROUP_MOST: i64 = 55;
 const DISTRUST_STEP: i64 = 10;
-
-/// Enemies destroyed this close to an attack's middle count as its
-/// progress.
-pub(super) const PROGRESS_CELLS: i32 = 20;
 
 /// The frames a place where an attack was beaten back is remembered, how
 /// many such places, and how many of the enemy units there.
@@ -516,32 +254,75 @@ fn explore_again(state: &mut ArmyState, frame: u32) {
 }
 
 /// The orders of one think.
-pub(crate) struct Orders {
+pub(crate) struct Orders<'a> {
     owner: InternedId,
     tick: u64,
     frame: u32,
     commander_control: bool,
+    avoid: Option<StructureAvoidance<'a>>,
     pub groups: Vec<Vec<CommandEnvelope>>,
     /// Units that hold where they stand this think: deployed infantry with
     /// an enemy in reach. Other orders pass them by.
     hold: BTreeSet<u64>,
 }
 
-impl Orders {
+impl Orders<'static> {
     pub(crate) fn new(owner: InternedId, tick: u64, frame: u32) -> Self {
         Self {
             owner,
             tick,
             frame,
             commander_control: true,
+            avoid: None,
             groups: Vec::new(),
             hold: BTreeSet::new(),
         }
     }
+}
 
+impl<'a> Orders<'a> {
     pub(crate) fn with_commander_control(mut self, enabled: bool) -> Self {
         self.commander_control = enabled;
         self
+    }
+
+    pub(crate) fn with_structure_avoidance<'b>(
+        self,
+        avoid: StructureAvoidance<'b>,
+    ) -> Orders<'b> {
+        Orders {
+            owner: self.owner,
+            tick: self.tick,
+            frame: self.frame,
+            commander_control: self.commander_control,
+            avoid: Some(avoid),
+            groups: self.groups,
+            hold: self.hold,
+        }
+    }
+
+    pub(crate) fn without_structure_avoidance(self) -> Orders<'static> {
+        Orders {
+            owner: self.owner,
+            tick: self.tick,
+            frame: self.frame,
+            commander_control: self.commander_control,
+            avoid: None,
+            groups: self.groups,
+            hold: self.hold,
+        }
+    }
+
+    pub(crate) fn blocks_ground_cell(&self, cell: (u16, u16), infantry: bool) -> bool {
+        self.avoid
+            .as_ref()
+            .is_some_and(|avoid| avoid.cell_blocks_ground_move(cell, infantry))
+    }
+
+    pub(crate) fn snap_rally_cell(&self, cell: (u16, u16), home_reach: Option<Reach>) -> (u16, u16) {
+        self.avoid
+            .as_ref()
+            .map_or(cell, |avoid| avoid.snap_rally_cell(cell, home_reach))
     }
 
     /// The units of `units` that need the order (`kind`, `target`): it is
@@ -554,6 +335,7 @@ impl Orders {
         target: u64,
         destination: Option<(u16, u16)>,
     ) -> Vec<u64> {
+        const PASSIVE_BREAKOUT_COOLDOWN: u32 = 30;
         let mut ids = Vec::new();
         for unit in units {
             if unit.docked || self.hold.contains(&unit.id) {
@@ -572,6 +354,19 @@ impl Orders {
                 );
                 continue;
             }
+            let last_order = state.orders.get(&unit.id).copied();
+            // A ground unit that latched onto a neutral building/bunker via
+            // `Override(Attack)` (`Can_Enter_Cell == 5`) or after an evacuated
+            // garrison reverted to Neutral has `MissionType::Attack` despite
+            // never being ordered to attack it. Re-issue its movement order
+            // (rate-limited) so it stops shooting the passive structure.
+            let stuck_on_passive = matches!(kind, MOVE | ATTACK_MOVE)
+                && !unit.deployed
+                && !last_order.is_some_and(|last| last.kind == ATTACK)
+                && self
+                    .avoid
+                    .as_ref()
+                    .is_some_and(|avoid| avoid.unit_attacking_passive_structure(unit.id));
             let idle = !unit.deployed
                 && (matches!(
                     unit.mission,
@@ -588,18 +383,22 @@ impl Orders {
                         Some(MissionType::Rescue | MissionType::Hunt)
                     )));
             let away = destination.is_none_or(|cell| distance_sq(cell, unit.cell) > 9);
-            let fresh = state
-                .orders
-                .get(&unit.id)
+            let fresh = last_order
                 .is_some_and(|last| last.kind == kind && last.target == target && (!idle || !away));
-            let stale = state.orders.get(&unit.id).is_some_and(|last| {
+            let stale = last_order.is_some_and(|last| {
                 last.kind == kind
                     && last.target == target
                     && idle
                     && away
                     && self.frame.saturating_sub(last.frame) > 150
             });
-            if !fresh || stale {
+            let breakout = stuck_on_passive
+                && !last_order.is_some_and(|last| {
+                    last.kind == kind
+                        && last.target == target
+                        && self.frame.saturating_sub(last.frame) < PASSIVE_BREAKOUT_COOLDOWN
+                });
+            if !fresh || stale || breakout {
                 ids.push(unit.id);
                 state.orders.insert(
                     unit.id,
@@ -626,30 +425,54 @@ impl Orders {
         );
     }
 
+    fn group_by_snapped_cell<'u>(
+        &self,
+        units: &[&'u Own],
+        cell: (u16, u16),
+    ) -> BTreeMap<(u16, u16), Vec<&'u Own>> {
+        let mut by_dest: BTreeMap<(u16, u16), Vec<&'u Own>> = BTreeMap::new();
+        let Some(avoid) = self.avoid.as_ref() else {
+            if !units.is_empty() {
+                by_dest.insert(cell, units.to_vec());
+            }
+            return by_dest;
+        };
+        for &unit in units {
+            if let Some(dest) = avoid.snap_cell_for_unit(unit, cell) {
+                by_dest.entry(dest).or_default().push(unit);
+            }
+        }
+        by_dest
+    }
+
     pub(crate) fn attack_move(&mut self, state: &mut ArmyState, units: &[&Own], cell: (u16, u16)) {
-        let ids = self.needing(state, units, ATTACK_MOVE, cell_key(cell), Some(cell));
-        self.push(
-            ids.into_iter()
-                .map(|entity_id| Command::AttackMove {
-                    entity_id,
-                    target: None,
-                    destination: Some(TargetKind::Cell(cell.0, cell.1)),
-                })
-                .collect(),
-        );
+        for (dest, group) in self.group_by_snapped_cell(units, cell) {
+            let ids = self.needing(state, &group, ATTACK_MOVE, cell_key(dest), Some(dest));
+            self.push(
+                ids.into_iter()
+                    .map(|entity_id| Command::AttackMove {
+                        entity_id,
+                        target: None,
+                        destination: Some(TargetKind::Cell(dest.0, dest.1)),
+                    })
+                    .collect(),
+            );
+        }
     }
 
     pub(crate) fn move_to(&mut self, state: &mut ArmyState, units: &[&Own], cell: (u16, u16)) {
-        let ids = self.needing(state, units, MOVE, cell_key(cell), Some(cell));
-        self.push(
-            ids.into_iter()
-                .map(|entity_id| Command::Move {
-                    entity_id,
-                    target_rx: cell.0,
-                    target_ry: cell.1,
-                })
-                .collect(),
-        );
+        for (dest, group) in self.group_by_snapped_cell(units, cell) {
+            let ids = self.needing(state, &group, MOVE, cell_key(dest), Some(dest));
+            self.push(
+                ids.into_iter()
+                    .map(|entity_id| Command::Move {
+                        entity_id,
+                        target_rx: dest.0,
+                        target_ry: dest.1,
+                    })
+                    .collect(),
+            );
+        }
     }
 
     pub(crate) fn attack(&mut self, state: &mut ArmyState, units: &[&Own], enemy: &Seen) {
@@ -837,6 +660,13 @@ impl Orders {
         if producers.is_empty() {
             return;
         }
+        let cell = self.avoid.as_ref().map_or(cell, |avoid| {
+            if avoid.all_land_producers(&producers) {
+                avoid.snap_rally_cell(cell, None)
+            } else {
+                cell
+            }
+        });
         self.push(vec![Command::SetRally {
             rx: cell.0,
             ry: cell.1,
@@ -878,8 +708,16 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
+    pub(crate) fn new(zone: MovementZone, component: ZoneId) -> Self {
+        Self { zone, component }
+    }
+
     pub(crate) fn zone(self) -> MovementZone {
         self.zone
+    }
+
+    pub(crate) fn component(self) -> ZoneId {
+        self.component
     }
 
     /// Whether a unit of this reach stands on `cell` of `map` (its zone's),
@@ -896,7 +734,7 @@ pub(crate) fn reach_at(sim: &Simulation, zone: MovementZone, cell: (u16, u16)) -
     if zone == MovementZone::Fly {
         return None;
     }
-    let map = sim.map.zone_grid.as_ref()?.map_for(zone)?;
+    let map = sim.zone_grid()?.map_for(zone)?;
     let component = map.zone_at(cell.0, cell.1, MovementLayer::Ground);
     (component != ZONE_INVALID).then_some(Reach { zone, component })
 }
@@ -907,7 +745,7 @@ pub(crate) fn reach_of(sim: &Simulation, profiles: &Profiles, unit: &Own) -> Opt
     if zone == MovementZone::Fly {
         return None;
     }
-    let map = sim.map.zone_grid.as_ref()?.map_for(zone)?;
+    let map = sim.zone_grid()?.map_for(zone)?;
     let layers = if unit.on_bridge {
         [MovementLayer::Bridge, MovementLayer::Ground]
     } else {
@@ -927,12 +765,7 @@ pub(crate) fn reach_cell(
     around: (u16, u16),
     radius: i32,
 ) -> Option<(u16, u16)> {
-    let Some(map) = sim
-        .map
-        .zone_grid
-        .as_ref()
-        .and_then(|grid| grid.map_for(reach.zone))
-    else {
+    let Some(map) = sim.zone_grid().and_then(|grid| grid.map_for(reach.zone)) else {
         return Some(around);
     };
     for r in 0..=radius {
@@ -983,7 +816,7 @@ pub(crate) fn infantry_reach_near(sim: &Simulation, around: (u16, u16)) -> Optio
 
 /// A cell of `zone` near `around`, for a unit of that zone to start from.
 fn zone_cell(sim: &Simulation, zone: MovementZone, around: (u16, u16)) -> Option<(u16, u16)> {
-    let grid = sim.map.zone_grid.as_ref()?;
+    let grid = sim.zone_grid()?;
     let map = grid.map_for(zone)?;
     for r in 0..=8i32 {
         for dy in -r..=r {
@@ -1091,7 +924,7 @@ fn unpowering(unpowers: i64) -> String {
 /// What a building is worth breaking: factories and the construction
 /// yard most, defenses next, the rest by cost.
 fn building_worth(sim: &Simulation, rules: &RuleSet, type_id: InternedId) -> i64 {
-    let Some(object) = sim.interner.object_type(type_id, rules) else {
+    let Some(object) = sim.interner().object_type(type_id, rules) else {
         return 0;
     };
     let cost = i64::from(object.cost.max(100));
@@ -1126,7 +959,7 @@ fn enemy_near(
         };
         if profile.kind == Kind::Defense || (units && profile.kind.fights()) {
             force.add(object.type_id, profile, object.hp);
-        } else if object.garrisoned(profile) {
+        } else if super::view::is_garrisoned(object, profile) {
             force.add_loaded(profiles, object.type_id, object.hp, &object.cargo);
         }
     }
@@ -1152,7 +985,7 @@ fn defenses_on_way(
         }
         if profile.kind == Kind::Defense {
             force.add(object.type_id, profile, object.hp);
-        } else if object.garrisoned(profile) {
+        } else if super::view::is_garrisoned(object, profile) {
             force.add_loaded(profiles, object.type_id, object.hp, &object.cargo);
         }
     }
@@ -1182,7 +1015,7 @@ fn man_bunkers(
     profiles: &Profiles,
     tuning: &BrainTuning,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     walkers: &[&Own],
     home_radius: i32,
     log: &mut Vec<String>,
@@ -1197,7 +1030,7 @@ fn man_bunkers(
         .chain(view.neutral_garrisons.iter().copied())
         .filter(|&(_, cell)| distance_sq(cell, view.base_center) <= reach * reach)
         .filter_map(|(id, cell)| {
-            let building = sim.substrate.entities.get(id)?;
+            let building = sim.entities().get(id)?;
             let profile = profiles.get(building.type_ref())?;
             if !profile.occupy_fire {
                 return None;
@@ -1287,17 +1120,8 @@ fn man_bunkers(
                 profiles
                     .part(Part::Rider(bunker.type_ref(), unit.type_id))
                     .is_some()
-                    && crate::sim::passenger::building_can_be_occupied_by(
-                        sim.playfield_bounds(),
-                        &sim.substrate.entities,
-                        &sim.interner,
-                        &sim.type_tech_levels,
-                        &sim.house_alliances,
-                        &sim.houses,
-                        sim.map.resolved_terrain.as_ref(),
-                        rules,
-                        bunker_id,
-                        unit.id,
+                    && crate::sim::commander_bridge::occupant_can_enter(
+                        sim, rules, bunker_id, unit.id,
                     )
                     && reach_of(sim, profiles, unit)
                         .is_none_or(|reach| reaches(sim, reach, cell, 2))
@@ -1319,7 +1143,7 @@ fn man_bunkers(
         log.push(format!(
             "{} infantry go into {} at {:?}",
             chosen.len(),
-            sim.interner.resolve(bunker.type_ref()),
+            sim.interner().resolve(bunker.type_ref()),
             cell
         ));
         sent.extend(chosen.iter().map(|unit| unit.id));
@@ -1379,7 +1203,7 @@ pub(crate) fn hidden_enemy(
     start_army: i64,
 ) -> Force {
     let spent = sim
-        .houses
+        .houses()
         .get(&view.owner)
         .map_or(0, |house| i64::from(house.economy().spent_credits().max(0)));
     let enemies = view.enemies.len().max(1) as i64;
@@ -1459,7 +1283,7 @@ pub(crate) fn hidden_enemy(
     } else {
         let mut prior = Force::default();
         for name in &tuning.prior_enemy {
-            if let Some(type_id) = sim.interner.get(name)
+            if let Some(type_id) = sim.interner().get(name)
                 && let Some(profile) = profiles.get(type_id)
             {
                 prior.add(type_id, profile, profile.hp);
@@ -1547,7 +1371,7 @@ fn defenses_met(
     for object in memory.objects.values() {
         if distance_sq(object.cell, target) <= radius * radius
             && let Some(profile) = profiles.get(object.type_id)
-            && (profile.kind == Kind::Defense || object.garrisoned(profile))
+            && (profile.kind == Kind::Defense || super::view::is_garrisoned(object, profile))
             && counted.insert(object.cell)
         {
             force.add_loaded(profiles, object.type_id, object.hp, &object.cargo);
@@ -1706,7 +1530,7 @@ pub(crate) fn think(
     profiles: &Profiles,
     tuning: &BrainTuning,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     destroyed_at: &[(u16, u16)],
     dice: &mut Dice,
     log: &mut Vec<String>,
@@ -1810,7 +1634,7 @@ pub(crate) fn think(
         .iter()
         .filter(|(_, object)| object.building)
         .filter(|(_, object)| {
-            sim.interner
+            sim.interner()
                 .object_type(object.type_id, rules)
                 .is_some_and(|ty| !ty.wall && !ty.insignificant)
         })
@@ -2018,7 +1842,8 @@ pub(crate) fn think(
     let rally = home_reach
         .and_then(|reach| reach_cell(sim, reach, rally_goal, 6))
         .unwrap_or(rally_goal);
-    if distance_sq(rally, state.rally) > 16 {
+    let rally = orders.snap_rally_cell(rally, home_reach);
+    if distance_sq(rally, state.rally) > 16 || orders.blocks_ground_cell(state.rally, true) {
         state.rally = rally;
     }
     let producers: Vec<u64> = view
@@ -2038,10 +1863,10 @@ pub(crate) fn think(
         .map(|object| object.id)
         .collect();
     if !module_claims(
-        &sim.houses,
-        &sim.ext_modules,
+        sim.houses(),
+        sim.ext_modules(),
         view.owner,
-        vera20k_wasm_ext::DOMAIN_PRODUCTION,
+        vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
     ) && (state.factories_rally != state.rally
         || frame % 900 < tuning.think_frames.max(1) as u32)
     {
@@ -2062,10 +1887,10 @@ pub(crate) fn think(
     // Nearby garrisons get infantry from home (`RateGarrisons=`).
     let manning = if tuning.rate_garrisons
         && !module_claims(
-            &sim.houses,
-            &sim.ext_modules,
+            sim.houses(),
+            sim.ext_modules(),
             view.owner,
-            vera20k_wasm_ext::DOMAIN_ABILITIES,
+            vera20k_wasm_ext_abi::DOMAIN_ABILITIES,
         ) {
         man_bunkers(
             sim,
@@ -2299,7 +2124,7 @@ pub(crate) fn think(
                             "enemy group of {} worth {} heads for its {} at {:?}: not met on its way ({}), its units wait for it",
                             alarm.enemies.len(),
                             alarm.force.value,
-                            sim.interner.resolve(asset),
+                            sim.interner().resolve(asset),
                             at,
                             if covered {
                                 "the place to meet it is under the enemy defenses' fire".to_owned()
@@ -2315,7 +2140,7 @@ pub(crate) fn think(
                         "enemy group of {} worth {} heads for its {} at {:?}: {} units worth {} meet it at {:?} (odds {}%)",
                         alarm.enemies.len(),
                         alarm.force.value,
-                        sim.interner.resolve(asset),
+                        sim.interner().resolve(asset),
                         at,
                         chosen.len(),
                         sent.value - static_defense.value,
@@ -2430,7 +2255,9 @@ pub(crate) fn think(
         .into_iter()
         .filter(|unit| !boarding.contains(&unit.id))
         .collect();
-    // Flying transports drop infantry by enemy buildings.
+    // Flying transports drop combat infantry behind enemy lines in coordinated
+    // teams of up to 3 Nighthawks.
+    let barracks = super::production::Factories::of(view, profiles, rules, sim).barracks > 0;
     let lifts: Vec<&Own> = view
         .own
         .iter()
@@ -2454,6 +2281,9 @@ pub(crate) fn think(
             &lifts,
             &enemy_buildings,
             searching && fliers.is_empty(),
+            barracks,
+            raided,
+            army_force.value,
             log,
         )
     };
@@ -2462,7 +2292,6 @@ pub(crate) fn think(
         .into_iter()
         .filter(|unit| !dropping.contains(&unit.id))
         .collect();
-    let barracks = super::production::Factories::of(view, profiles, rules, sim).barracks > 0;
     let crewing = fill_carriers(
         sim,
         view,
@@ -2848,7 +2677,7 @@ fn remember_repulse(
         cell,
         mix.iter()
             .take(4)
-            .map(|&(count, type_id)| format!("{}x{}", count, sim.interner.resolve(type_id)))
+            .map(|&(count, type_id)| format!("{}x{}", count, sim.interner().resolve(type_id)))
             .collect::<Vec<_>>()
             .join(",")
     ));
@@ -2927,7 +2756,7 @@ fn hold_elsewhere(
     sim: &Simulation,
     profiles: &Profiles,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     units: &[&Own],
     tuning: &BrainTuning,
 ) {
@@ -2955,7 +2784,7 @@ fn gather(
     profiles: &Profiles,
     tuning: &BrainTuning,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     main: &[&Own],
     bands: &[Band<'_>],
     fliers: &[&Own],
@@ -3496,7 +3325,7 @@ fn advance(
     profiles: &Profiles,
     tuning: &BrainTuning,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     main: &[&Own],
     bands: &[Band<'_>],
     fliers: &[&Own],
@@ -3565,7 +3394,7 @@ fn advance(
                 if state.target != Some(target.id) {
                     log.push(format!(
                         "next target {} at {:?}{}",
-                        sim.interner.resolve(
+                        sim.interner().resolve(
                             memory
                                 .objects
                                 .get(&target.id)
@@ -3957,9 +3786,7 @@ fn advance(
 /// what stands under it from what is on top.
 pub(crate) fn deck_between(sim: &Simulation, a: ((u16, u16), bool), b: ((u16, u16), bool)) -> bool {
     let under_deck = |cell: (u16, u16)| {
-        sim.map
-            .resolved_terrain
-            .as_ref()
+        sim.resolved_terrain()
             .and_then(|terrain| terrain.cell(cell.0, cell.1))
             .is_some_and(|cell| cell.bridge_facts.has_structural_bridge())
     };
@@ -4158,7 +3985,7 @@ fn post_pickets(
     profiles: &Profiles,
     tuning: &BrainTuning,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     land: &[&Own],
     home_radius: i32,
     log: &mut Vec<String>,
@@ -4212,7 +4039,7 @@ fn post_pickets(
         if let Some(unit) = pick {
             log.push(format!(
                 "picket {} keeps watch at the way in at {:?}",
-                sim.interner.resolve(unit.type_id),
+                sim.interner().resolve(unit.type_id),
                 gate
             ));
             state.pickets.push((unit.id, gate));
@@ -4375,6 +4202,18 @@ fn seats_left(profile: &Profile, carrier: &Own, state: &ArmyState) -> i32 {
     }
 }
 
+pub(crate) use transports::DROP_MIN_BUILDING_RATE;
+
+pub(crate) fn lift_seats_needed(
+    view: &View,
+    memory: &Memory,
+    profiles: &Profiles,
+    tuning: &BrainTuning,
+    state: &ArmyState,
+) -> i64 {
+    transports::lift_seats_needed(view, memory, profiles, tuning, state)
+}
+
 /// The seats free in the army's carriers at home, by carrier type: each
 /// `Gunner=` carrier with its gunner's seat empty, and each seat to fire
 /// from in `OpenTopped=` ones; the carriers kept for repairers left out.
@@ -4520,7 +4359,7 @@ fn fill_carriers(
     profiles: &Profiles,
     tuning: &BrainTuning,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     free: &[&Own],
     army_force: &Force,
     barracks: bool,
@@ -4610,9 +4449,9 @@ fn fill_carriers(
                 state.boarding.insert(engineer.id, (carrier.id, frame));
                 log.push(format!(
                     "{} {} boards {} {} at {:?} to mend vehicles",
-                    sim.interner.resolve(engineer.type_id),
+                    sim.interner().resolve(engineer.type_id),
                     engineer.id,
-                    sim.interner.resolve(carrier.type_id),
+                    sim.interner().resolve(carrier.type_id),
                     carrier.id,
                     carrier.cell
                 ));
@@ -4693,9 +4532,9 @@ fn fill_carriers(
                 state.boarding.insert(unit.id, (carrier.id, frame));
                 log.push(format!(
                     "{} {} boards {} {} at {:?}: edge {} -> {} against {}",
-                    sim.interner.resolve(unit.type_id),
+                    sim.interner().resolve(unit.type_id),
                     unit.id,
-                    sim.interner.resolve(carrier.type_id),
+                    sim.interner().resolve(carrier.type_id),
                     carrier.id,
                     carrier.cell,
                     before / 1000,
@@ -4749,7 +4588,7 @@ fn fill_carriers(
             let since = *state.crew_wait.entry(carrier.id).or_insert_with(|| {
                 log.push(format!(
                     "{} {} waits at {:?} for its crew",
-                    sim.interner.resolve(carrier.type_id),
+                    sim.interner().resolve(carrier.type_id),
                     carrier.id,
                     state.rally
                 ));
@@ -4782,7 +4621,7 @@ fn repair_vehicles(
     view: &View,
     profiles: &Profiles,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     units: &[&Own],
     main: &[&Own],
     log: &mut Vec<String>,
@@ -4859,9 +4698,9 @@ fn repair_vehicles(
             {
                 log.push(format!(
                     "{} {} mends {} {} at {:?} ({} of {})",
-                    sim.interner.resolve(repairer.type_id),
+                    sim.interner().resolve(repairer.type_id),
                     repairer.id,
-                    sim.interner.resolve(vehicle.type_id),
+                    sim.interner().resolve(vehicle.type_id),
                     vehicle.id,
                     vehicle.cell,
                     vehicle.hp,
@@ -4888,7 +4727,7 @@ fn deploy_infantry(
     view: &View,
     profiles: &Profiles,
     state: &mut ArmyState,
-    orders: &mut Orders,
+    orders: &mut Orders<'_>,
     log: &mut Vec<String>,
 ) {
     if state.mode == Mode::Retreat {
@@ -4898,6 +4737,12 @@ fn deploy_infantry(
     let mut place = None;
     let scout = state.scout;
     let boarding: Vec<u64> = state.boarding.keys().copied().collect();
+    let drop_boarding: Vec<u64> = state
+        .drops
+        .iter()
+        .filter(|drop| matches!(drop.leg, Leg::Boarding | Leg::Ready))
+        .flat_map(|drop| drop.passengers.iter().copied())
+        .collect();
     // The carriers at home that wait for their crew ([`fill_carriers`]).
     let waiting: Vec<&Own> = view
         .own
@@ -4918,6 +4763,7 @@ fn deploy_infantry(
             && !unit.docked
             && Some(unit.id) != scout
             && !boarding.contains(&unit.id)
+            && !drop_boarding.contains(&unit.id)
     }) {
         let Some(profile) = profiles.get(unit.type_id).filter(|profile| profile.deploys) else {
             continue;
@@ -4935,14 +4781,14 @@ fn deploy_infantry(
             continue;
         }
         let reach = profile.deployed_range + 1;
+        let is_raider = state.raiders.contains_key(&unit.id);
         let in_reach = view.seen.iter().any(|enemy| {
-            (enemy.kind.fights() || enemy.kind == Kind::Defense)
-                && distance_sq(enemy.cell, unit.cell) <= reach * reach
-                && !deck_between(
-                    sim,
-                    (unit.cell, unit.on_bridge),
-                    (enemy.cell, enemy.on_bridge),
-                )
+            let r = if enemy.kind == Kind::Building { profile.deployed_range } else { reach };
+            (enemy.kind.fights()
+                || enemy.kind == Kind::Defense
+                || (is_raider && enemy.kind == Kind::Building))
+                && distance_sq(enemy.cell, unit.cell) <= r * r
+                && !deck_between(sim, (unit.cell, unit.on_bridge), (enemy.cell, enemy.on_bridge))
                 && profiles
                     .get(enemy.type_id)
                     .is_some_and(|their| profile.deploy_gain(their) > 0)
@@ -4960,7 +4806,7 @@ fn deploy_infantry(
     if let Some(place) = place {
         let mix: Vec<String> = deploying
             .iter()
-            .map(|(type_id, count)| format!("{}x{}", count, sim.interner.resolve(*type_id)))
+            .map(|(type_id, count)| format!("{}x{}", count, sim.interner().resolve(*type_id)))
             .collect();
         log.push(format!(
             "deploys {} near {:?}: enemies its deployed weapons hurt more are in reach",
@@ -4970,6 +4816,6 @@ fn deploy_infantry(
     }
 }
 
-#[cfg(all(test, tests_sim_t_z))]
+#[cfg(all(test, tests_sim_commander))]
 #[path = "army_tests.rs"]
 mod tests;

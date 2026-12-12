@@ -73,7 +73,7 @@ use crate::sim::power_system::PowerStates;
 use crate::sim::radiation::RadiationState;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -342,6 +342,7 @@ impl Simulation {
         };
         let frame = self.session.binary_frame();
         let sleeps_on = frame < wake_at
+            && !self.bombs.has_bomb(id)
             && !self.unit_voice_visit_interest.contains(&id)
             && match self.substrate.entities.category_of(id) {
                 Some(EntityCategory::Structure) => {
@@ -540,6 +541,7 @@ pub(super) fn sleep_after_turn(
     occupancy: &OccupancyGrid,
     hidden_occupation: &HiddenOccupationGrid,
     entities: &mut EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -549,7 +551,7 @@ pub(super) fn sleep_after_turn(
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
     object_custom_sounds: &std::collections::BTreeMap<u64, SoundReference>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     idle_sleep: &crate::sim::world::idle_sleep::IdleSleep,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -567,6 +569,7 @@ pub(super) fn sleep_after_turn(
     let sleep = match entities.category_of(id) {
         Some(EntityCategory::Structure) => building_sleep(
             &*entities,
+            slave_managers,
             bombs,
             interner,
             session,
@@ -579,6 +582,7 @@ pub(super) fn sleep_after_turn(
             occupancy,
             hidden_occupation,
             &*entities,
+            slave_managers,
             bombs,
             voxel_anims,
             interner,
@@ -688,6 +692,7 @@ pub(super) fn extension_ai_acts(
 /// note, or `None` to stay awake.
 fn building_sleep(
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     session: &ScenarioSession,
@@ -773,7 +778,7 @@ fn building_sleep(
         && entity.building.pending_building_fire.pending().is_none()
         && entity.capture_manager().is_none()
         && entity.spawn_manager().is_none()
-        && entity.slave_manager().is_none()
+        && slave_managers.get(id).is_none()
         && entity.cloak().is_none()
         && entity.rocking.is_none()
         && entity.passenger_role().occupants().is_empty()
@@ -872,6 +877,7 @@ pub(crate) fn infantry_sleep(
     occupancy: &OccupancyGrid,
     hidden_occupation: &HiddenOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -881,7 +887,7 @@ pub(crate) fn infantry_sleep(
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
     object_custom_sounds: &std::collections::BTreeMap<u64, SoundReference>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -898,6 +904,7 @@ pub(crate) fn infantry_sleep(
         occupancy,
         hidden_occupation,
         entities,
+        slave_managers,
         bombs,
         voxel_anims,
         interner,
@@ -929,6 +936,7 @@ pub(crate) fn infantry_sleep_at_slot(
     occupancy: &OccupancyGrid,
     hidden_occupation: &HiddenOccupationGrid,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -938,7 +946,7 @@ pub(crate) fn infantry_sleep_at_slot(
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
     object_custom_sounds: &std::collections::BTreeMap<u64, SoundReference>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -969,6 +977,7 @@ pub(crate) fn infantry_sleep_at_slot(
     let idle = infantry_rests(
         entity,
         entities,
+        slave_managers,
         slot,
         object,
         move_sound_active,
@@ -1078,6 +1087,7 @@ pub(crate) fn infantry_sleep_at_slot(
 fn infantry_rests(
     entity: &crate::sim::game_entity::GameEntity,
     entities: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     slot: crate::sim::entity_store::EntitySlot,
     object: &ObjectType,
     move_sound_active: bool,
@@ -1102,7 +1112,7 @@ fn infantry_rests(
         && !entity.is_falling_down()
         && !entity.falling_edge_pending()
         && !bombed
-        && entity.slave_manager().is_none()
+        && slave_managers.get(entity.stable_id()).is_none()
         && entity.capture_manager().is_none()
         && entity.spawn_manager().is_none()
         && entity.cloak().is_none()

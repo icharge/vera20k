@@ -85,8 +85,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::production::production_spawn::is_weapons_factory;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
-use crate::sim::team_script_vm::team_scan_limit;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -223,32 +222,7 @@ fn facing_octant(entity: &GameEntity, frame: u32) -> u8 {
     crate::util::direction_tables::dir_from_facing16(entity.body_facing_current(frame))
 }
 
-/// Techno+0x1F8, constructor zero (`0x006F2CE1`). The Unit setter's
-/// Teleporter arm raises it when a Drive cannot end yet (`0x007425C6`), so
-/// the next setter call runs for an unchanged NavCom (`0x00741A88`); every
-/// setter call that passes that check clears it (`0x00741A9C`). Unlimbo's
-/// own raise and clear (`0x006F6E1B`/`0x006F6E34`) bracket one call and
-/// leave nothing behind, but Teleport Move_To reads it inside that bracket
-/// (its infantry Scatter_Objects arm `0x0071816F..0x0071819F`, not ported;
-/// reachability unproven). Only this module's setters write it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct SetterForceReassign {
-    raised: bool,
-}
-
-impl SetterForceReassign {
-    /// The next setter call runs for an unchanged NavCom.
-    pub(crate) const fn is_raised(self) -> bool {
-        self.raised
-    }
-
-    /// Install a fixture's latch.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&mut self, raised: bool) {
-        self.raised = raised;
-    }
-}
+pub use vera20k_sim_world::sim::movement::state::SetterForceReassign;
 
 /// The destination the Unit setter's Dock arm leaves
 /// ([`Simulation::unit_dock_arm`]).
@@ -370,7 +344,7 @@ impl Simulation {
             &self.substrate.entities,
             &self.interner,
             &self.session,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             self.map.zone_grid.as_ref(),
             self.map.resolved_terrain.as_ref(),
             id,
@@ -391,7 +365,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -439,13 +413,14 @@ impl Simulation {
                 self.playfield_bounds(),
                 &self.substrate.occupancy,
                 &mut self.substrate.entities,
+                &self.substrate.miners,
                 &mut self.substrate.call_follow_ups,
                 &self.substrate.voxel_anims,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
                 &self.house_alliances,
-                &mut self.team_script_vm,
+                &mut *self.team_script_vm,
                 &self.houses,
                 &self.map,
                 id,
@@ -476,13 +451,14 @@ impl Simulation {
                 self.playfield_bounds(),
                 &self.substrate.occupancy,
                 &mut self.substrate.entities,
+                &self.substrate.miners,
                 &mut self.substrate.call_follow_ups,
                 &self.substrate.voxel_anims,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
                 &self.house_alliances,
-                &mut self.team_script_vm,
+                &mut *self.team_script_vm,
                 &self.houses,
                 &self.map,
                 id,
@@ -513,13 +489,14 @@ impl Simulation {
             self.playfield_bounds(),
             &self.substrate.occupancy,
             &mut self.substrate.entities,
+            &self.substrate.miners,
             &mut self.substrate.call_follow_ups,
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
             &self.session,
             &self.house_alliances,
-            &mut self.team_script_vm,
+            &mut *self.team_script_vm,
             &self.houses,
             &self.map,
             id,
@@ -572,13 +549,14 @@ pub(super) fn drop_unfireable_target(
     playfield_bounds: Option<PlayfieldBounds>,
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     alliances: &HouseAlliances,
-    teams: &mut TeamScriptVm,
+    teams: &mut dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     id: u64,
@@ -608,17 +586,17 @@ pub(super) fn drop_unfireable_target(
             .mark_stopped_cannot_fire();
     }
     if let Some((team_id, _)) = teams.team_for_member(id) {
-        team_scan_limit(
+        teams.team_scan_limit(
             playfield_bounds,
             occupancy,
             &mut *entities,
+            miners,
             &mut *call_follow_ups,
             voxel_anims,
             interner,
             terrain_objects,
             session,
             alliances,
-            &mut *teams,
             houses,
             map.resolved_terrain.as_ref(),
             map.overlay_grid.as_ref(),
@@ -650,13 +628,14 @@ fn finish_track_path_tail(
     playfield_bounds: Option<PlayfieldBounds>,
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     alliances: &HouseAlliances,
-    teams: &mut TeamScriptVm,
+    teams: &mut dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     id: u64,
@@ -669,6 +648,7 @@ fn finish_track_path_tail(
             playfield_bounds,
             occupancy,
             entities,
+            miners,
             call_follow_ups,
             voxel_anims,
             interner,
@@ -739,13 +719,14 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
             &self.debug_tools,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -907,7 +888,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -955,7 +936,7 @@ pub(super) fn track_navcom_stop(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -1145,7 +1126,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -1198,7 +1179,7 @@ pub(crate) fn assign_null_destination(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -1368,7 +1349,7 @@ impl Simulation {
     /// [`teleport_move_to`]: super::teleport_movement::teleport_move_to
     /// [`hover_move_to`]: super::hover::hover_move_to
     /// [`set_walk_destination_coord`]: super::navcom::set_walk_destination_coord
-    pub(crate) fn set_unit_destination(
+    pub fn set_unit_destination(
         &mut self,
         id: u64,
         requested: NavTargetRef,
@@ -1397,16 +1378,30 @@ impl Simulation {
             .navigation
             .nav_com()
             .is_some_and(|held| held.same_pointer(requested, self.map.resolved_terrain.as_ref()))
-            && !actor.seldom.setter_force_reassign.raised
+            && !actor.seldom.setter_force_reassign.is_raised()
         {
             return true;
+        }
+        // Phobos `UnitClass_AssignDestination_DisallowMoving @ 0x00741AA7`:
+        // a stationary Vehicle refuses the request before it reaches the
+        // locomotor, so an existing NavCom is stopped rather than kept.
+        if entity_object_type(&self.interner, actor, rules)
+            .is_some_and(|object| rules.fixed_vehicle_for(object))
+        {
+            self.substrate
+                .entities
+                .get_mut(id)
+                .expect("same Unit setter")
+                .navigation
+                .stop_moving();
+            return false;
         }
         let actor = self
             .substrate
             .entities
             .get_mut(id)
             .expect("same Unit setter");
-        actor.seldom.setter_force_reassign.raised = false;
+        actor.seldom.setter_force_reassign.clear();
         //741A96..741ACD, after the same-NavCom guard: deployment refuses
         // through Foot4DF0D0, which clears NavCom, not locomotor movement.
         if deployment_refuses_destination(actor) {
@@ -1689,7 +1684,7 @@ impl Simulation {
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             self.map.path_grid.as_deref(),
@@ -1836,7 +1831,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -1892,7 +1887,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -1928,7 +1923,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -1950,7 +1945,7 @@ impl Simulation {
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             self.map.resolved_terrain.as_ref(),
@@ -2044,7 +2039,7 @@ impl Simulation {
                             &self.house_alliances,
                             &mut self.lifecycle_test_events,
                             &mut self.sound_events,
-                            &self.team_script_vm,
+                            &*self.team_script_vm,
                             &self.houses,
                             self.map.zone_grid.as_ref(),
                             &self.map.path_grid,
@@ -2208,7 +2203,7 @@ impl Simulation {
                         &self.house_alliances,
                         &mut self.lifecycle_test_events,
                         &mut self.sound_events,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         &self.houses,
                         self.map.zone_grid.as_ref(),
                         &self.map.path_grid,
@@ -2240,7 +2235,7 @@ impl Simulation {
             .entities
             .get_mut(id)
             .expect("same setter actor");
-        timing.accept(actor);
+        super::movement_commands::accept_destination_timing(timing, actor);
         // The successful depot/bunker tail742D0B calls Foot before its
         // unconditional first path-word clear742D11 and early return.
         if dock_fast_return {
@@ -2334,6 +2329,7 @@ fn unit_dock_arm(
         let _ = mission_queue_exact(
             &substrate.occupancy,
             &mut substrate.entities,
+            &mut substrate.miners,
             interner,
             houses,
             terrain,
@@ -2504,7 +2500,7 @@ pub(crate) fn unit_teleporter_arm(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -2561,6 +2557,7 @@ pub(crate) fn unit_teleporter_arm(
         if try_end_piggyback(
             &substrate.occupancy,
             &mut substrate.entities,
+            &substrate.miners,
             &*interner,
             houses,
             resolved_terrain.as_ref(),
@@ -2601,11 +2598,12 @@ pub(crate) fn unit_teleporter_arm(
         let Some(actor) = substrate.entities.get_mut(id) else {
             return false;
         };
-        actor.seldom.setter_force_reassign.raised = true;
+        actor.seldom.setter_force_reassign.raise();
         let _ = substrate.mission_assign_exact(id, crate::sim::mission::MissionId::NONE, frame);
         let _ = mission_queue_exact(
             &substrate.occupancy,
             &mut substrate.entities,
+            &mut substrate.miners,
             &*interner,
             houses,
             resolved_terrain.as_ref(),
@@ -2670,7 +2668,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -2727,7 +2725,7 @@ pub(crate) fn set_unit_null_destination(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -2754,12 +2752,12 @@ pub(crate) fn set_unit_null_destination(
     let Some(actor) = substrate.entities.get(id) else {
         return false;
     };
-    if actor.navigation.nav_com().is_none() && !actor.seldom.setter_force_reassign.raised {
+    if actor.navigation.nav_com().is_none() && !actor.seldom.setter_force_reassign.is_raised() {
         return false;
     }
     let teleporter = teleporter_unit(&*interner, actor, rules);
     if let Some(actor) = substrate.entities.get_mut(id) {
-        actor.seldom.setter_force_reassign.raised = false;
+        actor.seldom.setter_force_reassign.clear();
         //741A96..741ACD; same native owner as the non-null setter.
         if deployment_refuses_destination(actor) {
             actor.navigation.stop_moving();

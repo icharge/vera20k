@@ -52,7 +52,7 @@ use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::lightning_storm::LightningStorm;
 use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
 use crate::sim::superweapon::unit_delivery::UnitDeliveryState;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -138,6 +138,8 @@ impl Simulation {
                     Self::hash_entities(
                         &entity_digests(
                             &self.substrate.entities,
+                            &self.substrate.slave_managers,
+                            &self.substrate.miners,
                             &self.bombs,
                             &self.session,
                             &entities,
@@ -315,7 +317,7 @@ impl Simulation {
                         || entities_target_dummy(self.map.resolved_terrain.as_ref(), &entities);
                     hash_shared_cell_dummy(
                         &self.projectiles,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         self.map.resolved_terrain.as_ref(),
                         &self.map.shared_cell_dummy,
                         retained,
@@ -335,7 +337,7 @@ impl Simulation {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn hash_owner_diagnostics_for_test(&self) -> [(&'static str, u64); 17] {
+    pub fn hash_owner_diagnostics_for_test(&self) -> [(&'static str, u64); 17] {
         // Preserve the existing snapshot tests' owner selection, houses
         // through projectiles; the new production prefix additionally
         // includes clocks and Scenario RNG.
@@ -390,6 +392,8 @@ impl Simulation {
                 );
                 entity_digests = self::entity_digests(
                     &self.substrate.entities,
+                    &self.substrate.slave_managers,
+                    &self.substrate.miners,
                     &self.bombs,
                     &self.session,
                     &entities,
@@ -428,7 +432,7 @@ impl Simulation {
         );
         hash_shared_cell_dummy(
             &self.projectiles,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             self.map.resolved_terrain.as_ref(),
             &self.map.shared_cell_dummy,
             cells_or_entities_retain_dummy,
@@ -476,7 +480,8 @@ impl Simulation {
         self.session.binary_frame().hash(hasher);
         self.planning.hash_state(hasher);
         hash_ion_blasts(&self.ion_blasts, hasher);
-        #[cfg(feature = "phobos")]
+        // The per-warhead creation-interval counters decide later detonations
+        // in every build; an untouched runtime contributes no bytes.
         self.warhead_anim_runtime.hash_state(hasher);
         // ScenarioClass's RNG; Main is a process global.
         self.scenario_rng.hash_state(hasher);
@@ -642,7 +647,7 @@ fn fold_fog_through_projectiles(
 pub(super) fn shared_cell_dummy_retained(
     entity_store: &EntityStore,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     terrain: Option<&ResolvedTerrainGrid>,
     shared_cell_dummy: &crate::map::resolved_terrain::SharedCellDummy,
 ) -> bool {
@@ -661,7 +666,7 @@ pub(super) fn shared_cell_dummy_retained(
 /// retains it.
 fn dummy_retained_beyond_cells_and_entities(
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     resolved_terrain_grid: Option<&ResolvedTerrainGrid>,
     dummy: &crate::map::resolved_terrain::SharedCellDummy,
 ) -> bool {
@@ -677,7 +682,7 @@ fn dummy_retained_beyond_cells_and_entities(
 /// (`cells_or_entities_retain_dummy`), or a projectile retains it.
 fn hash_shared_cell_dummy(
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     terrain: Option<&ResolvedTerrainGrid>,
     shared_cell_dummy: &crate::map::resolved_terrain::SharedCellDummy,
     cells_or_entities_retain_dummy: bool,
@@ -1097,12 +1102,12 @@ fn hash_houses(session: &ScenarioSession, houses: &Houses, hasher: &mut impl Has
         if house.ai_profile() != crate::rules::vera_ai::AiProfile::Original {
             b"house-vera-ai-v1".hash(hasher);
         }
-        // Include the controller from launch, so a pre-commander replay
-        // with Brutal VERA seats is caught by the startup hash check.
+        // Include the controller from launch, so a pre-commander or pre-virtual-purifier
+        // replay with Brutal VERA seats is caught by the startup hash check.
         if let Some(commander) = house.vera_commander() {
             b"house-vera-commander-v1".hash(hasher);
             if house.commander_uses_player_rules(session.rule_policy()) {
-                b"vera-commander-player-rules-v1".hash(hasher);
+                b"vera-commander-player-rules-v2".hash(hasher);
             }
             commander.hash(hasher);
         }
@@ -1289,15 +1294,9 @@ fn hash_production(
     // `remaining_base_frames` no longer exists (it was a `BuildQueueItem` field);
     // the sidebar ETA derives it from `progress` at view time and it is
     // intentionally NOT hashed (the 18->19 shape change).
-    production.hash_primary_factories(hasher);
-    production.next_enqueue_order().hash(hasher);
-    hash_factory_registry(production, hasher); // P5b: the authoritative factory registry
-    // A Wasm module's in-match production rules (RFC 0001 0.3.0); none in
-    // stock play, which keeps its hash.
-    if !production.live_rules().is_empty() {
-        b"live-production-rules-v1".hash(hasher);
-        production.live_rules().hash(hasher);
-    }
+    // Authoritative production state: primary flags, enqueue stamp, factories
+    // in construction order, live production rules, and per-factory demands.
+    production.hash_state(hasher);
 
     // Live ore/gem identity and quantity are folded by `hash_overlay_grid`.
     ore_growth_config.hash_enabled(hasher);
@@ -1309,23 +1308,6 @@ fn hash_production(
         // The fallback ore overlay id: `None` unless terrain spawners were
         // seeded from a registry, which the pinned fixtures never did.
         None::<u8>.hash(hasher);
-    }
-}
-
-/// Hash the authoritative factory registry in the deterministic temporal sweep
-/// order (`iter_insertion_ordered`, by `insertion_seq` = front `enqueue_order`) —
-/// the SAME order `step_all` charges in, so the fold order is part of the hash
-/// contract. Explicit-field folding (NOT `#[derive(Hash)]`) so the Option
-/// presence tags fold distinctly, consistent with the rest of this file.
-fn hash_factory_registry(production: &ProductionState, hasher: &mut impl Hasher) {
-    for (holder, f) in production.factories().holders_insertion_ordered() {
-        // The building that holds a computer's factory (`BuildingClass+0x524`);
-        // a House's factory folds as earlier schemas did.
-        if let crate::sim::production::FactoryHolder::Building(building) = holder {
-            b"building-factory-v1".hash(hasher);
-            building.hash(hasher);
-        }
-        f.hash_state(hasher);
     }
 }
 
@@ -1536,6 +1518,8 @@ fn hash_super_weapons(
 /// spread over threads in large worlds.
 fn entity_digests(
     entity_store: &EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
+    miners: &crate::sim::miner::MinerStore,
     bombs: &crate::sim::bomb::BombList,
     session: &ScenarioSession,
     entities: &[&GameEntity],
@@ -1577,7 +1561,16 @@ fn entity_digests(
         &entities,
         entities.len() >= 4096,
         |&(entity, hot, owed), hasher| {
-            hash_entity_owed(entity, hot, bombs, frame, owed, hasher);
+            hash_entity_owed(
+                entity,
+                hot,
+                slave_managers,
+                miners,
+                bombs,
+                frame,
+                owed,
+                hasher,
+            );
             if network {
                 entity.seldom.discovery.hash_network(hasher);
             }

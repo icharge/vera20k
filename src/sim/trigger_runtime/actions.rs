@@ -30,7 +30,6 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::chrono_screen::start_chrono_screen;
-use crate::sim::team_script_vm::trigger_create_team;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::trigger_runtime::ares::ares_execute_action;
 use crate::sim::trigger_runtime::lifecycle::trigger_difficulty;
@@ -274,6 +273,56 @@ impl Simulation {
         true
     }
 
+    /// [`Self::apply_live_trigger_action`] for live trigger `live_index` (none
+    /// for an action no live instance runs) on behalf of `incoming_house`,
+    /// with no event input.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_live_trigger_action_for_test(
+        &mut self,
+        action: &RuntimeAction,
+        live_index: Option<usize>,
+        incoming_house: Option<crate::sim::intern::InternedId>,
+        effects: &mut Vec<TriggerEffect>,
+        rules: &crate::rules::ruleset::RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        self.apply_live_trigger_action(
+            action,
+            TriggerActionContext::for_test(live_index, incoming_house),
+            effects,
+            rules,
+            overlay_registry,
+            frame_effects,
+        )
+    }
+
+    /// [`Self::apply_live_trigger_action`] with the context a dispatch gives
+    /// TriggerType `type_index`'s actions: its owner as the incoming House,
+    /// with no event input.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_trigger_type_action_for_test(
+        &mut self,
+        action: &RuntimeAction,
+        type_index: usize,
+        live_index: Option<usize>,
+        effects: &mut Vec<TriggerEffect>,
+        rules: &crate::rules::ruleset::RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        frame_effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        let context =
+            TriggerActionContext::of_trigger_type_for_test(self, type_index, live_index, rules);
+        self.apply_live_trigger_action(
+            action,
+            context,
+            effects,
+            rules,
+            overlay_registry,
+            frame_effects,
+        )
+    }
+
     pub(crate) fn apply_live_trigger_action(
         &mut self,
         action: &RuntimeAction,
@@ -513,7 +562,7 @@ impl Simulation {
                     &mut self.house_alliances,
                     &mut self.sound_events,
                     &self.projectiles,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &mut self.houses,
                     &mut self.reveal_viewers,
                     &self.map.path_grid,
@@ -539,7 +588,7 @@ impl Simulation {
                     &mut self.house_alliances,
                     &mut self.sound_events,
                     &self.projectiles,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &mut self.houses,
                     &mut self.reveal_viewers,
                     &self.map.path_grid,
@@ -688,7 +737,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -1370,12 +1419,7 @@ impl Simulation {
                     let team_id = self
                         .interner
                         .intern(&self.trigger_runtime.definitions.team_types[team]);
-                    Self::flash_teams_of_type(
-                        &mut self.substrate,
-                        &self.team_script_vm,
-                        team_id,
-                        value.unwrap_or(0),
-                    );
+                    self.flash_teams_of_type(team_id, value.unwrap_or(0));
                 }
             }
             4 | 7 | 80 | 107 => {
@@ -1386,19 +1430,7 @@ impl Simulation {
                     .interner
                     .intern(&self.trigger_runtime.definitions.team_types[team]);
                 if action.kind == 4 {
-                    return trigger_create_team(
-                        &self.interner,
-                        &self.session,
-                        &mut self.object_placement_scope,
-                        &mut self.scenario_rng,
-                        &mut self.team_script_vm,
-                        &self.houses,
-                        &self.map,
-                        &mut self.trigger_runtime,
-                        team_id,
-                        rules,
-                    )
-                    .is_some();
+                    return self.trigger_create_team(team_id, rules).is_some();
                 }
                 // Action7@6DEBAE calls65D8E0 with the TeamType waypoint. Action80
                 //6DEBD0 passes its+44 override to the same65D8E0 owner;
@@ -1417,23 +1449,14 @@ impl Simulation {
                 //1076DF672..6DF698 shares the same resolved Team/+44 gate,
                 //then calls chrono65EC30 instead of ordinary65D8E0. Only -1
                 //is rejected, not every signed negative (original execution).
-                let (result, recent_event) = if action.kind == 107 {
-                    self.spawn_chrono_team_reinforcements(
-                        team_id,
-                        waypoint,
-                        rules,
-                        overlay_registry,
-                        frame_effects,
-                    )
-                } else {
-                    self.spawn_team_reinforcements(
-                        team_id,
-                        waypoint,
-                        rules,
-                        overlay_registry,
-                        frame_effects,
-                    )
-                };
+                let (result, recent_event) = self.team_reinforcements(
+                    action.kind == 107,
+                    team_id,
+                    waypoint,
+                    rules,
+                    overlay_registry,
+                    frame_effects,
+                );
                 if let Some(cell) = recent_event {
                     effects.push(TriggerEffect::RecentEventCell { cell });
                 }

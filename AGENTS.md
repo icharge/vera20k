@@ -9,6 +9,17 @@ worktree, not the main checkout; log each feature in YURINET.md in the same comm
 in the game end to end (online changes through the YuriNET launcher's `pnpm e2e:online`), not
 only with unit tests.
 
+**Outside contributors and their agents:** follow the README's
+[Contributing](README.md#contributing) section and your issue, and skip the rest of this file.
+Keep each PR small: one fix, one to three regression tests that fail without it, the
+native function address cited next to the code, no native-execution corpora, and a PR
+description of about 15 lines. Leave code marked as a sim-scale deviation as it is: it
+differs from gamemd on purpose, so VERA can run 20,000 units. If it plays visibly wrong,
+open an issue. Don't put game code behind a build feature: Ares code checks the game's
+switch, `rules.ares()`. The rest is the contract for the maintainer's own agents:
+its build runner, retail-data checks, critic reviews, checkpoints and native comparisons
+don't apply to you. Where the two differ, the README wins.
+
 VERA20k is a cross-platform Rust reimplementation of the Command & Conquer:
 Yuri's Revenge engine, using original retail rules and assets.
 
@@ -69,6 +80,24 @@ hash across refactors.
 
 Finish one player-visible gameplay chain per PR. Maintain a concise
 [checkpoint](.agents/skills/_shared/handoff.md) for sustained work.
+
+## Platforms and shells
+
+This repository is the engine. For each platform it keeps only the Rust entry
+point and the native half of the bridge to the platform (Android:
+`android/lib_main`, `android/lib_mappic`, `src/util/android_*`). Platform
+projects, the platform-language half of a bridge (Kotlin, Swift, ArkTS, ...),
+icons, splash art and other app assets, packaging, signing and app releases
+belong to a shell, not here: official apps in
+[YuriPlanet/vera20k-shell](https://github.com/YuriPlanet/vera20k-shell); other
+apps that embed the engine, such as the launcher, keep their own. Desktop
+installers and `integrations/launcher` stay here until they are moved.
+
+A bridge is a contract of package, class, method and symbol names. Change the
+engine side first, keep it compatible or name in the PR the shells that must
+follow, then update every shell that carries the other half. Never put
+material under a platform holder's NDA, such as Nintendo's Switch SDK, in a
+public repository.
 
 ## Critic review
 

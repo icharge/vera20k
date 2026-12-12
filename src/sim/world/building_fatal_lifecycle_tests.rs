@@ -515,6 +515,11 @@ impl Fixture {
 
     fn power_prefix(&mut self) {
         for house in self.houses {
+            let unit_power = power_system::unit_power_totals_for_house(
+                &self.sim.houses[&house],
+                &self.rules,
+                &self.sim.interner,
+            );
             power_system::assess_house_power(
                 self.sim.power_states.get_mut(&house).unwrap(),
                 &self.sim.substrate.entities,
@@ -523,6 +528,7 @@ impl Fixture {
                 &self.sim.interner,
                 self.sim.session.binary_frame(),
                 false,
+                unit_power,
             );
         }
     }
@@ -696,6 +702,9 @@ impl Fixture {
                 "duration": int(&runtime["frame_timer"][1])});
             // The capture predates Anim+11A; no Temporal erase is live.
             runtime["temporal_paused"] = json!(false);
+            // The capture predates the veinhole IsVeins animation flag; none of
+            // these building animations are veins.
+            runtime["is_veins"] = json!(false);
             assert_eq!(
                 serde_json::to_value(&actual.runtime()).unwrap(),
                 runtime,

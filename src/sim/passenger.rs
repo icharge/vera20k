@@ -79,7 +79,7 @@ pub use departure::{DepartureRoute, depart_cargo_head, exit_cell_position};
 #[cfg(any(test, feature = "test-support"))]
 pub use departure::{depart_cargo_head_at_for_test, reveal_unloaded_passenger};
 
-use vera20k_wasm_ext::triggers::{EVENT_PASSENGER_ADDED, EVENT_TRANSPORT_ENTERED};
+use vera20k_wasm_ext_abi::triggers::{EVENT_PASSENGER_ADDED, EVENT_TRANSPORT_ENTERED};
 
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -304,13 +304,13 @@ impl PassengerCargo {
 
     /// Install a fixture's passenger list, sizes untouched.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_passengers_for_test(&mut self, passengers: Vec<u64>) {
+    pub fn set_passengers_for_test(&mut self, passengers: Vec<u64>) {
         self.passengers = passengers;
     }
 
     /// Install a fixture's admission-time sizes.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_passenger_sizes_for_test(&mut self, sizes: Vec<f64>) {
+    pub fn set_passenger_sizes_for_test(&mut self, sizes: Vec<f64>) {
         self.passenger_sizes = sizes;
         self.recompute_total_size();
     }
@@ -442,7 +442,7 @@ impl BuildingOccupants {
         }
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn add_for_test(&mut self, id: u64) {
+    pub fn add_for_test(&mut self, id: u64) {
         self.add(id);
     }
 
@@ -451,7 +451,7 @@ impl BuildingOccupants {
         self.ids = ids;
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_fire_index_for_test(&mut self, index: i32) {
+    pub fn set_fire_index_for_test(&mut self, index: i32) {
         self.fire_index = index;
     }
 }
@@ -831,7 +831,7 @@ impl PassengerRole {
     /// aircraft unloads (`0x004151E0`, KickOutUnit `0x00415B10`) keeps it
     /// until that aircraft dies, through any garrison or cargo he enters (no
     /// retail `[AircraftTypes]` entry has `Passengers=`).
-    pub(crate) fn transporter(&self) -> Option<u64> {
+    pub fn transporter(&self) -> Option<u64> {
         self.transporter
     }
 
@@ -923,6 +923,11 @@ impl PassengerRole {
     /// The Building vector is independent of Cargo and the carrier relation.
     pub fn occupants(&self) -> &BuildingOccupants {
         &self.occupants
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn occupants_mut_for_test(&mut self) -> &mut BuildingOccupants {
+        self.occupants_mut()
     }
 
     /// The vector's cursor and expiry steps; admission and transfer, which
@@ -1057,7 +1062,7 @@ impl PassengerRole {
 }
 
 impl Simulation {
-    /// [`can_enter_transport`] for the client, which holds the world.
+    /// `can_enter_transport` for the client, which holds the world.
     pub fn can_enter_transport(
         &self,
         rules: &RuleSet,
@@ -1401,7 +1406,7 @@ fn garrison_parts<'a>(
 /// The class `PerCellProcess` arm that takes a passenger aboard. Each runs
 /// [`board_passenger`], which keeps their native differences.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BoardingArm {
+pub enum BoardingArm {
     /// `InfantryClass::PerCellProcess`'s building arm, after the building
     /// answered DOCK_NOW (`0x0051A2AD..0x0051A39D`).
     InfantryBuilding,
@@ -1448,7 +1453,7 @@ impl BoardingArm {
 /// Every arm ends with the passenger's vt+0x11C, which repeats the
 /// discovery clear its Limbo already made, so nothing follows it here.
 /// Answers whether the passenger went in.
-pub(crate) fn board_passenger(
+pub fn board_passenger(
     sim: &mut Simulation,
     rules: &RuleSet,
     pax_id: u64,

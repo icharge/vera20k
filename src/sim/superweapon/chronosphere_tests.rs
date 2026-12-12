@@ -189,36 +189,7 @@ pub(crate) fn place(
     id
 }
 
-/// Supply a charged Super and an already-consumed House tech-tree tail.
-/// These sparse launch/effect fixtures do not compare provider grant provenance.
-/// Native4F927C clears1FC before its passes; a clean tail does not run50AF10
-/// again until an actual dirty writer. Production grant/power fixtures supply
-/// real providers and exercise that separate admission chain instead.
-pub(crate) fn charge_super(sim: &mut Simulation, owner: InternedId, name: &str) -> InternedId {
-    // Sparse launch-only controls still supply a native Super owner House.
-    // Do not append it to House AI order: these cases do not test provider
-    // grants, Strategy, natural defeat, or an additional House update.
-    sim.houses.get_or_register_for_test(owner, || {
-        crate::sim::house_state::HouseState::new(owner, 0, None, true, 0, 10)
-    });
-    sim.houses
-        .get_mut(&owner)
-        .expect("supplied launcher's House")
-        .take_tech_recheck();
-    let sw_type = sim.interner.intern(name);
-    let mut instance = SuperWeaponInstance::new(sw_type, owner, 0);
-    instance.is_active = true;
-    instance.charge_start_tick = (sim.session.binary_frame()) as i32;
-    instance.charge_duration = 6300;
-    instance.charge_start_tick -= 6300;
-    instance.is_ready = true;
-    sim.super_weapons
-        .map_mut_for_test()
-        .entry(owner)
-        .or_default()
-        .insert(sw_type, instance);
-    sw_type
-}
+pub(crate) use super::chronosphere::charge_super_for_test as charge_super;
 
 /// One click as its SPECIAL_PLACE event, run at the next frame's tail.
 pub fn click(sim: &mut Simulation, rules: &RuleSet, owner: InternedId, name: &str, at: (u16, u16)) {
@@ -265,6 +236,7 @@ fn dead(sim: &Simulation, id: u64) -> bool {
 
 /// The keys the chain reads, through the production reader on the retail
 /// INIs.
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn retail_chrono_rules() {
     let Some(rules) = retail_rules() else {
@@ -318,6 +290,7 @@ fn retail_chrono_rules() {
 /// Process with no layer test (`0x004DA806..0x004DA877`), so the Fly
 /// Process (`0x004CCB40`) takes it off although the warp left it on the
 /// ground plane.
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn retail_chrono_warped_harrier_takes_off_at_its_next_order() {
     use crate::sim::movement::air_movement::current_fly_height;
@@ -391,6 +364,7 @@ fn chain(sim: &Simulation, id: u64) -> Vec<LocomotorKind> {
 /// Teleporter arm (`0x00741A80..0x00741A9C`), and no Drive comes between.
 /// The tank's frames are the native `chrono_process` rows'
 /// (`retail_chrono_warp_frames_match_native_process`).
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn retail_chrono_warp_runs_an_idle_chrono_miner_on_a_tanks_frames() {
     use LocomotorKind::Teleport;
@@ -427,6 +401,7 @@ fn retail_chrono_warp_runs_an_idle_chrono_miner_on_a_tanks_frames() {
 
 /// A Foot standing on the destination is killed when the warp tests the
 /// cell (Update_Position `0x007183C8`), and the warp lands there.
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn retail_chrono_warp_telefrags_the_unit_at_the_destination() {
     let Some((rules, mut sim, americans)) = retail_world() else {
@@ -450,6 +425,7 @@ fn retail_chrono_warp_telefrags_the_unit_at_the_destination() {
 /// after its kill (`0x0071842F`), which the first one's UnInit has cleared,
 /// so the walk ends and the second lives. Ares's MakeRoom (`1004B980`) read
 /// it before the kill and kills both.
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn ares_make_room_reads_each_successor_before_the_kill() {
     const RULES: &str = "\
@@ -517,6 +493,7 @@ Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n";
 /// and the frame the piggyback ends. A building on the destination makes
 /// one blocked Update_Position; the oracle's twice-blocked row needs a
 /// nearby cell that blocks too, which this map cannot build.
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn retail_chrono_warp_frames_match_native_process() {
     if retail_rules().is_none() {
@@ -615,6 +592,7 @@ fn retail_chrono_warp_frames_match_native_process() {
 /// frame), which the oracle's stub answers. Rows this map cannot build are left
 /// out: an object on the bridge list, two objects in one cell, a blocked bridge
 /// cell's search, and the MovementZone remap (the search's input).
+#[cfg(tests_sim_superweapon)]
 #[test]
 #[ignore = "slow; run when changing what it covers"]
 fn retail_chrono_update_position_matches_native_rows() {
@@ -786,6 +764,7 @@ fn retail_chrono_update_position_matches_native_rows() {
 // replaces it with SW_ChronoWarp's lambda 1006F4D0, which forces every Foot's
 // track to its own coordinates and moves those by the cell offset. Ares
 // coverage: `ares_stock_types_tests`.
+#[cfg(tests_sim_superweapon)]
 #[test]
 #[ignore = "slow; CI runs it"]
 fn retail_chrono_warp_destinations_match_native_rows() {
@@ -924,6 +903,7 @@ fn edge_playfield_world(
     (rules, sim, americans, bounds)
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn chrono_warp_at_top_right_corner_and_bottom_edge_keeps_all_rows_in_playfield_and_movable() {
     use crate::sim::cell_rect::cell_is_in_playfield_height_aware;
@@ -1079,6 +1059,7 @@ fn chrono_warp_at_top_right_corner_and_bottom_edge_keeps_all_rows_in_playfield_a
     }
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn chrono_warp_respects_height_aware_top_edge_and_leaves_interior_targets_unshifted() {
     use crate::sim::cell_rect::cell_is_in_playfield_height_aware;
@@ -1143,6 +1124,7 @@ fn chrono_warp_respects_height_aware_top_edge_and_leaves_interior_targets_unshif
     assert_eq!(cell(&sim, tank_b), (35, 35));
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn chrono_warp_onto_lower_ground_takes_the_nearest_shift() {
     // The top margin (x + y <= 36) stands at level 4 and the playfield below
@@ -1177,6 +1159,7 @@ fn chrono_warp_onto_lower_ground_takes_the_nearest_shift() {
     );
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn chrono_clamp_takes_the_nearest_cell_no_other_foot_lands_on() {
     use std::collections::BTreeSet;
@@ -1205,6 +1188,7 @@ fn chrono_clamp_takes_the_nearest_cell_no_other_foot_lands_on() {
     );
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn chrono_warp_predicts_a_negative_coordinate_by_its_floor_cell() {
     // Target (0, 33): the Legionnaire one cell left of the source lands left

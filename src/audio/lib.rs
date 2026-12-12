@@ -35,8 +35,20 @@
 pub mod audio;
 
 // The engine's layers, as `crate::...` the way the client names them.
-use vera20k_core::{assets, rules, sim, util};
+#[cfg(test)]
+use vera20k_map::rules;
+use vera20k_rules::assets;
+#[cfg(not(test))]
+use vera20k_rules::rules;
+// The simulation's data the audio reads (sound targets, anim and drive
+// coordinates, the saved static sounds) from `vera20k-sim-world`, at the same
+// paths the whole simulation re-exports them, which the tests drive.
+#[cfg(test)]
+use vera20k_sim::sim;
+#[cfg(not(test))]
+use vera20k_sim_world::sim;
+use vera20k_util::util;
 
 // Fixture files that library tests read from the checkout.
 #[cfg(test)]
-use vera20k_core::test_fixture;
+use vera20k_rules::test_fixture;

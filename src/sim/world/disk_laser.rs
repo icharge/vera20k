@@ -391,13 +391,13 @@ impl Simulation {
                     self.map.resolved_terrain.as_ref(),
                     &self.map.shared_cell_dummy,
                     rules,
-                    target.projectile_target(
+                    crate::sim::combat::target_projectile_target(target,
                         &self.terrain_objects,
                         self.map.resolved_terrain.as_ref(),
                     ),
                 )
                 .expect("Disk effect target");
-                construct(
+                let birth = construct(
                     &self.session,
                     &mut self.lifecycle_outputs,
                     first,
@@ -407,6 +407,30 @@ impl Simulation {
                     color,
                     NativeF32Bits::POSITIVE_ZERO,
                 );
+                // Phobos hook 0x4A7696 tracks the activated main beam against
+                // the disk's owner and target; the rotating segment beams are
+                // not tracked. `Source == Target` is the native early return.
+                if first != impact
+                    && let Some(source) = shot.source
+                {
+                    birth.follow = crate::sim::combat::laser::follow_for_entity(
+                        &self.substrate.entities,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        self.map.resolved_terrain.as_ref(),
+                        rules,
+                        source,
+                        crate::sim::combat::target_projectile_target(target,
+                            &self.terrain_objects,
+                            self.map.resolved_terrain.as_ref(),
+                        ),
+                        0,
+                        weapon,
+                        first,
+                        false,
+                    );
+                }
                 let warhead_name = weapon.warhead.as_deref().expect("Disk damage warhead");
                 let warhead = rules.weapon_warhead(weapon).expect("Disk damage warhead");
                 let warhead_id = self.interner.intern(warhead_name);
@@ -591,7 +615,7 @@ pub(crate) fn validate_disk_lasers_after_restore(
     if disk_lasers.shots.is_empty() {
         return Ok(());
     }
-    let logic_ids: BTreeSet<_> = logic.as_slice().iter().copied().collect();
+    let logic_ids: BTreeSet<_> = logic.iter().collect();
     for (&id, shot) in &disk_lasers.shots {
         if logic_ids.contains(&id) || display.layer_of(id).is_some() {
             return Err((id, "DiskLaser registered in Logic or Display"));

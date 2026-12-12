@@ -136,29 +136,55 @@ pub mod npatch_switch;
 pub mod invulnerability_rules;
 pub mod phobos_parallel_ai_queues;
 pub mod phobos_switch;
-#[cfg(all(test, tests_rules_o_z, feature = "phobos"))]
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_ai_base_building_tests.rs"]
+mod phobos_ai_base_building_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_crush_tilt_tests.rs"]
+mod phobos_crush_tilt_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_custom_wake_tests.rs"]
+mod phobos_custom_wake_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_explodes_tests.rs"]
+mod phobos_explodes_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_parasite_water_exit_tests.rs"]
+mod phobos_parasite_water_exit_tests;
+#[cfg(all(test, tests_rules_o_z))]
 #[path = "phobos_infantry_deploy_tests.rs"]
 mod phobos_infantry_deploy_tests;
-#[cfg(all(test, tests_rules_o_z, feature = "phobos"))]
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_approach_target_tests.rs"]
+mod phobos_approach_target_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_ammo_add_on_deploy_tests.rs"]
+mod phobos_ammo_add_on_deploy_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_fixed_vehicle_tests.rs"]
+mod phobos_fixed_vehicle_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_reinforcement_spawn_tests.rs"]
+mod phobos_reinforcement_spawn_tests;
+#[cfg(all(test, tests_rules_o_z))]
 #[path = "phobos_prone_speed_tests.rs"]
 mod phobos_prone_speed_tests;
-#[cfg(feature = "phobos")]
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_wet_secondary_fire_tests.rs"]
+mod phobos_wet_secondary_fire_tests;
 pub mod phobos_airburst;
-#[cfg(feature = "phobos")]
+pub mod phobos_damaged_speed;
+pub mod phobos_firing_force_scatter;
 pub mod phobos_fly_wobble;
-#[cfg(feature = "phobos")]
+pub mod phobos_globals;
 pub mod phobos_pause_menu;
-#[cfg(feature = "phobos")]
 pub mod phobos_placement_preview;
-#[cfg(feature = "phobos")]
 pub mod phobos_crit;
-#[cfg(feature = "phobos")]
 pub mod phobos_power_plant_enhancer;
 #[cfg(feature = "phobos")]
 pub mod phobos_selection_flash;
-#[cfg(feature = "phobos")]
 pub mod phobos_sw_sidebar;
-#[cfg(feature = "phobos")]
+pub mod phobos_weeds_counter;
 pub mod phobos_warhead_anim;
 pub mod phobos_radiation;
 pub mod phobos_passenger_deletion;
@@ -170,7 +196,8 @@ pub mod phobos_shields;
 /// decided from the game's data (`[General] Phobos=`), the launch setting
 /// (`[VERA] Phobos=`) and its keys by [`phobos_switch`]; the pieces still behind
 /// the feature and the launch and network identity are what this marks now.
-/// Every piece's PR moves its sites to the switch and deletes its feature
+/// AttachEffect and critical hits moved to the switch and are compiled by every
+/// build; every remaining piece's PR moves its sites and deletes its feature
 /// (issue #5361).
 pub const PHOBOS_ENABLED: bool = cfg!(feature = "phobos");
 /// False in every build: `verax` is no Cargo feature, so VERA20K's own
@@ -215,6 +242,7 @@ pub mod compatibility;
 pub mod animation_sequence;
 pub mod art_data;
 pub mod art_problems;
+pub mod asset_binding;
 pub mod bridge_warheads;
 pub mod building_extra_power;
 pub mod building_light;

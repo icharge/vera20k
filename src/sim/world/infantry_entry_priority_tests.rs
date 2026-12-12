@@ -109,7 +109,8 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
             let moving = input["occupant"] == "moving";
             if infantry {
                 let mut locomotor = LocomotorState::for_test_kind(LocomotorKind::Walk);
-                let LocomotorRuntimePayload::Walk(walk) = locomotor.runtime_payload_mut() else {
+                let LocomotorRuntimePayload::Walk(walk) = locomotor.runtime_payload_mut_for_test()
+                else {
                     unreachable!()
                 };
                 walk.set_moving_for_test(moving);
@@ -147,7 +148,7 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
         if input["raw_owner"] == 1 {
             sim.substrate
                 .raw_cell_occupation
-                .mark_ground_infantry(11, 10, bits, enemy);
+                .mark_ground_infantry_for_test(11, 10, bits, enemy);
         } else {
             sim.substrate.raw_cell_occupation.mark_ground(11, 10, bits);
         }
@@ -170,14 +171,14 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
                     sim.object_placement_scope_depth(),
                     &sim.substrate.occupancy,
                     &sim.substrate.raw_cell_occupation,
-                    &sim.substrate.entities,
+                    &sim.substrate.entities, &sim.substrate.slave_managers,
                     &sim.interner,
                     &sim.terrain_objects,
                     &sim.session,
                     &sim.debug_tools,
                     &sim.fog,
                     &sim.house_alliances,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.resolved_terrain.as_ref(),
                     sim.map.overlay_grid.as_ref(),
@@ -293,14 +294,14 @@ fn a_tethered_enter_mover_may_take_its_warped_out_navcom() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
+            &sim.substrate.entities, &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
             &sim.debug_tools,
             &sim.fog,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
             sim.map.overlay_grid.as_ref(),
@@ -342,14 +343,14 @@ fn an_engineer_patrolling_to_a_tree_cell_is_not_refused_by_the_tree() {
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
+            &sim.substrate.entities, &sim.substrate.slave_managers,
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
             &sim.debug_tools,
             &sim.fog,
             &sim.house_alliances,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
             sim.map.overlay_grid.as_ref(),

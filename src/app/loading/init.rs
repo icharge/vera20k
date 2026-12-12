@@ -26,6 +26,7 @@ use crate::sim::scenario_bootstrap::{
     FreshScenarioPrefix, ScenarioBootstrapRng, StockOfflinePrefixProjection,
     apply_pre_fill_scenario_prefix_launch_session, initialize_skirmish_launch_houses,
 };
+use vera20k_core::sim_ext::SimExtModulesExt;
 
 #[cfg(test)]
 use crate::app::presentation::lighting::derive_lighting_view;
@@ -997,7 +998,8 @@ pub struct ScenarioLoadInputs {
 /// nothing here feeds back into it.
 pub struct PresentationLoadAssets {
     pub tile_atlas: Option<TileAtlas>,
-    /// BUILDNGZ.SHA z-shape every building body writes its depth through.
+    /// BUILDNGZ z-shape (`.SHA`, or `.SHP` in RA2 Mode) every building body
+    /// writes its depth through.
     /// `None` falls back to the neutral z-shape (flat building depth).
     pub building_zshape: Option<crate::render::building_zshape::BuildingZShape>,
     pub unit_atlas: Option<UnitAtlas>,
@@ -1013,18 +1015,17 @@ pub struct PresentationLoadAssets {
     /// The mod's `veraui.ini`, parsed; the match lays the player's own over
     /// it (`presentation::player_layout`).
     pub match_layout_ini: Option<crate::rules::ini_parser::IniFile>,
-    #[cfg(feature = "phobos")]
     pub sw_sidebar_ui: crate::rules::phobos_sw_sidebar::SuperWeaponSidebarUi,
+    /// Phobos `uimd.ini [Sidebar] WeedsCounter.Show`, read from the same file.
+    pub weeds_counter_ui: crate::rules::phobos_weeds_counter::WeedsCounterUi,
     /// Phobos `uimd.ini [Sidebar] CenterPauseMenuBackground`, read from the
     /// same file as the superweapon sidebar settings.
-    #[cfg(feature = "phobos")]
     pub center_pause_menu_background: bool,
-    #[cfg(feature = "phobos")]
     pub sw_sidebar_art: Option<crate::render::sw_sidebar_art::SwSidebarArt>,
     /// This match's Ares `GraphicalText.Image/Palette` overlay art. `None`
     /// keeps the process InitGame art.
     pub(crate) outcome_banner_side_art:
-        Option<crate::app::presentation::outcome_banner::OutcomeBannerArt>,
+        Option<crate::app::outcome_banner_art::OutcomeBannerArt>,
     /// The local country's `[EndGameScreens]` card for the in-game banner.
     pub(crate) end_game_banner: Option<crate::app::presentation::outcome_banner::EndGameBanner>,
     pub(crate) software_cursor: Option<crate::app::presentation::render::SoftwareCursor>,
@@ -3181,8 +3182,16 @@ fn load_map_first_step(
                                 services.themes,
                             );
                             // Wasm extension modules (RFC 0001), which ran
-                            // `on_rules` with the rules. One that cannot
-                            // start stops the match before it starts.
+                            // `on_rules` with the rules, and the launch's
+                            // bots (RFC 0001 6j), which never run there. One
+                            // that cannot start stops the match before it
+                            // starts.
+                            let mut ext_modules = ext_modules;
+                            if let Some(launch) = skirmish_launch_session {
+                                ext_modules
+                                    .add_launch_bots(launch)
+                                    .map_err(|e| anyhow::anyhow!("Wasm bot module: {e}"))?;
+                            }
                             staged_simulation
                                 .install_scenario_ext_modules(
                                     &rules,

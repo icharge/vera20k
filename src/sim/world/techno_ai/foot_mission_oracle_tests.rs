@@ -215,7 +215,7 @@ fn build_rules_with_native_reader_context(unread_weapons: bool, context: &str) -
 /// not inferred from Rust allocation. Null children remain null references.
 fn assert_weapon_reader_projection(rules: &RuleSet, expected: &Value, family: &str) {
     use crate::sim::combat::combat_weapon::{weapon_for_index, weapon_range};
-    use crate::sim::combat::threat_range::threat_range_leptons;
+    use crate::sim::combat::threat_range::{stock_guard_weapon_range, threat_range_leptons};
 
     let object = rules.object(family).unwrap();
     assert_eq!(expected["range_entry"], "0x7012c0");
@@ -350,9 +350,18 @@ fn assert_weapon_reader_projection(rules: &RuleSet, expected: &Value, family: &s
             "{}: original7012C0",
             control["name"]
         );
+        // The oracle rows must also run the owner that answers GetGuardRange's
+        // weapon fallback, not re-derive its wider-of-two here.
+        let range = stock_guard_weapon_range(
+            actor,
+            object,
+            &fixture.sim.substrate.entities,
+            rules,
+            &fixture.sim.interner,
+        );
         assert_eq!(
             std::array::from_fn::<_, 3, _>(|mode| {
-                threat_range_leptons(object, mode as i32, ranges)
+                threat_range_leptons(object, mode as i32, range, None)
             }),
             xyz(&control["threat_range_leptons"]),
             "{}: original707E60 modes0/1/2",
@@ -1353,7 +1362,7 @@ fn original_ground_fireup_stage_uses_absolute_native_frames() {
                 &fixture.sim.house_alliances,
                 &mut fixture.sim.lifecycle_test_events,
                 &mut fixture.sim.sound_events,
-                &fixture.sim.team_script_vm,
+                &*fixture.sim.team_script_vm,
                 &fixture.sim.houses,
                 fixture.sim.map.zone_grid.as_ref(),
                 &fixture.sim.map.path_grid,
@@ -1508,7 +1517,7 @@ fn dying_infantry_visits_shared_native_clock() {
         &fixture.sim.house_alliances,
         &mut fixture.sim.lifecycle_test_events,
         &mut fixture.sim.sound_events,
-        &fixture.sim.team_script_vm,
+        &*fixture.sim.team_script_vm,
         &fixture.sim.houses,
         fixture.sim.map.zone_grid.as_ref(),
         &fixture.sim.map.path_grid,
@@ -1646,7 +1655,7 @@ fn original_do_action_restart_preserves_independent_stage_fields() {
             &fixture.sim.house_alliances,
             &mut fixture.sim.lifecycle_test_events,
             &mut fixture.sim.sound_events,
-            &fixture.sim.team_script_vm,
+            &*fixture.sim.team_script_vm,
             &fixture.sim.houses,
             fixture.sim.map.zone_grid.as_ref(),
             &fixture.sim.map.path_grid,

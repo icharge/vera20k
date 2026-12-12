@@ -37,6 +37,9 @@ pub(crate) struct Capture<'a> {
     /// The local player drawing reads the frame for, by name and id.
     pub(crate) observer: Option<&'a str>,
     pub(crate) observer_id: Option<InternedId>,
+    /// `Simulation::effective_fog_of_war` for `observer_id`, hoisted once per
+    /// frame capture.
+    pub(crate) observer_fog_of_war: bool,
     /// The object types the local sidebar asks
     /// ([`crate::app::sidebar_projection::SidebarTypes`]).
     pub(crate) sidebar_types: &'a crate::app::sidebar_projection::SidebarTypes,
@@ -49,6 +52,9 @@ pub(crate) struct Capture<'a> {
     /// Whether the match has status templates, which read the amounts
     /// ([`StatusFacts`]).
     pub(crate) status_amounts: bool,
+    /// Whether Planning Mode is active, so [`SceneFrame`] captures the local
+    /// player's planning draw graph (`render::planning_lines`).
+    pub(crate) capture_planning: bool,
     /// Where buildings on high terrain are placed
     /// ([`PresentationFrame::high_terrain_lift`]).
     pub(crate) high_terrain: HighTerrainLift,
@@ -90,7 +96,7 @@ pub(crate) type LocalLooks = std::collections::BTreeMap<u64, LocalLook>;
 
 /// One object's draw record: its state under [`GameEntity`]'s names.
 #[derive(Clone, Debug)]
-pub(crate) struct ObjectRecord {
+pub struct ObjectRecord {
     id: u64,
     category: EntityCategory,
     type_ref: InternedId,
@@ -169,7 +175,7 @@ pub(crate) struct ObjectRecord {
     /// What placing it reads of the world.
     pub(crate) place: Place,
     /// What the local player sees of it.
-    pub(crate) seen: Seen,
+    pub seen: Seen,
     /// What its status strip reads (`ui_overlays`).
     pub(crate) hud: crate::app::presentation::ui_overlays::HudFacts,
     /// What modules change of its look and what their status
@@ -189,10 +195,18 @@ struct ModuleFacts {
     local_look: LocalLook,
     /// Captured only while the match has status templates.
     status: Option<StatusFacts>,
+    /// The live weapon slot an insignia's `WeaponN` selection reads.
+    current_weapon_number: i32,
+    /// A transport's cargo, which the passenger insignia and PipScale draw.
+    cargo: Option<Cargo>,
 }
 
 impl ModuleFacts {
     fn capture(entity: &GameEntity, at: &Capture<'_>, seen: Seen) -> Option<Box<Self>> {
+        let cargo = entity.passenger_role().cargo().map(|cargo| Cargo {
+            count: cargo.count(),
+            total_size: cargo.total_size(),
+        });
         let facts = Self {
             tint: entity.module_tint(),
             image: at
@@ -215,11 +229,15 @@ impl ModuleFacts {
                 .copied()
                 .unwrap_or_default(),
             status: at.status_amounts.then(|| StatusFacts::capture(entity, at)),
+            current_weapon_number: entity.current_weapon_number(),
+            cargo,
         };
         let plain = facts.tint.is_none()
             && facts.image.is_none()
             && facts.local_look == LocalLook::default()
-            && facts.status.is_none();
+            && facts.status.is_none()
+            && facts.current_weapon_number == 0
+            && facts.cargo.is_none();
         (!plain).then(|| Box::new(facts))
     }
 }
@@ -269,9 +287,8 @@ impl StatusFacts {
 struct Answers {
     is_fully_deployed: bool,
     unit_deploying: bool,
+    deploy_anim: Option<crate::sim::anim_class::AnimId>,
     current_turret_index: i32,
-    #[cfg(feature = "phobos")]
-    current_weapon_number: i32,
     is_falling_down: bool,
     is_warped_out: bool,
     is_warping_in: bool,
@@ -285,14 +302,18 @@ struct Answers {
     building_online: bool,
     building_cloak_stage: u8,
     driver_killed: bool,
-    #[cfg(feature = "phobos")]
     is_power_plant_enhancer_active: bool,
     emp_remaining: i32,
     is_under_emp: bool,
-    /// Boxed for the few objects that have a shield.
-    shield: Option<Box<crate::sim::shield::ShieldState>>,
-    #[cfg(feature = "phobos")]
-    phobos_attach_effects: crate::sim::attach_effect::AttachEffectList,
+    /// Boxed for the few objects that have a Phobos shield or active
+    /// AttachEffects, keeping both behind one pointer in `ObjectRecord`.
+    phobos: Option<Box<PhobosAnswers>>,
+}
+
+#[derive(Clone, Debug)]
+struct PhobosAnswers {
+    shield: Option<crate::sim::shield::ShieldState>,
+    attach_effects: crate::sim::attach_effect::AttachEffectList,
 }
 
 impl Answers {
@@ -304,9 +325,8 @@ impl Answers {
         Self {
             is_fully_deployed: entity.is_fully_deployed(),
             unit_deploying: entity.unit_deploying(),
+            deploy_anim: entity.deploy_anim(),
             current_turret_index: entity.current_turret_index(),
-            #[cfg(feature = "phobos")]
-            current_weapon_number: entity.current_weapon_number(),
             is_falling_down: entity.is_falling_down(),
             is_warped_out: entity.is_warped_out(),
             is_warping_in: entity.is_warping_in(),
@@ -319,13 +339,17 @@ impl Answers {
             building_online: entity.building_online(),
             building_cloak_stage: entity.building_cloak_stage(),
             driver_killed: entity.driver_killed(),
-            #[cfg(feature = "phobos")]
             is_power_plant_enhancer_active: entity.is_power_plant_enhancer_active(),
             emp_remaining: entity.emp_remaining(),
             is_under_emp: entity.is_under_emp(unit_death_counter),
-            shield: entity.shield().cloned().map(Box::new),
-            #[cfg(feature = "phobos")]
-            phobos_attach_effects: entity.phobos_attach_effects().clone(),
+            phobos: (entity.shield().is_some() || !entity.phobos_attach_effects().is_empty()).then(
+                || {
+                    Box::new(PhobosAnswers {
+                        shield: entity.shield().cloned(),
+                        attach_effects: entity.phobos_attach_effects().clone(),
+                    })
+                },
+            ),
         }
     }
 }
@@ -685,15 +709,19 @@ impl Place {
 
 /// What the local player sees of an object.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Seen {
+pub struct Seen {
     /// `instances::observer_draw_context` for the local player.
-    pub(crate) observer: ObserverDrawContext,
+    pub observer: ObserverDrawContext,
     /// `GameEntity::visual_character`'s screen answer for that context.
     pub(crate) visual_character: u8,
     /// `GameEntity::is_disguised_to` the local player.
     pub(crate) disguised_to_observer: bool,
     /// `GameEntity::disguise_hides_house_from` the local player.
     pub(crate) disguise_hides_house: bool,
+    /// Whether VERA's translucent fog conceals this object from the local
+    /// player, captured against live building foundations so rendering beside
+    /// a presentation copy never reads the detached entity store.
+    pub(crate) translucent_fog_concealed: bool,
 }
 
 impl Seen {
@@ -736,11 +764,21 @@ impl Seen {
                 sim.interner(),
             )
         };
+        let translucent_fog_concealed = !observer.owner_is_allied
+            && at.observer_id.is_some_and(|viewer| {
+                crate::app::match_runtime::tactical_queries::translucent_fog_conceals_hostile_entity(
+                    sim,
+                    viewer,
+                    entity,
+                    at.observer_fog_of_war,
+                )
+            });
         Self {
             observer,
             visual_character,
             disguised_to_observer: at.observer_id.is_some_and(disguised_to),
             disguise_hides_house: at.observer_id.is_some_and(hides_house),
+            translucent_fog_concealed,
         }
     }
 }
@@ -815,7 +853,7 @@ impl ObjectRecord {
             // the frame reaches the screen. Only a Structure holds art.
             building_art: entity.building_art.clone(),
             animation: entity.animation,
-            miner: entity.miner().map(|miner| Miner {
+            miner: at.sim.miner(entity.stable_id()).map(|miner| Miner {
                 harvesting_at_rest: miner.harvesting()
                     && !crate::sim::movement::motion_query::is_moving_now(
                         entity,
@@ -885,7 +923,7 @@ impl ObjectRecord {
         self.id
     }
 
-    pub(crate) fn category(&self) -> EntityCategory {
+    pub fn category(&self) -> EntityCategory {
         self.category
     }
 
@@ -913,11 +951,29 @@ impl ObjectRecord {
         self.body_facing.current(frame)
     }
 
-    pub(crate) fn is_object_alive(&self) -> bool {
+    /// Project a presentation object record into a diagnostic motion observation.
+    pub(crate) fn actor_motion_observation(
+        &self,
+        sim: &Simulation,
+    ) -> crate::app::match_diagnostics::ActorMotionObservation {
+        crate::app::match_diagnostics::ActorMotionObservation::from_parts(
+            sim.interner().resolve(self.type_ref()),
+            self.locomotor.as_ref().map(LocomotorView::active_kind),
+            self.locomotor.as_ref().and_then(LocomotorView::drive_track),
+            self.applied_fraction.bits(),
+            self.place.moving,
+            (
+                self.mission.current().raw(),
+                self.mission.queued().raw(),
+            ),
+        )
+    }
+
+    pub fn is_object_alive(&self) -> bool {
         self.lifecycle.object_alive()
     }
 
-    pub(crate) fn in_limbo(&self) -> bool {
+    pub fn in_limbo(&self) -> bool {
         self.lifecycle.in_limbo()
     }
 
@@ -929,13 +985,22 @@ impl ObjectRecord {
         self.answers.unit_deploying
     }
 
+    pub(crate) fn deploy_anim(&self) -> Option<crate::sim::anim_class::AnimId> {
+        self.answers.deploy_anim
+    }
+
     pub(crate) fn current_turret_index(&self) -> i32 {
         self.answers.current_turret_index
     }
 
-    #[cfg(feature = "phobos")]
     pub(crate) fn current_weapon_number(&self) -> i32 {
-        self.answers.current_weapon_number
+        self.module
+            .as_ref()
+            .map_or(0, |facts| facts.current_weapon_number)
+    }
+
+    pub(crate) fn cargo(&self) -> Option<&Cargo> {
+        self.module.as_ref().and_then(|facts| facts.cargo.as_ref())
     }
 
     pub(crate) fn is_falling_down(&self) -> bool {
@@ -986,7 +1051,6 @@ impl ObjectRecord {
         self.answers.driver_killed
     }
 
-    #[cfg(feature = "phobos")]
     pub(crate) fn is_power_plant_enhancer_active(&self) -> bool {
         self.answers.is_power_plant_enhancer_active
     }
@@ -1001,7 +1065,10 @@ impl ObjectRecord {
     }
 
     pub(crate) fn shield(&self) -> Option<&crate::sim::shield::ShieldState> {
-        self.answers.shield.as_deref()
+        self.answers
+            .phobos
+            .as_deref()
+            .and_then(|phobos| phobos.shield.as_ref())
     }
 
     /// The simulation module's tint and intensity.
@@ -1029,9 +1096,11 @@ impl ObjectRecord {
             .and_then(|module| module.status.as_ref())
     }
 
-    #[cfg(feature = "phobos")]
     pub(crate) fn phobos_attach_effects(&self) -> &crate::sim::attach_effect::AttachEffectList {
-        &self.answers.phobos_attach_effects
+        match self.answers.phobos.as_deref() {
+            Some(phobos) => &phobos.attach_effects,
+            None => <crate::sim::attach_effect::AttachEffectList as crate::util::sparse::SparseDefault>::sparse_default(),
+        }
     }
 }
 
@@ -1164,7 +1233,7 @@ impl Mission {
     }
 }
 
-/// `GameEntity::miner` as drawing reads it.
+/// The miner record as drawing reads it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Miner {
     harvesting_at_rest: bool,
@@ -1237,41 +1306,27 @@ impl Tether {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PassengerRole {
     inside_transport: bool,
-    #[cfg(feature = "phobos")]
-    cargo: Option<Cargo>,
 }
 
 impl PassengerRole {
     fn of(role: &crate::sim::passenger::PassengerRole) -> Self {
         Self {
             inside_transport: role.is_inside_transport(),
-            #[cfg(feature = "phobos")]
-            cargo: role.cargo().map(|cargo| Cargo {
-                count: cargo.count(),
-                total_size: cargo.total_size(),
-            }),
         }
     }
 
     pub(crate) fn is_inside_transport(&self) -> bool {
         self.inside_transport
     }
-
-    #[cfg(feature = "phobos")]
-    pub(crate) fn cargo(&self) -> Option<&Cargo> {
-        self.cargo.as_ref()
-    }
 }
 
 /// A transport's `PassengerCargo` as drawing reads it.
-#[cfg(feature = "phobos")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cargo {
     count: u32,
     total_size: i32,
 }
 
-#[cfg(feature = "phobos")]
 impl Cargo {
     pub(crate) fn count(&self) -> u32 {
         self.count
@@ -1444,7 +1499,7 @@ impl Listed {
             listed.ids.push(object.id);
             listed
                 .spans
-                .push(crate::app::presentation::display_members::ScreenSpan::of(
+                .push(crate::app::presentation::display_members::screen_span_of(
                     object,
                 ));
             if object.category() == EntityCategory::Structure {
@@ -1461,7 +1516,7 @@ impl Listed {
 
 /// Every stored object's record, for one world state and local player.
 #[derive(Debug)]
-pub(crate) struct PresentationFrame {
+pub struct PresentationFrame {
     /// In ascending stable-id order.
     objects: Vec<ObjectRecord>,
     /// Each record's stable id, in the same order: what [`Self::object`]
@@ -1494,6 +1549,9 @@ pub(crate) struct PresentationFrame {
     /// Object+88's held canopy identities, copied from GameEntity at capture.
     /// The frame rebuilds this sparse lookup each time; ordinary objects add no entry.
     parachute_animations: crate::util::lookup_hash::LookupMap<u64, u64>,
+    /// Retained vehicle deployment animation ids, copied sparsely at capture
+    /// so animation tinting and lighting never read the detached entity store.
+    deploy_animations: crate::util::lookup_hash::LookupMap<u64, crate::sim::anim_class::AnimId>,
     /// Each control group's members, with the queued assignments
     /// (`Simulation::projected_control_groups`), for the group digits
     /// (`ui_overlays`).
@@ -1511,14 +1569,17 @@ pub(crate) struct PresentationFrame {
 impl PresentationFrame {
     /// Free the frame's 20,000 object records on the pool. The frame holds
     /// none of the match's resources, so a Rules write need not wait for it.
-    pub(crate) fn retire(self: Box<Self>) {
-        crate::sim::parallel::drop_on_pool(self);
+    /// Drop this frame on the worker pool when this is the last strong reference.
+    pub(crate) fn retire(self: std::sync::Arc<Self>) {
+        if let Ok(frame) = std::sync::Arc::try_unwrap(self) {
+            crate::sim::parallel::drop_on_pool(frame);
+        }
     }
 
     /// The records of `runtime`'s objects, as its local player (the
     /// scenario's current house) sees them, with the sidebar's answers for
     /// `sidebar_types`, placing buildings as gamemd draws them.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn capture(
         runtime: &SimRuntime,
         sidebar_types: &crate::app::sidebar_projection::SidebarTypes,
@@ -1530,6 +1591,7 @@ impl PresentationFrame {
             status_rows,
             &LocalLooks::new(),
             false,
+            true,
             HighTerrainLift::Native,
         )
     }
@@ -1544,21 +1606,26 @@ impl PresentationFrame {
         status_rows: bool,
         local_looks: &LocalLooks,
         status_amounts: bool,
+        capture_planning: bool,
         high_terrain: HighTerrainLift,
     ) -> Self {
         let sim = &runtime.simulation;
         let observer_id = sim.session().current_house();
         let observer = observer_id.map(|id| sim.interner().resolve(id));
+        let observer_fog_of_war =
+            observer_id.is_some_and(|viewer| sim.effective_fog_of_war(Some(viewer)));
         let at = Capture {
             runtime,
             sim,
             binary_frame: sim.session().binary_frame(),
             observer,
             observer_id,
+            observer_fog_of_war,
             sidebar_types,
             status_rows,
             local_looks,
             status_amounts,
+            capture_planning,
             high_terrain,
             cells: sim
                 .resolved_terrain()
@@ -1576,22 +1643,26 @@ impl PresentationFrame {
         // captured here.
         let mut display_order = None;
         let mut anim_coords = Default::default();
-        let mut parachute_animations = Default::default();
+        let mut parachute_animations = crate::util::lookup_hash::LookupMap::default();
+        let mut deploy_animations = crate::util::lookup_hash::LookupMap::default();
         let mut control_groups = Default::default();
         let mut records = None;
         let mut scene = None;
         let sort = || display_order = Some(NativeDisplayOrder::from_world(sim, Some(at.rules())));
+        let phobos = at.rules().phobos();
         let gather = || {
             anim_coords = sim.anim_absolute_coords().collect();
-            parachute_animations = sim
-                .entities()
-                .values()
-                .filter_map(|entity| {
-                    entity
-                        .parachute_animation()
-                        .map(|animation| (entity.stable_id(), animation))
-                })
-                .collect();
+            for entity in sim.entities().values() {
+                if let Some(animation) = entity.parachute_animation() {
+                    parachute_animations.insert(entity.stable_id(), animation);
+                }
+                if phobos
+                    && entity.category() == EntityCategory::Unit
+                    && let Some(animation) = entity.deploy_anim()
+                {
+                    deploy_animations.insert(entity.stable_id(), animation);
+                }
+            }
             control_groups = sim.projected_control_groups();
         };
         let record = || {
@@ -1634,6 +1705,7 @@ impl PresentationFrame {
             display_order,
             anim_coords,
             parachute_animations,
+            deploy_animations,
             control_groups,
             scene,
             psychic_detection,
@@ -1641,7 +1713,7 @@ impl PresentationFrame {
         }
     }
 
-    pub(crate) fn object(&self, id: u64) -> Option<&ObjectRecord> {
+    pub fn object(&self, id: u64) -> Option<&ObjectRecord> {
         self.index
             .slot(&self.ids, id)
             .and_then(|slot| self.record_at(slot))
@@ -1663,7 +1735,7 @@ impl PresentationFrame {
 
     /// The Display members of `sim`, filed once for this frame's draws.
     /// `sim` is the world the frame was captured from.
-    pub(crate) fn display_members(
+    pub fn display_members(
         &self,
         sim: &Simulation,
     ) -> &crate::app::presentation::display_members::DisplayMembers {
@@ -1695,6 +1767,11 @@ impl PresentationFrame {
         self.parachute_animations.get(&id).copied()
     }
 
+    /// Retained deployment animation of object `id` at capture.
+    pub(crate) fn deploy_animation(&self, id: u64) -> Option<crate::sim::anim_class::AnimId> {
+        self.deploy_animations.get(&id).copied()
+    }
+
     /// Each control group's members at capture, with the queued assignments
     /// (`Simulation::projected_control_groups`).
     pub(crate) fn control_groups(&self) -> &[Vec<u64>; 10] {
@@ -1716,13 +1793,13 @@ impl PresentationFrame {
     }
 
     /// Every record, in stable-id order.
-    pub(crate) fn objects(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
+    pub fn objects(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
         self.objects.iter()
     }
 
     /// Every building's record, in stable-id order: the [`Self::objects`]
     /// whose category is Structure, found without reading the others.
-    pub(crate) fn structures(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
+    pub fn structures(&self) -> impl ExactSizeIterator<Item = &ObjectRecord> {
         self.structures.iter().map(|&slot| &self.objects[slot])
     }
 
@@ -1750,17 +1827,17 @@ impl ObjectRecord {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl PresentationFrame {
     /// The frame of `sim` under `rules`, for a test that draws a world it
     /// built without a `SimHost`.
-    pub(crate) fn of_test(sim: &Simulation, rules: &crate::rules::ruleset::RuleSet) -> Self {
+    pub fn of_test(sim: &Simulation, rules: &crate::rules::ruleset::RuleSet) -> Self {
         Self::of_test_with_status_rows(sim, rules, false)
     }
 
     /// [`Self::of_test`], capturing VERA's Convenience Help rows when
     /// `status_rows`.
-    pub(crate) fn of_test_with_status_rows(
+    pub fn of_test_with_status_rows(
         sim: &Simulation,
         rules: &crate::rules::ruleset::RuleSet,
         status_rows: bool,

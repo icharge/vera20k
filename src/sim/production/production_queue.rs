@@ -12,7 +12,7 @@ use crate::sim::intern::InternedId;
 use crate::sim::world::Simulation;
 
 use super::PRODUCTION_STEPS;
-use super::factory_lifecycle;
+use super::factory::FactoryHolder;
 use super::production_spawn::{
     ExitArm, dock_exit, exit_arm, held_naval_unit_coord, mark_war_factory_spawn_contact,
     naval_exit_cell,
@@ -156,31 +156,29 @@ pub fn publish_production_changes(
     let Some(owner) = control_projection(&sim.session, &sim.houses).local_command_house() else {
         return;
     };
-    for &visit in effects.production_factories() {
-        if !sim
-            .production
-            .edit_factories()
-            .take_changed_complete(owner, visit)
+    let published = sim
+        .production
+        .collect_published_completions(owner, effects.production_factories());
+    for item in published {
+        if item.first_completion
+            && sim
+                .interner
+                .object_type_in_category(
+                    item.type_id,
+                    item.visit.category.object_category(),
+                    rules,
+                )
+                .is_some_and(|object| object.category == crate::rules::object_type::ObjectCategory::Building)
         {
-            continue;
+            sim.sound_events.emit(crate::sim::world::SimSoundEvent::BuildingComplete {
+                owner,
+                type_id: item.type_id,
+            });
         }
-        factory_lifecycle::publish_completion(
-            &sim.interner,
-            &mut sim.production,
-            &mut sim.sound_events,
-            rules,
-            owner,
-            visit.category,
-        );
-        // StripAI6A8E48 -> SetSidebarTabObject734250 follows every admitted
-        // changed+complete Building, even after once-only accounting/EVA.
-        // Class and BuildCat come from the actual held entity's type.
-        if let Some(stable_id) = factory_lifecycle::active_entity_id(
-            &sim.substrate.entities,
-            &sim.production,
-            owner,
-            visit.category,
-        ) && let Some(entity) = sim.substrate.entities.get(stable_id)
+        if let Some(stable_id) = item
+            .entity_id
+            .filter(|&stable_id| sim.substrate.entities.contains(stable_id))
+            && let Some(entity) = sim.substrate.entities.get(stable_id)
             && entity.category() == EntityCategory::Structure
             && let Some(object_type) = entity_object_type(&sim.interner, entity, rules)
         {
@@ -191,8 +189,6 @@ pub fn publish_production_changes(
                     stable_id,
                 },
             );
-            // Native6A8E4D joins the next visit; Building publication does
-            // not enter the mobile PLACE/request-clear tail.
             continue;
         }
         let Some(record) = encode_place_mobile_record(
@@ -201,7 +197,7 @@ pub fn publish_production_changes(
             &sim.session,
             &sim.houses,
             owner,
-            visit.category,
+            item.visit.category,
             rules,
         ) else {
             continue;
@@ -210,7 +206,7 @@ pub fn publish_production_changes(
             record,
             sim.session.tick(),
         ));
-        effects.clear_production_request(visit.type_id);
+        effects.clear_production_request(item.visit.type_id);
     }
 }
 
@@ -267,7 +263,7 @@ pub(in crate::sim) fn npatch_holds_unfinished_factory(
     rules: &RuleSet,
     producer: u64,
 ) -> bool {
-    rules.npatch_fixes()
+    rules.holds_unfinished_war_factory_exit()
         && entities.get(producer).is_some_and(|entity| {
             entity.in_construction_bstate()
                 && interner
@@ -281,7 +277,7 @@ pub(in crate::sim) fn npatch_holds_unfinished_factory(
 /// their refund/retry/release policies remain with their respective callers.
 /// A Building or Aircraft takes its own class's arm; a Unit or Infantry the
 /// arm its producer's type picks ([`exit_arm`]).
-pub(in crate::sim) fn exit_produced_object(
+pub fn exit_produced_object(
     sim: &mut Simulation,
     rules: &RuleSet,
     producer_id: u64,
@@ -931,13 +927,14 @@ fn exit_at_dock(
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
         &sim.substrate.entities,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.terrain_objects,
         &sim.session,
         &sim.debug_tools,
         &sim.fog,
         &sim.house_alliances,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
         sim.map.overlay_grid.as_ref(),
@@ -1260,6 +1257,7 @@ fn infantry_exit_tail(
         &sim.substrate.occupancy,
         &sim.substrate.raw_cell_occupation,
         &mut sim.substrate.entities,
+        &sim.substrate.miners,
         &mut sim.substrate.call_follow_ups,
         &sim.interner,
         &sim.terrain_objects,
@@ -1333,6 +1331,7 @@ fn infantry_exit_post(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     call_follow_ups: &mut CallFollowUps,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1361,6 +1360,7 @@ fn infantry_exit_post(
         occupancy,
         raw_occupation,
         &mut *entities,
+        miners,
         interner,
         terrain_objects,
         &mut *rng,
@@ -1441,6 +1441,7 @@ fn exit_post(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     rng: &mut SimRng,
@@ -1458,6 +1459,7 @@ fn exit_post(
     let _ = mission_queue_exact(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -1538,6 +1540,7 @@ fn generic_exit_tail(
             &sim.substrate.occupancy,
             &sim.substrate.raw_cell_occupation,
             &mut sim.substrate.entities,
+            &sim.substrate.miners,
             &sim.interner,
             &sim.terrain_objects,
             &mut sim.scenario_rng,
@@ -1724,13 +1727,24 @@ pub fn queue_view_for_owner(sim: &Simulation, rules: &RuleSet, owner: &str) -> V
     let Some(owner_id) = sim.interner.get(owner) else {
         return Vec::new();
     };
-    // (category, stamp, type_id, state, progress); progress feeds only the
-    // test-support view field.
-    let mut items: Vec<(ProductionCategory, u64, InternedId, BuildQueueState, u16)> = Vec::new();
-    for (_, f) in sim.production.factories().holders_insertion_ordered() {
+    // (category, stamp, type_id, state, progress, source); progress feeds
+    // only the test-support view field.
+    let mut items: Vec<(
+        ProductionCategory,
+        u64,
+        InternedId,
+        BuildQueueState,
+        u16,
+        QueueItemSource,
+    )> = Vec::new();
+    for (holder, f) in sim.production.factories().holders_insertion_ordered() {
         if f.owner() != owner_id {
             continue;
         }
+        let source = match holder {
+            FactoryHolder::PlayerBuilding(building, _) => QueueItemSource::Factory(building),
+            _ => QueueItemSource::House,
+        };
         if let Some(obj) = f.object() {
             let state = f.view().cameo_state();
             items.push((
@@ -1739,6 +1753,7 @@ pub fn queue_view_for_owner(sim: &Simulation, rules: &RuleSet, owner: &str) -> V
                 obj.type_id,
                 state,
                 f.progress().min(PRODUCTION_STEPS),
+                source.clone(),
             ));
         }
         for e in f.queue() {
@@ -1748,27 +1763,43 @@ pub fn queue_view_for_owner(sim: &Simulation, rules: &RuleSet, owner: &str) -> V
                 e.type_id,
                 BuildQueueState::Queued,
                 0,
+                source.clone(),
+            ));
+        }
+    }
+    // VERA `PerFactoryQueues=yes`: the orders still waiting for a factory.
+    for demand in sim.production.demands() {
+        if demand.owner() == owner_id {
+            items.push((
+                demand.category(),
+                demand.enqueue_order(),
+                demand.type_id(),
+                BuildQueueState::Queued,
+                0,
+                QueueItemSource::Demand(demand.scope().to_vec()),
             ));
         }
     }
     items.sort_by_key(|&(category, stamp, ..)| (category, stamp));
     items
         .into_iter()
-        .map(|(queue_category, _stamp, type_id, state, _progress)| {
-            let type_str = sim.interner.resolve(type_id);
-            let display_name = rules
-                .object(type_str)
-                .and_then(|obj| obj.name.clone())
-                .unwrap_or_else(|| type_str.to_string());
-            QueueItemView {
-                type_id,
-                display_name,
-                queue_category,
-                state,
-                #[cfg(any(test, feature = "test-support"))]
-                progress: _progress,
-            }
-        })
+        .map(
+            |(queue_category, _stamp, type_id, state, progress, source)| {
+                let type_str = sim.interner.resolve(type_id);
+                let display_name = rules
+                    .object(type_str)
+                    .and_then(|obj| obj.name.clone())
+                    .unwrap_or_else(|| type_str.to_string());
+                QueueItemView::new(
+                    type_id,
+                    display_name,
+                    queue_category,
+                    state,
+                    source,
+                    progress,
+                )
+            },
+        )
         .collect()
 }
 
@@ -1784,18 +1815,40 @@ pub fn ready_buildings_for_owner(
     let Some(owner_id) = interner.get(owner) else {
         return Vec::new();
     };
-    [ProductionCategory::Building, ProductionCategory::Defense]
-        .into_iter()
-        .filter_map(|category| {
-            let factory = production.factories().view(owner_id, category)?;
-            let type_id = factory.complete_object()?.type_id;
-            let type_str = interner.resolve(type_id);
-            let obj = rules.object(type_str)?;
-            Some(ReadyBuildingView {
-                type_id,
-                display_name: obj.name.clone().unwrap_or_else(|| type_str.to_string()),
-                queue_category: category,
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut push_ready = |category: ProductionCategory, type_id: InternedId| {
+        if out
+            .iter()
+            .any(|v: &ReadyBuildingView| v.queue_category == category && v.type_id == type_id)
+        {
+            return;
+        }
+        let type_str = interner.resolve(type_id);
+        let Some(obj) = rules.object(type_str) else {
+            return;
+        };
+        out.push(ReadyBuildingView {
+            type_id,
+            display_name: obj.name.clone().unwrap_or_else(|| type_str.to_string()),
+            queue_category: category,
+        });
+    };
+    for category in [ProductionCategory::Building, ProductionCategory::Defense] {
+        if let Some(type_id) = production
+            .factories()
+            .view(owner_id, category)
+            .and_then(|f| f.complete_object().map(|o| o.type_id))
+        {
+            push_ready(category, type_id);
+        }
+        for (_, factory) in production
+            .factories()
+            .player_building_factories(owner_id, category)
+        {
+            if let Some(object) = factory.view().complete_object() {
+                push_ready(category, object.type_id);
+            }
+        }
+    }
+    out
 }

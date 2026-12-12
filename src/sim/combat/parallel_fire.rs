@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid, SharedCellDummy};
 use crate::rules::infantry_sequence::{action_kind, completion_facing};
+use crate::rules::locomotor_type::LocomotorKind;
 use crate::rules::object_type::ObjectCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::rules::sound_ini::SoundReference;
@@ -28,12 +29,13 @@ use crate::sim::bomb::BombList;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::cloak_disguise::unit_disguise_update_writes_nothing;
 use crate::sim::combat::combat_weapon;
+use crate::sim::combat::combat_weapon::SelectedWeapon;
 use crate::sim::combat::fire_error::FireError;
 use crate::sim::combat::fire_error_world::FireSubject;
 use crate::sim::combat::gattling::{UnitFireOutcome, unit_turret_anim_advances};
 use crate::sim::combat::world_fire::{
-    heal_weapon_drops_target, infantry_fire_frame, shot_target, unit_fire_visit_admitted,
-    unit_reaches_fire_update,
+    heal_weapon_drops_target, infantry_fire_frame, shot_target, unit_fire_visit_admitted_entity,
+    unit_reaches_fire_update_entity,
 };
 use crate::sim::combat::world_receiver::fog_enabled_in;
 use crate::sim::combat::{TargetKind, UnitFacingUpdate, resolve_target_coords, target_coords};
@@ -59,8 +61,9 @@ use crate::sim::movement::infantry_action::{
     in_death_sequence, is_prone, plan_pure_infantry_do_action, sequencer_takes_default_arm,
     uses_jumpjet_locomotor,
 };
+use crate::sim::movement::jumpjet_movement::jumpjet_flight::{STATE_GROUND, STATE_TRANSLATE};
 use crate::sim::movement::locomotor_owner::piggyback_end_admitted;
-use crate::sim::movement::motion_query::{is_moving, is_really_moving_now};
+use crate::sim::movement::motion_query::{is_moving, is_moving_now, is_really_moving_now};
 use crate::sim::movement::navcom::nav_target_coordinate;
 use crate::sim::movement::parallel_pass::{
     MoveCandidate, PostMovePlan, evaluate_post_move_resolved,
@@ -71,7 +74,7 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -94,6 +97,8 @@ pub(crate) struct PostTurnView<'a> {
     pub(crate) hidden_occupation: &'a HiddenOccupationGrid,
     pub(crate) raw_occupation: &'a RawCellOccupationGrid,
     pub(crate) entities: &'a EntityStore,
+    pub(crate) slave_managers: &'a crate::sim::slave_manager::SlaveManagerStore,
+    pub(crate) miners: &'a crate::sim::miner::MinerStore,
     pub(crate) bombs: &'a BombList,
     pub(crate) voxel_anims: &'a VoxelAnimStore,
     pub(crate) interner: &'a StringInterner,
@@ -104,7 +109,7 @@ pub(crate) struct PostTurnView<'a> {
     pub(crate) alliances: &'a HouseAlliances,
     pub(crate) active_wave_links: &'a ActiveWaveLinks,
     pub(crate) object_custom_sounds: &'a BTreeMap<u64, SoundReference>,
-    pub(crate) teams: &'a TeamScriptVm,
+    pub(crate) teams: &'a dyn TeamRoster,
     pub(crate) houses: &'a Houses,
     pub(crate) zone_grid: Option<&'a ZoneGrid>,
     pub(crate) resolved_terrain: Option<&'a ResolvedTerrainGrid>,
@@ -130,6 +135,11 @@ pub(crate) struct FireAnswer {
     pub(crate) target: TargetKind,
     pub(crate) weapon_index: i32,
     pub(crate) code: FireError,
+    /// Phobos `OmniFire.TurnToTarget=`: the Jumpjet locomotor aim the fire
+    /// visit applies before it fires.
+    pub(crate) jumpjet_facing: Option<u16>,
+    /// Phobos `OmniFire.TurnToTarget=` on a non-Jumpjet: the body aim to set.
+    pub(crate) body_facing: Option<u16>,
 }
 
 /// The fire decision offered to the shooter whose deferred Phase 3 visit is
@@ -159,7 +169,7 @@ pub(crate) struct FireAnswer {
 /// answers match. Never saved or hashed; a copy of the world starts without
 /// one.
 #[derive(Debug, Default)]
-pub(crate) struct FireAnswers {
+pub struct FireAnswers {
     /// Gattling tails the passes planned side by side so far
     /// ([`GattlingTail`]), and those that charge the stage, for sim-bench
     /// and tests.
@@ -396,6 +406,8 @@ pub(crate) enum PostTurnPlan {
         clear_ion_lift: bool,
         advance_turret_anim: bool,
         facing_write: Option<PureFacingWrite>,
+        /// Phobos: a firing jumpjet's locomotor facing destination.
+        jumpjet_facing: Option<u16>,
         /// A Gattling that reaches its firing update without firing: what
         /// the update found, for the tail the commit runs after the pure
         /// plans ([`GattlingTail`]), which charges or winds down the stage
@@ -425,6 +437,73 @@ pub(crate) enum PostTurnPlan {
     /// Needs the serial visit, whose fire visit is offered this decision
     /// ([`FireAnswers`]).
     DeferredFire(FireAnswer),
+}
+
+/// Phobos `UnitClass_UpdateFiring_OmniFireTurnToTarget @ 0x00736E6E`:
+/// `GetFireError` must answer OK or REARM, the unit must be turretless,
+/// the selected weapon must be `OmniFire=yes`, the type or global
+/// `OmniFire.TurnToTarget=` must allow it, and the unit must not be moving.
+/// `true` selects the Jumpjet locomotor aim; `false` the body's PrimaryFacing.
+pub(crate) fn omni_fire_turn(
+    entity: &GameEntity,
+    obj: &crate::rules::object_type::ObjectType,
+    selected: Option<&SelectedWeapon<'_>>,
+    rules: &RuleSet,
+    speed_rules: SpeedRules<'_>,
+    binary_frame: u32,
+    code: FireError,
+    target: (u16, u16, SimFixed, SimFixed),
+) -> Option<(bool, u16)> {
+    if !matches!(code, FireError::Ok | FireError::Rearm) {
+        return None;
+    }
+    // Phobos `FootExt::CannotMove`: a stationary Vehicle turns neither its
+    // hull nor a Jumpjet's locomotion facing, even for OmniFire.
+    if rules.fixed_vehicle_for(obj) {
+        return None;
+    }
+    if code == FireError::Rearm && !rules.no_turret_track_target_for(obj) {
+        return None;
+    }
+    let weapon = selected?.weapon;
+    if !weapon.omni_fire
+        || !rules.phobos()
+        || !weapon
+            .omni_fire_turn_to_target
+            .unwrap_or(rules.general.omni_fire_turn_to_target)
+        || is_moving_now(entity, speed_rules, binary_frame)
+        || entity.is_warping_in()
+        || obj.turret_spins
+        || obj.has_turret
+    {
+        return None;
+    }
+    if (obj.deploy_fire || obj.deploy_fire_weapon == selected?.index)
+        && entity.mission.current().known() == Some(crate::sim::mission::MissionType::Unload)
+    {
+        return None;
+    }
+    let jumpjet = entity
+        .locomotor
+        .as_ref()
+        .is_some_and(|locomotor| locomotor.active_kind() == LocomotorKind::Jumpjet);
+    let facing = facing_toward_lepton(
+        entity.position.rx(),
+        entity.position.ry(),
+        entity.position.sub_x(),
+        entity.position.sub_y(),
+        target.0,
+        target.1,
+        target.2,
+        target.3,
+    );
+    // Native compares `GetRealFacing()` before writing the facing. `set`
+    // is already a no-op for an equal desired word; this keeps the
+    // non-Jumpjet answer from being reported as a turn at all.
+    if !jumpjet && entity.body_facing.current(binary_frame) == facing {
+        return None;
+    }
+    Some((jumpjet, facing))
 }
 
 /// Evaluate all Phase 3 `MoveCandidate` entries in parallel inside
@@ -465,65 +544,73 @@ pub(crate) fn compute_post_move_and_turn_batch(
     let speed_rules = SpeedRules::new(view.rules, view.interner, view.houses);
     let air_enabled = view.rules.ares();
     let binary_frame = view.session.binary_frame();
-    crate::sim::parallel::filter_map_indices(candidates.len(), |idx| {
-        let candidate = candidates[idx];
-        let dead_post_move = PostMovePlan {
-            slot: None,
-            body_frame_due: false,
-            move_sound: MoveSoundPlan::NoOp,
-        };
-        if ended[idx] {
-            return Some((dead_post_move, PostTurnPlan::Deferred));
-        }
-        let Some((slot, entity)) = view.entities.get_at_slot(candidate.slot, candidate.id) else {
-            return Some((dead_post_move, PostTurnPlan::Deferred));
-        };
-        if entity.death.is_dying() || !entity.lifecycle.object_alive() {
-            return Some((dead_post_move, PostTurnPlan::Deferred));
-        }
-        let (post_move, quiet_after_post_move, move_sound_active_after) =
-            evaluate_post_move_resolved(
-                view.entities,
-                view.interner,
-                view.resolved_terrain,
-                view.dummy,
-                binary_frame,
-                view.rules,
-                speed_rules,
-                air_enabled,
-                candidate,
-                slot,
-                entity,
-                admitted[idx],
-            );
-        let post_turn = if cfg!(feature = "debug-tools") {
-            PostTurnPlan::Deferred
-        } else {
-            let (plan, stamped, touched) = view.dummy.detached_touches(|| {
-                compute_post_turn_one_resolved(
-                    view,
-                    candidate.id,
+    crate::sim::parallel::map_indices_with_worker_init(
+        candidates.len(),
+        || view.dummy.detach(),
+        |detached, idx| {
+            if let Some(ahead) = candidates.get(idx + 4) {
+                view.entities.warm_at_slot(ahead.slot);
+            }
+            let candidate = candidates[idx];
+            let dead_post_move = PostMovePlan {
+                slot: None,
+                body_frame_due: false,
+                move_sound: MoveSoundPlan::NoOp,
+            };
+            if ended[idx] {
+                return (dead_post_move, PostTurnPlan::Deferred);
+            }
+            let Some((slot, entity)) = view.entities.get_at_slot(candidate.slot, candidate.id)
+            else {
+                return (dead_post_move, PostTurnPlan::Deferred);
+            };
+            if entity.death.is_dying() || !entity.lifecycle.object_alive() {
+                return (dead_post_move, PostTurnPlan::Deferred);
+            }
+            let (post_move, quiet_after_post_move, move_sound_active_after) =
+                evaluate_post_move_resolved(
+                    view.entities,
+                    view.interner,
+                    view.resolved_terrain,
+                    detached,
+                    binary_frame,
+                    view.rules,
+                    speed_rules,
+                    air_enabled,
+                    candidate,
                     slot,
                     entity,
-                    quiet_after_post_move,
-                    move_sound_active_after,
-                    speed_rules,
-                    switches,
-                )
-            });
-            match plan {
-                _ if stamped => PostTurnPlan::Deferred,
-                PostTurnPlan::DeferredFire(_) if touched => PostTurnPlan::Deferred,
-                PostTurnPlan::DeferredFire(answer)
-                    if !answer_reads_only_stamped(view, entity, &answer) =>
-                {
-                    PostTurnPlan::Deferred
+                    admitted[idx],
+                );
+            let post_turn = if cfg!(feature = "debug-tools") {
+                PostTurnPlan::Deferred
+            } else {
+                let (plan, stamped, touched) = detached.scope_touches(|| {
+                    compute_post_turn_one_resolved(
+                        view,
+                        candidate.id,
+                        slot,
+                        entity,
+                        quiet_after_post_move,
+                        move_sound_active_after,
+                        speed_rules,
+                        switches,
+                    )
+                });
+                match plan {
+                    _ if stamped => PostTurnPlan::Deferred,
+                    PostTurnPlan::DeferredFire(_) if touched => PostTurnPlan::Deferred,
+                    PostTurnPlan::DeferredFire(answer)
+                        if !answer_reads_only_stamped(view, entity, &answer) =>
+                    {
+                        PostTurnPlan::Deferred
+                    }
+                    plan => plan,
                 }
-                plan => plan,
-            }
-        };
-        Some((post_move, post_turn))
-    })
+            };
+            (post_move, post_turn)
+        },
+    )
 }
 
 /// Evaluate all Phase 3 candidates in parallel inside `SharedCellDummy::`
@@ -604,6 +691,7 @@ pub(crate) fn apply_pure_post_turn_batch(
                 clear_ion_lift,
                 advance_turret_anim,
                 facing_write,
+                jumpjet_facing,
                 gattling,
                 disguiser: _,
             } => {
@@ -624,6 +712,13 @@ pub(crate) fn apply_pure_post_turn_batch(
                 }
                 if let Some(write) = facing_write {
                     entities.apply_pure_unit_facing_at_slot(slot, candidate.id, write);
+                }
+                if let Some(facing) = jumpjet_facing
+                    && let Some(locomotor) = entities
+                        .get_mut(candidate.id)
+                        .and_then(|entity| entity.locomotor.as_mut())
+                {
+                    locomotor.aim_jumpjet_facing(facing, binary_frame);
                 }
             }
             PostTurnPlan::PureInfantry {
@@ -870,7 +965,10 @@ fn compute_pure_unit(
     }
     if !quiet
         && !native_mission_is_harvest(entity)
-        && entity.miner().is_some_and(|miner| miner.harvesting())
+        && view
+            .miners
+            .get(stable_id)
+            .is_some_and(|miner| miner.harvesting())
     {
         return PostTurnPlan::Deferred;
     }
@@ -904,7 +1002,7 @@ fn compute_pure_unit(
                 view.houses,
                 view.ext_modules,
                 entity.owner(),
-                vera20k_wasm_ext::DOMAIN_FORCES,
+                vera20k_wasm_ext_abi::DOMAIN_FORCES,
             )
         {
             return PostTurnPlan::Deferred;
@@ -923,12 +1021,13 @@ fn compute_pure_unit(
     }
 
     let clear_ion_lift = view.entities.ion_blast_lift_pixels_at(slot) != 0;
-    if quiet || !unit_fire_visit_admitted(view.entities, stable_id) {
+    if quiet || !unit_fire_visit_admitted_entity(entity) {
         return PostTurnPlan::PureUnit {
             slot,
             clear_ion_lift,
             advance_turret_anim: false,
             facing_write: None,
+            jumpjet_facing: None,
             gattling: None,
             disguiser,
         };
@@ -941,6 +1040,7 @@ fn compute_pure_unit(
     let mut fire_code: Option<FireError> = None;
     let mut pre_barrel_dest: Option<u16> = None;
     let mut fire_hull: Option<u16> = None;
+    let mut jumpjet_facing: Option<u16> = None;
 
     if let Some(target) = shot_target(entity, None) {
         let sonic_blocked = view.active_wave_links.wave_of(stable_id).is_some()
@@ -948,17 +1048,18 @@ fn compute_pure_unit(
                 .and_then(|record| record.weapon(view.rules))
                 .is_some_and(|weapon| weapon.is_sonic);
         if !sonic_blocked {
-            let Some((target_rx, target_ry, target_sub_x, target_sub_y)) =
-                resolve_live_target_coords(view, target)
+            let Some(((target_rx, target_ry, target_sub_x, target_sub_y), resolved_entity)) =
+                resolve_live_target(view, target)
             else {
                 return PostTurnPlan::Deferred;
             };
-            let Some((weapon_index, selected)) = combat_weapon::select_weapon_against(
+            let Some((weapon_index, selected)) = combat_weapon::select_weapon_against_resolved(
                 view.rules,
                 entity,
                 obj,
                 &combat_weapon::attacker_facts(entity, obj),
                 Some(&target),
+                resolved_entity,
                 view.entities,
                 view.terrain_objects,
                 view.overlay_grid,
@@ -990,24 +1091,67 @@ fn compute_pure_unit(
                 target: Some(target),
                 weapon_index,
             };
-            let code = subject.fire_error(true);
+            let code = subject.fire_error_with_resolved_hints(
+                Some(slot),
+                resolved_entity,
+                selected
+                    .as_ref()
+                    .map(|s| (s.index, s.weapon, Some(s.warhead))),
+                true,
+            );
             if let Some(web) = selected
                 .as_ref()
                 .and_then(|selected| selected.warhead.webby())
-                && let TargetKind::Entity(target_id) = target
-                && view
-                    .entities
-                    .get(target_id)
-                    .is_some_and(|target| target.web_outlasts_quarter(now, web.duration))
+                && resolved_entity
+                    .is_some_and(|(target, _)| target.web_outlasts_quarter(now, web.duration))
             {
                 return PostTurnPlan::Deferred;
             }
+            let jumpjet_loco = entity
+                .locomotor
+                .as_ref()
+                .is_some_and(|locomotor| locomotor.active_kind() == LocomotorKind::Jumpjet);
+            let omni_turn = omni_fire_turn(
+                entity,
+                obj,
+                selected.as_ref(),
+                view.rules,
+                crate::sim::movement::SpeedRules::new(view.rules, view.interner, view.houses),
+                binary_frame,
+                code,
+                (target_rx, target_ry, target_sub_x, target_sub_y),
+            );
+            let (omni_jumpjet_facing, omni_body_facing) = match omni_turn {
+                Some((true, facing)) => (Some(facing), None),
+                Some((false, facing)) => (None, Some(facing)),
+                None => (None, None),
+            };
             match code {
-                FireError::Ok | FireError::Cant => {
+                FireError::Ok => {
                     return PostTurnPlan::DeferredFire(FireAnswer {
                         target,
                         weapon_index,
                         code,
+                        jumpjet_facing: omni_jumpjet_facing,
+                        body_facing: omni_body_facing,
+                    });
+                }
+                FireError::Rearm if omni_turn.is_some() => {
+                    return PostTurnPlan::DeferredFire(FireAnswer {
+                        target,
+                        weapon_index,
+                        code,
+                        jumpjet_facing: omni_jumpjet_facing,
+                        body_facing: omni_body_facing,
+                    });
+                }
+                FireError::Cant => {
+                    return PostTurnPlan::DeferredFire(FireAnswer {
+                        target,
+                        weapon_index,
+                        code,
+                        jumpjet_facing: None,
+                        body_facing: None,
                     });
                 }
                 FireError::Cloaked => {
@@ -1038,12 +1182,46 @@ fn compute_pure_unit(
                         target_sub_x,
                         target_sub_y,
                     );
-                    if entity.barrel_facing.is_some() {
-                        pre_barrel_dest = Some(dir);
-                    } else if entity.navigation.nav_com().is_none()
+                    if jumpjet_loco {
+                        // Phobos `UnitClass_UpdateFiring_FireErrorIsFACING
+                        // @ 0x00736F78`: the `Turret && !HasTurret` arm is the
+                        // turreted arm because `UnitTypeClass::ReadINI
+                        // @ 0x00747759` writes `HasTurret = !Turret`. It writes
+                        // only SecondaryFacing. The turretless jumpjet arm turns
+                        // off Cruising, Grounded also turns the body, and the
+                        // turretless ordinary arm writes body and secondary
+                        // only while stationary with no destination.
+                        if obj.has_turret {
+                            if entity.barrel_facing.is_some() {
+                                pre_barrel_dest = Some(dir);
+                            }
+                        } else {
+                            let phase = entity
+                                .locomotor
+                                .as_ref()
+                                .and_then(|locomotor| locomotor.jumpjet_runtime())
+                                .map(|runtime| runtime.phase());
+                            if phase != Some(STATE_TRANSLATE) {
+                                jumpjet_facing = Some(dir);
+                                if phase == Some(STATE_GROUND) {
+                                    fire_hull = Some(dir);
+                                }
+                                if entity.barrel_facing.is_some() {
+                                    pre_barrel_dest = Some(dir);
+                                }
+                            }
+                        }
+                    } else if !obj.has_turret
+                        && entity.navigation.nav_com().is_none()
                         && is_moving(entity) != Some(true)
                     {
+                        // The non-locomotor arm of the same hook writes the
+                        // body and the secondary only while stationary with
+                        // no destination; it applies to turretless units.
                         fire_hull = Some(dir);
+                        if entity.barrel_facing.is_some() {
+                            pre_barrel_dest = Some(dir);
+                        }
                     }
                 }
                 FireError::Ammo
@@ -1066,7 +1244,7 @@ fn compute_pure_unit(
     } else {
         UnitFireOutcome::NoTarget
     };
-    let reaches_update = unit_reaches_fire_update(view.entities, stable_id);
+    let reaches_update = unit_reaches_fire_update_entity(entity);
     // A Gattling's tail advances `+0x148` by the value its stage call
     // leaves, so the commit's tail decides it.
     let gattling = (obj.is_gattling && reaches_update).then_some(outcome);
@@ -1097,6 +1275,8 @@ fn compute_pure_unit(
         &facing,
         obj.turret_rot,
         binary_frame,
+        view.rules.ra2(),
+        view.rules.fixed_vehicle_for(obj),
     );
     // A Drive or Ship unit whose hull turns is moving
     // (`DriveLocomotionClass::Is_Moving_Now`), and a mover is not ready to
@@ -1119,6 +1299,7 @@ fn compute_pure_unit(
         clear_ion_lift,
         advance_turret_anim,
         facing_write,
+        jumpjet_facing,
         gattling,
         disguiser,
     }
@@ -1139,6 +1320,7 @@ fn queued_mission_commences_after_move(
         && crate::sim::mission::authority::queued_mission_commences(
             view.occupancy,
             view.entities,
+            &view.miners,
             view.interner,
             view.houses,
             view.resolved_terrain,
@@ -1229,10 +1411,7 @@ fn compute_pure_infantry(
         }
         let decays = crate::sim::infantry::can_decay_fear(obj);
         let next_fear = if decays { fear - 1 } else { fear };
-        if !ares_form
-            && next_fear == 0
-            && entity.ammo().is_some_and(|ammo| ammo.current() == 0)
-        {
+        if !ares_form && next_fear == 0 && entity.ammo().is_some_and(|ammo| ammo.current() == 0) {
             // Non-Ares empty-ammo refill when fear crosses 0 (`0x005200E1`).
             return PostTurnPlan::Deferred;
         }
@@ -1276,9 +1455,9 @@ fn compute_pure_infantry(
                 clear_firing_latch = true;
             }
             Some(target) => {
-                if resolve_live_target_coords(view, target).is_none() {
+                let Some((_, resolved_entity)) = resolve_live_target(view, target) else {
                     return PostTurnPlan::Deferred;
-                }
+                };
                 let prone = infantry.is_prone();
                 let stage_val = stage.value();
                 if stage_val != infantry_fire_frame(obj, sequences, 0, prone)
@@ -1300,20 +1479,23 @@ fn compute_pure_infantry(
                     // Neither weapon fires on this stage and selection is quiet:
                     // fire visit is a no-op; continue straight to sequencer.
                 } else {
-                    let Some((weapon_index, _)) = combat_weapon::select_weapon_against(
-                        view.rules,
-                        entity,
-                        obj,
-                        &combat_weapon::attacker_facts(entity, obj),
-                        Some(&target),
-                        view.entities,
-                        view.terrain_objects,
-                        view.overlay_grid,
-                        binary_frame,
-                        view.interner,
-                        view.resolved_terrain,
-                        fog_enabled.then_some(view.alliances),
-                    ) else {
+                    let Some((weapon_index, selected)) =
+                        combat_weapon::select_weapon_against_resolved(
+                            view.rules,
+                            entity,
+                            obj,
+                            &combat_weapon::attacker_facts(entity, obj),
+                            Some(&target),
+                            resolved_entity,
+                            view.entities,
+                            view.terrain_objects,
+                            view.overlay_grid,
+                            binary_frame,
+                            view.interner,
+                            view.resolved_terrain,
+                            fog_enabled.then_some(view.alliances),
+                        )
+                    else {
                         return PostTurnPlan::Deferred;
                     };
                     if stage_val == infantry_fire_frame(obj, sequences, weapon_index, prone) {
@@ -1338,11 +1520,20 @@ fn compute_pure_infantry(
                             target: Some(target),
                             weapon_index,
                         }
-                        .fire_error(true);
+                        .fire_error_with_resolved_hints(
+                            Some(slot),
+                            resolved_entity,
+                            selected
+                                .as_ref()
+                                .map(|s| (s.index, s.weapon, Some(s.warhead))),
+                            true,
+                        );
                         return PostTurnPlan::DeferredFire(FireAnswer {
                             target,
                             weapon_index,
                             code,
+                            jumpjet_facing: None,
+                            body_facing: None,
                         });
                     }
                     // Selected weapon does not fire on this stage: no-op fire visit.
@@ -1350,15 +1541,16 @@ fn compute_pure_infantry(
             }
         }
     } else if let Some(target) = shot_target(entity, None) {
-        if resolve_live_target_coords(view, target).is_none() {
+        let Some((_, resolved_entity)) = resolve_live_target(view, target) else {
             return PostTurnPlan::Deferred;
-        }
-        let Some((weapon_index, selected)) = combat_weapon::select_weapon_against(
+        };
+        let Some((weapon_index, selected)) = combat_weapon::select_weapon_against_resolved(
             view.rules,
             entity,
             obj,
             &combat_weapon::attacker_facts(entity, obj),
             Some(&target),
+            resolved_entity,
             view.entities,
             view.terrain_objects,
             view.overlay_grid,
@@ -1390,7 +1582,14 @@ fn compute_pure_infantry(
             target: Some(target),
             weapon_index,
         };
-        match subject.fire_error(true) {
+        match subject.fire_error_with_resolved_hints(
+            Some(slot),
+            resolved_entity,
+            selected
+                .as_ref()
+                .map(|s| (s.index, s.weapon, Some(s.warhead))),
+            true,
+        ) {
             // The fire visit's first ask (`0x005206F3`); the second, after
             // the firing action, reads the state the action leaves.
             FireError::Ok => {
@@ -1398,6 +1597,8 @@ fn compute_pure_infantry(
                     target,
                     weapon_index,
                     code: FireError::Ok,
+                    jumpjet_facing: None,
+                    body_facing: None,
                 });
             }
             FireError::Cloaked => {
@@ -1461,6 +1662,7 @@ fn compute_pure_infantry(
             sequences,
             obj.movement_zone,
             obj.crawls,
+            view.rules.ra2(),
             next_fear,
             view.session.game_options(),
             || {
@@ -1514,6 +1716,7 @@ fn compute_pure_infantry(
             view.occupancy,
             view.raw_occupation,
             view.entities,
+            view.slave_managers,
             view.interner,
             view.terrain_objects,
             view.session,
@@ -1586,6 +1789,7 @@ fn compute_pure_infantry(
                 sequences,
                 obj.movement_zone,
                 obj.crawls,
+                view.rules.ra2(),
                 next_fear,
                 view.session.game_options(),
                 || {
@@ -1617,6 +1821,7 @@ fn compute_pure_infantry(
             view.occupancy,
             view.hidden_occupation,
             view.entities,
+            view.slave_managers,
             view.bombs,
             view.voxel_anims,
             view.interner,
@@ -1655,39 +1860,48 @@ fn compute_pure_infantry(
     }
 }
 
-fn resolve_live_target_coords(
-    view: &PostTurnView<'_>,
+#[allow(clippy::type_complexity)]
+fn resolve_live_target<'a>(
+    view: &PostTurnView<'a>,
     target: TargetKind,
-) -> Option<(u16, u16, SimFixed, SimFixed)> {
-    let data = match target {
-        TargetKind::Entity(target_id) => view
-            .entities
-            .get(target_id)
-            .map(|t| {
-                let (rx, ry, sx, sy) = target_coords(t);
-                (rx, ry, sx, sy, t.health.current())
-            })
-            .or_else(|| {
-                let t = view.terrain_objects.objects().get(&target_id)?;
-                let (rx, ry, sx, sy) = resolve_target_coords(
-                    &target,
-                    view.entities,
-                    view.terrain_objects,
-                    view.resolved_terrain,
-                )?;
-                Some((rx, ry, sx, sy, t.health()))
-            }),
-        TargetKind::Cell(..) => resolve_target_coords(
-            &target,
-            view.entities,
-            view.terrain_objects,
-            view.resolved_terrain,
-        )
-        .map(|(rx, ry, sx, sy)| (rx, ry, sx, sy, 1i32)),
-    };
-    match data {
-        Some((rx, ry, sx, sy, hp)) if hp > 0 => Some((rx, ry, sx, sy)),
-        _ => None,
+) -> Option<(
+    (u16, u16, SimFixed, SimFixed),
+    Option<(
+        &'a GameEntity,
+        Option<&'a crate::rules::object_type::ObjectType>,
+    )>,
+)> {
+    match target {
+        TargetKind::Entity(target_id) => {
+            if let Some(t) = view.entities.get(target_id) {
+                if t.health.current() <= 0 {
+                    return None;
+                }
+                let coords = target_coords(t);
+                let obj = view.interner.object_type(t.type_ref(), view.rules);
+                return Some((coords, Some((t, obj))));
+            }
+            let t = view.terrain_objects.objects().get(&target_id)?;
+            if t.health() <= 0 {
+                return None;
+            }
+            let coords = resolve_target_coords(
+                &target,
+                view.entities,
+                view.terrain_objects,
+                view.resolved_terrain,
+            )?;
+            Some((coords, None))
+        }
+        TargetKind::Cell(..) => {
+            let coords = resolve_target_coords(
+                &target,
+                view.entities,
+                view.terrain_objects,
+                view.resolved_terrain,
+            )?;
+            Some((coords, None))
+        }
     }
 }
 
@@ -1709,6 +1923,8 @@ pub(crate) fn view_for_test<'a>(
         raw_occupation: &sim.substrate.raw_cell_occupation,
         hidden_occupation: &sim.substrate.hidden_occupation,
         entities: &sim.substrate.entities,
+        slave_managers: &sim.substrate.slave_managers,
+        miners: &sim.substrate.miners,
         bombs: &sim.bombs,
         voxel_anims: &sim.substrate.voxel_anims,
         interner: &sim.interner,
@@ -1719,7 +1935,7 @@ pub(crate) fn view_for_test<'a>(
         alliances: &sim.house_alliances,
         active_wave_links: &sim.active_wave_links,
         object_custom_sounds: custom_sounds,
-        teams: &sim.team_script_vm,
+        teams: &*sim.team_script_vm,
         houses: &sim.houses,
         zone_grid: sim.map.zone_grid.as_ref(),
         resolved_terrain: sim.map.resolved_terrain.as_ref(),
@@ -1777,14 +1993,19 @@ mod tests {
     use crate::sim::world::Simulation;
 
     fn combat_rules() -> RuleSet {
-        RuleSet::from_ini(&clear_ground_ini(
+        combat_rules_with("")
+    }
+
+    /// [`combat_rules`] with `patch`'s keys laid over its sections.
+    fn combat_rules_with(patch: &str) -> RuleSet {
+        let mut ini = clear_ground_ini(
             "[Warheads]\n0=AP\n\
              [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
              [Projectiles]\n0=Cannon\n\
              [Cannon]\nSpeed=40\n\
              [Weapons]\n0=105mm\n\
              [105mm]\nDamage=50\nROF=60\nRange=6\nProjectile=Cannon\nWarhead=AP\nSpeed=40\n\
-             [VehicleTypes]\n0=MTNK\n1=SEC_ONLY\n2=NO_TURR\n3=INVIS\n4=FAST_HULL\n\
+             [VehicleTypes]\n0=MTNK\n1=SEC_ONLY\n2=NO_TURR\n3=INVIS\n4=FAST_HULL\n5=JET\n6=JETT\n\
              [InfantryTypes]\n0=E1\n\
              [BuildingTypes]\n0=GAPOWR\n\
              [GAPOWR]\nStrength=750\nArmor=wood\nFoundation=2x2\nPower=100\n\
@@ -1798,9 +2019,179 @@ mod tests {
              SpeedType=Track\nMovementZone=Normal\nLocomotor={4A582741-9839-11D1-B709-00A024DDAFD1}\n\
              [FAST_HULL]\nStrength=300\nArmor=heavy\nSpeed=6\nROT=10\nTurret=no\nPrimary=105mm\n\
              SpeedType=Track\nMovementZone=Normal\nLocomotor={4A582741-9839-11D1-B709-00A024DDAFD1}\n\
+             [JET]\nStrength=300\nArmor=heavy\nSpeed=6\nROT=5\nTurret=no\nPrimary=105mm\n\
+             SpeedType=Hover\nMovementZone=Normal\nLocomotor={92612C46-F71F-11D1-AC9F-006008055BB5}\n\
+             [JETT]\nStrength=300\nArmor=heavy\nSpeed=6\nROT=5\nTurret=yes\nPrimary=105mm\n\
+             SpeedType=Hover\nMovementZone=Normal\nLocomotor={92612C46-F71F-11D1-AC9F-006008055BB5}\n\
              [E1]\nStrength=125\nArmor=none\nSpeed=4\nLocomotor={4A582744-9839-11D1-B709-00A024DDAFD1}\n",
-        ))
-        .expect("parse combat rules")
+        );
+        ini.merge(&crate::rules::ini_parser::IniFile::from_str(patch));
+        RuleSet::from_ini(&ini).expect("parse combat rules")
+    }
+
+    #[test]
+    fn omni_fire_turn_selects_body_for_stationary_omni_weapon() {
+        let rules = combat_rules_with("[105mm]\nOmniFire=yes\nOmniFire.TurnToTarget=yes\n");
+        assert!(rules.phobos(), "OmniFire.TurnToTarget turns Phobos on");
+        let mut sim = rival_arena(&rules, 0x42);
+        let shooter = sim
+            .spawn_object("NO_TURR", "Americans", 10, 10, 0, &rules)
+            .expect("spawn shooter");
+        let victim = sim
+            .spawn_object("MTNK", "Russians", 12, 10, 0, &rules)
+            .expect("spawn victim");
+        let entity = sim.substrate.entities.get(shooter).expect("shooter entity");
+        let target = sim.substrate.entities.get(victim).expect("victim entity");
+        let weapon = rules.weapon("105mm").expect("105mm");
+        let obj = rules.object("NO_TURR").expect("NO_TURR");
+        let selected = SelectedWeapon {
+            weapon_id: "105mm",
+            weapon,
+            warhead: rules.weapon_warhead(weapon).expect("105mm warhead"),
+            slot: combat_weapon::WeaponSlot::Primary,
+            index: 0,
+            air_garrison: None,
+        };
+        let from = (
+            entity.position.rx(),
+            entity.position.ry(),
+            entity.position.sub_x(),
+            entity.position.sub_y(),
+        );
+        let to = (
+            target.position.rx(),
+            target.position.ry(),
+            target.position.sub_x(),
+            target.position.sub_y(),
+        );
+        let dir = facing_toward_lepton(from.0, from.1, from.2, from.3, to.0, to.1, to.2, to.3);
+        let speed_rules = crate::sim::movement::SpeedRules::new(&rules, &sim.interner, &sim.houses);
+        assert_eq!(
+            omni_fire_turn(
+                entity,
+                obj,
+                Some(&selected),
+                &rules,
+                speed_rules,
+                sim.session.binary_frame(),
+                FireError::Ok,
+                to
+            ),
+            Some((false, dir))
+        );
+    }
+
+    /// Phobos `NoTurret.TrackTarget=` is a UnitType override of the global
+    /// `[General]` default; only a Rearm answer uses it.
+    #[test]
+    fn omni_fire_rearm_uses_the_type_no_turret_override() {
+        let rules = combat_rules_with(
+            "[105mm]\nOmniFire=yes\nOmniFire.TurnToTarget=yes\n\
+             [NO_TURR]\nNoTurret.TrackTarget=yes\n",
+        );
+        let default_rules = combat_rules_with("[105mm]\nOmniFire=yes\nOmniFire.TurnToTarget=yes\n");
+        assert!(!default_rules.general.no_turret_track_target);
+        assert_eq!(
+            default_rules
+                .object("NO_TURR")
+                .expect("NO_TURR")
+                .no_turret_track_target,
+            None
+        );
+        let mut sim = rival_arena(&rules, 0x43);
+        let shooter = sim
+            .spawn_object("NO_TURR", "Americans", 10, 10, 0, &rules)
+            .expect("spawn shooter");
+        let victim = sim
+            .spawn_object("MTNK", "Russians", 12, 10, 0, &rules)
+            .expect("spawn victim");
+        let entity = sim.substrate.entities.get(shooter).expect("shooter entity");
+        let target_entity = sim.substrate.entities.get(victim).expect("victim entity");
+        let weapon = rules.weapon("105mm").expect("105mm");
+        let obj = rules.object("NO_TURR").expect("NO_TURR");
+        let selected = SelectedWeapon {
+            weapon_id: "105mm",
+            weapon,
+            warhead: rules.weapon_warhead(weapon).expect("105mm warhead"),
+            slot: combat_weapon::WeaponSlot::Primary,
+            index: 0,
+            air_garrison: None,
+        };
+        let to = (
+            target_entity.position.rx(),
+            target_entity.position.ry(),
+            target_entity.position.sub_x(),
+            target_entity.position.sub_y(),
+        );
+        let dir = facing_toward_lepton(
+            entity.position.rx(),
+            entity.position.ry(),
+            entity.position.sub_x(),
+            entity.position.sub_y(),
+            to.0,
+            to.1,
+            to.2,
+            to.3,
+        );
+        let speed_rules = crate::sim::movement::SpeedRules::new(&rules, &sim.interner, &sim.houses);
+        assert_eq!(
+            omni_fire_turn(
+                entity,
+                obj,
+                Some(&selected),
+                &rules,
+                speed_rules,
+                sim.session.binary_frame(),
+                FireError::Rearm,
+                to
+            ),
+            Some((false, dir))
+        );
+    }
+
+    #[test]
+    fn omni_fire_turn_skips_a_turreted_unit() {
+        let rules = combat_rules_with("[105mm]\nOmniFire=yes\nOmniFire.TurnToTarget=yes\n");
+        let mut sim = rival_arena(&rules, 0x43);
+        let shooter = sim
+            .spawn_object("MTNK", "Americans", 10, 10, 0, &rules)
+            .expect("spawn shooter");
+        let victim = sim
+            .spawn_object("MTNK", "Russians", 12, 10, 0, &rules)
+            .expect("spawn victim");
+        let entity = sim.substrate.entities.get(shooter).expect("shooter entity");
+        let target_entity = sim.substrate.entities.get(victim).expect("victim entity");
+        let weapon = rules.weapon("105mm").expect("105mm");
+        let obj = rules.object("MTNK").expect("MTNK");
+        let selected = SelectedWeapon {
+            weapon_id: "105mm",
+            weapon,
+            warhead: rules.weapon_warhead(weapon).expect("105mm warhead"),
+            slot: combat_weapon::WeaponSlot::Primary,
+            index: 0,
+            air_garrison: None,
+        };
+        let to = (
+            target_entity.position.rx(),
+            target_entity.position.ry(),
+            target_entity.position.sub_x(),
+            target_entity.position.sub_y(),
+        );
+        let speed_rules = crate::sim::movement::SpeedRules::new(&rules, &sim.interner, &sim.houses);
+        assert_eq!(
+            omni_fire_turn(
+                entity,
+                obj,
+                Some(&selected),
+                &rules,
+                speed_rules,
+                sim.session.binary_frame(),
+                FireError::Ok,
+                to
+            ),
+            None,
+            "native OmniFireTurnToTarget returns for a Turret=yes unit"
+        );
     }
 
     #[test]
@@ -1937,6 +2328,8 @@ mod tests {
                 target: TargetKind::Entity(victim),
                 weapon_index: 0,
                 code: FireError::Ok,
+                jumpjet_facing: None,
+                body_facing: None,
             })
         );
     }
@@ -1959,6 +2352,8 @@ mod tests {
             target: TargetKind::Entity(victim),
             weapon_index: 0,
             code: FireError::Ok,
+            jumpjet_facing: None,
+            body_facing: None,
         };
         let entities = &mut sim.substrate.entities;
         let mut answers = FireAnswers::default();
@@ -2033,6 +2428,8 @@ mod tests {
                 target: TargetKind::Entity(target),
                 weapon_index: 0,
                 code: FireError::Ok,
+                jumpjet_facing: None,
+                body_facing: None,
             };
             let shooter = sim.substrate.entities.get(shooter).expect("shooter");
             answer_reads_only_stamped(&view, shooter, &answer)
@@ -2047,9 +2444,18 @@ mod tests {
         assert!(!offered(&sim, victim), "a tank on a bridge deck");
     }
 
-    #[test]
-    fn turret_turning_tank_matches_serial_apply_unit_facing() {
-        let rules = combat_rules();
+    /// A turning turret must reach the same facing and latch through the pure
+    /// batch and the serial fire visit, in both engine modes. The
+    /// `TurretSpins` runs reach the mode-dependent step: YR's spin arm Sets at
+    /// `ROT=` (`0x00736BDD`) and RA2's Snaps (game.exe `0x006FB9D0`), so a
+    /// path that lost the mode would disagree with the other.
+    fn turret_turning_tank_parity(ra2: bool, spins: bool) {
+        let mut rules = combat_rules_with(if spins {
+            "[MTNK]\nTurretSpins=yes\n"
+        } else {
+            ""
+        });
+        rules.set_ra2_for_test(ra2);
         let mut sim_par = rival_arena(&rules, 0x43);
         let mut sim_ser = rival_arena(&rules, 0x43);
         let mut shooter_id = 0;
@@ -2138,6 +2544,41 @@ mod tests {
             sim_par.substrate.entities.turret_rotation_latch(shooter),
             sim_ser.substrate.entities.turret_rotation_latch(shooter)
         );
+        if spins {
+            let barrel = sim_ser
+                .substrate
+                .entities
+                .get(shooter)
+                .unwrap()
+                .barrel_facing
+                .as_ref()
+                .expect("turret");
+            assert_eq!(
+                barrel.is_rotating(frame),
+                !ra2,
+                "YR turns the spin step at ROT=, RA2 snaps it"
+            );
+        }
+    }
+
+    #[test]
+    fn turret_turning_tank_matches_serial_apply_unit_facing_yr() {
+        turret_turning_tank_parity(false, false);
+    }
+
+    #[test]
+    fn turret_turning_tank_matches_serial_apply_unit_facing_ra2() {
+        turret_turning_tank_parity(true, false);
+    }
+
+    #[test]
+    fn spinning_turret_matches_serial_apply_unit_facing_yr() {
+        turret_turning_tank_parity(false, true);
+    }
+
+    #[test]
+    fn spinning_turret_matches_serial_apply_unit_facing_ra2() {
+        turret_turning_tank_parity(true, true);
     }
 
     #[test]
@@ -2568,6 +3009,354 @@ mod tests {
         );
     }
 
+    /// Phobos `0x00736F78`: a grounded Jumpjet on `FireError::Facing` turns
+    /// both its locomotor and its body (PrimaryFacing). A holding jumpjet
+    /// (state 2, which is not native `Cruising`) turns its locomotor and its
+    /// secondary, while a true `Cruising` jumpjet is left alone.
+    #[test]
+    fn grounded_jumpjet_on_facing_turns_its_body() {
+        let rules = combat_rules();
+        let mut sim = rival_arena(&rules, 0x4A);
+        let shooter = sim
+            .spawn_object("JET", "Americans", 10, 10, 0, &rules)
+            .expect("spawn jumpjet");
+        let victim = sim
+            .spawn_object("MTNK", "Russians", 12, 10, 0, &rules)
+            .expect("spawn victim");
+        if let Some(entity) = sim.substrate.entities.get_mut(shooter) {
+            entity
+                .attack_target
+                .set_for_test(Some(TargetKind::Entity(victim)));
+            entity.body_facing = FacingClass::new(0, 5);
+        }
+        let slot = sim.substrate.entities.get_in_hot_slot(shooter).unwrap().0;
+        let candidate = MoveCandidate {
+            id: shooter,
+            slot,
+            entered_quiet: false,
+            body_frame_before_process: Some(0),
+        };
+        let dummy = crate::sim::world::effective_shared_cell_dummy(
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+        );
+        let custom_sounds = BTreeMap::new();
+        let planning = PlanningState::default();
+        let plans = {
+            let view = make_view(&sim, &rules, &dummy, &custom_sounds, &planning, false);
+            compute_post_turn_batch(&view, &[candidate], &[true])
+        };
+        assert!(matches!(plans[0], PostTurnPlan::PureUnit { .. }));
+        let (deferred, _sound_updates, _) = apply_pure_post_turn_batch(
+            &mut sim.substrate.entities,
+            sim.session.binary_frame(),
+            false,
+            true,
+            &[candidate],
+            &plans,
+        );
+        assert!(deferred.is_empty());
+        assert_ne!(
+            sim.substrate
+                .entities
+                .get(shooter)
+                .unwrap()
+                .body_facing
+                .destination(),
+            0,
+            "a grounded jumpjet on FireError::Facing must turn its body"
+        );
+    }
+
+    /// A jumpjet off the ground but not translating keeps its body and aims
+    /// the locomotor on `FireError::Facing`.
+    #[test]
+    fn holding_jumpjet_on_facing_aims_its_locomotor() {
+        let rules = combat_rules();
+        let mut sim = rival_arena(&rules, 0x4E);
+        let shooter = sim
+            .spawn_object("JET", "Americans", 10, 10, 0, &rules)
+            .expect("spawn jumpjet");
+        let victim = sim
+            .spawn_object("MTNK", "Russians", 12, 10, 0, &rules)
+            .expect("spawn victim");
+        let dir = facing_toward_lepton(
+            10,
+            10,
+            SimFixed::ZERO,
+            SimFixed::ZERO,
+            12,
+            10,
+            SimFixed::ZERO,
+            SimFixed::ZERO,
+        );
+        if let Some(entity) = sim.substrate.entities.get_mut(shooter) {
+            entity
+                .attack_target
+                .set_for_test(Some(TargetKind::Entity(victim)));
+            entity.body_facing = FacingClass::new(0, 5);
+            if let Some(runtime) = entity
+                .locomotor
+                .as_mut()
+                .and_then(|locomotor| locomotor.jumpjet_runtime_mut())
+            {
+                *runtime = runtime.clone().with_phase_for_test(
+                    crate::sim::movement::jumpjet_movement::jumpjet_flight::STATE_HOLD,
+                );
+            }
+        }
+        let slot = sim.substrate.entities.get_in_hot_slot(shooter).unwrap().0;
+        let candidate = MoveCandidate {
+            id: shooter,
+            slot,
+            entered_quiet: false,
+            body_frame_before_process: Some(0),
+        };
+        let dummy = crate::sim::world::effective_shared_cell_dummy(
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+        );
+        let custom_sounds = BTreeMap::new();
+        let planning = PlanningState::default();
+        let plans = {
+            let view = make_view(&sim, &rules, &dummy, &custom_sounds, &planning, false);
+            compute_post_turn_batch(&view, &[candidate], &[true])
+        };
+        let PostTurnPlan::PureUnit {
+            jumpjet_facing,
+            facing_write,
+            ..
+        } = plans[0]
+        else {
+            panic!("expected PureUnit, got {:?}", plans[0]);
+        };
+        assert_eq!(
+            jumpjet_facing,
+            Some(dir),
+            "a holding jumpjet on FireError::Facing must aim its locomotor"
+        );
+        assert!(
+            facing_write.is_none(),
+            "a holding jumpjet must not also turn its body"
+        );
+        assert_eq!(
+            sim.substrate
+                .entities
+                .get(shooter)
+                .unwrap()
+                .body_facing
+                .destination(),
+            0,
+            "the body destination stays unchanged before the plan is applied"
+        );
+    }
+
+    /// The same B36 turreted arm writes only `SecondaryFacing`; it must not
+    /// turn the jumpjet locomotor or body.
+    #[test]
+    fn holding_turreted_jumpjet_on_facing_aims_only_its_barrel() {
+        let rules = combat_rules();
+        let mut sim = rival_arena(&rules, 0x4F);
+        let shooter = sim
+            .spawn_object("JETT", "Americans", 10, 10, 0, &rules)
+            .expect("spawn turreted jumpjet");
+        let victim = sim
+            .spawn_object("MTNK", "Russians", 12, 10, 0, &rules)
+            .expect("spawn victim");
+        let dir = facing_toward_lepton(
+            10,
+            10,
+            SimFixed::ZERO,
+            SimFixed::ZERO,
+            12,
+            10,
+            SimFixed::ZERO,
+            SimFixed::ZERO,
+        );
+        if let Some(entity) = sim.substrate.entities.get_mut(shooter) {
+            entity
+                .attack_target
+                .set_for_test(Some(TargetKind::Entity(victim)));
+            entity.body_facing = FacingClass::new(0, 5);
+            if let Some(barrel) = entity.barrel_facing.as_mut() {
+                barrel.snap(0, 0);
+            }
+            if let Some(runtime) = entity
+                .locomotor
+                .as_mut()
+                .and_then(|locomotor| locomotor.jumpjet_runtime_mut())
+            {
+                *runtime = runtime.clone().with_phase_for_test(
+                    crate::sim::movement::jumpjet_movement::jumpjet_flight::STATE_HOLD,
+                );
+            }
+        }
+        let slot = sim.substrate.entities.get_in_hot_slot(shooter).unwrap().0;
+        let candidate = MoveCandidate {
+            id: shooter,
+            slot,
+            entered_quiet: false,
+            body_frame_before_process: Some(0),
+        };
+        let dummy = crate::sim::world::effective_shared_cell_dummy(
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+        );
+        let custom_sounds = BTreeMap::new();
+        let planning = PlanningState::default();
+        let plans = {
+            let view = make_view(&sim, &rules, &dummy, &custom_sounds, &planning, false);
+            compute_post_turn_batch(&view, &[candidate], &[true])
+        };
+        let PostTurnPlan::PureUnit {
+            jumpjet_facing,
+            facing_write,
+            ..
+        } = plans[0]
+        else {
+            panic!("expected PureUnit, got {:?}", plans[0]);
+        };
+        assert!(
+            jumpjet_facing.is_none(),
+            "a turreted jumpjet must aim only its secondary, not the locomotor"
+        );
+        let write = facing_write.expect("the turreted branch must write the secondary");
+        assert_eq!(
+            write.barrel().map(|barrel| barrel.destination()),
+            Some(dir),
+            "the secondary destination must be the same facing"
+        );
+        assert_eq!(
+            write.hull().destination(),
+            0,
+            "the turreted branch must not turn the body"
+        );
+    }
+
+    /// A true `Cruising` jumpjet (`STATE_TRANSLATE`) writes no facing on
+    /// `FireError::Facing`; B36's secondary writer is inside the
+    /// non-`Cruising` arm.
+    #[test]
+    fn cruising_jumpjet_on_facing_is_left_alone() {
+        let rules = combat_rules();
+        let mut sim = rival_arena(&rules, 0x4F);
+        let shooter = sim
+            .spawn_object("JET", "Americans", 10, 10, 0, &rules)
+            .expect("spawn jumpjet");
+        let victim = sim
+            .spawn_object("MTNK", "Russians", 12, 10, 0, &rules)
+            .expect("spawn victim");
+        if let Some(entity) = sim.substrate.entities.get_mut(shooter) {
+            entity
+                .attack_target
+                .set_for_test(Some(TargetKind::Entity(victim)));
+            entity.body_facing = FacingClass::new(0, 5);
+            if let Some(runtime) = entity
+                .locomotor
+                .as_mut()
+                .and_then(|locomotor| locomotor.jumpjet_runtime_mut())
+            {
+                *runtime = runtime.clone().with_phase_for_test(
+                    crate::sim::movement::jumpjet_movement::jumpjet_flight::STATE_TRANSLATE,
+                );
+            }
+        }
+        let slot = sim.substrate.entities.get_in_hot_slot(shooter).unwrap().0;
+        let candidate = MoveCandidate {
+            id: shooter,
+            slot,
+            entered_quiet: false,
+            body_frame_before_process: Some(0),
+        };
+        let dummy = crate::sim::world::effective_shared_cell_dummy(
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+        );
+        let custom_sounds = BTreeMap::new();
+        let planning = PlanningState::default();
+        let plans = {
+            let view = make_view(&sim, &rules, &dummy, &custom_sounds, &planning, false);
+            compute_post_turn_batch(&view, &[candidate], &[true])
+        };
+        let PostTurnPlan::PureUnit {
+            jumpjet_facing,
+            facing_write,
+            ..
+        } = plans[0]
+        else {
+            panic!("expected PureUnit, got {:?}", plans[0]);
+        };
+        assert!(
+            jumpjet_facing.is_none(),
+            "a cruising jumpjet must not turn its locomotor"
+        );
+        assert!(
+            facing_write.is_none(),
+            "a cruising jumpjet must not turn its body or secondary"
+        );
+    }
+
+    /// B36's turreted arm writes only the barrel; the body remains still even
+    /// when there is no destination.
+    #[test]
+    fn normal_turret_on_facing_turns_only_its_barrel() {
+        let rules = combat_rules();
+        let mut sim = rival_arena(&rules, 0x50);
+        let shooter = sim
+            .spawn_object("MTNK", "Americans", 10, 10, 0, &rules)
+            .expect("spawn turreted unit");
+        let victim = sim
+            .spawn_object("NO_TURR", "Russians", 12, 12, 0, &rules)
+            .expect("spawn victim");
+        if let Some(entity) = sim.substrate.entities.get_mut(shooter) {
+            entity
+                .attack_target
+                .set_for_test(Some(TargetKind::Entity(victim)));
+            entity.body_facing = FacingClass::new(0, 5);
+            if let Some(barrel) = entity.barrel_facing.as_mut() {
+                barrel.snap(0, 0);
+            }
+        }
+        let slot = sim.substrate.entities.get_in_hot_slot(shooter).unwrap().0;
+        let candidate = MoveCandidate {
+            id: shooter,
+            slot,
+            entered_quiet: false,
+            body_frame_before_process: Some(0),
+        };
+        let dummy = crate::sim::world::effective_shared_cell_dummy(
+            sim.map.resolved_terrain.as_ref(),
+            &sim.map.shared_cell_dummy,
+        );
+        let custom_sounds = BTreeMap::new();
+        let planning = PlanningState::default();
+        let plans = {
+            let view = make_view(&sim, &rules, &dummy, &custom_sounds, &planning, false);
+            compute_post_turn_batch(&view, &[candidate], &[true])
+        };
+        assert!(matches!(plans[0], PostTurnPlan::PureUnit { .. }));
+        let (deferred, _sound_updates, _) = apply_pure_post_turn_batch(
+            &mut sim.substrate.entities,
+            sim.session.binary_frame(),
+            false,
+            true,
+            &[candidate],
+            &plans,
+        );
+        assert!(deferred.is_empty());
+        let body = sim.substrate.entities.get(shooter).unwrap();
+        assert_eq!(
+            body.body_facing.destination(),
+            0,
+            "a turreted unit must not turn its hull on FireError::Facing"
+        );
+        assert!(
+            body.barrel_facing
+                .is_some_and(|barrel| barrel.destination() != 0),
+            "the turreted branch must turn the secondary"
+        );
+    }
+
     /// The second Ready/Commence (`UnitClass::AI` at `0x007366FD`) asks
     /// after the fire visit, whose facing update can end a hull turn: a
     /// turretless tank (ROT 10, one frame's turn `0x0A00`) turning away
@@ -2635,6 +3424,7 @@ mod tests {
             crate::sim::mission::authority::queued_mission_commences(
                 &sim.substrate.occupancy,
                 &sim.substrate.entities,
+                &sim.substrate.miners,
                 &sim.interner,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
@@ -2875,7 +3665,9 @@ mod tests {
             .expect("spawn reloading");
         for id in [plain, reloading] {
             if let Some((e, stage)) = sim.substrate.entities.get_mut_with_stage(id) {
-                e.mission_leaf.set_infantry_doing_verified(DO_READY).unwrap();
+                e.mission_leaf
+                    .set_infantry_doing_verified(DO_READY)
+                    .unwrap();
                 stage.set_value(-1);
             }
         }
@@ -2930,7 +3722,9 @@ mod tests {
         ] {
             let frame = sim.session.binary_frame() as i32;
             if let Some((e, stage)) = sim.substrate.entities.get_mut_with_stage(shooter) {
-                e.mission_leaf.set_infantry_doing_verified(DO_READY).unwrap();
+                e.mission_leaf
+                    .set_infantry_doing_verified(DO_READY)
+                    .unwrap();
                 e.mission_leaf.set_foot_firing_sequence(1);
                 e.attack_target
                     .set_for_test(Some(TargetKind::Entity(target)));
@@ -2939,7 +3733,12 @@ mod tests {
         }
         let cand = MoveCandidate {
             id: shooter_par,
-            slot: sim_par.substrate.entities.get_in_hot_slot(shooter_par).unwrap().0,
+            slot: sim_par
+                .substrate
+                .entities
+                .get_in_hot_slot(shooter_par)
+                .unwrap()
+                .0,
             entered_quiet: false,
             body_frame_before_process: Some(0),
         };
@@ -2992,7 +3791,12 @@ mod tests {
         );
         assert!(deferred.is_empty());
         sim_ser
-            .infantry_action_turn(shooter_ser, &rules, None, &mut crate::sim::world::FrameEffects::default())
+            .infantry_action_turn(
+                shooter_ser,
+                &rules,
+                None,
+                &mut crate::sim::world::FrameEffects::default(),
+            )
             .expect("serial turn");
         assert_eq!(
             sim_par

@@ -1,10 +1,10 @@
 //! Explicit conversions between audited player-save layouts.
 
-use super::manager_stores::ManagerStores;
 use super::{
     GameSnapshot, GameSnapshotHeader, GameSnapshotPreamble, SNAPSHOT_ENVELOPE_VERSION,
     SNAPSHOT_PRODUCT_MAGIC, SnapshotError, save_codec, snapshot_layout,
 };
+use crate::sim::snapshot_restore::ManagerStores;
 
 const MIGRATION_ENVELOPE_VERSION: u32 = 2;
 // The stock desktop v0.3.8 and v0.3.9 writers share this layout.
@@ -212,6 +212,234 @@ const UPGRADE_CRATE_LIMIT: u32 = 0xECEB_F24E;
 // Older worlds had neither: they convert with the option off and no counts.
 const EXTRA_UPGRADE_CRATES: u32 = 0xCC5E_136F;
 
+// AttachEffect instances and their derived stat cache joined `Seldom`; saves
+// written before this writer have neither field and convert with an empty list
+// and identity multipliers.
+const PHOBOS_ATTACH_EFFECT: u32 = 0xE3A9_F9AE;
+
+// The combined writer stores AttachEffect instances beside Extra Upgrade Crates.
+const PHOBOS_ATTACH_EFFECT_AND_EXTRA_CRATES: u32 = 0xB868_EF26;
+
+// The next writer stores the Phobos superweapon sidebar's collapsed state in
+// the retained local sidebar envelope (`SavedSidebarOrder`). Older worlds hold
+// no such field: they convert with the column expanded, as Phobos opens it.
+const PHOBOS_SIDEBAR_COLLAPSE: u32 = 0xE0D6_64DC;
+
+// Bot seats (RFC 0001 6j): each claimed house records the bot seat that plays
+// it and that bot's bits (`HouseClaim::bot_seat`, `by_bot`), each module its
+// bot file name (`SavedSlot::name`), and `ModuleSource` gains `Bot`, appended
+// so the older tags keep their places. Older worlds seated no bot: every
+// house converts with none and every module with no name.
+const BOT_SEATS: u32 = 0xDFF2_CD6E;
+
+// Phobos shields keep each object's recovery modifier windows, the idle
+// animation and its chosen name, so a save mid-recovery resumes with the same
+// shield timers. Older worlds held only the timer envelope; they convert with
+// no modifier window, no live idle animation and no chosen name.
+const PHOBOS_SHIELDS: u32 = 0xDCC4_2271;
+
+// The retained TerrainType read state now stores the Phobos ore-spawner
+// extension in every build, where earlier writers compiled it out. It is the
+// last field of `TerrainTypeReadState`, so every earlier layout lacks it.
+const PHOBOS_ORE_SPAWNERS: u32 = 0xCD11_912E;
+// The Phobos PipScale writer stores each House's four weed-storage slots in
+// `Economy::weed_storage`. Every earlier world has no weed store, so it
+// converts with four zero bales, which is how a Weeder house started.
+const PHOBOS_PIP_SCALE: u32 = 0xB79B_9874;
+const WEED_STORAGE: (&str, &[&str]) = ("Economy", &["weed_storage"]);
+const EMPTY_WEED_STORAGE: &[u8] = &[0; 32];
+const TERRAIN_READ_SPAWNER: (&str, &[&str]) = ("TerrainTypeReadState", &["spawns_tiberium_ext"]);
+// This writer stores Phobos insignia in every build and also includes the
+// PipScale writer's weed store. `ProcessedType.phobos_insignia` is all-zero in
+// its constructor, so the historical decoder's absent-field bytes already read
+// as the value an older world needs.
+const PHOBOS_INSIGNIA: u32 = 0xF14A_5A5B;
+const PROCESSED_TYPE_INSIGNIA: (&str, &[&str]) = ("ProcessedType", &["phobos_insignia"]);
+/// This writer also stores `JumpjetFlightParams.crash_rot`; a crash rotation
+/// of `-1` keeps the stock `0x2D00` spin.
+const PHOBOS_JUMPJET_CLIMB: u32 = 0xF7DB_4561;
+const CRASH_ROT: (&str, &[&str]) = ("JumpjetFlightParams", &["crash_rot"]);
+const NEG_ONE_I32: &[u8] = &[0xFF, 0xFF, 0xFF, 0xFF];
+/// `PhobosSpawnsTiberium::ctor()` as the codec writes it: type 0, range 1,
+/// growth stage `{3}`, one cell per animation and no particle. An old stock
+/// save restored with the launch setting On must get these Phobos defaults,
+/// not all zeros.
+const PHOBOS_SPAWNER_CTOR: &[u8] = &[
+    0, 0, 0, 0, // tiberium_type
+    1, 0, 0, 0, // range
+    3, 0, 0, 0, 0, 0, 0, 0, 1, // growth_stage: low 3, high 0, values 1
+    1, 0, 0, 0, 0, 0, 0, 0, 1, // cells_per_anim: low 1, high 0, values 1
+    0, // particle: None
+];
+// VERA's experimental per-factory production queues keep the orders waiting
+// for a factory (`ProductionState::demand`); `FactoryHolder` gains
+// `PlayerBuilding` and `Command` the three per-factory orders, appended so
+// the older tags keep their places. Every earlier world played without the
+// switch, so it converts with no waiting order.
+const PER_FACTORY_QUEUES: u32 = 0xD0D3_C2A0;
+const PER_FACTORY_DEMAND: (&str, &[&str]) = ("ProductionState", &["demand"]);
+// Phobos' custom falling damage keeps `TechnoExt::OnParachuted` beside the
+// fall state (`ObjectFallState::on_parachuted`): an in-air type change raises
+// it and the landing reads and clears it. No earlier world could raise it, so
+// every older object converts with it clear.
+const PHOBOS_FALLING_DAMAGE: u32 = 0xF101_8E42;
+const ON_PARACHUTED: (&str, &[&str]) = ("ObjectFallState", &["on_parachuted"]);
+// Phobos' custom harvester gather animations keep a VehicleType's three
+// `OreGathering.*` lists in the processed rules (`ProcessedType::ore_gathering`)
+// in every build. No earlier writer compiled the field in, so every older
+// world's processed rules convert with the lists empty, which is the stock
+// gather animation it played. Empty lists are zero bytes and need no fill.
+const PHOBOS_ORE_GATHERING: u32 = 0x9991_E97E;
+const PROCESSED_TYPE_ORE_GATHERING: (&str, &[&str]) = ("ProcessedType", &["ore_gathering"]);
+// Each type's weapon offsets keep Phobos' own `AlternateFLHs`
+// (`WeaponOffsets::phobos_alternate_flhs`), which every rules pass that reads
+// the type appends to. No earlier writer kept them, so every older world's
+// processed rules convert with the list empty, and a Phobos game then answers
+// its ports as that writer did: the stock five, then `AlternateFLH5`. An
+// empty list is zero bytes and needs no fill.
+const PHOBOS_ALTERNATE_FLH_PORTS: u32 = 0xCFD7_1875;
+const WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS: (&str, &[&str]) =
+    ("WeaponOffsets", &["phobos_alternate_flhs"]);
+// Phobos' crate improvements keep five `[CrateRules]` values on `CrateRules`:
+// whether `FreeMCV` was written, `CrateOnlyOnLand`, `UnitCrateVehicleCap`,
+// `HealBaseNoScatter` and `FreeMCV.CreditsThreshold`. No earlier writer stored
+// them, so older worlds convert with the Phobos constructor values: absent, off,
+// 50, absent (true under Phobos) and 1500.
+const PHOBOS_HEAL_BASE_NO_SCATTER: u32 = 0xE73C_0D54;
+/// The crate-improvements writer stored the four earlier `[CrateRules]` values
+/// but not `HealBaseNoScatter`.
+const PHOBOS_CRATE_IMPROVEMENTS: u32 = 0xA0BB_A6FD;
+/// Both branches' writers: Phobos' `AlternateFLHs` and the five crate values.
+/// This writer is newer than either branch's own layout, so a save from either
+/// branch converts by filling only the field that branch lacked.
+const PHOBOS_ALTERNATE_FLH_AND_HEAL_BASE: u32 = 0x84E5_8A65;
+// The Phobos airburst/splits port stores the projectile type's `Gravity=` and
+// the firer's captured FirepowerMult in every build. Earlier stock writers
+// compiled both fields out, so their worlds convert with no type gravity (the
+// live Rules value) and an unscaled payload (1.0).
+const PROJECTILE_PHOBOS_FIELDS: u32 = 0xFD8B_B179;
+const PROJECTILE_GRAVITY: (&str, &[&str]) = ("ProjectileCollisionPolicy", &["gravity"]);
+const PROJECTILE_FIREPOWER_MULTIPLIER: (&str, &[&str]) =
+    ("ProjectilePayload", &["firepower_multiplier"]);
+/// `NativeF64Bits::ONE` as the codec writes it.
+const ONE_F64: &[u8] = &[0, 0, 0, 0, 0, 0, 0xF0, 0x3F];
+/// The writer that also stores `[AudioVisual] MissingCameo=`. Every earlier
+/// writer left the field out, so their saves restore the stock `XXICON.SHP`
+/// through `MISSING_CAMEO_DEFAULT` rather than a zero-length string.
+const PHOBOS_MISSING_CAMEO: u32 = 0xF238_D1CA;
+const MISSING_CAMEO_FIELD: (&str, &[&str]) = ("NativeRulesRegistryState", &["rules_missing_cameo"]);
+/// The veinhole/weeds writer adds the monster runtime, the cell/centre indexes
+/// and the vein-animation flags. Every earlier world has no veinhole monster,
+/// so those fields convert absent: `None`, empty maps/sets and a clear
+/// `IsVeins` bit. The current value is filled from the writer after the merge.
+const PHOBOS_VEINHOLE_WEEDS: u32 = 0xEF6A_D7E4;
+/// The considered-as writer adds the team definitions' recruit map. Every
+/// earlier world has no map, so it converts with no considered types, exactly
+/// as those matches recruited.
+const PHOBOS_TEAM_CONSIDERED_AS: u32 = 0xE803_4946;
+const TEAM_CONSIDERED_AS: (&str, &[&str]) = ("TeamScriptVm", &["member_considered_as"]);
+/// The timer-blink-colour writer stores Phobos'
+/// `[AudioVisual] TimerBlinkColorScheme=` in every build. Earlier writers
+/// compiled the field out, so their saves restore the constructor value 5,
+/// the third `[Colors]` entry the stock game blinks in.
+const PHOBOS_TIMER_BLINK_COLOR: u32 = 0xC63F_75CC;
+const TIMER_BLINK_COLOR_FIELD: (&str, &[&str]) = (
+    "NativeRulesRegistryState",
+    &["rules_timer_blink_color_scheme"],
+);
+/// The `KeepTargetOnMove` writer adds the Unit latch to every `GameEntity`.
+/// Earlier worlds never kept a target across a Move order, so their absent
+/// zero read is the constructor false.
+const PHOBOS_KEEP_TARGET_ON_MOVE: u32 = 0xEE93_CC71;
+const KEEP_TARGET_ON_MOVE_FIELD: (&str, &[&str]) = ("GameEntity", &["keep_target_on_move"]);
+/// The Phobos constructor value for `TimerBlinkColorScheme`: scheme 5.
+const TIMER_BLINK_COLOR_FIVE: &[u8] = &[5, 0, 0, 0];
+/// The prone-speed writer stores Phobos' `ProneSpeed.Crawls`/`NoCrawls`,
+/// `[InfantryType] ProneSpeed` and the ART image key
+/// `SecondaryFireSequenceLandOnly` in every build. The rules keys are read
+/// from the saved INI text, but earlier writers compiled the ART answer out,
+/// so their infantry convert with none and take `[General]`, as those matches
+/// played.
+const PHOBOS_PRONE_SPEED_AND_LAND_ONLY: u32 = 0xEF9A_0D92;
+/// The writer after Phobos' `DestroyAnim.Random=` was added to processed
+/// techno references. Old saves leave that optional field as `None`.
+const PHOBOS_DESTROY_ANIM: u32 = 0xA024_1FB6;
+const DESTROY_ANIM_RANDOM_FIELD: (&str, &[&str]) =
+    ("TechnoTypeReferences", &["destroy_anim_random"]);
+const INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY: (&str, &[&str]) =
+    ("InfantryArt", &["secondary_fire_sequence_land_only"]);
+// The merged writer stores main's destroy-anim reference, prone-speed fields
+// and keep-target latch together with this branch's deployment keys; its test
+// build's overlay fields give the layout the frozen save check names.
+const PHOBOS_PRONE_SPEED_AND_KEEP_TARGET: u32 = 0xA77B_E06C;
+/// The deploy-direction writer adds the eight Phobos `[VehicleType]`
+/// deployment keys on `TechnoTypeReferences` to the keep-target layout. Every
+/// earlier writer stored none, so their saves convert with the constructor
+/// values below.
+const PHOBOS_DEPLOY_DIRECTION: u32 = 0x834E_7BFD;
+// Group arrival and approach orders survive a save between ticks.
+// Earlier path batches have neither kind of order.
+const ASTAR_CORRIDOR: u32 = 0xCC11_C32D;
+const PATH_BATCH_ORDERS: (&str, &[&str]) = ("PathBatch", &["arrivals", "files"]);
+const PROCESSED_TYPE_DEPLOY_DIRECTION: (&str, &[&str]) = (
+    "TechnoTypeReferences",
+    &[
+        "deploying_anims",
+        "deploying_anim_keep_unit_visible",
+        "deploying_anim_reverse_for_undeploy",
+        "deploying_anim_use_unit_drawer",
+        "deploying_anim_allow_any_direction",
+        "deploy_dir",
+        "is_simple_deployer_consider_pathfinding",
+        "is_simple_deployer_disallowed_land_types",
+    ],
+);
+const TERRAIN_VEINHOLE: (&str, &[&str]) = ("TerrainObjectState", &["veinhole"]);
+const TERRAIN_VEINHOLE_STORE: (&str, &[&str]) = (
+    "TerrainObjectStore",
+    &["veinhole_cells", "veinhole_centers"],
+);
+const ANIM_IS_VEINS: (&str, &[&str]) = ("AnimRuntime", &["is_veins"]);
+const TERRAIN_VEIN_ATTACHED: (&str, &[&str]) = ("TerrainObjectStore", &["vein_anim_attached"]);
+/// An absent `Option`: `None`.
+const NONE_OPTION: &[u8] = &[0];
+/// An empty `BTreeMap`/`BTreeSet`: one zero length.
+const EMPTY_MAP: &[u8] = &[0; 8];
+/// `XXICON.SHP` as the codec writes a `String`: an eight-byte length followed
+/// by the bytes.
+const MISSING_CAMEO_DEFAULT: &[u8] = b"\x0a\x00\x00\x00\x00\x00\x00\x00XXICON.SHP";
+/// The fields every layout older than `PHOBOS_MISSING_CAMEO` lacks: Phobos'
+/// airborne-projectile state and this writer's cameo name.
+macro_rules! with_projectile_and_missing_cameo {
+    ($($field:expr),* $(,)?) => {
+        &[$($field,)* PROJECTILE_GRAVITY, PROJECTILE_FIREPOWER_MULTIPLIER, MISSING_CAMEO_FIELD,
+          TERRAIN_VEINHOLE, TERRAIN_VEINHOLE_STORE, ANIM_IS_VEINS, TERRAIN_VEIN_ATTACHED,
+          TEAM_CONSIDERED_AS, TIMER_BLINK_COLOR_FIELD,
+          INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY, DESTROY_ANIM_RANDOM_FIELD,
+          KEEP_TARGET_ON_MOVE_FIELD, PROCESSED_TYPE_DEPLOY_DIRECTION, PATH_BATCH_ORDERS]
+    };
+}
+const CRATE_RULES_FIELDS: (&str, &[&str]) = (
+    "CrateRules",
+    &[
+        "free_mcv_present",
+        "crate_only_on_land",
+        "unit_crate_vehicle_cap",
+        "heal_base_no_scatter",
+        "free_mcv_credits_threshold",
+    ],
+);
+const HEAL_BASE_NO_SCATTER_FIELD: (&str, &[&str]) = ("CrateRules", &["heal_base_no_scatter"]);
+/// `UnitCrateVehicleCap=`'s Phobos default, 50.
+const VEHICLE_CAP_FIFTY: &[u8] = &[50, 0, 0, 0];
+/// An absent `HealBaseNoScatter`: `Option::None`, which plays as true.
+const HEAL_BASE_NO_SCATTER_ABSENT: &[u8] = &[0];
+/// `FreeMCV.CreditsThreshold=`'s Phobos default, 1500.
+const CREDITS_THRESHOLD_1500: &[u8] = &[0xDC, 0x05, 0, 0];
+
+/// An empty `AttachEffectList` as the codec writes it: one zero length.
+const EMPTY_ATTACH_EFFECT_LIST: &[u8] = &[0; 8];
+
 /// An unstarted `CdTimer` (StartTime -1, TimeLeft 0) as the codec writes it.
 /// The AutoDeath and PassengerDeletion clocks are bare timers, whose zero
 /// bytes would read as a countdown started at frame 0 and already over, so an
@@ -256,7 +484,7 @@ pub fn supports(header: &GameSnapshotHeader) -> bool {
         && previous_layout(header.layout).is_some()
         && header.compatibility().matches_build()
         && SNAPSHOT_ENVELOPE_VERSION == MIGRATION_ENVELOPE_VERSION
-        && snapshot_layout() == EXTRA_UPGRADE_CRATES
+        && snapshot_layout() == ASTAR_CORRIDOR
 }
 
 pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout> {
@@ -429,6 +657,33 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
     // Added after the Upgrade Crate Limit: VERA's Extra Upgrade Crates.
     const EXTRA_CRATES_OPTION: (&str, &[&str]) = ("GameOptions", &["extra_upgrade_crates"]);
     const EXTRA_LEVELS: (&str, &[&str]) = ("CrateMultipliers", &["extra_levels"]);
+    // AttachEffect instances joined `Seldom` after the upgrade crate writer.
+    const PHOBOS_ATTACH_EFFECT_FIELDS: (&str, &[&str]) = ("Seldom", &["phobos_attach_effects"]);
+    // The collapsed superweapon-sidebar flag joined the local sidebar envelope
+    // with the next writer; older worlds start expanded.
+    const PHOBOS_SIDEBAR_EXPANDED: (&str, &[&str]) =
+        ("SavedSidebarOrder", &["sw_sidebar_expanded"]);
+    // Bot seats joined the module claims and slots after the sidebar writer.
+    const BOT_SEAT_CLAIMS: (&str, &[&str]) = ("HouseClaim", &["by_bot", "bot_seat"]);
+    const BOT_FILE_NAMES: (&str, &[&str]) = ("SavedSlot", &["name"]);
+    // Phobos shield recovery windows and idle animation selection joined
+    // `ShieldState` with the shield writer; older worlds stored only the timer
+    // envelope and convert with no window, no idle animation and no name.
+    // `ShieldTimers` gained the two warhead-modifier clocks after those four
+    // timers; both are absent from older envelopes and read unstarted.
+    const PHOBOS_SHIELD_STATE_FIELDS: (&str, &[&str]) = (
+        "ShieldState",
+        &[
+            "respawn_modifier",
+            "self_healing_modifier",
+            "idle_anim",
+            "idle_anim_name",
+        ],
+    );
+    const PHOBOS_SHIELD_TIMER_FIELDS: (&str, &[&str]) = (
+        "ShieldTimers",
+        &["self_healing_wh_modifier", "respawn_wh_modifier"],
+    );
     let absent_fields: &'static [_] = match source {
         V0_3_8_AND_0_3_9 | V0_4_0 => &[
             STORM_MORE,
@@ -489,6 +744,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         ALPHA_SHAPE_LISTENER => &[
             STORM_MORE,
@@ -548,6 +809,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         ALTERNATE_THEATER_ART => &[
             STORM_MORE,
@@ -606,6 +873,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         BRIDGE_DECK_AND_FLY_SPIN => &[
             STORM_MORE,
@@ -661,6 +934,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         HOUSE_DEGRADES => &[
             STORM_MORE,
@@ -715,6 +994,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         TS_ICE => &[
             STORM_MORE,
@@ -766,6 +1051,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         TERRAIN_DENT => &[
             STORM_MORE,
@@ -816,6 +1107,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         TS_LIMPETS => &[
             STORM_MORE,
@@ -864,6 +1161,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         TS_ANIM_SOUNDS => &[
             STORM_MORE,
@@ -911,6 +1214,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         KRATOS_FLH => &[
             STORM_MORE,
@@ -956,6 +1265,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         TS_WEBS => &[
             STORM_MORE,
@@ -997,6 +1312,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         WASM_MODULES => &[
             STORM_MORE,
@@ -1039,6 +1360,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         ART_IMAGE_SWAP => &[
             STORM_MORE,
@@ -1079,6 +1406,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         MODULES_AND_IMAGE_SWAP => &[
             STORM_MORE,
@@ -1120,6 +1453,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         CONTROL_POINTS => &[
             STORM_MORE,
@@ -1160,6 +1499,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         NPATCH_INPUTS => &[
             STORM_MORE,
@@ -1201,6 +1546,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         MODULES_SWAP_AND_NPATCH => &[
             STORM_MORE,
@@ -1242,6 +1593,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         CONTROL_POINTS_SWAP_AND_NPATCH => &[
             STORM_MORE,
@@ -1281,6 +1638,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         CLIENT_MESSAGES => &[
             STORM_MORE,
@@ -1319,6 +1682,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         HELD_ANIMS => &[
             STORM_MORE,
@@ -1357,6 +1726,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         HELD_DOORS => &[
             STORM_MORE,
@@ -1395,6 +1770,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         HELD_IMAGES => &[
             STORM_MORE,
@@ -1432,6 +1813,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         DRIVER_POLICY => &[
             STORM_MORE,
@@ -1468,6 +1855,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         SHARED_WARP_OUT => &[
             STORM_MORE,
@@ -1503,6 +1896,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         NPATCH_SETTING => &[
             STORM_MORE,
@@ -1542,6 +1941,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         NPATCH_SETTING_AND_SHARED_WARP_OUT => &[
             STORM_MORE,
@@ -1575,6 +1980,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         HOUSE_PRODUCTION_AND_SENSOR_CENTERS => &[
             STORM_MORE,
@@ -1604,6 +2015,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         NO_HARVESTER_AUTO_ATTACK | SPARSE_BUILDING_FACTS | WORLD_MAP => &[
             STORM_MORE,
@@ -1632,6 +2049,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         STORM_INSTANCES => &[
             NPATCH_DEPOSIT,
@@ -1659,6 +2082,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         NPATCH_SENSOR_DEPOSIT => &[
             HOUSE_AI,
@@ -1685,6 +2114,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         VERA_AI_PROFILE | BUNKER_AIR => &[
             HOUSE_COMMANDER,
@@ -1710,6 +2145,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         VERA_AI_COMMANDER => &[
             PHOBOS_KEYS,
@@ -1734,6 +2175,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         RA2_BUILDING_DROP => &[
             HOUSE_COMMANDER,
@@ -1758,6 +2205,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         COMMANDER_AND_BUILDING_DROP => &[
             PHOBOS_KEYS,
@@ -1781,6 +2234,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         PHOBOS_INPUTS | COMMANDER_FACTORY_ORDERS => &[
             NPATCH_SIDE_FIELDS,
@@ -1803,6 +2262,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         NPATCH_SIDE_FEATURES
         | COMMANDER_ORDERS_AND_NPATCH_SIDES
@@ -1827,6 +2292,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         RA2_BASE_DEFENSE_AND_MANAGER_STORES => &[
             AIRSTRIKE_MARKER,
@@ -1846,6 +2317,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         RA2_BASE_DEFENSE => &[
             AIRSTRIKE_MARKER,
@@ -1865,6 +2342,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         PHOBOS_AIRSTRIKE_MARKER => &[
             PHOBOS_ALTERNATE_FLH_OFFSETS,
@@ -1883,6 +2366,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         RADIATION_SITE_IDS => &[
             AUTO_DEATH_FIELDS,
@@ -1896,6 +2385,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         PHOBOS_ALTERNATE_FLH => &[
             RADIATION_WIRE_FIELDS,
@@ -1913,6 +2408,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         AUTO_DEATH_AND_PASSENGER_DELETION => &[
             PHOBOS_FORCE_FIELDS,
@@ -1921,21 +2422,322 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
         PHOBOS_MOVE_TEAM_STATE => &[
             UPGRADE_LIMIT_OPTION,
             UPGRADE_LEVELS,
             EXTRA_CRATES_OPTION,
             EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
         ],
-        UPGRADE_CRATE_LIMIT => &[EXTRA_CRATES_OPTION, EXTRA_LEVELS],
+        UPGRADE_CRATE_LIMIT => &[
+            EXTRA_CRATES_OPTION,
+            EXTRA_LEVELS,
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
+        ],
+        EXTRA_UPGRADE_CRATES => &[
+            PHOBOS_ATTACH_EFFECT_FIELDS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
+        ],
+        PHOBOS_ATTACH_EFFECT => &[
+            EXTRA_CRATES_OPTION,
+            EXTRA_LEVELS,
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
+        ],
+        PHOBOS_ATTACH_EFFECT_AND_EXTRA_CRATES => &[
+            PHOBOS_SIDEBAR_EXPANDED,
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
+        ],
+        PHOBOS_SIDEBAR_COLLAPSE => &[
+            BOT_SEAT_CLAIMS,
+            BOT_FILE_NAMES,
+            PHOBOS_SHIELD_STATE_FIELDS,
+            PHOBOS_SHIELD_TIMER_FIELDS,
+        ],
+        BOT_SEATS => &[PHOBOS_SHIELD_STATE_FIELDS, PHOBOS_SHIELD_TIMER_FIELDS],
+        PHOBOS_SHIELDS
+        | PHOBOS_ORE_SPAWNERS
+        | PHOBOS_PIP_SCALE
+        | PHOBOS_INSIGNIA
+        | PHOBOS_JUMPJET_CLIMB
+        | PER_FACTORY_QUEUES
+        | PHOBOS_FALLING_DAMAGE
+        | PHOBOS_ORE_GATHERING
+        | PHOBOS_CRATE_IMPROVEMENTS
+        | PHOBOS_HEAL_BASE_NO_SCATTER
+        | PHOBOS_ALTERNATE_FLH_PORTS
+        | PHOBOS_ALTERNATE_FLH_AND_HEAL_BASE
+        | PROJECTILE_PHOBOS_FIELDS
+        | PHOBOS_MISSING_CAMEO
+        | PHOBOS_VEINHOLE_WEEDS
+        | PHOBOS_TEAM_CONSIDERED_AS
+        | PHOBOS_TIMER_BLINK_COLOR
+        | PHOBOS_DESTROY_ANIM
+        | PHOBOS_KEEP_TARGET_ON_MOVE
+        | PHOBOS_PRONE_SPEED_AND_LAND_ONLY
+        | PHOBOS_PRONE_SPEED_AND_KEEP_TARGET
+        | PHOBOS_DEPLOY_DIRECTION => &[],
         _ => return None,
+    };
+    // The PipScale writer already has the spawner and weed-storage fields;
+    // only the custom-insignia extension is newer. No earlier writer stores
+    // the per-factory waiting orders, none before the falling-damage writer
+    // stores `OnParachuted`, none before the harvester-gathering writer
+    // stores the `OreGathering.*` lists, and none before the alternate FLH
+    // ports writer stores Phobos' own `AlternateFLHs`.
+    let common_absent_fields: &[(&str, &[&str])] = if source == PHOBOS_DEPLOY_DIRECTION {
+        &[PATH_BATCH_ORDERS]
+    } else if source == PHOBOS_PRONE_SPEED_AND_KEEP_TARGET {
+        &[PROCESSED_TYPE_DEPLOY_DIRECTION, PATH_BATCH_ORDERS]
+    } else if source == PHOBOS_KEEP_TARGET_ON_MOVE {
+        &[
+            INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+            DESTROY_ANIM_RANDOM_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_DESTROY_ANIM {
+        &[
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_PRONE_SPEED_AND_LAND_ONLY {
+        &[
+            DESTROY_ANIM_RANDOM_FIELD,
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_TEAM_CONSIDERED_AS {
+        &[
+            TIMER_BLINK_COLOR_FIELD,
+            INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+            DESTROY_ANIM_RANDOM_FIELD,
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_MISSING_CAMEO {
+        &[
+            TERRAIN_VEINHOLE,
+            TERRAIN_VEINHOLE_STORE,
+            ANIM_IS_VEINS,
+            TERRAIN_VEIN_ATTACHED,
+            TEAM_CONSIDERED_AS,
+            TIMER_BLINK_COLOR_FIELD,
+            INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+            DESTROY_ANIM_RANDOM_FIELD,
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PROJECTILE_PHOBOS_FIELDS {
+        &[
+            MISSING_CAMEO_FIELD,
+            TERRAIN_VEINHOLE,
+            TERRAIN_VEINHOLE_STORE,
+            ANIM_IS_VEINS,
+            TERRAIN_VEIN_ATTACHED,
+            TEAM_CONSIDERED_AS,
+            TIMER_BLINK_COLOR_FIELD,
+            INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+            DESTROY_ANIM_RANDOM_FIELD,
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_ALTERNATE_FLH_AND_HEAL_BASE {
+        with_projectile_and_missing_cameo![]
+    } else if source == PHOBOS_ALTERNATE_FLH_PORTS {
+        with_projectile_and_missing_cameo![CRATE_RULES_FIELDS]
+    } else if source == PHOBOS_HEAL_BASE_NO_SCATTER {
+        with_projectile_and_missing_cameo![WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS]
+    } else if source == PHOBOS_CRATE_IMPROVEMENTS {
+        with_projectile_and_missing_cameo![
+            HEAL_BASE_NO_SCATTER_FIELD,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS
+        ]
+    } else if source == PHOBOS_ORE_GATHERING {
+        with_projectile_and_missing_cameo![WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS, CRATE_RULES_FIELDS]
+    } else if source == PHOBOS_FALLING_DAMAGE {
+        with_projectile_and_missing_cameo![
+            PROCESSED_TYPE_ORE_GATHERING,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+            CRATE_RULES_FIELDS
+        ]
+    } else if source == PER_FACTORY_QUEUES {
+        with_projectile_and_missing_cameo![
+            ON_PARACHUTED,
+            PROCESSED_TYPE_ORE_GATHERING,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+            CRATE_RULES_FIELDS
+        ]
+    } else if source == PHOBOS_JUMPJET_CLIMB {
+        with_projectile_and_missing_cameo![
+            PER_FACTORY_DEMAND,
+            ON_PARACHUTED,
+            PROCESSED_TYPE_ORE_GATHERING,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+            CRATE_RULES_FIELDS
+        ]
+    } else if source == PHOBOS_INSIGNIA {
+        with_projectile_and_missing_cameo![
+            CRASH_ROT,
+            PER_FACTORY_DEMAND,
+            ON_PARACHUTED,
+            PROCESSED_TYPE_ORE_GATHERING,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+            CRATE_RULES_FIELDS
+        ]
+    } else if source == PHOBOS_PIP_SCALE {
+        with_projectile_and_missing_cameo![
+            PROCESSED_TYPE_INSIGNIA,
+            CRASH_ROT,
+            PER_FACTORY_DEMAND,
+            ON_PARACHUTED,
+            PROCESSED_TYPE_ORE_GATHERING,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+            CRATE_RULES_FIELDS
+        ]
+    } else if source == PHOBOS_ORE_SPAWNERS {
+        with_projectile_and_missing_cameo![
+            WEED_STORAGE,
+            PROCESSED_TYPE_INSIGNIA,
+            CRASH_ROT,
+            PER_FACTORY_DEMAND,
+            ON_PARACHUTED,
+            PROCESSED_TYPE_ORE_GATHERING,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+            CRATE_RULES_FIELDS
+        ]
+    } else if source == PHOBOS_VEINHOLE_WEEDS {
+        &[
+            TEAM_CONSIDERED_AS,
+            TIMER_BLINK_COLOR_FIELD,
+            INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+            DESTROY_ANIM_RANDOM_FIELD,
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_TIMER_BLINK_COLOR {
+        // It has every timer field; only the prone ART answer and both newer
+        // fields are absent.
+        &[
+            INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+            DESTROY_ANIM_RANDOM_FIELD,
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_PRONE_SPEED_AND_LAND_ONLY {
+        &[
+            DESTROY_ANIM_RANDOM_FIELD,
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else if source == PHOBOS_DESTROY_ANIM {
+        &[
+            KEEP_TARGET_ON_MOVE_FIELD,
+            PROCESSED_TYPE_DEPLOY_DIRECTION,
+            PATH_BATCH_ORDERS,
+        ]
+    } else {
+        with_projectile_and_missing_cameo![
+            TERRAIN_READ_SPAWNER,
+            WEED_STORAGE,
+            PROCESSED_TYPE_INSIGNIA,
+            CRASH_ROT,
+            PER_FACTORY_DEMAND,
+            ON_PARACHUTED,
+            PROCESSED_TYPE_ORE_GATHERING,
+            WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+            CRATE_RULES_FIELDS
+        ]
     };
     Some(save_codec::PreviousLayout {
         absent_fields,
+        common_absent_fields,
         absent_fills: &[
             ("Seldom", "auto_death_timer", UNSTARTED_TIMER),
             ("Seldom", "passenger_deletion_timer", UNSTARTED_TIMER),
+            ("Seldom", "phobos_attach_effects", EMPTY_ATTACH_EFFECT_LIST),
+            ("SavedSidebarOrder", "sw_sidebar_expanded", &[1]),
+            (
+                "TerrainTypeReadState",
+                "spawns_tiberium_ext",
+                PHOBOS_SPAWNER_CTOR,
+            ),
+            ("Economy", "weed_storage", EMPTY_WEED_STORAGE),
+            ("JumpjetFlightParams", "crash_rot", NEG_ONE_I32),
+            ("CrateRules", "unit_crate_vehicle_cap", VEHICLE_CAP_FIFTY),
+            (
+                "CrateRules",
+                "heal_base_no_scatter",
+                HEAL_BASE_NO_SCATTER_ABSENT,
+            ),
+            (
+                "CrateRules",
+                "free_mcv_credits_threshold",
+                CREDITS_THRESHOLD_1500,
+            ),
+            ("ProjectilePayload", "firepower_multiplier", ONE_F64),
+            (
+                "NativeRulesRegistryState",
+                "rules_missing_cameo",
+                MISSING_CAMEO_DEFAULT,
+            ),
+            (
+                "NativeRulesRegistryState",
+                "rules_timer_blink_color_scheme",
+                TIMER_BLINK_COLOR_FIVE,
+            ),
+            ("TerrainObjectState", "veinhole", NONE_OPTION),
+            ("TerrainObjectStore", "veinhole_cells", EMPTY_MAP),
+            ("TerrainObjectStore", "veinhole_centers", EMPTY_MAP),
+            ("AnimRuntime", "is_veins", &[0]),
+            ("TerrainObjectStore", "vein_anim_attached", EMPTY_MAP),
+            ("PathBatch", "arrivals", EMPTY_MAP),
+            ("PathBatch", "files", EMPTY_MAP),
+            (
+                "TechnoTypeReferences",
+                "deploying_anim_reverse_for_undeploy",
+                &[1],
+            ),
+            (
+                "TechnoTypeReferences",
+                "deploying_anim_use_unit_drawer",
+                &[1],
+            ),
         ],
         // Six manager caches lived on GameEntity until the manager-store
         // writer moved them into the envelope block.
@@ -1948,7 +2750,29 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             | PHOBOS_ALTERNATE_FLH
             | AUTO_DEATH_AND_PASSENGER_DELETION
             | PHOBOS_MOVE_TEAM_STATE
-            | UPGRADE_CRATE_LIMIT => &[],
+            | UPGRADE_CRATE_LIMIT
+            | EXTRA_UPGRADE_CRATES
+            | PHOBOS_ATTACH_EFFECT
+            | BOT_SEATS
+            | PHOBOS_ORE_SPAWNERS
+            | PHOBOS_PIP_SCALE
+            | PHOBOS_INSIGNIA
+            | PHOBOS_JUMPJET_CLIMB
+            | PER_FACTORY_QUEUES
+            | PHOBOS_FALLING_DAMAGE
+            | PHOBOS_ORE_GATHERING
+            | PHOBOS_CRATE_IMPROVEMENTS
+            | PHOBOS_HEAL_BASE_NO_SCATTER
+            | PHOBOS_ALTERNATE_FLH_PORTS
+            | PROJECTILE_PHOBOS_FIELDS
+            | PHOBOS_MISSING_CAMEO
+            | PHOBOS_VEINHOLE_WEEDS
+            | PHOBOS_TEAM_CONSIDERED_AS
+            | PHOBOS_PRONE_SPEED_AND_LAND_ONLY
+            | PHOBOS_DESTROY_ANIM
+            | PHOBOS_KEEP_TARGET_ON_MOVE
+            | PHOBOS_PRONE_SPEED_AND_KEEP_TARGET
+            | PHOBOS_DEPLOY_DIRECTION => &[],
             _ => &[(
                 "GameEntity",
                 &[
@@ -1982,20 +2806,36 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             | AUTO_DEATH_AND_PASSENGER_DELETION
             | NPATCH_SIDE_FEATURES
             | PHOBOS_MOVE_TEAM_STATE
-            | UPGRADE_CRATE_LIMIT => &[],
+            | UPGRADE_CRATE_LIMIT
+            | EXTRA_UPGRADE_CRATES
+            | PHOBOS_ATTACH_EFFECT
+            | BOT_SEATS
+            | PHOBOS_ORE_SPAWNERS
+            | PHOBOS_PIP_SCALE
+            | PHOBOS_INSIGNIA
+            | PHOBOS_JUMPJET_CLIMB
+            | PER_FACTORY_QUEUES
+            | PHOBOS_FALLING_DAMAGE
+            | PHOBOS_ORE_GATHERING
+            | PHOBOS_CRATE_IMPROVEMENTS
+            | PHOBOS_HEAL_BASE_NO_SCATTER
+            | PHOBOS_ALTERNATE_FLH_PORTS
+            | PROJECTILE_PHOBOS_FIELDS
+            | PHOBOS_MISSING_CAMEO
+            | PHOBOS_VEINHOLE_WEEDS
+            | PHOBOS_TEAM_CONSIDERED_AS
+            | PHOBOS_PRONE_SPEED_AND_LAND_ONLY
+            | PHOBOS_DESTROY_ANIM
+            | PHOBOS_KEEP_TARGET_ON_MOVE
+            | PHOBOS_PRONE_SPEED_AND_KEEP_TARGET
+            | PHOBOS_DEPLOY_DIRECTION => &[],
             _ => &[("WeaponSlot", "BunkerAir")],
         },
     })
 }
 
 fn validate_old_power_latches(snapshot: &GameSnapshot) -> Result<(), MigrationError> {
-    if snapshot
-        .sim
-        .substrate
-        .entities
-        .iter_sorted()
-        .any(|(_, entity)| entity.building.building_online.is_derelict())
-    {
+    if snapshot.sim.has_derelict_building() {
         return Err(MigrationError::InvalidBuildingPower);
     }
     Ok(())
@@ -2010,8 +2850,10 @@ pub fn migrate(bytes: &mut Vec<u8>) -> Result<(), MigrationError> {
     // caches in the thread-local compatibility map. Every conversion starts
     // from its own bytes, so drop that state before this decode can add to it.
     crate::sim::game_entity::clear_legacy_bomb_decode();
+    crate::sim::game_entity::clear_legacy_miner_decode();
+    crate::sim::game_entity::clear_legacy_slave_manager_decode();
     let target = snapshot_layout();
-    if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION || target != EXTRA_UPGRADE_CRATES {
+    if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION || target != ASTAR_CORRIDOR {
         return Err(MigrationError::UnsupportedTarget(target));
     }
 
@@ -2067,25 +2909,16 @@ pub fn migrate(bytes: &mut Vec<u8>) -> Result<(), MigrationError> {
                 | AUTO_DEATH_AND_PASSENGER_DELETION
                 | PHOBOS_MOVE_TEAM_STATE
                 | UPGRADE_CRATE_LIMIT
-        ) && decoded
-            .sim
-            .production
-            .factories()
-            .holders_insertion_ordered()
-            .any(|(_, factory)| {
-                factory
-                    .object()
-                    .is_some_and(|object| object.commander_order)
-            })
+        ) && decoded.sim.has_commander_ordered_factory()
         {
             return Err(MigrationError::InvalidFactoryCompletion);
         }
         GameSnapshot::validate_admitted(&mut decoded)?;
         let resources = decoded.require_player_resources()?;
         if preamble.layout == V0_3_8_AND_0_3_9 {
-            for (id, entity) in decoded.sim.substrate.entities.iter_sorted() {
-                if let Some(transit) = entity.low_bridge_tube_state
-                    && !valid_old_transit(transit, resources.terrain())
+            for (id, entity) in decoded.sim.entities().iter_sorted() {
+                if let Some(transit) = entity.low_bridge_tube_state.as_deref()
+                    && !valid_old_transit(*transit, resources.terrain())
                 {
                     return Err(MigrationError::InvalidTunnelTransit(id));
                 }
@@ -2165,6 +2998,30 @@ pub fn migrate(bytes: &mut Vec<u8>) -> Result<(), MigrationError> {
 /// Keep all bytes following the metadata, including state the runtime resets
 /// when a player loads the result.
 pub fn migrate_named(mut bytes: Vec<u8>, description: &str) -> Result<Vec<u8>, MigrationError> {
+    let tail = {
+        let preamble = GameSnapshot::read_preamble(&bytes)?;
+        GameSnapshot::validate_version(preamble.envelope_version)?;
+        if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION
+            || snapshot_layout() != ASTAR_CORRIDOR
+        {
+            return Err(MigrationError::UnsupportedTarget(snapshot_layout()));
+        }
+        if preamble.layout == snapshot_layout() {
+            return Err(MigrationError::AlreadyCurrent);
+        }
+        let previous = previous_layout(preamble.layout)
+            .ok_or(MigrationError::UnsupportedSource(preamble.layout))?;
+        let mut missing_fields = Vec::new();
+        let mut removed_fields = Vec::new();
+        let (_, tail) = save_codec::deserialize_previous_with_removals::<GameSnapshot>(
+            &bytes,
+            previous,
+            &mut missing_fields,
+            &mut removed_fields,
+        )?;
+        let body_len = bytes.len() - tail.len();
+        bytes.split_off(body_len)
+    };
     migrate(&mut bytes)?;
     let (mut header, world): (GameSnapshotHeader, _) =
         save_codec::deserialize_with_remainder(&bytes)?;
@@ -2175,6 +3032,7 @@ pub fn migrate_named(mut bytes: Vec<u8>, description: &str) -> Result<Vec<u8>, M
     // A longer name needs only a few extra bytes, even for a very large world.
     bytes.reserve_exact(replacement.len().saturating_sub(header_len));
     bytes.splice(..header_len, replacement);
+    bytes.extend_from_slice(&tail);
     Ok(bytes)
 }
 
@@ -2194,10 +3052,24 @@ fn valid_old_transit(
         })
 }
 
-#[cfg(all(test, tests_sim_p_s))]
+#[cfg(all(test, tests_sim_snapshot))]
 mod tests {
     use super::*;
     use crate::sim::world::Simulation;
+
+    const SHIELD_FIELDS: (&str, &[&str]) = (
+        "ShieldState",
+        &[
+            "respawn_modifier",
+            "self_healing_modifier",
+            "idle_anim",
+            "idle_anim_name",
+        ],
+    );
+    const SHIELD_TIMER_FIELDS: (&str, &[&str]) = (
+        "ShieldTimers",
+        &["self_healing_wh_modifier", "respawn_wh_modifier"],
+    );
 
     #[test]
     fn old_tunnel_cursor_may_wait_at_the_exit_but_not_pass_it() {
@@ -2222,8 +3094,867 @@ mod tests {
     }
 
     #[test]
+    fn named_conversion_keeps_bytes_after_the_snapshot() {
+        let source =
+            crate::test_fixture::bytes("tools/save_compatibility/fixtures/main-5c39b4800.sav")
+                .to_vec();
+        let tail = source[source.len() - 48..].to_vec();
+        let converted = migrate_named(source, "converted").unwrap();
+        let (_, remainder) =
+            save_codec::deserialize_with_remainder::<GameSnapshot>(&converted).unwrap();
+        assert_eq!(remainder, tail);
+    }
+
+    #[test]
     fn the_current_writer_layout_is_the_audited_migration_target() {
-        assert_eq!(snapshot_layout(), EXTRA_UPGRADE_CRATES);
+        assert_eq!(snapshot_layout(), ASTAR_CORRIDOR);
+    }
+
+    #[test]
+    fn old_path_batches_keep_their_turns_and_start_without_corridor_orders() {
+        use crate::sim::movement::path_batch::PathBatch;
+        let previous = previous_layout(PHOBOS_DEPLOY_DIRECTION).unwrap();
+        assert_eq!(previous.common_absent_fields, &[PATH_BATCH_ORDERS]);
+
+        // The frozen skirmish can have no batch. Exercise a present one
+        // with a following field so a misplaced fill cannot pass unnoticed.
+        let batch = (Some(PathBatch::default()), 729_u64);
+        let current = save_codec::serialize(&batch).unwrap();
+        let old = save_codec::serialize_previous(&batch, &previous).unwrap();
+        assert_eq!(current.len(), old.len() + 2 * EMPTY_MAP.len());
+        let mut missing = Vec::new();
+        let (resumed, rest): ((Option<PathBatch>, u64), _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(missing.len(), 2);
+        assert!(missing.iter().all(|&(_, bytes)| bytes == EMPTY_MAP));
+        assert_eq!(save_codec::serialize(&resumed).unwrap(), current);
+    }
+
+    #[test]
+    fn the_considered_as_writer_converts_the_previous_layout() {
+        let previous = previous_layout(PHOBOS_VEINHOLE_WEEDS).expect("the veinhole writer");
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+        assert!(previous.removed_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+        crate::test_fixture::on_game_stack(|| {
+            let mut current = super::super::storage::decode(crate::test_fixture::bytes(
+                "tools/save_compatibility/fixtures/brutal-queues-a4464d4c8.sav",
+            ))
+            .unwrap();
+            migrate(&mut current).unwrap();
+            assert_eq!(
+                GameSnapshot::read_preamble(&current).unwrap().layout,
+                ASTAR_CORRIDOR
+            );
+            let _: GameSnapshot = save_codec::deserialize(&current).unwrap();
+            GameSnapshot::load_with_resources(&current).unwrap();
+        });
+    }
+
+    #[test]
+    fn the_considered_as_writer_converts_the_timer_scheme_to_five() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::native_processing::{ProcessedRulesLayers, RulesLayerStack};
+
+        let previous =
+            previous_layout(PHOBOS_TEAM_CONSIDERED_AS).expect("the considered-as writer");
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+        let processed = RulesLayerStack::new(IniFile::from_str(
+            "[AudioVisual]\nTimerBlinkColorScheme=7\n\
+             [VehicleTypes]\n0=T\n[T]\nImage=A\n",
+        ))
+        .process_with_fixed_art(&IniFile::from_str("[A]\n"))
+        .unwrap();
+        let old = save_codec::serialize_previous(&processed, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (ProcessedRulesLayers, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert!(
+            missing
+                .iter()
+                .any(|&(_, bytes)| bytes == TIMER_BLINK_COLOR_FIVE),
+            "the timer field is absent"
+        );
+        assert_eq!(decoded.timer_blink_color_scheme(), 5);
+    }
+
+    /// The prone-speed writer predates the optional DestroyAnim.Random answer
+    /// and this branch's keep-target latch.
+    #[test]
+    fn the_prone_speed_writer_lacks_the_destroy_anim_and_keep_answers() {
+        let previous =
+            previous_layout(PHOBOS_PRONE_SPEED_AND_LAND_ONLY).expect("the prone-speed writer");
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+    }
+
+    /// An old world leaves the optional answer unset, so the General answer
+    /// keeps deciding.
+    #[test]
+    fn the_prone_speed_writer_converts_destroy_anim_random_to_none() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::native_processing::{ProcessedRulesLayers, RulesLayerStack};
+        use crate::rules::ruleset::RuleSet;
+
+        let previous =
+            previous_layout(PHOBOS_PRONE_SPEED_AND_LAND_ONLY).expect("the prone-speed writer");
+        let processed = RulesLayerStack::new(IniFile::from_str(
+            "[General]\nDestroyAnim.Random=no\n\
+             [VehicleTypes]\n0=T\n[T]\nImage=A\n",
+        ))
+        .process_with_fixed_art(&IniFile::from_str("[A]\n"))
+        .unwrap();
+        let old = save_codec::serialize_previous(&processed, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (ProcessedRulesLayers, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        let rules = RuleSet::from_processed_rules(&decoded).unwrap();
+        assert_eq!(
+            rules.object("T").unwrap().phobos_destroy_anim_random,
+            None,
+            "an absent per-type answer follows [General]"
+        );
+        assert!(
+            !rules.phobos_globals.destroy_anim_random,
+            "the saved General answer still decides"
+        );
+    }
+
+    /// The timer-blink writer lacks the ART image answer for the land-only
+    /// secondary sequences and the keep-target latch. Its infantry convert
+    /// with none, so the `[General]` answer those matches played keeps deciding,
+    /// while the saved rules text keeps the prone multiplier; its units
+    /// convert with the latch clear.
+    #[test]
+    fn the_timer_writer_lacks_the_land_only_image_answer() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::native_processing::{ProcessedRulesLayers, RulesLayerStack};
+        use crate::rules::ruleset::RuleSet;
+
+        let previous = previous_layout(PHOBOS_TIMER_BLINK_COLOR).expect("the timer writer");
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+        let processed = RulesLayerStack::new(IniFile::from_str(
+            "[General]\nProneSpeed.Crawls=0.5\n\
+             [InfantryTypes]\n0=E1\n[E1]\nImage=A\nProneSpeed=0.75\n",
+        ))
+        .process_with_fixed_art(&IniFile::from_str(
+            "[A]\nCrawls=no\nSecondaryFireSequenceLandOnly=no\n",
+        ))
+        .unwrap();
+        let before = RuleSet::from_processed_rules(&processed).unwrap();
+        let ty = before.object("E1").unwrap();
+        assert_eq!(before.prone_speed_for(ty), Some(f64::from(0.75_f32)));
+        assert!(!before.secondary_fire_sequence_land_only_for(ty));
+        let old = save_codec::serialize_previous(&processed, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (ProcessedRulesLayers, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert!(
+            !missing.is_empty(),
+            "each infantry image gains the answer absent"
+        );
+        assert!(
+            missing
+                .iter()
+                .all(|&(_, bytes)| bytes == NONE_OPTION || bytes == EMPTY_MAP || bytes == [1]),
+            "the image answer and the keep-target latch convert as all-zero bytes; \
+             the deployment list converts empty, and the two deployment answers that \
+             default to yes convert as one"
+        );
+        let rules = RuleSet::from_processed_rules(&decoded).unwrap();
+        let ty = rules.object("E1").unwrap();
+        assert_eq!(ty.secondary_fire_sequence_land_only(), None);
+        assert_eq!(
+            rules.prone_speed_for(ty),
+            Some(f64::from(0.75_f32)),
+            "the saved rules text keeps the prone multiplier"
+        );
+        assert!(
+            rules.secondary_fire_sequence_land_only_for(ty),
+            "the converted image defers to the General answer, which defaults true"
+        );
+    }
+
+    #[test]
+    fn an_older_world_converts_projectile_fields_to_stock_defaults() {
+        let previous = previous_layout(PHOBOS_ALTERNATE_FLH_AND_HEAL_BASE).unwrap();
+
+        let policy = crate::sim::projectile::ProjectileCollisionPolicy::NONE;
+        let old = save_codec::serialize_previous(&policy, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (crate::sim::projectile::ProjectileCollisionPolicy, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(decoded.gravity, None);
+
+        let payload = crate::sim::projectile::ProjectilePayload::new(
+            1,
+            crate::sim::intern::InternedId::default(),
+            None,
+            false,
+        );
+        let old = save_codec::serialize_previous(&payload, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (crate::sim::projectile::ProjectilePayload, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            decoded.firepower_multiplier(),
+            crate::util::native_x87::NativeF64Bits::ONE
+        );
+    }
+
+    /// The merged crate/heal writer has no `MissingCameo` field. A save it
+    /// wrote converts to the stock `XXICON.SHP` through the migration fill,
+    /// because a zero-length string would otherwise clear the name.
+    #[test]
+    fn the_merged_writer_converts_missing_cameo_to_the_stock_name() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::native_processing::{ProcessedRulesLayers, RulesLayerStack};
+        use crate::rules::ruleset::{DEFAULT_MISSING_CAMEO, RuleSet};
+
+        let previous = previous_layout(PHOBOS_ALTERNATE_FLH_AND_HEAL_BASE).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+        assert_eq!(
+            save_codec::serialize(&DEFAULT_MISSING_CAMEO.to_owned()).unwrap(),
+            MISSING_CAMEO_DEFAULT
+        );
+
+        let processed = RulesLayerStack::new(IniFile::from_str(
+            "[AudioVisual]\nMissingCameo=OLD.SHP\n\
+             [VehicleTypes]\n0=T\n[T]\nImage=A\n",
+        ))
+        .process_with_fixed_art(&IniFile::from_str("[A]\n"))
+        .unwrap();
+        assert_eq!(
+            RuleSet::from_processed_rules(&processed)
+                .unwrap()
+                .missing_cameo(),
+            "OLD.SHP"
+        );
+        let old = save_codec::serialize_previous(&processed, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (ProcessedRulesLayers, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert!(!missing.is_empty(), "the field is absent from this writer");
+        assert_eq!(
+            RuleSet::from_processed_rules(&decoded)
+                .unwrap()
+                .missing_cameo(),
+            DEFAULT_MISSING_CAMEO
+        );
+    }
+
+    #[test]
+    fn the_previous_sidebar_writer_lacks_the_collapse_flag_and_converts_expanded() {
+        let previous = previous_layout(PHOBOS_ATTACH_EFFECT_AND_EXTRA_CRATES).unwrap();
+        assert_eq!(
+            previous.absent_fields,
+            &[
+                ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                ("SavedSlot", &["name"][..]),
+                SHIELD_FIELDS,
+                SHIELD_TIMER_FIELDS,
+            ]
+        );
+        assert!(
+            previous
+                .absent_fills
+                .iter()
+                .any(|&(owner, field, fill)| owner == "SavedSidebarOrder"
+                    && field == "sw_sidebar_expanded"
+                    && fill == &[1])
+        );
+
+        let order = crate::sim::snapshot::SavedSidebarOrder::new(
+            crate::sim::intern::InternedId::from_index(1),
+            std::array::from_fn(|_| Vec::new()),
+        )
+        .with_sw_sidebar_expanded(false);
+        let old = save_codec::serialize_previous(&order, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (crate::sim::snapshot::SavedSidebarOrder, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert!(decoded.sw_sidebar_expanded());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].1, &[1]);
+    }
+
+    #[test]
+    fn the_previous_bot_seats_writer_lacks_only_the_shield_windows() {
+        let previous = previous_layout(BOT_SEATS).unwrap();
+        assert_eq!(
+            previous.absent_fields,
+            &[SHIELD_FIELDS, SHIELD_TIMER_FIELDS]
+        );
+        assert!(previous.removed_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+    }
+
+    #[test]
+    fn the_shields_writer_lacks_the_later_extensions() {
+        let previous = previous_layout(PHOBOS_SHIELDS).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                TERRAIN_READ_SPAWNER,
+                WEED_STORAGE,
+                PROCESSED_TYPE_INSIGNIA,
+                CRASH_ROT,
+                PER_FACTORY_DEMAND,
+                ON_PARACHUTED,
+                PROCESSED_TYPE_ORE_GATHERING,
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        let state = crate::rules::terrain_object_type::TerrainTypeReadState::new();
+        let old = save_codec::serialize_previous(&state, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (_decoded, rest): (crate::rules::terrain_object_type::TerrainTypeReadState, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(missing.len(), 1, "only the appended extension is absent");
+        assert_eq!(missing[0].1, PHOBOS_SPAWNER_CTOR);
+    }
+
+    #[test]
+    fn the_ore_spawner_constructor_fill_matches_the_codec() {
+        let encoded =
+            save_codec::serialize(&crate::rules::terrain_object_type::PhobosSpawnsTiberium::ctor())
+                .unwrap();
+        assert_eq!(encoded, PHOBOS_SPAWNER_CTOR);
+    }
+
+    #[test]
+    fn the_ore_spawner_writer_lacks_the_later_house_insignia_and_crash_rotation() {
+        let previous = previous_layout(PHOBOS_ORE_SPAWNERS).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+        assert!(previous.removed_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                WEED_STORAGE,
+                PROCESSED_TYPE_INSIGNIA,
+                CRASH_ROT,
+                PER_FACTORY_DEMAND,
+                ON_PARACHUTED,
+                PROCESSED_TYPE_ORE_GATHERING,
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        let state = crate::sim::economy::Economy::default();
+        let old = save_codec::serialize_previous(&state, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (crate::sim::economy::Economy, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].1, EMPTY_WEED_STORAGE);
+        assert_eq!(decoded.weed_storage_total(), 0);
+    }
+
+    #[test]
+    fn the_pip_scale_writer_lacks_the_later_insignia_and_crash_rotation() {
+        let previous = previous_layout(PHOBOS_PIP_SCALE).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                PROCESSED_TYPE_INSIGNIA,
+                CRASH_ROT,
+                PER_FACTORY_DEMAND,
+                ON_PARACHUTED,
+                PROCESSED_TYPE_ORE_GATHERING,
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_insignia_writer_lacks_only_the_jumpjet_crash_rotation() {
+        let previous = previous_layout(PHOBOS_INSIGNIA).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+        assert!(previous.removed_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                CRASH_ROT,
+                PER_FACTORY_DEMAND,
+                ON_PARACHUTED,
+                PROCESSED_TYPE_ORE_GATHERING,
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+    }
+
+    /// The jumpjet-climb writer lacks only the per-factory waiting orders,
+    /// and a production state it wrote reads back with none.
+    #[test]
+    fn the_jumpjet_climb_writer_lacks_only_the_per_factory_waiting_orders() {
+        let previous = previous_layout(PHOBOS_JUMPJET_CLIMB).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+        assert!(previous.removed_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                PER_FACTORY_DEMAND,
+                ON_PARACHUTED,
+                PROCESSED_TYPE_ORE_GATHERING,
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        let state = crate::sim::production::ProductionState::default();
+        let old = save_codec::serialize_previous(&state, &previous).unwrap();
+        assert!(old.len() < save_codec::serialize(&state).unwrap().len());
+        let mut missing = Vec::new();
+        let (decoded, rest): (crate::sim::production::ProductionState, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(missing.len(), 1, "only the waiting orders are absent");
+        assert!(decoded.demands().is_empty());
+    }
+
+    /// The falling-damage writer lacks the harvester gathering lists and
+    /// Phobos' alternate FLH list, and the zero bytes an absent field reads
+    /// are the gathering lists' empty default.
+    #[test]
+    fn the_falling_damage_writer_lacks_the_ore_gathering_lists_and_phobos_ports() {
+        let previous = previous_layout(PHOBOS_FALLING_DAMAGE).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+        assert!(previous.removed_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                PROCESSED_TYPE_ORE_GATHERING,
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        let empty = crate::rules::object_type::PhobosOreGathering::default();
+        let encoded = save_codec::serialize(&empty).unwrap();
+        assert!(encoded.iter().all(|&byte| byte == 0));
+        let decoded: crate::rules::object_type::PhobosOreGathering =
+            save_codec::deserialize(&encoded).unwrap();
+        assert_eq!(decoded, empty);
+    }
+
+    /// The harvester-gathering writer lacks Phobos' alternate FLH list.
+    /// Its processed rules decode without it, and a Phobos game answers as
+    /// that writer did: the stock five, then `AlternateFLH5`, then nothing.
+    /// With Phobos off the sixth port is the stock zero one.
+    #[test]
+    fn the_ore_gathering_writer_lacks_phobos_alternate_flhs() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::native_processing::{ProcessedRulesLayers, RulesLayerStack};
+        use crate::rules::ruleset::RuleSet;
+
+        let previous = previous_layout(PHOBOS_ORE_GATHERING).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+        assert!(previous.removed_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        let processed =
+            RulesLayerStack::new(IniFile::from_str("[VehicleTypes]\n0=T\n[T]\nImage=A\n"))
+                .process_with_fixed_art(&IniFile::from_str(
+                    "[A]\nAlternateFLH0=10,0,0\nAlternateFLH5=60,0,0\nAlternateFLH6=70,0,0\n",
+                ))
+                .unwrap();
+        let old = save_codec::serialize_previous(&processed, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (ProcessedRulesLayers, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert!(!missing.is_empty(), "every type's Phobos list is absent");
+
+        let port = |layers: &ProcessedRulesLayers, port: usize, phobos: bool| {
+            let flh = RuleSet::from_processed_rules(layers)
+                .unwrap()
+                .object("T")
+                .unwrap()
+                .alternate_fire_flh(port, phobos);
+            [flh.forward, flh.lateral, flh.height]
+        };
+        assert_eq!(port(&processed, 6, true), [70, 0, 0]);
+        assert_eq!(port(&decoded, 0, true), [10, 0, 0]);
+        assert_eq!(port(&decoded, 5, true), [60, 0, 0]);
+        assert_eq!(
+            port(&decoded, 6, true),
+            [0; 3],
+            "the converted world has no seventh port"
+        );
+        assert_eq!(port(&decoded, 0, false), [10, 0, 0]);
+        assert_eq!(port(&decoded, 5, false), [0; 3]);
+    }
+
+    /// The ore-gathering writer also lacks the five Phobos crate-rule values,
+    /// and converts them with the constructor defaults: absent, off, 50,
+    /// absent and 1500.
+    #[test]
+    fn the_ore_gathering_writer_lacks_the_crate_rules_improvements() {
+        let previous = previous_layout(PHOBOS_ORE_GATHERING).unwrap();
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        // The fills are the codec's encoding of the values, not hand bytes.
+        assert_eq!(save_codec::serialize(&50i32).unwrap(), VEHICLE_CAP_FIFTY);
+        assert_eq!(
+            save_codec::serialize(&1500i32).unwrap(),
+            CREDITS_THRESHOLD_1500
+        );
+        assert_eq!(
+            save_codec::serialize(&Option::<bool>::None).unwrap(),
+            HEAL_BASE_NO_SCATTER_ABSENT
+        );
+
+        let mut current = crate::rules::crate_rules::CrateRules::default();
+        current.free_mcv_present = true;
+        current.crate_only_on_land = true;
+        current.unit_crate_vehicle_cap = 7;
+        current.heal_base_no_scatter = Some(true);
+        current.free_mcv_credits_threshold = 9;
+        let older = save_codec::serialize_previous(&current, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (crate::rules::crate_rules::CrateRules, _) =
+            save_codec::deserialize_previous(&older, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            missing.len(),
+            5,
+            "only the five crate-rule values are absent"
+        );
+        assert!(!decoded.free_mcv_present);
+        assert!(!decoded.crate_only_on_land);
+        assert_eq!(decoded.unit_crate_vehicle_cap, 50);
+        assert_eq!(decoded.heal_base_no_scatter, None);
+        assert_eq!(decoded.free_mcv_credits_threshold, 1500);
+    }
+
+    /// The alternate-FLH writer predates the crate values: its world gains
+    /// all five with the Phobos constructor defaults.
+    #[test]
+    fn the_alternate_flh_writer_lacks_only_the_crate_rules() {
+        let previous = previous_layout(PHOBOS_ALTERNATE_FLH_PORTS).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                CRATE_RULES_FIELDS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        let mut current = crate::rules::crate_rules::CrateRules::default();
+        current.free_mcv_present = true;
+        current.crate_only_on_land = true;
+        current.unit_crate_vehicle_cap = 7;
+        current.heal_base_no_scatter = Some(true);
+        current.free_mcv_credits_threshold = 9;
+        let old = save_codec::serialize_previous(&current, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (crate::rules::crate_rules::CrateRules, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(missing.len(), 5);
+        assert!(!decoded.free_mcv_present);
+        assert!(!decoded.crate_only_on_land);
+        assert_eq!(decoded.unit_crate_vehicle_cap, 50);
+        assert_eq!(decoded.heal_base_no_scatter, None);
+        assert_eq!(decoded.free_mcv_credits_threshold, 1500);
+    }
+
+    /// The crate writer predates Phobos' `AlternateFLHs`: its world gains an
+    /// empty list and answers its ports as it played.
+    #[test]
+    fn the_heal_base_writer_lacks_only_phobos_alternate_flhs() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::native_processing::{ProcessedRulesLayers, RulesLayerStack};
+        use crate::rules::ruleset::RuleSet;
+
+        let previous = previous_layout(PHOBOS_HEAL_BASE_NO_SCATTER).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
+
+        let processed =
+            RulesLayerStack::new(IniFile::from_str("[VehicleTypes]\n0=T\n[T]\nImage=A\n"))
+                .process_with_fixed_art(&IniFile::from_str(
+                    "[A]\nAlternateFLH0=10,0,0\nAlternateFLH5=60,0,0\nAlternateFLH6=70,0,0\n",
+                ))
+                .unwrap();
+        let old = save_codec::serialize_previous(&processed, &previous).unwrap();
+        let mut missing = Vec::new();
+        let (decoded, rest): (ProcessedRulesLayers, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert!(!missing.is_empty());
+        let object = RuleSet::from_processed_rules(&decoded).unwrap();
+        let object = object.object("T").unwrap();
+        let sixth = object.alternate_fire_flh(6, true);
+        assert_eq!([sixth.forward, sixth.lateral, sixth.height], [0; 3]);
+        let fifth = object.alternate_fire_flh(5, true);
+        assert_eq!([fifth.forward, fifth.lateral, fifth.height], [60, 0, 0]);
+    }
+
+    #[test]
+    fn the_crate_improvements_writer_lacks_heal_base_and_alternate_flhs() {
+        let previous = previous_layout(PHOBOS_CRATE_IMPROVEMENTS).unwrap();
+        assert!(previous.absent_fields.is_empty());
+        assert_eq!(
+            previous.common_absent_fields,
+            &[
+                HEAL_BASE_NO_SCATTER_FIELD,
+                WEAPON_OFFSETS_PHOBOS_ALTERNATE_FLHS,
+                PROJECTILE_GRAVITY,
+                PROJECTILE_FIREPOWER_MULTIPLIER,
+                MISSING_CAMEO_FIELD,
+                TERRAIN_VEINHOLE,
+                TERRAIN_VEINHOLE_STORE,
+                ANIM_IS_VEINS,
+                TERRAIN_VEIN_ATTACHED,
+                TEAM_CONSIDERED_AS,
+                TIMER_BLINK_COLOR_FIELD,
+                INFANTRY_ART_SECONDARY_FIRE_SEQUENCE_LAND_ONLY,
+                DESTROY_ANIM_RANDOM_FIELD,
+                KEEP_TARGET_ON_MOVE_FIELD,
+                PROCESSED_TYPE_DEPLOY_DIRECTION,
+                PATH_BATCH_ORDERS,
+            ]
+        );
     }
 
     #[test]
@@ -2285,16 +4016,21 @@ mod tests {
                 ("CrateMultipliers", &["levels"][..]),
                 ("GameOptions", &["extra_upgrade_crates"][..]),
                 ("CrateMultipliers", &["extra_levels"][..]),
+                ("Seldom", &["phobos_attach_effects"][..]),
+                ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                ("SavedSlot", &["name"][..]),
+                SHIELD_FIELDS,
+                SHIELD_TIMER_FIELDS,
             ]
         );
         assert!(previous.removed_fields.is_empty());
     }
 
-    /// The Phobos team-target and move writer lacks only the upgrade crate
-    /// options: the option and the objects' counts, which convert off and
-    /// empty.
+    /// The Phobos team-target and move writer lacks the upgrade crate options
+    /// and the AttachEffect list: they convert off/empty.
     #[test]
-    fn the_previous_phobos_move_writer_lacks_only_the_upgrade_crate_options() {
+    fn the_previous_phobos_move_writer_lacks_the_upgrade_and_attach_effect_fields() {
         let previous = previous_layout(PHOBOS_MOVE_TEAM_STATE).unwrap();
         assert_eq!(
             previous.absent_fields,
@@ -2303,23 +4039,54 @@ mod tests {
                 ("CrateMultipliers", &["levels"][..]),
                 ("GameOptions", &["extra_upgrade_crates"][..]),
                 ("CrateMultipliers", &["extra_levels"][..]),
+                ("Seldom", &["phobos_attach_effects"][..]),
+                ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                ("SavedSlot", &["name"][..]),
+                SHIELD_FIELDS,
+                SHIELD_TIMER_FIELDS,
             ]
         );
         assert!(previous.removed_fields.is_empty());
         assert!(previous.absent_variants.is_empty());
     }
 
-    /// The Upgrade Crate Limit writer lacks only the later upgrade options:
-    /// the option and the objects' extra counts, which convert off and
-    /// empty.
+    /// The Upgrade Crate Limit writer lacks the later upgrade options and the
+    /// AttachEffect list: they convert off/empty.
     #[test]
-    fn the_previous_upgrade_crate_limit_writer_lacks_only_the_later_upgrade_options() {
+    fn the_previous_upgrade_crate_limit_writer_lacks_later_fields() {
         let previous = previous_layout(UPGRADE_CRATE_LIMIT).unwrap();
         assert_eq!(
             previous.absent_fields,
             &[
                 ("GameOptions", &["extra_upgrade_crates"][..]),
                 ("CrateMultipliers", &["extra_levels"][..]),
+                ("Seldom", &["phobos_attach_effects"][..]),
+                ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                ("SavedSlot", &["name"][..]),
+                SHIELD_FIELDS,
+                SHIELD_TIMER_FIELDS,
+            ]
+        );
+        assert!(previous.removed_fields.is_empty());
+        assert!(previous.absent_variants.is_empty());
+    }
+
+    /// The Extra Upgrade Crates writer lacks the AttachEffect list and the
+    /// sidebar's collapsed flag.
+    #[test]
+    fn the_previous_extra_upgrade_crates_writer_lacks_later_local_fields() {
+        let previous = previous_layout(EXTRA_UPGRADE_CRATES).unwrap();
+        assert_eq!(
+            previous.absent_fields,
+            &[
+                ("Seldom", &["phobos_attach_effects"][..]),
+                ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                ("SavedSlot", &["name"][..]),
+                SHIELD_FIELDS,
+                SHIELD_TIMER_FIELDS,
             ]
         );
         assert!(previous.removed_fields.is_empty());
@@ -2377,6 +4144,12 @@ mod tests {
                 ("CrateMultipliers", &["levels"][..]),
                 ("GameOptions", &["extra_upgrade_crates"][..]),
                 ("CrateMultipliers", &["extra_levels"][..]),
+                ("Seldom", &["phobos_attach_effects"][..]),
+                ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                ("SavedSlot", &["name"][..]),
+                SHIELD_FIELDS,
+                SHIELD_TIMER_FIELDS,
             ]
         );
         assert!(previous.removed_fields.is_empty());
@@ -2389,41 +4162,17 @@ mod tests {
     /// those writers stored it, converts and loads with it intact.
     #[test]
     fn alternate_flh_and_radiation_saves_with_derelicts_and_commander_orders_convert() {
-        use crate::map::entities::EntityCategory;
-
         fn holds_commander_order(snapshot: &GameSnapshot) -> bool {
-            snapshot
-                .sim
-                .production
-                .factories()
-                .holders_insertion_ordered()
-                .any(|(_, factory)| {
-                    factory
-                        .object()
-                        .is_some_and(|object| object.commander_order)
-                })
+            snapshot.sim.has_commander_ordered_factory()
         }
         fn holds_derelict(snapshot: &GameSnapshot) -> bool {
-            snapshot
-                .sim
-                .substrate
-                .entities
-                .iter_sorted()
-                .any(|(_, entity)| entity.building.building_online.is_derelict())
+            snapshot.sim.has_derelict_building()
         }
         fn keep(_: &mut GameSnapshot) {}
         // The commander world's one building, its war factory, left derelict
         // as a random map leaves an offline building.
         fn make_derelict(snapshot: &mut GameSnapshot) {
-            let entities = &mut snapshot.sim.substrate.entities;
-            let id = entities
-                .iter_sorted()
-                .find(|(_, entity)| entity.category() == EntityCategory::Structure)
-                .map(|(id, _)| id)
-                .expect("the commander world's WEAP");
-            let factory = entities.get_mut_for_test(id).unwrap();
-            factory.set_building_online_for_test(false);
-            factory.building.building_online.mark_derelict_if_offline();
+            snapshot.sim.mark_first_structure_derelict_for_test();
         }
         type Check = fn(&GameSnapshot) -> bool;
         type Edit = fn(&mut GameSnapshot);
@@ -2480,7 +4229,7 @@ mod tests {
             migrate(&mut current).unwrap();
             let mut snapshot: GameSnapshot = save_codec::deserialize(&current).unwrap();
             let id = 0x00F0_0000;
-            let type_id = snapshot.sim.interner.intern("TESTANIM");
+            let type_id = snapshot.sim.intern("TESTANIM");
             let anim = AnimObject::new_unattached_for_test(
                 id,
                 0x00F0_0000,
@@ -2502,10 +4251,17 @@ mod tests {
                     inactive: false,
                     paused: false,
                     temporal_paused: false,
+                    is_veins: false,
                 },
             );
             assert_eq!(anim.invoker_house(), None);
-            assert!(snapshot.sim.substrate.anims.insert(anim.clone()).is_none());
+            assert!(
+                snapshot
+                    .sim
+                    .anims_mut_for_test()
+                    .insert_for_test(anim.clone())
+                    .is_none()
+            );
             for layout in [
                 PHOBOS_ALTERNATE_FLH,
                 PHOBOS_AIRSTRIKE_MARKER,
@@ -2523,7 +4279,11 @@ mod tests {
                 migrate(&mut old).unwrap_or_else(|error| panic!("from {layout:#X}: {error}"));
                 let converted = GameSnapshot::load_with_resources(&old).unwrap();
                 assert_eq!(
-                    converted.sim.substrate.anims.get(id),
+                    converted
+                        .sim
+                        .anims()
+                        .find(|&(anim_id, _)| *anim_id == id)
+                        .map(|(_, anim)| anim),
                     Some(&anim),
                     "from {layout:#X}"
                 );
@@ -2604,6 +4364,12 @@ mod tests {
                     ("CrateMultipliers", &["levels"][..]),
                     ("GameOptions", &["extra_upgrade_crates"][..]),
                     ("CrateMultipliers", &["extra_levels"][..]),
+                    ("Seldom", &["phobos_attach_effects"][..]),
+                    ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                    ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                    ("SavedSlot", &["name"][..]),
+                    SHIELD_FIELDS,
+                    SHIELD_TIMER_FIELDS,
                 ]
             );
             assert!(previous.removed_fields.is_empty());
@@ -2642,7 +4408,7 @@ mod tests {
 
         fn assert_unstarted(snapshot: &GameSnapshot) {
             let mut objects = 0;
-            for (id, entity) in snapshot.sim.substrate.entities.iter_sorted() {
+            for (id, entity) in snapshot.sim.entities().iter_sorted() {
                 assert_eq!(entity.auto_death_timer(), CdTimer::default(), "{id}");
                 assert_eq!(
                     entity.passenger_deletion_timer(),
@@ -2692,6 +4458,12 @@ mod tests {
                 ("CrateMultipliers", &["levels"][..]),
                 ("GameOptions", &["extra_upgrade_crates"][..]),
                 ("CrateMultipliers", &["extra_levels"][..]),
+                ("Seldom", &["phobos_attach_effects"][..]),
+                ("SavedSidebarOrder", &["sw_sidebar_expanded"][..]),
+                ("HouseClaim", &["by_bot", "bot_seat"][..]),
+                ("SavedSlot", &["name"][..]),
+                SHIELD_FIELDS,
+                SHIELD_TIMER_FIELDS,
             ]
         );
         assert!(previous.removed_fields.is_empty());
@@ -2731,7 +4503,7 @@ mod tests {
             let mut updated = original.to_vec();
             migrate(&mut updated).unwrap();
             let migrated = GameSnapshot::read_preamble(&updated).unwrap();
-            assert_eq!(migrated.layout, EXTRA_UPGRADE_CRATES);
+            assert_eq!(migrated.layout, ASTAR_CORRIDOR);
             GameSnapshot::load_with_resources(&updated).unwrap();
         });
     }
@@ -2749,7 +4521,8 @@ mod tests {
         // airstrike marker, Phobos' AlternateFLH weapon offsets, the
         // radiation identities, the projectiles' fallback Houses and #5835's
         // Phobos AutoDeath state, then this branch's house force and team move
-        // tuning. The building facts keep their original bytes.
+        // tuning, the shield recovery windows and idle animation. The building
+        // facts keep their original bytes.
         let owners: Vec<_> = previous
             .absent_fields
             .iter()
@@ -2783,7 +4556,13 @@ mod tests {
                 "GameOptions",
                 "CrateMultipliers",
                 "GameOptions",
-                "CrateMultipliers"
+                "CrateMultipliers",
+                "Seldom",
+                "SavedSidebarOrder",
+                "HouseClaim",
+                "SavedSlot",
+                "ShieldState",
+                "ShieldTimers",
             ]
         );
         // A Building stamps all six facts; nesting them one struct deeper
@@ -2816,7 +4595,7 @@ mod tests {
         let error = migrate(&mut bytes).unwrap_err();
         assert_eq!(bytes, original);
         if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION
-            || snapshot_layout() != EXTRA_UPGRADE_CRATES
+            || snapshot_layout() != ASTAR_CORRIDOR
         {
             assert!(matches!(error, MigrationError::UnsupportedTarget(_)));
             return;
@@ -2930,17 +4709,25 @@ mod tests {
         )
         .unwrap();
         // The AI profile, then the commander and the bench handicap, sit
-        // before the policy; the House's limbo counters and the two Phobos
-        // force fields sit after it.
+        // before the policy; the House's two 32-byte stores, its limbo counters
+        // and the two Phobos force fields sit after it.
         let widths: Vec<(usize, usize)> = added
             .iter()
             .map(|&(offset, fill)| (offset, fill.len()))
             .collect();
-        let &[(_, 4), (_, 1), (_, 3), (policy_offset, 4), (_, 32), (_, 1), (_, 1)] =
-            widths.as_slice()
+        let &[
+            (_, 4),
+            (_, 1),
+            (_, 3),
+            (policy_offset, 4),
+            (_, 32),
+            (_, 32),
+            (_, 1),
+            (_, 1),
+        ] = widths.as_slice()
         else {
             panic!(
-                "the old house lacks its AI profile, commander, bench handicap, four neutral policy bytes, limbo counters and the two Phobos force fields: {widths:?}"
+                "the old house lacks its AI profile, commander, bench handicap, four neutral policy bytes, two stores, limbo counters and the two Phobos force fields: {widths:?}"
             );
         };
         // The preceding byte was the external controller's ownership flag.

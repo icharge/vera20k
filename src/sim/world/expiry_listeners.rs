@@ -77,7 +77,7 @@ fn named(names: &mut Vec<u64>, held: impl IntoIterator<Item = Option<u64>>) -> b
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ExpiryListeners {
+pub struct ExpiryListeners {
     entities: StoreIndex,
     anims: StoreIndex,
     particle_systems: StoreIndex,
@@ -638,6 +638,7 @@ mod tests {
                 constructor_reverse: false,
                 inactive: false,
                 paused: false,
+                is_veins: false,
                 temporal_paused: false,
             },
         )

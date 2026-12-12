@@ -276,6 +276,13 @@ pub(crate) fn foot_enter_grinder(
     true
 }
 
+impl GameEntity {
+    /// `FootClass::Is_Seeking_Building_Entry @ 0x004E0080`.
+    pub fn seeking_building_entry(&self) -> bool {
+        self.seldom.building_entry.seeking()
+    }
+}
+
 impl Simulation {
     /// Infantry PerCell51973C..519948 / Unit739F7D..73A234, before other
     /// building-entry arms. Unit additionally refunds cargo and its parasite.
@@ -652,6 +659,7 @@ pub(crate) fn foot_enter_bio_reactor(
     let _ = mission_queue_exact(
         &substrate.occupancy,
         &mut substrate.entities,
+        &mut substrate.miners,
         interner,
         houses,
         resolved_terrain,
@@ -885,7 +893,7 @@ impl Simulation {
     /// (vt+0x480(bunker, 1)), sends it HELLO (vt+0x278(2, bunker)) and
     /// queues Enter to commence now (vt+0x1E8(7, 1)); the answer is true.
     /// Unlike the other two seeks it keeps no latch and has no reissue test.
-    pub(crate) fn foot_enter_tank_bunker(
+    pub fn foot_enter_tank_bunker(
         &mut self,
         id: u64,
         rules: &RuleSet,
@@ -943,6 +951,7 @@ impl Simulation {
         let _ = mission_queue_exact(
             &self.substrate.occupancy,
             &mut self.substrate.entities,
+            &mut self.substrate.miners,
             &self.interner,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
@@ -982,10 +991,12 @@ fn walk_from_last(
         .collect()
 }
 
-/// Sets `+0x68F` as a seek that found an absorber would.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_should_enter_absorber_for_test(entity: &mut GameEntity, value: bool) {
-    entity.seldom.building_entry.should_enter_absorber = value;
+impl GameEntity {
+    /// Sets `+0x68F` as a seek that found an absorber would.
+    pub fn set_should_enter_absorber_for_test(&mut self, value: bool) {
+        self.seldom.building_entry.should_enter_absorber = value;
+    }
 }
 
 /// Sets `+0x690` as a seek that found an occupiable building would.

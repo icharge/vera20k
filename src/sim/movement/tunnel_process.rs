@@ -34,8 +34,8 @@ use crate::util::fixed_math::SimFixed;
 
 use super::ground_pose::{ground_surface_z_at, object_location};
 use super::tunnel_movement::{
-    self, DigEffects, NULL_COORD, TUNNEL_DEPTH_Z, TUNNEL_SURFACE_EFFECT_HEIGHT, TunnelRuntime,
-    TunnelState,
+    self, DigEffects, NULL_COORD, TUNNEL_DEPTH_Z, TUNNEL_MOVEMENT_SPEED,
+    TUNNEL_SURFACE_EFFECT_HEIGHT, TunnelRuntime, TunnelState,
 };
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
@@ -66,7 +66,7 @@ use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -208,6 +208,57 @@ fn tunnel_current_speed(
             houses,
         )
     })
+}
+
+/// Phobos `TunnelLocomotionClass_Process_SubterraneanHeight*` hooks
+/// (`0x728F89`, `0x728FC6`, `0x728FF2`, `0x7295E2`): the owner's
+/// `TechnoTypeExt::SubterraneanHeight`, falling back to
+/// `[General] SubterraneanHeight`. The native constructor default stays -256.
+fn tunnel_configured_height(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    id: u64,
+    rules: &RuleSet,
+) -> i32 {
+    if !rules.phobos() {
+        return TUNNEL_DEPTH_Z;
+    }
+    entities
+        .get(id)
+        .and_then(|entity| interner.object_type(entity.type_ref(), rules))
+        .and_then(|object| object.subterranean_height)
+        .unwrap_or(rules.general.subterranean_height)
+}
+
+/// Phobos `TunnelLocomotionClass_ProcessDigging_SlowdownDistance @ 0x72958E`:
+/// the hook writes the type's `SubterraneanSpeed` (whole leptons/frame) into
+/// Type+678, sets `SpeedPercentage=1.0`, calls `GetCurrentSpeed` and restores
+/// the original type speed. A negative per-type value falls back to
+/// `[General] SubterraneanSpeed`.
+fn tunnel_travel_speed(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    houses: &Houses,
+    id: u64,
+    rules: &RuleSet,
+) -> i32 {
+    if !rules.phobos() {
+        return TUNNEL_MOVEMENT_SPEED;
+    }
+    let Some(entity) = entities.get(id) else {
+        return 0;
+    };
+    let object = interner.object_type(entity.type_ref(), rules);
+    let type_speed = object
+        .and_then(|object| object.subterranean_speed)
+        .unwrap_or(rules.general.subterranean_speed);
+    super::foot_speed::owner_current_speed_from_type_leptons(
+        entity,
+        object,
+        type_speed,
+        rules.general.veteran_speed,
+        houses,
+    )
 }
 
 /// `FootClass::SetSpeedFraction` (vt+0x544, `0x004D3710`) with 1.0 or 0.0.
@@ -975,7 +1026,8 @@ fn tunnel_dug_in(
     let Some(location) = tunnel_location(&substrate.entities, resolved_terrain.as_ref(), id) else {
         return;
     };
-    if coord_z == TUNNEL_DEPTH_Z || location.z <= TUNNEL_DEPTH_Z {
+    let depth = tunnel_configured_height(&substrate.entities, interner, id, rules);
+    if coord_z == depth || location.z <= depth {
         foot_mark_remove(
             playfield_bounds,
             &mut *substrate,
@@ -997,7 +1049,7 @@ fn tunnel_dug_in(
         tunnel_current_speed(&substrate.entities, interner, &*houses, id, rules),
         rules.general.tunnel_speed,
     );
-    let z = location.z.wrapping_sub(step).max(TUNNEL_DEPTH_Z);
+    let z = location.z.wrapping_sub(step).max(depth);
     tunnel_set_location(
         playfield_bounds,
         object_placement_scope_depth,
@@ -1044,8 +1096,16 @@ impl Simulation {
         };
         let destination = tunnel_runtime(&self.substrate.entities, id)
             .map_or(NULL_COORD, TunnelRuntime::raw_destination);
-        if !tunnel_movement::within_arrival_radius(location, destination) {
-            let next = tunnel_movement::underground_step(location, destination);
+        let depth = tunnel_configured_height(&self.substrate.entities, &self.interner, id, rules);
+        let speed = tunnel_travel_speed(
+            &self.substrate.entities,
+            &self.interner,
+            &self.houses,
+            id,
+            rules,
+        );
+        if tunnel_movement::beyond_travel_step(location, destination, speed) {
+            let next = tunnel_movement::underground_step(location, destination, speed);
             tunnel_set_location(
                 self.playfield_bounds(),
                 self.object_placement_scope_depth(),
@@ -1072,7 +1132,7 @@ impl Simulation {
         let arrival = DriveCoord {
             x: destination.x,
             y: destination.y,
-            z: TUNNEL_DEPTH_Z,
+            z: depth,
         };
         let cell = (location.x / 256, location.y / 256);
         let blocked = mover_can_enter(
@@ -1081,13 +1141,14 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
             &self.debug_tools,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -1425,7 +1486,7 @@ fn tunnel_should_dig(
     playfield_size_height: Option<i32>,
     entities: &EntityStore,
     interner: &StringInterner,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
@@ -1524,7 +1585,7 @@ pub(crate) fn unit_tunnel_arm(
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,

@@ -57,7 +57,7 @@ impl GameEntity {
     /// Charge types retain both words; out-of-range signed modes select mode0.
     /// This changes no timer, attachment or RNG state.
     /// `ares` is [`RuleSet::ares`](crate::rules::ruleset::RuleSet::ares).
-    pub(crate) fn set_gunner_weapon(&mut self, mode: i32, object: &ObjectType, ares: bool) {
+    pub fn set_gunner_weapon(&mut self, mode: i32, object: &ObjectType, ares: bool) {
         if object.gunner_turrets.is_charge_turret() {
             return;
         }
@@ -131,7 +131,7 @@ impl GameEntity {
     /// Raw native state for component oracle inputs; production uses the
     /// constructor, SetGunnerWeapon and charge AI above.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_gunner_selection_for_test(&mut self, weapon: i32, turret: i32) {
+    pub fn set_gunner_selection_for_test(&mut self, weapon: i32, turret: i32) {
         self.seldom.turret_selection.current_weapon_number = weapon;
         self.seldom.turret_selection.current_turret_index = turret;
     }

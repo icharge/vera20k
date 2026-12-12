@@ -49,7 +49,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -92,7 +92,7 @@ type ApproachThreatMemoKey = (
 /// unchanged). Invalidated automatically whenever `ZoneHierarchy::generation()`
 /// or `HouseState::spatial_threat_generation()` changes, and cleared at pass end.
 #[derive(Debug, Default)]
-pub(crate) struct ApproachThreatMemoCache {
+pub struct ApproachThreatMemoCache {
     hierarchy_generation: (u64, u64),
     entries: LookupMap<ApproachThreatMemoKey, ThreatPrecheckMemo>,
 }
@@ -116,6 +116,12 @@ impl ApproachThreatMemoCache {
         hierarchy_generation: (u64, u64),
         key: ApproachThreatMemoKey,
     ) -> &ThreatPrecheckMemo {
+        debug_assert!(
+            crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(
+                crate::util::native_x87::NativeF64Bits::from_bits(key.3)
+            ),
+            "inactive threat coefficient should use ZoneHierarchy::memo directly"
+        );
         if self.hierarchy_generation != hierarchy_generation {
             self.entries.clear();
             self.hierarchy_generation = hierarchy_generation;
@@ -139,6 +145,12 @@ impl ApproachThreatMemoCache {
             self.hierarchy_generation = hierarchy_generation;
         }
         for key in keys {
+            debug_assert!(
+                crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(
+                    crate::util::native_x87::NativeF64Bits::from_bits(key.3)
+                ),
+                "inactive threat coefficient should not pollute ApproachThreatMemoCache"
+            );
             if !self.entries.contains_key(&key) {
                 if self.entries.len() >= Self::MAX_ENTRIES {
                     break;
@@ -231,7 +243,7 @@ struct BatchedApproach {
 /// Transient per-pass parallel cache of `approach_foot_target` ring searches
 /// (VERA-only, never serialized or hashed; cleared at pass end).
 #[derive(Debug, Default)]
-pub(crate) struct ApproachBatch {
+pub struct ApproachBatch {
     answers: Vec<(u64, Option<BatchedApproach>)>,
     hierarchy_gen: (u64, u64),
     building_changes: u64,
@@ -624,7 +636,7 @@ impl Simulation {
             &self.terrain_objects,
             &self.session,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             self.map.resolved_terrain.as_ref(),
@@ -691,7 +703,7 @@ impl Simulation {
                             &self.house_alliances,
                             &mut self.lifecycle_test_events,
                             &mut self.sound_events,
-                            &self.team_script_vm,
+                            &*self.team_script_vm,
                             &self.houses,
                             self.map.zone_grid.as_ref(),
                             &self.map.path_grid,
@@ -749,7 +761,7 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
                 &self.active_wave_links,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 &self.map,
                 &self.power_states,
@@ -777,7 +789,6 @@ impl Simulation {
         // Phobos `InfantryAutoDeploy`: the hook at `0x00522373`
         // (`InfantryClass_ApproachTarget_InfantryAutoDeploy`) turns the Foot
         // body's return into a jump to the deploy arm at `0x00522378`.
-        #[cfg(feature = "phobos")]
         if self
             .substrate
             .entities
@@ -802,7 +813,7 @@ impl Simulation {
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
                 &self.active_wave_links,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 &self.map,
                 &self.power_states,
@@ -814,6 +825,7 @@ impl Simulation {
             self.apply_call_follow_ups(rules, frame_effects);
         }
     }
+
 }
 
 /// The head of Approach ([`Simulation::approach_target`]) for a Unit
@@ -907,7 +919,7 @@ fn approach_infantry_deploy_arm(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     power_states: &PowerStates,
@@ -1125,6 +1137,15 @@ pub(crate) fn owns_foot_approach(
         && interner.object_type(actor.type_ref(), rules).is_some()
 }
 
+/// Phobos `ApproachTarget.StopWhenInRange`: the type's nullable value,
+/// falling back to `[General]`, effective only while Phobos is on.
+fn approach_stop_when_in_range(
+    object: &crate::rules::object_type::ObjectType,
+    rules: &RuleSet,
+) -> bool {
+    rules.approach_target_stop_when_in_range_for(object)
+}
+
 /// Read-only check whether [`Simulation::approach_target`] for `id` will return
 /// without mutating simulation state or drawing RNG (either because the head
 /// and deploy arms do not apply and `owns_foot_approach` is false, or because
@@ -1185,7 +1206,6 @@ pub(crate) fn approach_target_is_noop(
     let Some(object) = interner.object_type(actor.type_ref(), rules) else {
         return true;
     };
-    #[cfg(feature = "phobos")]
     if actor.category() == EntityCategory::Infantry && rules.infantry_auto_deploy_for(object) {
         return false;
     }
@@ -1206,6 +1226,9 @@ pub(crate) fn approach_target_is_noop(
     }
     if matches!(target, TargetKind::Entity(target_id) if actor.lift.target() == Some(target_id)) {
         return true;
+    }
+    if rules.approach_target_pursuit_for(object) || approach_stop_when_in_range(object, rules) {
+        return false;
     }
     let Some((index, selected)) = foot_target_weapon(
         entities,
@@ -1347,7 +1370,7 @@ impl Simulation {
     /// (`0x004D68E7..0x004D6A58`) drops the Target and sets the passable cell
     /// nearest it. Retail's slotless movers (the Chrono Miner, an MCV) take
     /// no attack order; engineers, spies and the War Miner carry a weapon.
-    pub(crate) fn approach_foot_target(
+    pub fn approach_foot_target(
         &mut self,
         id: u64,
         rules: &RuleSet,
@@ -1489,7 +1512,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -1504,6 +1527,69 @@ impl Simulation {
             );
             self.apply_call_follow_ups(rules, frame_effects);
             return Ok(None);
+        }
+
+        // Phobos ApproachTarget.StopWhenInRange (hook 0x4D5A34): once the
+        // Target is in range the native return follows whether or not the
+        // mover may be stopped; only a mover that is not in limbo, is really
+        // moving and is not an open-topped transport with passengers stops.
+        let stop_key = approach_stop_when_in_range(object, rules);
+        let in_limbo = self
+            .substrate
+            .entities
+            .get(id)
+            .is_some_and(|actor| actor.lifecycle.in_limbo());
+        //0x4D5A1A: an in-range mover outside the playfield skips the epilogue
+        // at 0x4D5A34 and takes the NavQueue arm, so the stop hook never runs.
+        let in_playfield = self
+            .substrate
+            .entities
+            .get(id)
+            .is_some_and(|actor| actor.in_playfield());
+        let open_topped_passengers = object.open_topped
+            && self
+                .substrate
+                .entities
+                .get(id)
+                .is_some_and(|actor| actor.passenger_role().passenger_count() > 0);
+        if can_fire && stop_key && in_playfield {
+            if !in_limbo && !open_topped_passengers {
+                // Phobos `ApproachTarget.StopWhenInRange` hook at `0x4D5A34`:
+                // `FootClass::StopMoving` (the active locomotor's
+                // `Stop_Moving`) and then `FootClass::AbortMotion`
+                // (`0x004DF0D0`, NavComAux and NavCom clear), only while
+                // `Is_Really_Moving_Now` holds. A stopped mover keeps its
+                // Target and does not search for a ring cell. Both callees
+                // take the world themselves, so this body stays here rather
+                // than in a world-taking helper the object-pass knot counts.
+                let frame = self.session.binary_frame();
+                let moving = self.substrate.entities.get(id).is_some_and(|actor| {
+                    super::motion_query::is_really_moving_now(
+                        actor,
+                        super::SpeedRules::new(rules, &self.interner, &self.houses),
+                        frame,
+                    )
+                });
+                if moving {
+                    if let Err(cause) = self.locomotor_stop_moving(id, rules) {
+                        log::debug!("Phobos Approach stop for {id}: {cause}");
+                    }
+                    // Native order: StopMoving(), its locomotor effects, then
+                    // AbortMotion()'s NavCom clear.
+                    self.apply_call_follow_ups(rules, frame_effects);
+                    if let Some(actor) = self.substrate.entities.get_mut(id) {
+                        actor.navigation.stop_moving();
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        if !in_limbo && rules.approach_target_pursuit_for(object) && !(can_fire && stop_key) {
+            // Phobos ApproachTarget.PursuitTarget (hook 0x4D57EA):
+            // SetDestination(Target, 1), then the native 0x4D5A34 return.
+            self.assign_destination_represented(id, Some(target_reference), rules, frame_effects)
+                .map_err(|e| format!("Approach pursuit destination: {e}"))?;
+            return Ok(Some(target_reference));
         }
 
         // Read target+48 before NavCom+48. Neither retained Cell receiver is a
@@ -1676,7 +1762,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -1739,7 +1825,7 @@ impl Simulation {
         let approach_movement_zone = object.movement_zone;
         let approach_speed_type = object.speed_type;
         let playfield_bounds = self.playfield_bounds();
-        let (owner, coeff_bits, actor_on_bridge, actor_in_tube) = {
+        let (owner, coeff, actor_on_bridge, actor_in_tube) = {
             let actor = self
                 .substrate
                 .entities
@@ -1749,17 +1835,21 @@ impl Simulation {
                 actor.owner(),
                 actor
                     .navigation
-                    .path_threat_coefficient_for_team(self.team_script_vm.member_avoids_threats(id))
-                    .bits(),
+                    .path_threat_coefficient_for_team(self.team_script_vm.member_avoids_threats(id)),
                 actor.on_bridge(),
                 actor.active_tube().is_some(),
             )
         };
-        let threat_gen = self
-            .houses
-            .get(&owner)
-            .map_or(0, |house| house.spatial_threat_generation());
-        let memo_key = (owner, threat_gen, approach_movement_zone, coeff_bits);
+        let memo_key =
+            crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(coeff).then(
+                || {
+                    let threat_gen = self
+                        .houses
+                        .get(&owner)
+                        .map_or(0, |house| house.spatial_threat_generation());
+                    (owner, threat_gen, approach_movement_zone, coeff.bits())
+                },
+            );
         // Lazily hoisted once per ring search on first candidate that reaches
         // passability / zone-cost checks, preserving exact error semantics when
         // no candidate reaches them.
@@ -1775,16 +1865,8 @@ impl Simulation {
                         NativeCellQuery::canonical(self.map.resolved_terrain.as_ref().unwrap())
                             .lookup_world(x, y);
                     // The empty coordinate is the origin.
-                    Self::place_infantry_spot_in_cell(
-                        &self.interner,
-                        &mut self.scenario_rng,
-                        &self.substrate,
-                        &self.map.resolved_terrain,
-                        rules,
-                        cell,
-                        own,
-                    )?
-                    .unwrap_or(DriveCoord { x: 0, y: 0, z: 0 })
+                    self.place_infantry_spot_in_cell(rules, cell, own)?
+                        .unwrap_or(DriveCoord { x: 0, y: 0, z: 0 })
                 } else {
                     DriveCoord::from(cell_center(radial.into(), 0))
                 };
@@ -1970,14 +2052,15 @@ impl Simulation {
                     .zone_grid
                     .as_ref()
                     .map_or((0, 0), |zones| zones.hierarchy_generation());
-                let zone_costs = self.approach_threat_memos.memo_for(hierarchy_gen, memo_key);
+                let zone_costs = memo_key
+                    .map(|key| self.approach_threat_memos.memo_for(hierarchy_gen, key));
                 let cells = NativeCellQuery::canonical(self.map.resolved_terrain.as_ref().unwrap());
                 let candidate_bridge = cells.flags(cells.lookup(candidate)) & 0x100 != 0;
                 if estimate_zone_cost(
                     playfield_bounds,
                     &self.substrate.entities,
                     &self.interner,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     self.map.resolved_terrain.as_ref(),
@@ -1987,7 +2070,7 @@ impl Simulation {
                     candidate_bridge,
                     target_bridge,
                     rules,
-                    Some(zone_costs),
+                    zone_costs,
                 )? <= chebyshev(candidate, target_cell) + 8
                 {
                     chosen = Some(candidate);
@@ -2017,7 +2100,7 @@ impl Simulation {
                     playfield_bounds,
                     &self.substrate.entities,
                     &self.interner,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     self.map.resolved_terrain.as_ref(),
@@ -2027,7 +2110,7 @@ impl Simulation {
                     hoisted_source_bridge,
                     candidate_bridge,
                     rules,
-                    Some(zone_costs),
+                    zone_costs,
                 )? <= chebyshev(hoisted_start, candidate) + 8
                 {
                     chosen = Some(candidate);
@@ -2120,7 +2203,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -2227,7 +2310,7 @@ fn approach_nav_center(
 /// When the mover's cell centre lies at most 384 (`0x007E9240`) from the
 /// Target's cell centre (the same cell or a neighbour), it asks for the
 /// spot in its own cell that the Target's coordinate `target_center`
-/// prefers ([`Self::place_infantry_spot_in_cell`]). A spot strictly nearer
+/// prefers ([`super::bump_crush::place_infantry_spot_in_cell`]). A spot strictly nearer
 /// the Target's cell centre becomes its Locomotor's immediate destination
 /// ([`Self::foot_force_immediate_destination`]; both callers pass no-move
 /// false), and the body then sends it to the Target's cell. Answers
@@ -2246,7 +2329,7 @@ fn approach_close_range_spot(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -2317,7 +2400,7 @@ fn approach_close_range_spot(
     //4D5E99..5EC6: PlaceInfantryInCell(out, Target->Center, 0, 0, 1) on
     // this->GetCell().
     let cell = query_object_cell(&cells, location);
-    let spot = Simulation::place_infantry_spot_in_cell(
+    let spot = super::bump_crush::place_infantry_spot_in_cell(
         &*interner,
         &mut *rng,
         &*substrate,
@@ -2625,7 +2708,7 @@ fn build_approach_key(
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: &ResolvedTerrainGrid,
     overlays: Option<&OverlayGrid>,
@@ -2768,7 +2851,7 @@ fn plan_foot_approach_readonly(
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zones: &ZoneGrid,
     path_grid: Option<&PathGrid>,
@@ -2813,7 +2896,6 @@ fn plan_foot_approach_readonly(
     {
         return None;
     }
-    #[cfg(feature = "phobos")]
     if actor.category() == EntityCategory::Infantry && rules.infantry_auto_deploy_for(object) {
         return None;
     }
@@ -3036,18 +3118,18 @@ fn plan_foot_approach_readonly(
         actor.on_bridge(),
         Some(&cells),
     )?;
-    let owner = actor.owner();
-    let threat_gen = houses
-        .get(&owner)
-        .map_or(0, |house| house.spatial_threat_generation());
-    let coeff_bits = actor
+    let coeff = actor
         .navigation
-        .path_threat_coefficient_for_team(teams.member_avoids_threats(id))
-        .bits();
-    let zone_costs = memos.get_prepared(
-        hierarchy_gen,
-        &(owner, threat_gen, approach_movement_zone, coeff_bits),
-    );
+        .path_threat_coefficient_for_team(teams.member_avoids_threats(id));
+    let zone_costs =
+        crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(coeff).then(|| {
+            let owner = actor.owner();
+            let threat_gen = houses
+                .get(&owner)
+                .map_or(0, |house| house.spatial_threat_generation());
+            (owner, threat_gen, approach_movement_zone, coeff.bits())
+        })
+        .and_then(|key| memos.get_prepared(hierarchy_gen, &key));
     'rings: while chosen.is_none() && radius > 204 {
         for offset in OFFSETS {
             let direction = (i16::from(facing_byte).wrapping_add(offset) as u16) << 8;
@@ -3260,7 +3342,7 @@ pub(crate) fn answer_batched_approaches(
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     trigger_runtime: &TriggerRuntime,
@@ -3275,7 +3357,7 @@ pub(crate) fn answer_batched_approaches(
     approach_batch.clear();
     if !path_batch_active
         || deferred_phase1.is_empty()
-        || trigger_runtime.module_decides(vera20k_wasm_ext::decide::EVENT_APPROACH_POINT)
+        || trigger_runtime.module_decides(vera20k_wasm_ext_abi::decide::EVENT_APPROACH_POINT)
     {
         return;
     }
@@ -3342,24 +3424,24 @@ pub(crate) fn answer_batched_approaches(
         {
             continue;
         }
-        #[cfg(feature = "phobos")]
         if cat == EntityCategory::Infantry && rules.infantry_auto_deploy_for(object) {
             continue;
         }
         if matches!(target, TargetKind::Cell(rx, ry) if terrain.is_destroyable_cliff(rx, ry)) {
             continue;
         }
-        let owner = entity.owner();
-        let threat_gen = houses
-            .get(&owner)
-            .map_or(0, |house| house.spatial_threat_generation());
-        let coeff_bits = entity
+        let coeff = entity
             .navigation
-            .path_threat_coefficient_for_team(teams.member_avoids_threats(id))
-            .bits();
-        let memo_key = (owner, threat_gen, object.movement_zone, coeff_bits);
-        if !memo_keys.contains(&memo_key) {
-            memo_keys.push(memo_key);
+            .path_threat_coefficient_for_team(teams.member_avoids_threats(id));
+        if crate::sim::pathfinding::zone_hierarchy::is_active_threat_coefficient(coeff) {
+            let owner = entity.owner();
+            let threat_gen = houses
+                .get(&owner)
+                .map_or(0, |house| house.spatial_threat_generation());
+            let memo_key = (owner, threat_gen, object.movement_zone, coeff.bits());
+            if !memo_keys.contains(&memo_key) {
+                memo_keys.push(memo_key);
+            }
         }
         jobs.push((slot, id));
     }
@@ -3432,7 +3514,7 @@ fn take_validated_batched_approach(
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
@@ -3444,12 +3526,24 @@ fn take_validated_batched_approach(
     if approach_batch.is_empty() {
         return None;
     }
+    let direct_pursuit = entities
+        .get(id)
+        .and_then(|actor| interner.object_type(actor.type_ref(), rules))
+        .is_some_and(|object| {
+            rules.approach_target_pursuit_for(object) || approach_stop_when_in_range(object, rules)
+        });
+    if direct_pursuit {
+        // These two keys change the destination outside the parallel
+        // planner's geometry (target-as-destination or an early stop), so
+        // their actors take the serial Approach.
+        return None;
+    }
     let index = approach_batch
         .answers
         .binary_search_by_key(&id, |&(actor_id, _)| actor_id)
         .ok()?;
     let answer = approach_batch.answers[index].1.take()?;
-    if trigger_runtime.module_decides(vera20k_wasm_ext::decide::EVENT_APPROACH_POINT) {
+    if trigger_runtime.module_decides(vera20k_wasm_ext_abi::decide::EVENT_APPROACH_POINT) {
         return None;
     }
     let (terrain, zones) = (resolved_terrain?, zone_grid?);

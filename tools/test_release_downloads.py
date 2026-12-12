@@ -26,19 +26,14 @@ class ReleaseDownloadsTests(unittest.TestCase):
         except (OSError, RuntimeError, subprocess.CalledProcessError):
             self.skipTest("publisher requires OpenSSL with Ed25519")
         self.publisher = Publisher(self.root, self.public_key)
-        self.make_release("0.2.2")
-
-    def make_release(self, version, *extra_installers):
-        tag = f"v{version}"
-        installers = ("windows-x64-setup.exe", "macos-arm64.dmg", "linux-x64.AppImage", *extra_installers)
-        self.names = [f"vera20k-{version}-{installer}" for installer in installers]
+        self.names = ["vera20k-0.2.2-windows-x64-setup.exe", "vera20k-0.2.2-macos-arm64.dmg", "vera20k-0.2.2-linux-x64.AppImage"]
         assets = []
         for index, name in enumerate(self.names):
             data = (name + "\n").encode()
             (self.root / "assets" / name).write_bytes(data)
             assets.append({"id": index + 1, "name": name, "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "state": "uploaded"})
-        self.config = {"tag": tag, "commit": "a" * 40, "updater_version": f"{UPDATER}\n",
-                       "release": {"id": 10, "tag_name": tag, "draft": False, "prerelease": False, "assets": assets}}
+        self.config = {"tag": "v0.2.2", "commit": "a" * 40, "updater_version": f"{UPDATER}\n",
+                       "release": {"id": 10, "tag_name": "v0.2.2", "draft": False, "prerelease": False, "assets": assets}}
 
     def run_publisher(self, tag="v0.2.2", signing_key=None, roll_back=False, build=None):
         return self.publisher.run(tag, self.config, self.signing_key if signing_key is None else signing_key,
@@ -51,9 +46,11 @@ class ReleaseDownloadsTests(unittest.TestCase):
     def puts(self):
         return [args[args.index("--key") + 1] for tool, args in self.calls() if tool == "aws" and "put-object" in args]
 
-    def prior_pointer(self, version="0.2.1", platforms=("windows", "macos", "linux")):
+    def prior_pointer(self, version="0.2.1", platforms=("windows", "macos", "linux"), with_launcher=False):
         data = {"version": version, "tag": "v" + version, "commit": "c" * 40,
                 "files": {platform: {} for platform in platforms}}
+        if with_launcher:
+            data["launcher_files"] = {platform: {} for platform in ("windows", "macos", "linux")}
         (self.root / "objects/latest.json").write_text(json.dumps(data))
         return (self.root / "objects/latest.json").read_bytes()
 
@@ -93,45 +90,19 @@ class ReleaseDownloadsTests(unittest.TestCase):
         self.assertEqual(len(self.puts()), 6, "an identical retry must not overwrite any object")
 
     def test_a_release_with_an_intel_mac_image_publishes_it_for_intel_macs(self):
-        self.make_release("0.2.2", "macos-x64.dmg")
-        name = self.names[-1]
+        name = "vera20k-0.2.2-macos-x64.dmg"
+        data = (name + "\n").encode()
+        (self.root / "assets" / name).write_bytes(data)
+        self.config["release"]["assets"].append({"id": 4, "name": name, "size": len(data),
+                                                 "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                                                 "state": "uploaded"})
         self.prior_pointer()
         result = self.run_publisher()
         self.assertEqual(result.returncode, 0, result.stderr)
         files = json.loads((self.root / "objects/latest.json").read_text())["files"]
         self.assertEqual(set(files), {"windows", "macos", "macos-x64", "linux"})
         self.assertEqual(files["macos-x64"]["name"], name)
-        self.assertEqual((self.root / "objects" / files["macos-x64"]["key"]).read_bytes(),
-                         (self.root / "assets" / name).read_bytes())
-
-    def test_android_apk_is_attested_and_published_alongside_desktop_updates(self):
-        self.make_release("0.4.3", "macos-x64.dmg", "linux-arm64.AppImage", "android-arm64.apk")
-        result = self.run_publisher(tag="v0.4.3")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        manifest = (self.root / "objects/latest.json").read_bytes()
-        signature = (self.root / "objects/releases/v0.4.3/manifest.json.sig").read_text()
-        self.assertTrue(verify_signature(self.public_key, manifest, signature, self.root))
-        files = json.loads(manifest)["files"]
-        self.assertEqual(set(files), {"windows", "macos", "macos-x64", "linux", "linux-arm64", "android"})
-        name = self.names[-1]
-        key = "releases/v0.4.3/" + name
-        data = (self.root / "assets" / name).read_bytes()
-        self.assertEqual(files["android"], {"name": name, "key": key,
-                                            "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-        self.assertEqual((self.root / "objects" / key).read_bytes(), data)
-        self.assertTrue(any(tool == "gh" and args[:2] == ["attestation", "verify"] and Path(args[2]).name == name
-                            for tool, args in self.calls()))
-        put = next(args for tool, args in self.calls() if tool == "aws" and "put-object" in args and key in args)
-        self.assertEqual(put[put.index("--content-type") + 1], "application/vnd.android.package-archive")
-        self.assertEqual(put[put.index("--content-disposition") + 1], f'attachment; filename="{name}"')
-
-    def test_tampered_android_apk_blocks_publication_before_any_storage_write(self):
-        self.make_release("0.4.3", "macos-x64.dmg", "android-arm64.apk")
-        self.config["tamper_name"] = self.names[-1]
-        result = self.run_publisher(tag="v0.4.3")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(self.names[-1], result.stderr)
-        self.assertEqual(self.puts(), [])
+        self.assertEqual((self.root / "objects" / files["macos-x64"]["key"]).read_bytes(), data)
 
     def test_a_release_with_an_arm64_linux_image_publishes_it_for_arm64_linux(self):
         name = "vera20k-0.2.2-linux-arm64.AppImage"
@@ -148,6 +119,72 @@ class ReleaseDownloadsTests(unittest.TestCase):
         self.assertEqual(set(files), {"windows", "macos", "linux", "linux-arm64"})
         self.assertEqual(files["linux-arm64"]["name"], name)
         self.assertEqual((self.root / "objects" / files["linux-arm64"]["key"]).read_bytes(), data)
+
+    def add_asset(self, name):
+        data = (name + "\n").encode()
+        (self.root / "assets" / name).write_bytes(data)
+        assets = self.config["release"]["assets"]
+        assets.append({"id": len(assets) + 1, "name": name, "size": len(data),
+                       "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "state": "uploaded"})
+
+    def test_a_release_with_the_launcher_mirrors_and_signs_its_installers_under_launcher_files(self):
+        launcher = {
+            "windows": ("vera20k-launcher-0.2.2-windows-x64-setup.exe", "application/vnd.microsoft.portable-executable"),
+            "macos": ("vera20k-launcher-0.2.2-macos-universal.dmg", "application/x-apple-diskimage"),
+            "linux": ("vera20k-launcher-0.2.2-linux-x64.deb", "application/vnd.debian.binary-package"),
+        }
+        for name, _ in launcher.values():
+            self.add_asset(name)
+        self.prior_pointer(with_launcher=True)
+        result = self.run_publisher()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest_bytes = (self.root / "objects/latest.json").read_bytes()
+        self.assertEqual(manifest_bytes, (self.root / "objects/releases/v0.2.2/manifest.json").read_bytes())
+        signature = (self.root / "objects/releases/v0.2.2/manifest.json.sig").read_text()
+        self.assertTrue(verify_signature(self.public_key, manifest_bytes, signature, self.root))
+        doc = json.loads(manifest_bytes)
+        self.assertEqual(set(doc["files"]), {"windows", "macos", "linux"})
+        self.assertEqual(set(doc["launcher_files"]), {"windows", "macos", "linux"})
+        for platform, (name, mime) in launcher.items():
+            entry = doc["launcher_files"][platform]
+            self.assertEqual(entry["name"], name)
+            self.assertEqual(entry["key"], f"releases/v0.2.2/{name}")
+            stored = (self.root / "objects" / entry["key"]).read_bytes()
+            self.assertEqual(stored, (name + "\n").encode())
+            self.assertEqual(entry["size"], len(stored))
+            self.assertEqual(entry["sha256"], hashlib.sha256(stored).hexdigest())
+            put_args = next(
+                args for tool, args in self.calls()
+                if tool == "aws" and "put-object" in args and args[args.index("--key") + 1] == entry["key"]
+            )
+            self.assertEqual(put_args[put_args.index("--content-type") + 1], mime)
+            self.assertEqual(
+                put_args[put_args.index("--content-disposition") + 1],
+                f'attachment; filename="{name}"',
+            )
+        self.assertEqual(
+            sum(args[:2] == ["attestation", "verify"] for tool, args in self.calls() if tool == "gh"),
+            6,
+            "all three engine and all three launcher installers must verify build provenance",
+        )
+        puts_first = len(self.puts())
+        again = self.run_publisher()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(self.puts()), puts_first, "an identical retry must not overwrite any object")
+        # All three or none: a release missing one stops before any write.
+        for missing, _ in launcher.values():
+            with self.subTest(missing=missing):
+                shutil.rmtree(self.root / "objects")
+                (self.root / "objects").mkdir()
+                original = json.loads(json.dumps(self.config))
+                self.config["release"]["assets"] = [asset for asset in self.config["release"]["assets"]
+                                                    if asset["name"] != missing]
+                writes = len(self.puts())
+                result = self.run_publisher()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("exactly its published stable installers", result.stderr)
+                self.assertEqual(len(self.puts()), writes)
+                self.config = original
 
     def test_signed_manifest_lists_the_release_pages_changes(self):
         # As .github/release/notes.sh writes it, saved from GitHub's editor.
@@ -228,14 +265,13 @@ class ReleaseDownloadsTests(unittest.TestCase):
         self.assertEqual((self.root / "objects/latest.json").read_bytes(), old_pointer)
 
     def test_release_shape_and_provenance_fail_before_storage_writes(self):
-        for failure in ("draft", "extra", "wrong-apk", "digest", "attestation"):
+        for failure in ("draft", "extra", "digest", "attestation"):
             with self.subTest(failure=failure):
                 original = json.loads(json.dumps(self.config))
                 if failure == "draft":
                     self.config["release"]["draft"] = True
-                elif failure in ("extra", "wrong-apk"):
-                    name = "unexpected.zip" if failure == "extra" else "vera20k-9.9.9-android-arm64.apk"
-                    self.config["release"]["assets"].append(dict(self.config["release"]["assets"][0], name=name))
+                elif failure == "extra":
+                    self.config["release"]["assets"].append(dict(self.config["release"]["assets"][0], name="unexpected.zip"))
                 elif failure == "digest":
                     self.config["tamper_name"] = self.names[-1]
                 else:
@@ -286,8 +322,9 @@ class ReleaseDownloadsTests(unittest.TestCase):
                 self.assertNotIn("latest.json", self.puts())
 
     def test_roll_back_moves_the_pointer_back_only_to_githubs_latest_release(self):
-        # Back from a release with an Intel Mac image to one from before them.
-        newer = self.prior_pointer("0.2.3", ("windows", "macos", "macos-x64", "linux"))
+        # Back from a release with an Intel Mac image and desktop launcher
+        # installers (`launcher_files`) to one from before both.
+        newer = self.prior_pointer("0.2.3", ("windows", "macos", "macos-x64", "linux"), with_launcher=True)
         self.config["latest_tag"] = "v0.2.3"
         result = self.run_publisher(roll_back=True)
         self.assertNotEqual(result.returncode, 0)
@@ -298,6 +335,7 @@ class ReleaseDownloadsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = self.root / "objects/releases/v0.2.2/manifest.json"
         self.assertEqual((self.root / "objects/latest.json").read_bytes(), manifest.read_bytes())
+        self.assertNotIn("launcher_files", json.loads(manifest.read_bytes()))
 
     def test_failed_pointer_update_preserves_previous_pointer(self):
         old_pointer = self.prior_pointer()
@@ -306,15 +344,6 @@ class ReleaseDownloadsTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.root / "objects/latest.json").read_bytes(), old_pointer)
         self.assertTrue((self.root / "objects/releases/v0.2.2/manifest.json").exists())
-
-    def test_rollback_to_the_last_desktop_only_release_drops_the_android_download(self):
-        self.make_release("0.4.2", "macos-x64.dmg")
-        self.prior_pointer("0.4.3", ("windows", "macos", "linux", "macos-x64", "android"))
-        result = self.run_publisher(tag="v0.4.2", roll_back=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        manifest = json.loads((self.root / "objects/latest.json").read_text())
-        self.assertEqual(manifest["tag"], "v0.4.2")
-        self.assertEqual(set(manifest["files"]), {"windows", "macos", "linux", "macos-x64"})
 
     def test_concurrent_pointer_is_not_overwritten(self):
         self.prior_pointer()

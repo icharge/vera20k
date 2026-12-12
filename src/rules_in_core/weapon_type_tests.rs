@@ -90,7 +90,6 @@ fn retained_laser_fields_participate_in_configuration_identity() {
 
 /// Phobos `WeaponTypeExt` AttachEffect gates: the constructor's empty
 /// lists and false switches, then every key through the production reader.
-#[cfg(feature = "phobos")]
 #[test]
 fn attach_effect_gate_keys_read_with_their_defaults() {
     use crate::rules::native_processing::{RulesLayerKind, RulesLayerStack};
@@ -108,6 +107,16 @@ fn attach_effect_gate_keys_read_with_their_defaults() {
          AttachEffect.Required.Any=yes\nAttachEffect.Required.Houses=enemies\n\
          AttachEffect.Disallowed.Any=no\nAttachEffect.Disallowed.Houses=allies\n\
          AttachEffect.SameSourceOnly=yes\n\
+         AttachEffect.AttachTypes=A1,A2\nAttachEffect.RemoveTypes=R1\n\
+         AttachEffect.RemoveGroups=tagged\n\
+         AttachEffect.DurationOverrides=5\nAttachEffect.InitialDelays=6\n\
+         AttachEffect.CumulativeSourceMaxCount=3\n\
+         AttachEffect.CumulativeRefreshAll=yes\n\
+         AttachEffect.CumulativeRefreshAll.OnAttach=yes\n\
+         AttachEffect.CumulativeRefreshSameSourceOnly=no\n\
+         AttachEffect.ReplaceLongerDuration=yes\n\
+         AttachEffect.CumulativeRemoveMinCounts=1\n\
+         AttachEffect.CumulativeRemoveMaxCounts=2\n\
          [AttachEffectTypes]\n0=AE1\n1=AE2\n2=AE3\n\
          [AE1]\n[AE2]\n[AE3]\n",
     ));
@@ -140,6 +149,12 @@ fn attach_effect_gate_keys_read_with_their_defaults() {
         crate::rules::phobos_shields::AffectedHouse::ALL
     );
     assert!(!plain.attach_effect_same_source_only);
+    assert!(plain.attach_effect.is_empty());
+    assert_eq!(plain.attach_effect.cumulative_source_max_count, -1);
+    assert!(!plain.attach_effect.cumulative_refresh_all);
+    assert!(!plain.attach_effect.cumulative_refresh_all_on_attach);
+    assert!(plain.attach_effect.cumulative_refresh_same_source_only);
+    assert_eq!(plain.attach_effect.replace_longer_duration, None);
 
     let gated = rules.weapon("Gated").unwrap();
     assert!(gated.has_attach_effect_gates());
@@ -170,6 +185,18 @@ fn attach_effect_gate_keys_read_with_their_defaults() {
             .contains(crate::rules::phobos_shields::AffectedHouse::ALLIES)
     );
     assert!(gated.attach_effect_same_source_only);
+    assert_eq!(gated.attach_effect.attach_types, vec!["A1", "A2"]);
+    assert_eq!(gated.attach_effect.remove_types, vec!["R1"]);
+    assert_eq!(gated.attach_effect.remove_groups, vec!["tagged"]);
+    assert_eq!(gated.attach_effect.duration_overrides, vec![5]);
+    assert_eq!(gated.attach_effect.initial_delays, vec![6]);
+    assert_eq!(gated.attach_effect.cumulative_source_max_count, 3);
+    assert!(gated.attach_effect.cumulative_refresh_all);
+    assert!(gated.attach_effect.cumulative_refresh_all_on_attach);
+    assert!(!gated.attach_effect.cumulative_refresh_same_source_only);
+    assert_eq!(gated.attach_effect.replace_longer_duration, Some(true));
+    assert_eq!(gated.attach_effect.cumulative_remove_min_counts, vec![1]);
+    assert_eq!(gated.attach_effect.cumulative_remove_max_counts, vec![2]);
 }
 
 #[test]
@@ -297,6 +324,122 @@ fn weapon_fire_flags_keep_read_bool_defaults_across_rules_passes() {
     let defaults = rules.weapon("Defaults").unwrap();
     assert!(!defaults.distributed_weapon_fire);
     assert!(!defaults.disguise_fire_only);
+}
+
+#[test]
+fn authored_phobos_gravity_changes_the_rules_digest() {
+    use crate::rules::native_processing::RulesLayerStack;
+    use crate::rules::ruleset::RuleSet;
+
+    let digest = |gravity: &str| {
+        let processed = RulesLayerStack::new(IniFile::from_str(&format!(
+            "[General]\nPhobos=yes\n[Projectiles]\n0=SHELL\n[SHELL]\nGravity={gravity}\n"
+        )))
+        .process()
+        .unwrap();
+        RuleSet::from_processed_rules(&processed)
+            .unwrap()
+            .simulation_config_hash()
+    };
+    assert_ne!(
+        digest("6.5"),
+        digest("<default>"),
+        "a per-projectile Gravity= changes the multiplayer rules identity"
+    );
+    assert_ne!(
+        digest("1e39"),
+        digest("<default>"),
+        "an authored binary32 infinity is still a distinct configuration"
+    );
+}
+
+#[test]
+fn turret_recoil_suppress_only_applies_while_phobos_plays() {
+    use crate::rules::native_processing::RulesLayerStack;
+    use crate::rules::ruleset::RuleSet;
+
+    let read = |general: &str, suppress: &str| {
+        let processed = RulesLayerStack::new(IniFile::from_str(&format!(
+            "{general}[WeaponTypes]\n0=W\n[W]\nDamage=10\n\
+             TurretRecoil.Suppress={suppress}\n\
+             [BuildingTypes]\n0=Tower\n[Tower]\nPrimary=W\n"
+        )))
+        .process()
+        .unwrap();
+        let rules = RuleSet::from_processed_rules(&processed).unwrap();
+        let weapon = rules.weapon("W").unwrap();
+        (
+            rules.phobos(),
+            weapon.turret_recoil_suppressed(rules.phobos()),
+        )
+    };
+    // The key alone counts under `Phobos=no`, but only a Phobos game reads it.
+    assert_eq!(read("[General]\nPhobos=yes\n", "yes"), (true, true));
+    assert_eq!(read("[General]\nPhobos=yes\n", "no"), (true, false));
+    assert_eq!(read("[General]\nPhobos=no\n", "yes"), (false, false));
+    // A weapon's key alone switches Phobos on, as every Phobos reader's does.
+    assert_eq!(read("", "yes"), (true, true));
+    assert_eq!(
+        WeaponType::from_ini_section("W", IniSection::empty()).turret_recoil_suppressed(true),
+        false,
+        "the constructor default leaves recoil armed"
+    );
+}
+
+#[test]
+fn authored_phobos_target_and_laser_flags_change_the_rules_digest() {
+    use crate::rules::native_processing::RulesLayerStack;
+    use crate::rules::ruleset::RuleSet;
+
+    let digest = |body: &str| {
+        let processed = RulesLayerStack::new(IniFile::from_str(&format!(
+            "[General]\nPhobos=yes\n[WeaponTypes]\n0=W\n[W]\nDamage=10\n{body}"
+        )))
+        .process()
+        .unwrap();
+        RuleSet::from_processed_rules(&processed)
+            .unwrap()
+            .simulation_config_hash()
+    };
+    assert_ne!(
+        digest(""),
+        digest("CanTarget.DriverKilled=no\n"),
+        "a disabled driver-killed target changes the multiplayer rules identity"
+    );
+    assert_ne!(
+        digest(""),
+        digest("LaserPositionUpdate=target\n"),
+        "a laser position update changes the multiplayer rules identity"
+    );
+    assert_ne!(
+        digest(""),
+        digest("LaserPositionUpdate=target\nLaserPositionUpdate.StopOnFirerConvert=yes\n"),
+        "the per-weapon stop flag changes the multiplayer rules identity"
+    );
+}
+
+#[test]
+fn skip_weapon_picking_is_derived_from_every_target_filter() {
+    let weapon = |body: &str| {
+        let ini = IniFile::from_str(&format!("[W]\nDamage=10\n{body}"));
+        WeaponType::from_ini_section("W", ini.section("W").unwrap())
+    };
+    assert!(
+        weapon("").skip_weapon_picking(),
+        "constructor defaults skip weapon picking"
+    );
+    assert!(!weapon("CanTarget=units\n").skip_weapon_picking());
+    assert!(!weapon("CanTargetHouses=allies\n").skip_weapon_picking());
+    assert!(!weapon("CanTarget.MinHealth=.5\n").skip_weapon_picking());
+    assert!(!weapon("CanTargetVeterancy=veteran\n").skip_weapon_picking());
+    assert!(
+        !weapon("AttachEffect.RequiredTypes=AE\n").skip_weapon_picking(),
+        "an AttachEffect list is part of the derivation"
+    );
+    assert!(
+        !weapon("CanTarget.DriverKilled=no\n").skip_weapon_picking(),
+        "a disabled driver-killed target is part of the derivation"
+    );
 }
 
 #[test]

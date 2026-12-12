@@ -94,8 +94,10 @@ struct AoEWallDamageHost<'borrow, 'prelude> {
 }
 
 impl WallDamageTransactionHost for AoEWallDamageHost<'_, '_> {
-    fn wall_buildings(&self) -> Option<crate::sim::cell_kernel::WallBuildings<'_>> {
+    fn wall_buildings(&self) -> Option<&dyn crate::sim::sim_geo::WallBuildingConnect> {
         self.buildings
+            .as_ref()
+            .map(|b| b as &dyn crate::sim::sim_geo::WallBuildingConnect)
     }
 
     fn dirty_step(&mut self, step: WallDirtyStep, packed_coord: (u16, u16)) {
@@ -359,7 +361,7 @@ fn air_impact_from_layer_z(
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CellTargetDetach {
+pub struct CellTargetDetach {
     pub listener_id: u64,
     pub restored: bool,
     pub cleared: bool,
@@ -382,13 +384,13 @@ pub(crate) struct AoEDamageResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AreaDamageReceiver {
+pub enum AreaDamageReceiver {
     Entity(EntityDamageEvent),
     Terrain(TerrainDamageEvent),
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct TerrainCollectionView<'a> {
+pub struct TerrainCollectionView<'a> {
     pub store: &'a crate::sim::terrain_object::TerrainObjectStore,
 }
 
@@ -589,17 +591,20 @@ impl AoECollector {
             .get(origin.source_id)
             .and_then(|source| interner.object_type(source.type_ref(), rules))
             .is_some_and(|source_type| source_type.damage_self);
+        let allow_damage_on_self = rules.allow_damage_on_self_for(warhead);
         let ground_source_admitted = handles
             .is_some_and(|handles| handles.is_crush(origin.warhead_ref))
             || source_damage_self
-            || rules.allow_damage_on_self_for(warhead);
+            || allow_damage_on_self;
         // Retail's airborne phase admits the source unconditionally. Phobos
         // `MapClass_DamageArea_AirDamageSelfFix @ 0x00489416` applies the same
         // DamageSelf/AllowDamageOnSelf rule there (CrushWarhead does not).
-        #[cfg(feature = "phobos")]
-        let air_source_admitted = source_damage_self || rules.allow_damage_on_self_for(warhead);
-        #[cfg(not(feature = "phobos"))]
-        let air_source_admitted = true;
+        // The bug fix is part of Phobos, so it applies only while Phobos plays.
+        let air_source_admitted = if rules.phobos() {
+            source_damage_self || allow_damage_on_self
+        } else {
+            true
+        };
 
         let cell_spread = warhead.cell_spread_f64;
 
@@ -1221,9 +1226,10 @@ fn push_airborne_aoe_damage(
     rules: &RuleSet,
     interner: &StringInterner,
 ) {
-    // Phobos `MapClass_DamageArea_AirDamageSelfFix @ 0x00489416`: the airborne
-    // phase skips its own source unless DamageSelf or AllowDamageOnSelf admits
-    // it. A non-Phobos build keeps retail's unconditional admission.
+    // Phobos `MapClass_DamageArea_AirDamageSelfFix @ 0x00489416`: while Phobos
+    // plays, the airborne phase skips its own source unless DamageSelf or
+    // AllowDamageOnSelf admits it. A game with Phobos off keeps retail's
+    // unconditional admission.
     if entity_id == source_id && !source_self_admitted {
         return;
     }
@@ -1312,7 +1318,7 @@ fn push_entity_aoe_damage(
     // Apply_area_damage's selected ground/deck list excludes the source object
     // unless its type opts into DamageSelf, the warhead is Rules.CrushWarhead,
     // or Phobos AllowDamageOnSelf admits the firer. Airborne collection is a
-    // separate native phase and deliberately does not use this admission gate.
+    // separate native phase with its own `air_source_admitted` gate.
     if entity_id == source_id && !source_self_admitted {
         return;
     }
@@ -1423,6 +1429,30 @@ fn push_terrain_aoe_damage(
             ry: scan_ry,
             damage: base_damage,
             distance_leptons,
+            warhead_ref,
+            near_center_ic_isolation_eligible: false,
+        });
+    }
+    // Phobos `Hooks.VeinholeMonster.cpp` at `0x00489671`: the hit cell's
+    // overlay type must have `IsVeinholeMonster=yes`, so only the hole cell
+    // forwards to the monster Terrain instance. The monster is not a Cell
+    // occupant, so this lookup is separate from `members_at`.
+    if let Some(stable_id) = view.store.veinhole_monster_at((scan_rx, scan_ry))
+        && view
+            .store
+            .get(stable_id)
+            .is_some_and(|object| object.is_live())
+    {
+        // `VeinholeMonsterClass::ReceiveDamage(&damage, 0, ...)`: the hook
+        // passes distance 0, so the monster takes the cell packet without
+        // warhead distance falloff.
+        result.push_terrain(TerrainDamageEvent {
+            damage_writeback: None,
+            stable_id,
+            rx: scan_rx,
+            ry: scan_ry,
+            damage: base_damage,
+            distance_leptons: 0,
             warhead_ref,
             near_center_ic_isolation_eligible: false,
         });

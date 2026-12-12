@@ -27,6 +27,8 @@ VERA20K 由玩家打造、为玩家而做，项目的方向由玩家说了算。
 
 遇到问题？请看[帮助页面](https://vera20k.org/zh/help)。
 
+想在 Android 手机或平板（64 位 ARM）上玩？从 v0.4.8 起，可以在 [Android 版发布页](https://github.com/YuriPlanet/vera20k-shell/releases)下载 APK。
+
 想在 Nintendo Switch 上玩？可以试试 chumenzuoguai 制作的非官方[自制软件移植版](https://gitee.com/chumenzuoguai/vera20k-switch/releases)。
 
 想在鸿蒙电脑上玩？可以试试 IChuJianI 制作的非官方 [HRA20K 移植版](https://github.com/IChuJianI/HRA20K/releases)。
@@ -43,7 +45,9 @@ VERA20K 由玩家打造、为玩家而做，项目的方向由玩家说了算。
 
 维护者会协助审查、集成和合并。你的贡献会完整保留你的署名。贡献条款请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
 
-管理员：[Halvor Nikolai Rusten](https://github.com/hrusten)、[风雨声](https://github.com/996666925)、[Kironix](https://github.com/EncoreAlpha)、[Randerion(HaoJun0823)](https://github.com/HaoJun0823)、[libi](https://github.com/libi)、[zzzzzzh123](https://github.com/zzzzzzh123)、[八音盒](https://github.com/1372704087)
+管理员：[Halvor Nikolai Rusten](https://github.com/hrusten)、[Randerion(HaoJun0823)](https://github.com/HaoJun0823)、[libi](https://github.com/libi)、[Norrapat Nimmanee](https://github.com/icharge)
+
+维护者：[风雨声](https://github.com/996666925)、[Kironix](https://github.com/EncoreAlpha)、[zzzzzzzh321](https://github.com/zzzzzzzh321)、[八音盒](https://github.com/1372704087)、[hathlife](https://github.com/hathlife)、[IronShock](https://github.com/IronShock)
 
 讨论在 [Discord](https://discord.gg/kmjRUn5m5F) 和 QQ 群（1097193563）进行。
 
@@ -60,6 +64,15 @@ VERA20K 由玩家打造、为玩家而做，项目的方向由玩家说了算。
 箭头表示数据流向：
 
 ![应用层向模拟层发送指令并接收世界状态，再向渲染层发送绘制数据。](../images/architecture.zh-CN.png)
+
+### 引擎与平台壳
+
+本仓库是引擎。对每个平台，它只包含 Rust 入口和与平台桥接的原生一侧，不包含平台应用。平台壳负责把引擎做成应用：平台工程、引擎调用的平台语言代码（Kotlin、Swift、ArkTS 等）、图标等应用素材、打包、签名和应用发布。
+
+- [vera20k-shell](https://github.com/YuriPlanet/vera20k-shell) 存放官方的各平台壳：目前是 Android，iOS、鸿蒙、Nintendo Switch 和 ARM Linux 在计划中。
+- 其他嵌入引擎的应用（例如 VERA20K 启动器的 Android 版）是各自独立的壳，直接基于本仓库构建。
+
+Windows、macOS 和 Linux 的桌面安装包目前仍在本仓库构建。
 
 ## 编译与运行
 
@@ -184,6 +197,7 @@ This product includes software developed by the [Kratos Authors](../zh-CN/kratos
 ## 文档
 
 - [文档地形图](https://yuriplanet.github.io/vera20k/atlas/)：按玩法、扩展、构建、规则、界面与联机等主题，在线浏览全部文档。
+- [仓库统计](https://yuriplanet.github.io/vera20k/stats/)：近 150 天 Rust 代码行数、自动化测试数量、unsafe 使用情况与各子系统重构目标。
 - [WebAssembly 预览版](../zh-CN/wasm.md)：在浏览器中运行的可选单人版本。
 - [模组制作指南](../en/modding.md)：模组能做什么、不能做什么，以及 VERA20K 与原版游戏的区别。
 - [INI 配置方案](../en/ini-roots.md)：选择规则、美术和 AI 文件。
@@ -194,3 +208,5 @@ This product includes software developed by the [Kratos Authors](../zh-CN/kratos
 - [原版对比](../../tools/native_oracle.md)：将行为与原版游戏进行对比。
 
 本文件译自 [README.md](../../README.md)，请与英文版保持同步。
+
+<a href="https://yuriplanet.github.io/vera20k/stats/"><img src="https://yuriplanet.github.io/vera20k/stats/repo-stats.svg" alt="VERA20K 仓库统计：150 天 Rust 代码行数、自动化测试、工作区 crate、安全 Rust 比例与技术债务指标" width="100%"></a>

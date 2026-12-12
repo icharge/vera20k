@@ -244,6 +244,7 @@ fn held_infantry_survives_launch(name: &str) {
     );
     production::validate_restored_factory_state(
         &sim.substrate.entities,
+        &sim.substrate.slave_managers,
         &sim.interner,
         &sim.production,
         &rules,
@@ -251,16 +252,19 @@ fn held_infantry_survives_launch(name: &str) {
     .unwrap();
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn iron_curtain_command_does_not_damage_factory_held_or_unmarked_infantry() {
     held_infantry_survives_launch("IC");
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn genetic_converter_per_cell_retires_animated_victim_through_production_frames() {
     animated_mutation_victim_retires(false);
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn genetic_converter_explosion_retires_animated_victim_through_production_frames() {
     animated_mutation_victim_retires(true);
@@ -298,6 +302,7 @@ fn animated_mutation_victim_retires(explosion: bool) {
     assert!(sim.substrate.entities.get(victim).is_none());
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn infantry_effect_only_cleanup_follows_recursive_deaths() {
     use crate::sim::world::LifecycleTestEvent;
@@ -336,6 +341,7 @@ fn infantry_effect_only_cleanup_follows_recursive_deaths() {
     assert!(!sim.substrate.entities.contains(child));
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn retained_zero_count_death_retires_at_the_native_boundary() {
     let rows: Vec<serde_json::Value> = serde_json::from_str(crate::test_fixture::text(
@@ -377,6 +383,7 @@ fn retained_zero_count_death_retires_at_the_native_boundary() {
     assert!(!sim.live_object_order_snapshot().contains(&victim));
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn iron_curtain_command_selects_deck_members_and_overlapping_foundation() {
     use crate::sim::movement::locomotor::MovementLayer;
@@ -483,6 +490,7 @@ fn iron_curtain_command_selects_deck_members_and_overlapping_foundation() {
     }
 }
 
+#[cfg(tests_sim_superweapon)]
 #[test]
 fn iron_curtain_command_observes_native_deck_order_after_nested_bridge_drop_in() {
     use crate::sim::bridge_state::BridgeRuntimeState;

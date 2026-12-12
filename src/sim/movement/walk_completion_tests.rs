@@ -165,7 +165,7 @@ fn completed_corner_keeps_heading_until_next_head_is_accepted() {
             sim.substrate.raw_cell_occupation.clear_ground(6, 6, 0x20);
         }
         let accepted = walk_head::prepare_step_head(
-            &mut sim.substrate.entities,
+            &mut sim.substrate.entities, &mut sim.substrate.slave_managers,
             id,
             &sim.substrate.occupancy,
             &mut sim.substrate.raw_cell_occupation,
@@ -271,7 +271,7 @@ fn post_percell_completion_matches_original_setter_refusal_and_stop_order() {
         loco.set_walk_destination(Some(coord(&input["destination"])));
         // The corpus enters after PerCell with supplied class bytes still set,
         // including the null-destination contrast and replacement-head rows.
-        if let LocomotorRuntimePayload::Walk(state) = loco.runtime_payload_mut() {
+        if let LocomotorRuntimePayload::Walk(state) = loco.runtime_payload_mut_for_test() {
             state.set_head_for_test(retained(&input["head"]));
             state.set_moving_for_test(true);
             state.set_animation_moving_for_test(true);

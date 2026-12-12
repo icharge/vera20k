@@ -27,7 +27,8 @@
 compile_error!("browser builds require --features wasm");
 
 pub use vera20k_core::{
-    assets, headless_scenario, map, net, rules, sim, skirmish_launch, skirmish_modes, util,
+    assets, bot_files, headless_scenario, map, net, rules, sim, skirmish_launch, skirmish_modes,
+    util,
 };
 
 // Opaque process-RNG cursor receipt shared by map generation and simulation.
@@ -71,10 +72,6 @@ pub mod subtitle_preview;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod entry;
 
-// Source-level dependency guards for the domain-boundaries ledger.
-#[cfg(all(test, tests_root))]
-mod architecture_guards;
-
 // Fixture files that library tests read from the checkout.
 #[cfg(test)]
 use vera20k_core::test_fixture;
@@ -88,13 +85,8 @@ pub mod web;
     target_os = "android",
     all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
 ))]
-pub mod touch_hud;
+pub use vera20k_app_leaf::touch_hud;
 
-// Browser protocol tests run on the host without linking JavaScript APIs.
-#[cfg(all(feature = "wasm", any(test, all(target_arch = "wasm32", target_os = "unknown"))))]
-#[path = "web/lifecycle.rs"]
-mod browser_lifecycle;
-
-#[cfg(all(feature = "wasm", any(test, all(target_arch = "wasm32", target_os = "unknown"))))]
-#[path = "web/ime_protocol.rs"]
-mod browser_ime;
+// Browser lifecycle protocol module (host-testable in vera20k-app-leaf).
+#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+use vera20k_app_leaf::browser_lifecycle;

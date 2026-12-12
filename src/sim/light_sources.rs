@@ -12,7 +12,7 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::intern::StringInterner;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::radiation::RadSiteId;
+use crate::sim::radiation::{RadSiteId, RadiationLightDelta};
 use crate::sim::scenario_session::{ScenarioLightingProfile, ScenarioLightingState};
 use crate::sim::superweapon::lightning_storm::LightningStorm;
 use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
@@ -110,6 +110,20 @@ impl LightingSources {
     /// Queue an outgoing lighting event, in production order.
     pub(crate) fn publish(&mut self, event: LightingEvent) {
         self.pending.push(event);
+    }
+
+    /// Apply ordered lighting deltas produced by the radiation subsystem.
+    pub fn apply_radiation_deltas(
+        &mut self,
+        deltas: impl IntoIterator<Item = RadiationLightDelta>,
+    ) {
+        for delta in deltas {
+            self.publish(LightingEvent::Radiation {
+                site: delta.site,
+                center: delta.center,
+                source: delta.source,
+            });
+        }
     }
 
     /// Supply a controlled producer history across the core/client test boundary.
@@ -221,7 +235,7 @@ pub fn rebuild_lighting_sources_for_test(
 /// (`+0x6E4`, [`Self::light_building`] at Grand_Opening) and, in a
 /// campaign, each other, which its Unlimbo lit (`0x00440D4D`). The
 /// outgoing timeline restarts empty.
-pub(crate) fn rebuild_lighting_sources_after_load(
+pub fn rebuild_lighting_sources_after_load(
     entities: &EntityStore,
     interner: &StringInterner,
     session: &ScenarioSession,

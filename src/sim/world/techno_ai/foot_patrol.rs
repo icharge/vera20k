@@ -32,7 +32,7 @@ use crate::sim::pathfinding::zone_map::ZoneQueryCell;
 use crate::sim::power_system::PowerStates;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -111,7 +111,7 @@ pub(super) fn mission_patrol(
                 &sim.fog,
                 &sim.house_alliances,
                 &sim.active_wave_links,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.path_grid.as_deref(),
@@ -148,7 +148,7 @@ pub(super) fn mission_patrol(
                     &sim.fog,
                     &sim.house_alliances,
                     &sim.active_wave_links,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.zone_grid.as_ref(),
                     sim.map.resolved_terrain.as_ref(),
@@ -299,7 +299,7 @@ pub(super) fn mission_patrol(
                     &sim.fog,
                     &sim.house_alliances,
                     &sim.active_wave_links,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.zone_grid.as_ref(),
                     sim.map.resolved_terrain.as_ref(),
@@ -367,7 +367,7 @@ pub(super) fn mission_patrol(
                     &sim.fog,
                     &sim.house_alliances,
                     &sim.active_wave_links,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.zone_grid.as_ref(),
                     sim.map.path_grid.as_deref(),
@@ -404,7 +404,7 @@ pub(super) fn mission_patrol(
                         &sim.fog,
                         &sim.house_alliances,
                         &sim.active_wave_links,
-                        &sim.team_script_vm,
+                        &*sim.team_script_vm,
                         &sim.houses,
                         sim.map.zone_grid.as_ref(),
                         sim.map.resolved_terrain.as_ref(),
@@ -471,7 +471,7 @@ pub(super) fn mission_patrol(
                 sim.playfield_bounds(),
                 &sim.substrate.entities,
                 &sim.interner,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.resolved_terrain.as_ref(),
@@ -486,7 +486,7 @@ pub(super) fn mission_patrol(
                 sim.playfield_bounds(),
                 &sim.substrate.entities,
                 &sim.interner,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.resolved_terrain.as_ref(),
@@ -529,7 +529,7 @@ pub(super) fn mission_patrol(
                 &sim.fog,
                 &sim.house_alliances,
                 &sim.active_wave_links,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.path_grid.as_deref(),
@@ -566,7 +566,7 @@ pub(super) fn mission_patrol(
                     &sim.fog,
                     &sim.house_alliances,
                     &sim.active_wave_links,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.zone_grid.as_ref(),
                     sim.map.resolved_terrain.as_ref(),
@@ -687,7 +687,7 @@ fn scan(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -739,21 +739,20 @@ fn threat_range(
     let object = interner
         .object_type(actor.type_ref(), rules)
         .expect("Patrol type");
-    let ranges = if object.guard_range.is_none_or(|range| range.to_bits() == 0) {
-        std::array::from_fn(|index| {
-            crate::sim::combat::combat_weapon::weapon_range(
-                actor,
-                object,
-                index as i32,
-                entities,
-                rules,
-                interner,
-            )
-        })
+    let weapon_range = if crate::sim::combat::threat_range::guard_range_leptons(object, false) == 0
+    {
+        crate::sim::combat::threat_range::guard_weapon_range(
+            actor, object, entities, rules, interner,
+        )
     } else {
-        [0, 0]
+        0
     };
-    crate::sim::combat::threat_range::threat_range_leptons(object, 2, ranges)
+    crate::sim::combat::threat_range::threat_range_leptons(
+        object,
+        2,
+        weapon_range,
+        Some(crate::sim::mission::MissionType::Patrol),
+    )
 }
 
 /// Virtual+BC with null requester: a tube Foot returns before either ground
@@ -818,7 +817,7 @@ fn qualifies(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -929,7 +928,7 @@ fn zone_cost(
     playfield_bounds: Option<PlayfieldBounds>,
     entities: &EntityStore,
     interner: &StringInterner,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     terrain: Option<&ResolvedTerrainGrid>,

@@ -37,12 +37,21 @@ use crate::rules::phobos_radiation::{
 };
 use crate::rules::ruleset::RuleSet;
 use crate::sim::intern::InternedId;
-use crate::sim::light_sources::{LightingEvent, LightingSources};
 use crate::sim::timer::CdTimer;
 use crate::util::native_x87::sqrt_approx_length;
 use crate::util::native_x87::{
     MaskedX87Chop53 as X87, MaskedX87Ordering, MaskedX87Value, NativeF64Bits,
 };
+
+/// Ordered lighting update emitted when a radiation site activates, decays,
+/// or expires. `source: Some(light)` activates or updates the site's light;
+/// `source: None` retires it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RadiationLightDelta {
+    pub site: RadSiteId,
+    pub center: (u16, u16),
+    pub source: Option<PointLight>,
+}
 
 /// Leptons per cell edge (cell-center to cell-center step).
 const LEPTONS_PER_CELL: i32 = crate::util::lepton::LEPTONS_PER_CELL_I32;
@@ -122,6 +131,68 @@ pub struct RadSite {
 }
 
 impl RadSite {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn center_for_test(&self) -> (u16, u16) {
+        self.center
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn radius_leptons_for_test(&self) -> i32 {
+        self.radius_leptons
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn level_for_test(&self) -> i32 {
+        self.level
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn level_steps_for_test(&self) -> i32 {
+        self.level_steps
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn duration_for_test(&self) -> i32 {
+        self.duration
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn remaining_for_test(&self) -> i32 {
+        self.remaining
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn level_timer_for_test(&self) -> CdTimer {
+        self.level_timer
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn light_timer_for_test(&self) -> CdTimer {
+        self.light.timer
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn light_base_tint_for_test(&self) -> [i32; 3] {
+        self.light.base_tint
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn light_decrement_for_test(&self) -> i32 {
+        self.light.decrement
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn start_light_timer_for_test(&mut self, start_frame: i32, duration: i32) {
+        self.light.timer.start(start_frame, duration);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_radius_leptons_for_test(&mut self, delta: i32) {
+        self.radius_leptons += delta;
+    }
+}
+
+impl RadSite {
     pub const fn id(&self) -> RadSiteId {
         self.id
     }
@@ -159,12 +230,12 @@ impl RadSite {
     }
 
     /// The kept firing house, for the site's damage call.
-    pub(crate) const fn firing_house(&self) -> Option<InternedId> {
+    pub const fn firing_house(&self) -> Option<InternedId> {
         self.firing_house
     }
 
     /// The kept invoker object, for the site's damage call.
-    pub(crate) const fn invoker(&self) -> Option<u64> {
+    pub const fn invoker(&self) -> Option<u64> {
         self.invoker
     }
 
@@ -244,7 +315,7 @@ impl RadSite {
         }
     }
 
-    pub(crate) fn hash_into(&self, hasher: &mut impl Hasher) {
+    pub fn hash_into(&self, hasher: &mut impl Hasher) {
         self.id.hash(hasher);
         self.center.hash(hasher);
         self.spread.hash(hasher);
@@ -298,7 +369,7 @@ impl RadiationLight {
 ///65B874..65B898: three low-dword IMULs followed by signed IDIV. A wide
 /// product changes long-lived stacked sources; native overflow/sign controls
 /// in radiation_light_lifecycle.json exercise this exact shared operation.
-fn fade_rad_tint(base: [i32; 3], remaining: i32, duration: i32) -> [i32; 3] {
+pub fn fade_rad_tint(base: [i32; 3], remaining: i32, duration: i32) -> [i32; 3] {
     // A malformed type can make the lifetime zero; native's IDIV would fault,
     // but outside data must never stop the game. A zero lifetime has no
     // remaining fraction to tint with.
@@ -355,7 +426,7 @@ fn bound_radiation_type(rules: &RuleSet, requested: Option<&str>) -> Option<Stri
 /// has no catalog string to borrow, so that case carries the name. A request
 /// longer than native's `Name[32]` also keeps its full spelling, because native
 /// compared the full key when it allocated the pointer.
-pub(crate) fn site_radiation_type_name<'a>(
+pub fn site_radiation_type_name<'a>(
     rules: &'a RuleSet,
     site: &RadSite,
 ) -> std::borrow::Cow<'a, str> {
@@ -381,7 +452,7 @@ pub(crate) fn site_radiation_type_name<'a>(
 
 /// CellClass::GetRadLevel @ 0x00487CB0: cap the stored level for damage,
 /// retaining the stored operand on less-than or unordered, then Math::ftol.
-pub(crate) fn clamp_level(level: f64, level_max: i32) -> i32 {
+pub fn clamp_level(level: f64, level_max: i32) -> i32 {
     let level = X87::load_f64(NativeF64Bits::from_bits(level.to_bits()));
     let max = X87::load_i32(level_max);
     let clamped = match X87::compare(level, max) {
@@ -429,6 +500,18 @@ pub struct RadiationState {
     /// VERA-only monotonic counter bumped whenever a detonation creates or
     /// merges a radiation site. Never serialized or hashed.
     generation: u64,
+}
+
+impl RadiationState {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn site_mut_for_test(&mut self, id: RadSiteId) -> Option<&mut RadSite> {
+        self.sites.get_mut(&id)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn creation_order_mut_for_test(&mut self) -> &mut Vec<RadSiteId> {
+        &mut self.creation_order
+    }
 }
 
 /// The wire form keeps retail's center-keyed `sites`/`creation_order` in their
@@ -648,7 +731,7 @@ fn cell_distance_leptons(
     cell: (u16, u16),
 ) -> i32 {
     let lookup = |(rx, ry): (u16, u16)| {
-        crate::sim::cell_rect::get_cellclass_fallback(terrain, i32::from(rx), i32::from(ry))
+        crate::sim::sim_geo::get_cellclass_fallback(terrain, i32::from(rx), i32::from(ry))
     };
     let (from, to) = (lookup(centre), lookup(cell));
     let (from, to) = (from.get_coords(), to.get_coords());
@@ -747,7 +830,7 @@ impl RadiationState {
     /// the saved body,65B3F7..65B40F restart both clocks at the loaded frame
     /// with duration0. Field levels, lifetime and LightSource members remain
     /// retained (LightSourceClass::Load @ 0x005550C0). No RNG or detach call.
-    pub(crate) fn restart_timers_after_load(&mut self, frame: u32) {
+    pub fn restart_timers_after_load(&mut self, frame: u32) {
         for site in self.sites.values_mut() {
             site.level_timer.start(frame as i32, 0);
             site.light.timer.start(frame as i32, 0);
@@ -767,7 +850,7 @@ impl RadiationState {
     /// clock, and until the site's next level update its field can sit one
     /// step below the saved level, never above it. A game with the switch off
     /// keeps its stock field.
-    pub(crate) fn adopt_stock_fields_for_phobos(
+    pub fn adopt_stock_fields_for_phobos(
         &mut self,
         rules: &RuleSet,
         terrain: Option<&ResolvedTerrainGrid>,
@@ -826,7 +909,7 @@ impl RadiationState {
     /// A native component fixture supplies retained site words without
     /// claiming to have executed a detonation or field activation.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn from_retained_site_for_test(
+    pub fn from_retained_site_for_test(
         center: (u16, u16),
         level: i32,
         duration: i32,
@@ -870,7 +953,7 @@ impl RadiationState {
 
     /// Per-site levels of one cell, in site-ID order: the input the damage
     /// path groups by radiation type, as native `CellExt::RadLevels` is.
-    pub(crate) fn cell_site_levels(
+    pub fn cell_site_levels(
         &self,
         cell: (u16, u16),
     ) -> impl Iterator<Item = (RadSiteId, i32)> {
@@ -907,7 +990,7 @@ impl RadiationState {
     /// stock's Guard check uses. A site whose current share has already fallen
     /// below `weaponRadLevel / 3` must keep the Guard deployed until the site
     /// itself expires.
-    pub(crate) fn deployment_site_level(
+    pub fn deployment_site_level(
         &self,
         center: (u16, u16),
         spread: i32,
@@ -935,26 +1018,26 @@ impl RadiationState {
     /// Every site centered at `cell`, in retained site-ID order. Fresh IDs
     /// are allocated in creation order; a save or migration can only reorder
     /// the two if it supplies IDs out of allocation order.
-    pub(crate) fn sites_at(&self, center: (u16, u16)) -> impl Iterator<Item = &RadSite> {
+    pub fn sites_at(&self, center: (u16, u16)) -> impl Iterator<Item = &RadSite> {
         self.sites
             .values()
             .filter(move |site| site.center == center)
     }
 
-    pub(crate) fn site(&self, id: RadSiteId) -> Option<&RadSite> {
+    pub fn site(&self, id: RadSiteId) -> Option<&RadSite> {
         self.sites.get(&id)
     }
 
     /// The allocator's next identity: two otherwise equal worlds with
     /// different retired-ID histories still create different sites.
-    pub(crate) const fn next_site_id(&self) -> u64 {
+    pub const fn next_site_id(&self) -> u64 {
         self.next_site_id
     }
 
     /// The per-site CellExt contributions, which `iter_cells` intentionally
     /// collapses. State hashing needs the attribution itself: two cells with
     /// the same total but a different site split decay differently.
-    pub(crate) fn hash_site_cells(&self, hasher: &mut impl Hasher) {
+    pub fn hash_site_cells(&self, hasher: &mut impl Hasher) {
         for (cell, levels) in &self.site_cells {
             cell.hash(hasher);
             for (id, level) in levels {
@@ -968,7 +1051,7 @@ impl RadiationState {
         self.sites.values()
     }
 
-    pub(crate) fn sites_in_update_order(&self) -> impl Iterator<Item = &RadSite> {
+    pub fn sites_in_update_order(&self) -> impl Iterator<Item = &RadSite> {
         self.creation_order.iter().rev().map(|id| {
             self.sites
                 .get(id)
@@ -976,7 +1059,7 @@ impl RadiationState {
         })
     }
 
-    pub(crate) fn validate_site_order(&self) -> Result<(), &'static str> {
+    pub fn validate_site_order(&self) -> Result<(), &'static str> {
         let mut seen = std::collections::BTreeSet::new();
         for id in &self.creation_order {
             if !seen.insert(*id) {
@@ -997,37 +1080,33 @@ impl RadiationState {
     pub fn iter_cells(&self) -> impl Iterator<Item = ((u16, u16), f64)> + '_ {
         let mut stock = self.cells.iter().peekable();
         let mut sites = self.site_cells.iter().peekable();
-        std::iter::from_fn(move || {
-            loop {
-                match (stock.peek(), sites.peek()) {
-                    (Some((stock_cell, _value)), Some((site_cell, _levels))) => {
-                        match stock_cell.cmp(site_cell) {
-                            std::cmp::Ordering::Less => {
-                                let (&cell, &value) = stock.next()?;
-                                return Some((cell, value));
-                            }
-                            std::cmp::Ordering::Greater => {
-                                let (&cell, levels) = sites.next()?;
-                                return Some((cell, f64::from(site_level_sum(levels))));
-                            }
-                            std::cmp::Ordering::Equal => {
-                                stock.next();
-                                let (&cell, levels) = sites.next()?;
-                                return Some((cell, f64::from(site_level_sum(levels))));
-                            }
-                        }
-                    }
-                    (Some(_), None) => {
+        std::iter::from_fn(move || match (stock.peek(), sites.peek()) {
+            (Some((stock_cell, _value)), Some((site_cell, _levels))) => {
+                match stock_cell.cmp(site_cell) {
+                    std::cmp::Ordering::Less => {
                         let (&cell, &value) = stock.next()?;
-                        return Some((cell, value));
+                        Some((cell, value))
                     }
-                    (None, Some(_)) => {
+                    std::cmp::Ordering::Greater => {
                         let (&cell, levels) = sites.next()?;
-                        return Some((cell, f64::from(site_level_sum(levels))));
+                        Some((cell, f64::from(site_level_sum(levels))))
                     }
-                    (None, None) => return None,
+                    std::cmp::Ordering::Equal => {
+                        stock.next();
+                        let (&cell, levels) = sites.next()?;
+                        Some((cell, f64::from(site_level_sum(levels))))
+                    }
                 }
             }
+            (Some(_), None) => {
+                let (&cell, &value) = stock.next()?;
+                Some((cell, value))
+            }
+            (None, Some(_)) => {
+                let (&cell, levels) = sites.next()?;
+                Some((cell, f64::from(site_level_sum(levels))))
+            }
+            (None, None) => None,
         })
     }
 
@@ -1040,7 +1119,7 @@ impl RadiationState {
     /// a site. Used by the parallel pre-movement pass to invalidate precomputed
     /// sleep/steady plans even when other radiation sites already existed.
     #[inline]
-    pub(crate) const fn generation(&self) -> u64 {
+    pub const fn generation(&self) -> u64 {
         self.generation
     }
 
@@ -1094,7 +1173,7 @@ impl RadiationState {
     /// decay amount times the decay steps the site still had ahead of it.
     /// The division and final store retain native masked zero-step behavior;
     /// ordinary stock DESO sites have five level steps.
-    fn decrease_site_levels(
+    pub fn decrease_site_levels(
         &mut self,
         id: RadSiteId,
         terrain: Option<&ResolvedTerrainGrid>,
@@ -1193,7 +1272,7 @@ impl RadiationState {
         theater: &str,
         rules: &RuleSet,
         terrain: Option<&ResolvedTerrainGrid>,
-        lights: &mut LightingSources,
+        light_deltas: &mut Vec<RadiationLightDelta>,
     ) {
         let center = (det.rx, det.ry);
         // Native `0x469150` checks `MapClass::IsWithinUsableArea` and
@@ -1339,7 +1418,7 @@ impl RadiationState {
                 self.activate_site(id, frame, theater, &effective, rules.ares(), phobos);
                 self.spread_site(id, terrain, phobos, effective.level_max);
                 let source = self.sites.get(&id).and_then(RadSite::light_source);
-                lights.publish(LightingEvent::Radiation {
+                light_deltas.push(RadiationLightDelta {
                     site: id,
                     center,
                     source,
@@ -1363,7 +1442,7 @@ impl RadiationState {
                 // same inputs.
                 let source = self.sites.get(&id).and_then(RadSite::light_source);
                 if light_changed {
-                    lights.publish(LightingEvent::Radiation {
+                    light_deltas.push(RadiationLightDelta {
                         site: id,
                         center,
                         source,
@@ -1387,14 +1466,14 @@ impl RadiationState {
     /// Per-tick site evolution: lifetime countdown, the periodic per-cell
     /// decay step, and site self-deletion. Stock leaves its center-keyed cell
     /// total behind and releases only the center registration; a Phobos site
-    /// also erases its per-site cell slots. Each changed site light goes to
-    /// `lights` in native reverse-creation order.
-    pub(crate) fn tick_decay(
+    /// also erases its per-site cell slots. Each changed site light is appended
+    /// to `light_deltas` in reverse-creation order.
+    pub fn tick_decay(
         &mut self,
         frame: u32,
         rules: &RuleSet,
         terrain: Option<&ResolvedTerrainGrid>,
-        lights: &mut LightingSources,
+        light_deltas: &mut Vec<RadiationLightDelta>,
     ) {
         if self.sites.is_empty() {
             return;
@@ -1430,7 +1509,7 @@ impl RadiationState {
                     .light
                     .advance(frame, site.remaining, site.duration, &effective)
                 {
-                    lights.publish(LightingEvent::Radiation {
+                    light_deltas.push(RadiationLightDelta {
                         site: id,
                         center: site.center,
                         source: site.light_source(),
@@ -1456,7 +1535,7 @@ impl RadiationState {
                     });
                     self.remove_site_cells(id);
                 }
-                lights.publish(LightingEvent::Radiation {
+                light_deltas.push(RadiationLightDelta {
                     site: id,
                     center,
                     source: None,
@@ -1475,7 +1554,7 @@ impl RadiationState {
     /// One decay step: subtract `falloff / level_steps` from every cell of
     /// the square (falloff recomputed from the activation-time level, so each
     /// step removes a constant amount; the subtraction clamps at 0).
-    fn decay_step(
+    pub fn decay_step(
         &mut self,
         id: RadSiteId,
         terrain: Option<&ResolvedTerrainGrid>,
@@ -1617,21 +1696,17 @@ fn set_site_cell_level(cells: &mut RadSiteCells, cell: (u16, u16), site: RadSite
     store_site_level(cells, cell, site, level.max(0));
 }
 
-#[cfg(all(test, tests_sim_p_s))]
-#[path = "radiation_native_tests.rs"]
-mod native_tests;
-
-#[cfg(all(test, tests_sim_p_s))]
+#[cfg(all(test, tests_sim_radiation))]
 #[path = "radiation_phobos_tests.rs"]
 mod phobos_tests;
 
-#[cfg(all(test, tests_sim_p_s))]
+#[cfg(all(test, tests_sim_radiation))]
 mod tests {
     use super::*;
 
     /// The Z of a cell's GetCoords, looked up as radiation does.
     fn cell_height_leptons(terrain: &ResolvedTerrainGrid, rx: u16, ry: u16) -> i32 {
-        crate::sim::cell_rect::get_cellclass_fallback(Some(terrain), i32::from(rx), i32::from(ry))
+        crate::sim::sim_geo::get_cellclass_fallback(Some(terrain), i32::from(rx), i32::from(ry))
             .get_coords()
             .z
     }
@@ -1744,7 +1819,7 @@ mod tests {
             "SNOW",
             &rules,
             None,
-            &mut crate::sim::light_sources::LightingSources::default(),
+            &mut Vec::new(),
         );
         let tint = rad
             .site_at((10, 10))
@@ -1765,7 +1840,7 @@ mod tests {
             "TEMPERATE",
             &rules,
             None,
-            &mut crate::sim::light_sources::LightingSources::default(),
+            &mut Vec::new(),
         );
         assert_eq!(rad.cell_level((2, 2)), 500.0);
         assert!(rad.cell_level((0, 0)) > 0.0);
@@ -1786,6 +1861,67 @@ mod tests {
         assert_eq!(fade_rad_tint([10, 20, 30], 7, 0), [0, 0, 0]);
     }
 
+    /// Site creation, decay, and expiry emit ordered lighting deltas without
+    /// coupling radiation to the lighting store.
+    #[test]
+    fn site_lifecycle_emits_ordered_lighting_deltas() {
+        let rules = crate::rules::ruleset::RuleSet::from_ini(
+            &crate::rules::ini_parser::IniFile::from_str(
+                "[Radiation]\n\
+                 RadDurationMultiple=4\n\
+                 RadLevelDelay=2\n\
+                 RadLightDelay=2\n\
+                 RadLevelFactor=0.2\n\
+                 RadLightFactor=1.0\n\
+                 RadTintFactor=1.0\n\
+                 RadColor=0,255,0\n\
+                 RadSiteWarhead=RadSite\n",
+            ),
+        )
+        .expect("short-lived radiation rules");
+        let mut rad = RadiationState::default();
+        let mut deltas = Vec::new();
+        for (frame, center) in [(0, (8, 8)), (0, (12, 12))] {
+            rad.apply_detonation(
+                RadDetonation {
+                    rx: center.0,
+                    ry: center.1,
+                    rad_level: 2,
+                    spread: 1,
+                    rad_type: None,
+                    firing_house: None,
+                    invoker: None,
+                },
+                frame,
+                "TEMPERATE",
+                &rules,
+                None,
+                &mut deltas,
+            );
+        }
+        assert_eq!(deltas.len(), 2);
+        assert_eq!(deltas[0].center, (8, 8));
+        assert!(deltas[0].source.is_some());
+        assert_eq!(deltas[1].center, (12, 12));
+        assert!(deltas[1].source.is_some());
+
+        deltas.clear();
+        for frame in 1..=8 {
+            rad.tick_decay(frame, &rules, None, &mut deltas);
+        }
+        assert!(rad.is_empty());
+        let removals: Vec<_> = deltas
+            .iter()
+            .filter(|delta| delta.source.is_none())
+            .map(|delta| delta.center)
+            .collect();
+        assert_eq!(
+            removals,
+            vec![(12, 12), (8, 8)],
+            "expired sites retire in reverse-creation order"
+        );
+    }
+
     /// Serde round-trip preserves the field and the sites bit-exactly.
     #[test]
     fn radiation_state_serde_round_trip() {
@@ -1797,15 +1933,10 @@ mod tests {
             "TEMPERATE",
             &rules,
             None,
-            &mut crate::sim::light_sources::LightingSources::default(),
+            &mut Vec::new(),
         );
         for frame in 6..=130 {
-            rad.tick_decay(
-                frame,
-                &rules,
-                None,
-                &mut crate::sim::light_sources::LightingSources::default(),
-            );
+            rad.tick_decay(frame, &rules, None, &mut Vec::new());
         }
         let bytes = crate::util::save_codec::serialize(&rad).expect("serialize");
         let restored: RadiationState =

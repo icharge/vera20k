@@ -17,6 +17,27 @@ fn turret_offset_reads_a_partial_three_axis_coordinate() {
     assert_eq!(art.get("SCALAR").unwrap().turret_offset, [40, 0, 0]);
 }
 
+/// Phobos `HideIfNoOre.Threshold=` is read in every build, but only an anim
+/// that sets it enters the runtime config hash: an absent or zero key leaves
+/// the stock `== 0` test and keeps a stock game's configuration identity.
+#[test]
+fn hide_if_no_ore_threshold_enters_the_anim_config_hash_only_when_set() {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let hash = |text: &str| {
+        let art = ArtRegistry::from_ini(&IniFile::from_str(text));
+        let config = art.anim_runtime_config("ORE").unwrap();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        config.hash(&mut hasher);
+        hasher.finish()
+    };
+    let absent = hash("[ORE]\nHideIfNoOre=yes\n");
+    let zero = hash("[ORE]\nHideIfNoOre=yes\nHideIfNoOre.Threshold=0\n");
+    let set = hash("[ORE]\nHideIfNoOre=yes\nHideIfNoOre.Threshold=-60\n");
+    assert_eq!(absent, zero);
+    assert_ne!(absent, set);
+}
+
 #[test]
 fn native_discharge_art_reader_matches_original_signed_independent_keys() {
     // Original InfantryType ART reads 5246BE..52473A call ReadInt5276D0
@@ -604,7 +625,7 @@ fn imageless_retail_animation_reaches_existing_gas_particle_owner() {
         .p_type_id_by_name(config.spawns_particle.as_deref().unwrap())
         .unwrap();
     let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 7);
-    sim.native_unique_ids =
+    *sim.native_unique_ids_mut_for_test() =
         Some(crate::sim::native_identity::NativeUniqueIdCursor::test_at_current_value(1000));
     sim.construct_post_load_particle_system_id(&rules);
     let count = |sim: &crate::sim::world::Simulation| {
@@ -615,7 +636,7 @@ fn imageless_retail_animation_reaches_existing_gas_particle_owner() {
             .count()
     };
     let before = count(&sim);
-    let kind = sim.interner.intern("VIRUSD");
+    let kind = sim.interner_mut_for_test().intern("VIRUSD");
     let anim = sim
         .spawn_combat_explosion_anim(
             &rules,
@@ -635,7 +656,8 @@ fn imageless_retail_animation_reaches_existing_gas_particle_owner() {
         &mut crate::sim::world::ObjectAiCtx::default(),
     );
     assert!(sim.anim(anim).is_some(), "constructor first-AI guard");
-    sim.session.set_binary_frame_for_test(1 << 16); // expire any u16 rate timer
+    sim.session_mut_for_test()
+        .set_binary_frame_for_test(1 << 16); // expire any u16 rate timer
     sim.object_ai_visit_one(
         anim,
         Some(&rules),

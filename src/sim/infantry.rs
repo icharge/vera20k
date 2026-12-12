@@ -40,7 +40,7 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -212,13 +212,13 @@ impl InfantryRuntime {
 
     /// Install a fixture's fear.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_fear_level_for_test(&mut self, fear: u16) {
+    pub fn set_fear_level_for_test(&mut self, fear: u16) {
         self.fear_level = fear;
     }
 
     /// Install a fixture's stance.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_is_prone_for_test(&mut self, prone: bool) {
+    pub fn set_is_prone_for_test(&mut self, prone: bool) {
         self.is_prone = prone;
     }
 
@@ -230,7 +230,7 @@ impl InfantryRuntime {
 
     /// Install a fixture's failed-path answer.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_cell_entry_blocked_for_test(&mut self, blocked: bool) {
+    pub fn set_cell_entry_blocked_for_test(&mut self, blocked: bool) {
         self.cell_entry_blocked = blocked;
     }
 
@@ -409,7 +409,7 @@ pub(crate) fn infantry_take_web(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -599,7 +599,7 @@ impl crate::sim::world::Simulation {
                         &self.house_alliances,
                         &mut self.lifecycle_test_events,
                         &mut self.sound_events,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         &self.houses,
                         self.map.zone_grid.as_ref(),
                         &self.map.path_grid,
@@ -662,7 +662,7 @@ impl crate::sim::world::Simulation {
                             &self.house_alliances,
                             &mut self.lifecycle_test_events,
                             &mut self.sound_events,
-                            &self.team_script_vm,
+                            &*self.team_script_vm,
                             &self.houses,
                             self.map.zone_grid.as_ref(),
                             &self.map.path_grid,
@@ -936,7 +936,7 @@ impl crate::sim::world::Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     self.map.zone_grid.as_ref(),
                     &self.map.path_grid,
@@ -1613,6 +1613,20 @@ mod tests {
         assert_eq!(
             apply_prone_speed(SimFixed::from_num(11), false, None),
             SimFixed::from_num(16)
+        );
+        // The Phobos arms are a plain binary64 product truncated toward zero,
+        // so 0.67 at eleven leptons is 7 where the retail arm says 8.
+        assert_eq!(
+            apply_prone_speed(SimFixed::from_num(10), true, Some(0.67)),
+            SimFixed::from_num(6)
+        );
+        assert_eq!(
+            apply_prone_speed(SimFixed::from_num(11), true, Some(0.67)),
+            SimFixed::from_num(7)
+        );
+        assert_eq!(
+            apply_prone_speed(SimFixed::from_num(10), false, Some(1.5)),
+            SimFixed::from_num(15)
         );
     }
 }

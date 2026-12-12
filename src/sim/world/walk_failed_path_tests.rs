@@ -161,7 +161,7 @@ fn obstructed_target_beyond_close_enough_redirects_only_when_the_nearby_cell_is_
         &sim.terrain_objects,
         &sim.session,
         &sim.house_alliances,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.path_grid.as_deref(),
@@ -196,7 +196,7 @@ fn obstructed_target_beyond_close_enough_redirects_only_when_the_nearby_cell_is_
         &sim.terrain_objects,
         &sim.session,
         &sim.house_alliances,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.path_grid.as_deref(),
@@ -219,7 +219,7 @@ fn near_failure_returns_before_the_null_setter_and_guard_queue() {
     order_walk(&mut sim, &rules, id, (11, 10));
     sim.infantry_stop_driver(id, &rules).unwrap();
     // 0x4D40A6..0x4D40D4: Chebyshev 1 to a non-structural target returns.
-    sim.finish_find_path_failure(
+    sim.finish_find_path_failure_for_test(
         id,
         DriveCoord::cell(11, 10, 0),
         &rules,

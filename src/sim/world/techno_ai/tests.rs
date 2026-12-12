@@ -149,7 +149,7 @@ fn rocking_tipover_uses_real_c4_receiver_before_the_alive_guard() {
         "vel_forwards": word("forward_velocity_bits"),
     }))
     .unwrap();
-    sim.substrate.entities.get_mut(victim).unwrap().rocking = Some(prior);
+    sim.substrate.entities.get_mut(victim).unwrap().rocking = Some(Box::new(prior));
     sim.object_ai_visit_one(victim, Some(&rules), &mut ObjectAiCtx::default());
     assert!(
         sim.substrate.entities.get(victim).is_none_or(|entity| {
@@ -182,14 +182,28 @@ fn rocking_crash_birth_respects_the_victims_live_logic_slot() {
         sim.for_each_live_object(|sim, id| {
             if id == caller {
                 assert!(sim.foot_crash(victim, None, &rules, &mut FrameEffects::default()));
-                let rocking = sim.substrate.entities.get(victim).unwrap().rocking.unwrap();
+                let rocking = *sim
+                    .substrate
+                    .entities
+                    .get(victim)
+                    .unwrap()
+                    .rocking
+                    .as_deref()
+                    .unwrap();
                 rates = Some((rocking.vel_sideways(), rocking.vel_forwards()));
             }
             sim.object_ai_visit_one(id, Some(&rules), &mut ObjectAiCtx::default());
         });
         let rates = rates.unwrap();
         assert!(rates.0 != SimFixed::ZERO || rates.1 != SimFixed::ZERO);
-        let rocking = sim.substrate.entities.get(victim).unwrap().rocking.unwrap();
+        let rocking = *sim
+            .substrate
+            .entities
+            .get(victim)
+            .unwrap()
+            .rocking
+            .as_deref()
+            .unwrap();
         let expected = if earlier {
             rates
         } else {
@@ -203,7 +217,14 @@ fn rocking_crash_birth_respects_the_victims_live_logic_slot() {
         let session = &mut sim.session;
         session.set_binary_frame_for_test(session.binary_frame() + 1);
         sim.object_ai_stage_with(Some(&rules), &mut ObjectAiCtx::default());
-        let rocking = sim.substrate.entities.get(victim).unwrap().rocking.unwrap();
+        let rocking = *sim
+            .substrate
+            .entities
+            .get(victim)
+            .unwrap()
+            .rocking
+            .as_deref()
+            .unwrap();
         assert_eq!(
             (rocking.angle_sideways(), rocking.angle_forwards()),
             (expected.0 + rates.0, expected.1 + rates.1),
@@ -220,7 +241,7 @@ fn rocking_skips_unloaded_temporal_tube_and_limbo_entries() {
         let (mut sim, mut rules, _, victim) = rocking_phase_fixture();
         let mut rocking = RockingState::default();
         rocking.set_angle_sideways(SimFixed::lit("0.1"));
-        sim.substrate.entities.get_mut(victim).unwrap().rocking = Some(rocking);
+        sim.substrate.entities.get_mut(victim).unwrap().rocking = Some(Box::new(rocking));
         match gate {
             "unloaded" => {
                 // Replacing ART invalidates the previously supplied model.
@@ -246,7 +267,7 @@ fn rocking_skips_unloaded_temporal_tube_and_limbo_entries() {
                     .entities
                     .get_mut(victim)
                     .unwrap()
-                    .low_bridge_tube_state = Some(LowBridgeTubeMovementState::for_test(
+                    .low_bridge_tube_state = Some(Box::new(LowBridgeTubeMovementState::for_test(
                     TubeId(0),
                     0,
                     DriveCoord {
@@ -254,7 +275,7 @@ fn rocking_skips_unloaded_temporal_tube_and_limbo_entries() {
                         y: 5 * 256 + 128,
                         z: 0,
                     },
-                ));
+                )));
             }
             "limbo" => {
                 sim.techno_limbo_with_context(victim, super::super::UninitContext::new(&rules));
@@ -285,6 +306,7 @@ fn rocking_skips_unloaded_temporal_tube_and_limbo_entries() {
                 .get(victim)
                 .unwrap()
                 .rocking
+                .as_ref()
                 .unwrap()
                 .angle_sideways(),
             SimFixed::lit("0.1"),
@@ -782,10 +804,21 @@ MinLowPowerProductionSpeed=0.4\nMaxLowPowerProductionSpeed=0.85\n\n\
     RuleSet::from_ini(&IniFile::from_str(text)).expect("promotion test rules parse")
 }
 
+/// The same minimal rules with a fixed Vehicle: Phobos on and `Speed=0`.
+fn fixed_promotion_rules() -> RuleSet {
+    let text = "[General]\nPhobos=yes\n\
+BuildSpeed=0.75\nMultipleFactory=0.7\nLowPowerPenaltyModifier=1.25\n\
+MinLowPowerProductionSpeed=0.4\nMaxLowPowerProductionSpeed=0.85\n\n\
+[InfantryTypes]\n[VehicleTypes]\n1=TEST\n[AircraftTypes]\n[BuildingTypes]\n1=FACT\n\n\
+[TEST]\nSpeed=0\n\n[FACT]\nWeaponsFactory=yes\n";
+    RuleSet::from_ini(&IniFile::from_str(text)).expect("fixed promotion test rules parse")
+}
+
 /// Queue `mission` on `id` through the mission owner at frame 0.
 fn queue_mission(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -796,6 +829,7 @@ fn queue_mission(
     mission_queue_exact(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -897,6 +931,7 @@ fn host_promotes_before_the_shared_native_mission_counter() {
         queue_mission(
             &sim.substrate.occupancy,
             &mut sim.substrate.entities,
+            &sim.substrate.miners,
             &sim.interner,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
@@ -927,6 +962,44 @@ fn host_promotes_before_the_shared_native_mission_counter() {
 }
 
 // ===== In-loop dispatch authority =====
+
+/// Phobos `UnitClass_Mission_Hunt_DisallowMoving @ 0x0073EFC4` and the Move
+/// branch before `FootClass::Mission_Move`: a fixed Vehicle does not keep a
+/// movement mission. Both the Move and Hunt handlers queue Guard.
+#[test]
+fn fixed_vehicle_move_and_hunt_queue_guard() {
+    for mission in [MissionType::Move, MissionType::Hunt] {
+        let rules = fixed_promotion_rules();
+        let mut sim = Simulation::new();
+        insert_interned(
+            &mut sim.substrate.entities,
+            &mut sim.interner,
+            1,
+            EntityCategory::Unit,
+        );
+        queue_mission(
+            &sim.substrate.occupancy,
+            &mut sim.substrate.entities,
+            &sim.substrate.miners,
+            &sim.interner,
+            &sim.houses,
+            sim.map.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            1,
+            mission,
+        );
+
+        sim.session.set_binary_frame_for_test(7);
+        sim.object_ai_visit_one(1, Some(&rules), &mut ObjectAiCtx::default());
+
+        let entity = sim.substrate.entities.get(1).unwrap();
+        assert_eq!(
+            entity.mission.queued().known(),
+            Some(MissionType::Guard),
+            "{mission:?} on a fixed Vehicle must queue Guard"
+        );
+    }
+}
 
 /// A scoped moving-unit fixture interned through the simulation's interner,
 /// so it survives a real `advance_tick` (test_intern ids don't exist in
@@ -1157,7 +1230,7 @@ fn an_unarmed_mover_in_the_reach_block_drops_its_target_and_walks_toward_it() {
             &sim.interner,
             &sim.terrain_objects,
             &sim.session,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             sim.map.zone_grid.as_ref(),
             sim.map.resolved_terrain.as_ref(),
             mcv,

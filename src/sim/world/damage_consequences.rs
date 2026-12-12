@@ -58,6 +58,12 @@ pub struct DamageCommitReceipt {
 }
 
 impl DamageCommitReceipt {
+    /// Whether the damage changed a bridge's state: the trigger runtime's
+    /// `BridgeStateChanged` is the caller's to publish.
+    pub(crate) const fn bridge_state_changed(&self) -> bool {
+        self.bridge_state_changed
+    }
+
     /// A nested transaction already delivered its effects. Retain only its
     /// frame notifications in the outer transaction; never replay its work.
     pub(crate) fn retain_frame_notifications(self, effects: &mut DeathEffects) {
@@ -120,7 +126,7 @@ impl DamageConsequences {
 
     /// The receiver fixture's combat pass result, whose radiation and death
     /// sounds the pass already delivered.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn ordinary(
         mut effects: DeathEffects,
         under_attack_events: Vec<UnderAttackEvent>,
@@ -240,6 +246,7 @@ impl DamageConsequences {
         let bridge_state_changed = effects.bridge_state_changed;
         #[cfg(any(test, feature = "test-support"))]
         debug_assert!(effects.tiberium_reduction_requests.is_empty());
+        let mut light_deltas = Vec::new();
         for detonation in effects.rad_detonations.drain(..) {
             world.radiation.apply_detonation(
                 detonation,
@@ -247,9 +254,10 @@ impl DamageConsequences {
                 &world.session.theater(),
                 rules,
                 world.map.resolved_terrain.as_ref(),
-                &mut world.lighting_sources,
+                &mut light_deltas,
             );
         }
+        world.lighting_sources.apply_radiation_deltas(light_deltas);
 
         finish_terrain_navigation_changes(
             world.playfield_bounds(),

@@ -73,7 +73,6 @@ pub(crate) fn handle_death(
             // (`0x702050`): effects with `ExpireWeapon.TriggerOn=death` fire
             // before the native death arm frees slaves and before the death
             // weapon.
-            #[cfg(feature = "phobos")]
             if callbacks_enabled(&world.receiver_fixture) {
                 world.apply_attach_effect_death_weapons(
                     dead_id,
@@ -304,9 +303,14 @@ pub(crate) fn handle_death(
                 // inlined, credited to the killing hit's source) before its
                 // death weapon. A unit that does not explode lets them escape
                 // after this arm (`finish_concrete_death`). The plan holds
-                // the gate (`death_arm_explodes`, read at the arm's entry).
+                // the gate (`death_arm_explodes`, read at the arm's entry);
+                // Phobos `Explodes.KillPassengers=false` (hook `0x702603`)
+                // skips only this loop, leaving the death weapon to run.
                 let explodes = plan.explode;
-                if explodes && callbacks_enabled(&world.receiver_fixture) {
+                if explodes
+                    && obj.explodes_kill_passengers(rules)
+                    && callbacks_enabled(&world.receiver_fixture)
+                {
                     let attacker =
                         killing_attacker(&world.substrate.entities, damage_events, dead_id);
                     crate::sim::world::kill_passengers(
@@ -345,7 +349,6 @@ pub(crate) fn handle_death(
             // Phobos `TechnoClass_ReceiveDamage_RevengeWeapon` (`0x702672`):
             // after the death weapon, an effect-granted revenge weapon fires
             // at the killing source, if one exists.
-            #[cfg(feature = "phobos")]
             if callbacks_enabled(&world.receiver_fixture)
                 && let Some(attacker_id) =
                     killing_attacker(&world.substrate.entities, damage_events, dead_id)

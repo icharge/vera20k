@@ -694,6 +694,27 @@ mod lifecycle_hash_tests {
     }
 
     #[test]
+    fn phobos_warhead_animation_runtime_changes_state_hash() {
+        let mut sim = Simulation::new();
+        let before = sim.state_hash();
+        let warhead = sim.interner.intern("WH");
+        assert!(sim.warhead_anim_runtime.interval_allows(warhead, 2));
+        assert_ne!(before, sim.state_hash());
+    }
+
+    #[test]
+    fn phobos_techno_warhead_animation_interval_changes_state_hash() {
+        assert_entity_mutation_changes_hash(|entity| {
+            assert!(
+                entity
+                    .seldom
+                    .wh_anim_remaining_creation_interval
+                    .interval_allows(3)
+            );
+        });
+    }
+
+    #[test]
     fn custom_foundation_geometry_changes_state_hash_despite_equal_names() {
         let _ares = crate::rules::ares_switch::read_ares_way(true);
         let rows = crate::rules::foundation::custom_tests::native_rows();
@@ -1884,8 +1905,8 @@ mod radio_contact_hash_tests {
             ));
         }
 
-        with_stale_contact.despawn_entity(1);
-        never_contacted.despawn_entity(1);
+        with_stale_contact.despawn_entity_for_test(1);
+        never_contacted.despawn_entity_for_test(1);
 
         assert_eq!(
             with_stale_contact.state_hash(),
@@ -2457,18 +2478,18 @@ mod rocking_hash_tests {
             // Mutate only the rocking state of one — hashes must diverge.
             let mut a = a;
             let id = a.substrate.entities.values().next().unwrap().stable_id();
-            a.substrate.entities.get_mut(id).unwrap().rocking = Some({
+            a.substrate.entities.get_mut(id).unwrap().rocking = Some(Box::new({
                 let mut value = RockingState::default();
                 value.set_angle_sideways(SimFixed::lit("0.1"));
                 value
-            });
+            }));
             assert_ne!(a.state_hash(), b.state_hash());
         }
         {
             let mut a = make_sim_with_one_vehicle();
             let b = make_sim_with_one_vehicle();
             let id = a.substrate.entities.values().next().unwrap().stable_id();
-            a.substrate.entities.get_mut(id).unwrap().rocking = Some(RockingState::default());
+            a.substrate.entities.get_mut(id).unwrap().rocking = Some(Box::default());
             // a has Some(default), b has None — hashes must diverge.
             assert_ne!(a.state_hash(), b.state_hash());
         }
@@ -2713,7 +2734,7 @@ mod bridge161_hash_projection_tests {
                     } else {
                         loco
                     };
-                    mutate(object.runtime_payload_mut(), field);
+                    mutate(object.runtime_payload_mut_for_test(), field);
                     assert_ne!(
                         before.state_hash(),
                         after.state_hash(),
