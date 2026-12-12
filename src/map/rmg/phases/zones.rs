@@ -475,12 +475,9 @@ impl Fill {
         }
     }
 
-    /// Fill starting at `seed`; returns (cells filled, seed-run advance).
-    fn run(&mut self, seed: usize, zone: u16) -> (i32, i32) {
-        let class = self.records[seed].class;
-        let class6 = class == CLASS_WHEEL_BLOCKED;
-        let stride = self.stride;
-
+    /// Claim the horizontal run through `seed`; returns
+    /// `(left bound, right bound, seed-run advance)`.
+    fn claim_run(&mut self, seed: usize, zone: u16, class: u8, class6: bool) -> (usize, usize, i32) {
         // Leftward extension (seed inclusive): claim while class matches and
         // each cell is within one level of the cell to its right.
         let mut prev_level = self.level(seed);
@@ -519,64 +516,106 @@ impl Fill {
         }
         let right_bound = cursor.min(self.records.len() - 1);
         self.edge(right_bound, prev_level, zone, class6);
+        (left_bound, right_bound, (right_bound - seed) as i32 - 1)
+    }
 
+    /// Fill starting at `seed`; returns (cells filled, seed-run advance).
+    ///
+    /// The vertical probes used to recurse one call per run. A large map with
+    /// patchy terrain can nest that fill deeper than the WebAssembly stack
+    /// allows (Chrome raises "Maximum call stack size exceeded"), so the same
+    /// depth-first order now runs on an explicit scan stack.
+    fn run(&mut self, seed: usize, zone: u16) -> (i32, i32) {
+        let class = self.records[seed].class;
+        let class6 = class == CLASS_WHEEL_BLOCKED;
+        let stride = self.stride;
+
+        let (left_bound, right_bound, advance) = self.claim_run(seed, zone, class, class6);
         let mut count = (right_bound - left_bound) as i32 - 1;
-        let advance = (right_bound - seed) as i32 - 1;
+
+        struct Scan {
+            left: usize,
+            right: usize,
+            below: bool,
+            probe: usize,
+            end: usize,
+        }
 
         // Vertical scans over the run plus its unclaimed flanks: the row
         // above from left to right, then the row below. The level reference
         // for each probed cell is the claimed cell diagonally toward the
         // run's interior (the two right-end cells reference the rightmost
         // claimed cell instead).
-        for row_below in [false, true] {
-            let (start, end) = if row_below {
-                (left_bound + stride, right_bound + stride)
-            } else {
-                (
-                    left_bound.wrapping_sub(stride),
-                    right_bound.wrapping_sub(stride),
-                )
-            };
-            if start >= self.records.len() || end >= self.records.len() {
-                // Unreachable with the guard rings (border rows are class 7
-                // and never host runs); skip rather than index out.
-                debug_assert!(false, "vertical scan left the array");
-                continue;
-            }
-            let mut probe = start;
-            while probe <= end {
-                let reference = if probe < end - 1 {
-                    if row_below {
-                        probe - stride + 1
-                    } else {
-                        probe + stride + 1
-                    }
-                } else if probe == end - 1 {
-                    if row_below {
-                        probe - stride
-                    } else {
-                        probe + stride
-                    }
-                } else if row_below {
-                    probe - stride - 1
+        let mut scans: Vec<Scan> = Vec::new();
+        let mut next_row = Some((left_bound, right_bound, false));
+        loop {
+            if let Some((left, right, below)) = next_row.take() {
+                let (start, end) = if below {
+                    (left + stride, right + stride)
                 } else {
-                    probe + stride - 1
+                    (left.wrapping_sub(stride), right.wrapping_sub(stride))
                 };
-                let probe_zone = self.records[probe].zone;
-                if probe_zone != 0 {
-                    let prev = self.level(reference);
-                    self.edge(probe, prev, zone, class6);
-                    probe += 1;
+                if start >= self.records.len() || end >= self.records.len() {
+                    // Unreachable with the guard rings (border rows are class
+                    // 7 and never host runs); skip rather than index out.
+                    debug_assert!(false, "vertical scan left the array");
+                    if !below {
+                        next_row = Some((left, right, true));
+                    }
                     continue;
                 }
-                let level_ok = (self.level(probe) - self.level(reference)).abs() < 2;
-                if self.records[probe].class == class && level_ok {
-                    let (filled, run_advance) = self.run(probe, zone);
-                    count += filled;
-                    probe += run_advance.max(1) as usize;
-                } else {
-                    probe += 1;
+                scans.push(Scan {
+                    left,
+                    right,
+                    below,
+                    probe: start,
+                    end,
+                });
+                continue;
+            }
+            let Some(scan) = scans.last_mut() else {
+                break;
+            };
+            if scan.probe > scan.end {
+                let (left, right, below) = (scan.left, scan.right, scan.below);
+                scans.pop();
+                if !below {
+                    next_row = Some((left, right, true));
                 }
+                continue;
+            }
+            let probe = scan.probe;
+            let reference = if probe < scan.end - 1 {
+                if scan.below {
+                    probe - stride + 1
+                } else {
+                    probe + stride + 1
+                }
+            } else if probe == scan.end - 1 {
+                if scan.below {
+                    probe - stride
+                } else {
+                    probe + stride
+                }
+            } else if scan.below {
+                probe - stride - 1
+            } else {
+                probe + stride - 1
+            };
+            if self.records[probe].zone != 0 {
+                let prev = self.level(reference);
+                self.edge(probe, prev, zone, class6);
+                scan.probe += 1;
+                continue;
+            }
+            let level_ok = (self.level(probe) - self.level(reference)).abs() < 2;
+            if self.records[probe].class == class && level_ok {
+                let (left, right, child_advance) = self.claim_run(probe, zone, class, class6);
+                count += (right - left) as i32 - 1;
+                scan.probe += child_advance.max(1) as usize;
+                next_row = Some((left, right, false));
+            } else {
+                scan.probe += 1;
             }
         }
         (count, advance)
