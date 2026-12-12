@@ -1,5 +1,25 @@
 # VERA20k — Project contract
 
+**This checkout is the YuriNET fork.** Read [YURINET.md](YURINET.md) first: its rules win where
+they differ from this contract. In short: commit locally and never push or open pull requests
+(the maintainer does); branch from `main` (kept equal to `upstream/main`), not the fork's stale
+`origin/main`; YuriNET-only work goes on `yurinet/<feature>` and merges into `yurinet/main`,
+work for every player on `feature/`/`fix/` branches written to this contract; work in a
+worktree, not the main checkout; log each feature in YURINET.md in the same commit; and test
+in the game end to end (online changes through the YuriNET launcher's `pnpm e2e:online`), not
+only with unit tests.
+
+**Outside contributors and their agents:** follow the README's
+[Contributing](README.md#contributing) section and your issue, and skip the rest of this file.
+Keep each PR small: one fix, one to three regression tests that fail without it, the
+native function address cited next to the code, no native-execution corpora, and a PR
+description of about 15 lines. Leave code marked as a sim-scale deviation as it is: it
+differs from gamemd on purpose, so VERA can run 20,000 units. If it plays visibly wrong,
+open an issue. Don't put game code behind a build feature: Ares code checks the game's
+switch, `rules.ares()`. The rest is the contract for the maintainer's own agents:
+its build runner, retail-data checks, critic reviews, checkpoints and native comparisons
+don't apply to you. Where the two differ, the README wins.
+
 VERA20k is a cross-platform Rust reimplementation of the Command & Conquer:
 Yuri's Revenge engine, using original retail rules and assets.
 

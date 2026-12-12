@@ -34,6 +34,7 @@ use std::sync::{
 };
 
 pub use crate::app::lobby_http::lobby_get;
+use crate::app::lobby_http::PUBLIC_LOBBY_URL;
 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
 use crate::app::lobby_http::DEFAULT_LOBBY_URL;
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -418,6 +419,12 @@ pub struct LiveService {
     /// its bearer only polls for `watch_renewed`, and this service sends no
     /// command, report, finish or leave.
     spawned_watch: Option<String>,
+}
+
+impl LiveService {
+    pub fn shows_roster_country_flags(&self) -> bool {
+        !self.lobby.eq_ignore_ascii_case(PUBLIC_LOBBY_URL)
+    }
 }
 
 /// VERA: a match this game watches (docs/en/lobby-protocol.md "Watching"). It
