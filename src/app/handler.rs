@@ -2255,7 +2255,7 @@ impl App {
                         &unmodified,
                         event.location,
                     );
-                    let resolution = state.match_state.input.hotkey_bindings.resolve_event(
+                    let resolution = state.match_state.input.hotkey_bindings().resolve_event(
                         key,
                         event.location,
                         state.platform.modifiers.live(),
@@ -2267,7 +2267,6 @@ impl App {
                     {
                         if let Some(screen) = state
                             .match_state
-                            .match_presentation
                             .dropship_screen
                             .as_mut()
                         {
@@ -2278,7 +2277,6 @@ impl App {
                 }
                 if let Some(screen) = state
                     .match_state
-                    .match_presentation
                     .dropship_screen
                     .as_mut()
                     && screen.editing_layout()
