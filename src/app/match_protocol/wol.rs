@@ -69,6 +69,9 @@ pub struct WolLoginAccepted {
     /// VERA: the lobby offers `campaign_rooms` (docs/en/lobby-protocol.md).
     pub campaign_rooms: bool,
     pub official_rulesets: bool,
+    /// VERA: the lobby takes the host's Auto-ready in a room's options
+    /// (`auto_ready_option`, docs/en/lobby-protocol.md "Auto-ready").
+    pub auto_ready_option: bool,
     /// VERA: the lobby offers `room_policy`, with these limits
     /// (docs/en/lobby-protocol.md "Room policy").
     pub room_policy: Option<super::room_policy::RoomPolicyLimits>,

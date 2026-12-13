@@ -14,6 +14,7 @@ pub mod maps;
 #[cfg(all(test, tests_app_online))]
 mod network_build;
 mod ready_policy;
+pub use ready_policy::published_auto_ready;
 pub(crate) use ready_policy::room_policy;
 mod service;
 pub use service::{
@@ -1119,9 +1120,13 @@ fn install_setup(
     if dialog.host && dialog.modern && dialog.wol() && !quick_match {
         protocol.watching = room_prefs.wol_room_watching();
     }
-    // A LAN host's room keeps its host's last Auto-ready; online the lobby
-    // holds the room's policy.
-    if dialog.host && dialog.modern && !dialog.wol() {
+    // A LAN host's room keeps its host's last Auto-ready, as does an online
+    // one whose options carry it; otherwise the lobby holds the room's policy.
+    if dialog.host
+        && dialog.modern
+        && !quick_match
+        && (!dialog.wol() || ready_policy::options_auto_ready(wol))
+    {
         protocol.ready.lan_auto_ready = room_prefs.auto_ready().unwrap_or(true);
     }
     *protocol_slot = Some(protocol);

@@ -161,18 +161,38 @@ impl ReadyState {
     }
 }
 
-/// The room's policy as this player's game follows it: the online lobby's,
-/// or a LAN room's Auto-ready.
+/// The room's policy as this player's game follows it: the online lobby's
+/// room policy; else the host's Auto-ready its options carry, on LAN and on
+/// a lobby that lists `auto_ready_option` (docs/en/lobby-protocol.md
+/// "Auto-ready"); else the old ways.
 pub(crate) fn room_policy(
     wol: Option<&WolVisit>,
     protocol: Option<&NetworkSetupProtocol>,
     dialog: SetupDialog,
 ) -> RoomPolicy {
-    if dialog.wol() {
+    if dialog.wol() && !options_auto_ready(wol) {
         crate::app::shell_wol::room_policy(wol)
     } else {
         RoomPolicy::lan(protocol.is_none_or(|protocol| protocol.ready.lan_auto_ready))
     }
+}
+
+/// An online room whose Auto-ready rides in its options, as LAN's does: the
+/// lobby takes the options flag and has no room policy, which wins.
+pub(super) fn options_auto_ready(wol: Option<&WolVisit>) -> bool {
+    crate::app::shell_wol::room_policy_limits(wol).is_none()
+        && crate::app::shell_wol::lobby_auto_ready_option(wol)
+}
+
+/// The host's online options' `auto_ready`: sent only while off, and only
+/// to a lobby that takes the flag and has no room policy.
+pub fn published_auto_ready(
+    wol: Option<&WolVisit>,
+    protocol: Option<&NetworkSetupProtocol>,
+) -> Option<bool> {
+    let protocol = protocol?;
+    (!protocol.quick_match && options_auto_ready(wol) && !protocol.ready.lan_auto_ready)
+        .then_some(false)
 }
 
 /// VERA's room: the local guest's ready star toggles Accept, in a room whose
@@ -198,7 +218,7 @@ pub(super) fn auto_ready_switchable(
     if !dialog.host || !dialog.modern || protocol.is_none_or(|protocol| protocol.quick_match) {
         return false;
     }
-    if !dialog.wol() {
+    if !dialog.wol() || options_auto_ready(wol) {
         return true;
     }
     crate::app::shell_wol::has_room_policy(wol)
@@ -260,7 +280,7 @@ pub(super) fn switch_auto_ready(
         .ready_mode
         .automatic();
     room_prefs.set_auto_ready(on);
-    if dialog.wol() {
+    if dialog.wol() && !options_auto_ready(wol) {
         let ready_mode = if on {
             ReadyMode::Auto
         } else {

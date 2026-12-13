@@ -97,6 +97,7 @@ pub(super) fn apply_response(
             lobby_visits,
             campaign_rooms,
             official_rulesets,
+            auto_ready_option,
             room_policy,
         } if attempt == service.auth_attempt()
             && state
@@ -137,6 +138,7 @@ pub(super) fn apply_response(
                     lobby_visits,
                     campaign_rooms,
                     official_rulesets,
+                    auto_ready_option,
                     room_policy,
                 })),
             );

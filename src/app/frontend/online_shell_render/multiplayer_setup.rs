@@ -1528,7 +1528,6 @@ mod tests {
             checks: [false; 5],
             session_checks: [false; 5],
             room_checks: [false; 9],
-            vera_pathfinding: false,
             row_icons: std::array::from_fn(|row| {
                 (row == 0).then_some(SetupRowIcon {
                     country: None,

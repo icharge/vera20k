@@ -412,6 +412,9 @@ pub struct WolVisit {
     /// `campaign_rooms` and it has refused no campaign room's options since.
     lobby_campaign_rooms: bool,
     lobby_official_rulesets: bool,
+    /// VERA: the lobby takes the host's Auto-ready in a room's options, as
+    /// its sign-in answered (docs/en/lobby-protocol.md "Auto-ready").
+    lobby_auto_ready_option: bool,
     /// VERA: the lobby offers `room_policy`, with these limits, as its
     /// sign-in answered (docs/en/lobby-protocol.md "Room policy").
     room_policy_limits: Option<crate::app::match_protocol::room_policy::RoomPolicyLimits>,
@@ -516,6 +519,7 @@ impl WolVisit {
             lobby_visits: false,
             lobby_campaign_rooms: false,
             lobby_official_rulesets: false,
+            lobby_auto_ready_option: false,
             room_policy_limits: None,
             room_policy: None,
             connected: false,
@@ -875,6 +879,12 @@ pub fn room_policy(wol: Option<&WolVisit>) -> crate::app::match_protocol::room_p
 /// VERA: whether the current online room has a policy from the lobby.
 pub fn has_room_policy(wol: Option<&WolVisit>) -> bool {
     wol.is_some_and(|visit| visit.room_policy.is_some())
+}
+
+/// VERA: whether the online lobby takes the host's Auto-ready in a room's
+/// options (`auto_ready_option`).
+pub fn lobby_auto_ready_option(wol: Option<&WolVisit>) -> bool {
+    wol.is_some_and(|visit| visit.lobby_auto_ready_option)
 }
 
 /// VERA: whether the online lobby takes Multiplayer Campaign rooms.

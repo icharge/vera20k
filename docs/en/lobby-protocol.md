@@ -916,6 +916,15 @@ shows no notice. The lobbies word the refusal differently: YuriNET sends 403 `no
 host, or a Quick Match room), 409 `match_active` (the match started), 400
 `invalid_request` (malformed) and 400 `unknown_operation` (the feature is off).
 
+### Auto-ready in the options
+
+A lobby without `room_policy` that lists `auto_ready_option` takes the host's Auto-ready in
+a room's options instead: a top-level `auto_ready` boolean beside `watching`, sent as `false`
+while the host's Auto-ready is unticked and left out while it is ticked (missing is on).
+Guests follow it as they follow a LAN host's: `false` is `manual`, anything else `auto`; no
+delay, keep-ready, reminder or `start_due` comes with it. A lobby that lists `room_policy`
+gets no field: its room policy wins.
+
 ## Watching
 
 A player in the lobby can watch a match being played. Their game runs it from its first

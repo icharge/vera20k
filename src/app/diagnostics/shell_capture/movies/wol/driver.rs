@@ -268,6 +268,7 @@ impl WolCapture {
                                     lobby_visits: true,
                                     campaign_rooms: false,
                                     official_rulesets: false,
+                                    auto_ready_option: false,
                                     room_policy: None,
                                 })),
                             );
@@ -558,6 +559,7 @@ impl WolCapture {
                             lobby_visits: true,
                             campaign_rooms: false,
                             official_rulesets: false,
+                            auto_ready_option: false,
                             room_policy: None,
                         })),
                     );

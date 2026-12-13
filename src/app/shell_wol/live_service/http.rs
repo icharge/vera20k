@@ -369,6 +369,8 @@ pub enum Response {
         /// The lobby offers `campaign_rooms`.
         campaign_rooms: bool,
         official_rulesets: bool,
+        /// The lobby offers `auto_ready_option`.
+        auto_ready_option: bool,
         /// The lobby offers `room_policy`, with these limits.
         room_policy: Option<crate::app::match_protocol::room_policy::RoomPolicyLimits>,
     },
@@ -1439,6 +1441,7 @@ macro_rules! serial_driver {
                                 motd: session.motd,
                                 lobby_visits: session.features.iter().any(|feature| feature == "visit_lobby"),
                                 official_rulesets: session.features.iter().any(|feature| feature == "official_rulesets"),
+                                auto_ready_option: session.features.iter().any(|feature| feature == "auto_ready_option"),
                                 campaign_rooms: session.features.iter().any(|feature| feature == "campaign_rooms"),
                                 room_policy: crate::app::match_protocol::room_policy::RoomPolicyLimits::from_sign_in(
                                     &session.features,

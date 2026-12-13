@@ -269,6 +269,7 @@ impl WolVisit {
                 self.room_policy_limits = accepted.room_policy;
                 self.room_policy = None;
                 self.lobby_official_rulesets = accepted.official_rulesets;
+                self.lobby_auto_ready_option = accepted.auto_ready_option;
                 self.authenticated = true;
                 // The connect clears [0xB77DC0] (0x007867E6) and the login
                 // sink [0xB77DC2] (0x007A559D).
@@ -1657,6 +1658,7 @@ mod tests {
                 lobby_visits: false,
                 campaign_rooms: true,
                 official_rulesets: false,
+                auto_ready_option: false,
                 room_policy: None,
             }))),
             WolStep::Accepted
