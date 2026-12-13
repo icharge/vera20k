@@ -1211,7 +1211,7 @@ pub fn view(
         start_label: dialog.modern.then(|| {
             let now = crate::util::time::Instant::now();
             match ctx.multiplayer_setup.and_then(|ui| ui.start_countdown_left(now)) {
-                Some(left) => crate::i18n::tr_fill("VERA:StartCancel", &[("seconds", &left)]),
+                Some(_) => crate::i18n::tr("VERA:StartCancel"),
                 None => "GUI:StartGame".to_owned(),
             }
         }),

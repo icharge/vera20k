@@ -1402,6 +1402,8 @@ pub struct MultiplayerSetupState {
     /// VERA: when the host's Start began its countdown; the match starts
     /// when it runs out, and another Start press cancels it.
     start_countdown: Option<Instant>,
+    /// The last second of the countdown the chat already counted down.
+    countdown_announced: Option<u64>,
     /// The room's painted nodes, found when its page was built.
     pub room_nodes: std::cell::Cell<RoomNodes>,
 }
@@ -1425,6 +1427,7 @@ impl Default for MultiplayerSetupState {
             map_offer: None,
             briefings_checked: Vec::new(),
             start_countdown: None,
+            countdown_announced: None,
             room_nodes: std::cell::Cell::default(),
         }
     }
@@ -1470,7 +1473,24 @@ impl MultiplayerSetupState {
             Some(_) => None,
             None => Some(now),
         };
+        self.countdown_announced = None;
         self.start_countdown.is_some()
+    }
+
+    /// Whether the start countdown is running.
+    pub fn start_counting(&self) -> bool {
+        self.start_countdown.is_some()
+    }
+
+    /// The seconds left, once for each second of the countdown (5, 4 ... 1),
+    /// for the room to count them down in its chat.
+    pub fn countdown_tick(&mut self, now: Instant) -> Option<u64> {
+        let left = self.start_countdown_left(now)?;
+        if left == 0 || self.countdown_announced == Some(left) {
+            return None;
+        }
+        self.countdown_announced = Some(left);
+        Some(left)
     }
 
     /// The whole seconds left of the start countdown while it runs.
@@ -4179,6 +4199,15 @@ mod tests {
         assert!(ui.toggle_start_countdown(due));
         assert!(!ui.toggle_start_countdown(due));
         assert_eq!(ui.poll_start_countdown(due).0, false);
+
+        // The chat counts every second down once: 5, 4, 3, 2, 1, then nothing.
+        let mut told = Vec::new();
+        assert!(ui.toggle_start_countdown(start));
+        for tenth in 0..=55 {
+            let now = start + crate::util::time::Duration::from_millis(tenth * 100);
+            told.extend(ui.countdown_tick(now));
+        }
+        assert_eq!(told, [5, 4, 3, 2, 1]);
     }
 
     /// Signal occupies a fixed left slot without changing its scaled size:
