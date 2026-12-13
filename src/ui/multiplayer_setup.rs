@@ -2147,23 +2147,32 @@ impl MultiplayerSetupLayout {
         let check_rows = i32::from(menus);
         let rows = slider_rows + check_rows + i32::from(menus);
         let bar_h = (slider_rows + check_rows) * TEAM_BAR_ROW_H + i32::from(menus) * TEAM_BAR_MENU_ROW_H;
+        let controls_top = self.roster_limit + my - bar_h;
+        // The host's full box rises to the top of the resting chat log beside
+        // it, its controls centred inside; a shorter box keeps its own height.
+        let box_top = if menus {
+            controls_top.min(self.roster_clip_bottom + CHAT_DRAWER_GAP + my)
+        } else {
+            controls_top
+        };
         let bar = RectPx::new(
             self.roster_columns.x - mx,
-            self.roster_limit + my - bar_h,
+            box_top + (controls_top - box_top) / 2,
             Self::team_bar_width(teams, host, room_size),
             bar_h,
         );
+        let frame = RectPx::new(bar.x, box_top, bar.w, controls_top + bar_h - box_top);
         // Its painted bottom line sits one pixel below the chat editor's frame at every
         // size (measured at 1.0 and 1.3), so the box ends a pixel short of it.
         self.team_bar = (rows > 0).then(|| {
-            let mut rect = scale.scale_rect(bar);
+            let mut rect = scale.scale_rect(frame);
             rect.h -= 1;
             rect
         });
         self.roster_bottom = (if rows == 0 {
             self.roster_limit
         } else {
-            bar.y - ROSTER_GROUP_GAP - my
+            box_top - ROSTER_GROUP_GAP - my
         })
         .min(self.roster_clip_bottom);
         self.roster_area = scale.scale_rect(RectPx::new(
@@ -4039,6 +4048,13 @@ mod tests {
             assert!(!collapsed.chat_hover_area_contains(0, 0));
             for layout in [&collapsed, &expanded] {
                 let team_bar = layout.team_bar.expect("modern host team bar");
+                // The box's top edge lines up with the resting chat log's.
+                assert!(
+                    team_bar.y.abs_diff(collapsed.chat_log.y) <= 1,
+                    "{width}x{height}: team bar top {}, chat log top {}",
+                    team_bar.y,
+                    collapsed.chat_log.y
+                );
                 assert!(team_bar.x + team_bar.w <= layout.chat_log.x);
                 // push_new_edit paints its frame 2px above and 3px below
                 // the logical chat rect. Compare the team bar with that
@@ -4730,7 +4746,8 @@ mod tests {
         assert_eq!(no_teams.control_rect(TEAM_COUNT).unwrap().w, 0);
         assert_eq!(no_teams.control_rect(TEAM_MENU), None);
         assert!(no_teams.control_rect(SEAT_MENU).is_some());
-        assert!(no_teams.team_bar.unwrap().h < popup_layout.team_bar.unwrap().h);
+        // The host's box rises to the chat log's top either way.
+        assert!(no_teams.team_bar.unwrap().h <= popup_layout.team_bar.unwrap().h);
         guest.fit_team_bar(dialog(false, SetupFlavor::Wol, true), false, false);
         assert_eq!(guest.team_bar, None);
         assert_eq!(
