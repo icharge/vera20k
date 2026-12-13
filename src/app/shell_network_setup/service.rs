@@ -496,6 +496,10 @@ pub fn service_event(
                 "invalid online campaign options receiver"
             );
             room.validate()?;
+            // A campaign room keeps no ready across its revisions.
+            if let Some(protocol) = protocol.as_mut() {
+                protocol.ready.take_was_ready(false);
+            }
             let speed = options.launch.options.game_speed;
             let verified = campaign_room::verify_current(game_config, process_assets, &room);
             session.accept_network_host_setup(
@@ -573,6 +577,14 @@ pub fn service_event(
                 .network_setup()
                 .ok_or_else(|| anyhow::anyhow!("no admitted setup"))?
                 .clone();
+            // VERA: whether the local guest was ready before these options,
+            // for the room policy's keep_ready (`ready_policy`).
+            let was_ready = {
+                let ready_now = session.network_player_ready(before.local_player_index);
+                protocol
+                    .as_mut()
+                    .is_some_and(|protocol| protocol.ready.take_was_ready(ready_now))
+            };
             // 0x5E5411..0x5E541D: the current mode's +24 on every parse.
             if super::cooperative::current(session) {
                 multiplayer_shell_runtime
@@ -725,6 +737,20 @@ pub fn service_event(
             }
             if material {
                 invalidate_local_acceptance(protocol, session)?;
+            }
+            // VERA: the room policy's keep_ready decides whether the guest's
+            // game sends the ready this revision took back by itself.
+            if !dialog.host {
+                let after = session.network_setup().expect("accepted setup");
+                let start_resolution =
+                    material && !map_changed && super::ready_policy::start_resolution_only(&before, after);
+                let ready_now = session.network_player_ready(after.local_player_index);
+                let policy = super::room_policy(wol.as_ref(), protocol.as_ref(), dialog);
+                if let Some(protocol) = protocol.as_mut() {
+                    protocol
+                        .ready
+                        .options_applied(&policy, was_ready, ready_now, material, start_resolution);
+                }
             }
             shell_art.clear_map_preview();
             if dialog.wol() && !dialog.host && quick_match {
@@ -1565,11 +1591,15 @@ pub fn invalidate_network_agreement(
     protocol: &mut Option<NetworkSetupProtocol>,
     session: &mut MatchSession,
 ) -> anyhow::Result<()> {
+    let was_ready = session
+        .network_setup()
+        .is_some_and(|launch| !session.host() && session.network_player_ready(launch.local_player_index));
     session.invalidate_network_agreement()?;
     let local_map = session
         .network_setup()
         .and_then(|launch| session.network_map_status(launch.local_player_index));
     if let Some(protocol) = protocol.as_mut() {
+        protocol.ready.new_revision(was_ready);
         protocol.start_requested = false;
         protocol.accept_eligible = local_map == Some(1) && protocol.transfer_progress.is_none();
         protocol
@@ -1593,6 +1623,7 @@ fn invalidate_local_acceptance(
     }
     let protocol = protocol.as_mut().expect("setup owns protocol");
     protocol.start_requested = false;
+    protocol.ready.new_revision(false);
     if ready {
         protocol.requests.push(NetworkSetupRequest::Ready(false));
     }
@@ -1603,7 +1634,10 @@ fn invalidate_local_acceptance(
 /// Human color and AI color/difficulty are deliberately outside this test.
 /// VERA's room adds its own options: bridges, allying, the bans, No
 /// Harvester Auto-Attack, Upgrade Crate Limit and Extra Upgrade Crates.
-fn settings_materially_changed(old: &SkirmishLaunchSession, new: &SkirmishLaunchSession) -> bool {
+pub(super) fn settings_materially_changed(
+    old: &SkirmishLaunchSession,
+    new: &SkirmishLaunchSession,
+) -> bool {
     let a = &old.options;
     let b = &new.options;
     a.game_speed != b.game_speed
@@ -1662,7 +1696,7 @@ pub fn poll(
     process_assets: &ProcessAssets,
     strings: &Strings,
 ) -> Option<Instant> {
-    auto_accept(
+    let accept_at = auto_accept(
         renderer,
         wol.as_ref(),
         wol_lobby_globals,
@@ -1678,6 +1712,17 @@ pub fn poll(
         rules,
         process_assets,
         strings,
+    );
+    tell_ready_mode(
+        renderer,
+        route,
+        wol,
+        protocol,
+        multiplayer_setup,
+        dialogs,
+        shell_layout,
+        session,
+        session_mode,
     );
     seat_queue(
         wol.as_ref(),
@@ -1709,13 +1754,21 @@ pub fn poll(
     let direct = (super::external(protocol.as_ref())
         && !super::dialog(wol.as_ref(), shell_layout, session, session_mode).wol())
     .then(|| Instant::now() + std::time::Duration::from_millis(16));
-    go.into_iter().chain(direct).min()
+    // The host's start the lobby said was due, in a room without a countdown.
+    let auto_start = protocol
+        .as_ref()
+        .and_then(|protocol| protocol.ready.auto_start_at());
+    go.into_iter().chain(direct).chain(accept_at).chain(auto_start).min()
 }
 
-/// VERA's game room (`SetupDialog::modern`) presses Accept for a guest
-/// whenever the player could, so nobody readies up by hand: after joining,
-/// after every host change, and for the final settings Start publishes.
-/// Quick Match and external launches have no setup dialog.
+/// VERA's game room (`SetupDialog::modern`) presses Accept for a guest as
+/// its room policy says (`ready_policy`): with Auto-ready (the old ways, and
+/// every room of a lobby without room policy) whenever the player could:
+/// after joining, after every host change, and for the final settings
+/// Start publishes; with `auto_delay` that long after the player could,
+/// unless they pressed Not ready; with Manual only for a ready the policy
+/// keeps across a revision. Quick Match and external launches have no
+/// setup dialog. Returns when to look again.
 fn auto_accept(
     renderer: &RendererState,
     wol: Option<&WolVisit>,
@@ -1732,16 +1785,27 @@ fn auto_accept(
     rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
-) {
+) -> Option<Instant> {
     let dialog = super::dialog(wol, shell_layout, session, session_mode);
     if !dialog.modern
         || dialog.host
         || super::quick_match(protocol.as_ref())
         || super::external(protocol.as_ref())
         || protocol.as_ref().is_none_or(|protocol| protocol.locked)
-        || !super::view::accept_enabled(wol, protocol.as_ref(), session)
     {
-        return;
+        return None;
+    }
+    let policy = super::room_policy(wol, protocol.as_ref(), dialog);
+    let enabled = super::view::accept_enabled(wol, protocol.as_ref(), session);
+    let due = protocol
+        .as_mut()
+        .expect("checked above")
+        .ready
+        .accept_due(&policy, enabled, Instant::now());
+    match due {
+        super::ready_policy::AcceptDue::Now => {}
+        super::ready_policy::AcceptDue::At(at) => return Some(at),
+        super::ready_policy::AcceptDue::No => return None,
     }
     if let Err(error) = super::actions::accept(
         renderer,
@@ -1762,6 +1826,57 @@ fn auto_accept(
     ) {
         log::warn!("automatic Accept refused: {error:#}");
     }
+    None
+}
+
+/// VERA's room tells a guest once, and again each time the host switches
+/// it, that the room waits for the guest's own ready star
+/// (`VERA:RoomManualReady`): its guests do not accept by themselves.
+fn tell_ready_mode(
+    renderer: &RendererState,
+    route: ShellRoute,
+    wol: &mut Option<WolVisit>,
+    protocol: &mut Option<NetworkSetupProtocol>,
+    multiplayer_setup: &mut MultiplayerSetupOwner,
+    dialogs: &mut DialogController,
+    shell_layout: &ShellLayout,
+    session: &MatchSession,
+    session_mode: SessionMode,
+) {
+    let dialog = super::dialog(wol.as_ref(), shell_layout, session, session_mode);
+    if !dialog.modern || dialog.host {
+        return;
+    }
+    let mode = super::room_policy(wol.as_ref(), protocol.as_ref(), dialog).ready_mode;
+    let Some(protocol) = protocol.as_mut() else {
+        return;
+    };
+    if protocol.quick_match
+        || protocol.external
+        || protocol.ready.tell(mode).is_none()
+        || mode != crate::app::match_protocol::room_policy::ReadyMode::Manual
+    {
+        return;
+    }
+    let text = crate::i18n::tr("VERA:RoomManualReady");
+    let mut targets = ChatTargets {
+        route,
+        lan: None,
+        multiplayer_setup,
+        wol,
+    };
+    crate::app::shell_lan::append_room_chat(
+        renderer,
+        &mut targets,
+        dialogs,
+        shell_layout,
+        session,
+        session_mode,
+        LanChatLine {
+            text: text.encode_utf16().collect(),
+            color: u32::MAX,
+        },
+    );
 }
 
 /// VERA's join queue in the host's game: each free seat goes to the queue's

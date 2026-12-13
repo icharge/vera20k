@@ -266,6 +266,8 @@ impl WolVisit {
                 self.motd = Some(accepted.motd);
                 self.lobby_visits = accepted.lobby_visits;
                 self.lobby_campaign_rooms = accepted.campaign_rooms;
+                self.room_policy_limits = accepted.room_policy;
+                self.room_policy = None;
                 self.lobby_official_rulesets = accepted.official_rulesets;
                 self.authenticated = true;
                 // The connect clears [0xB77DC0] (0x007867E6) and the login
@@ -1655,6 +1657,7 @@ mod tests {
                 lobby_visits: false,
                 campaign_rooms: true,
                 official_rulesets: false,
+                room_policy: None,
             }))),
             WolStep::Accepted
         );

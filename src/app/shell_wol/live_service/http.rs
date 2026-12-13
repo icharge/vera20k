@@ -369,6 +369,8 @@ pub enum Response {
         /// The lobby offers `campaign_rooms`.
         campaign_rooms: bool,
         official_rulesets: bool,
+        /// The lobby offers `room_policy`, with these limits.
+        room_policy: Option<crate::app::match_protocol::room_policy::RoomPolicyLimits>,
     },
     LoginFailed {
         attempt: u64,
@@ -1438,6 +1440,10 @@ macro_rules! serial_driver {
                                 lobby_visits: session.features.iter().any(|feature| feature == "visit_lobby"),
                                 official_rulesets: session.features.iter().any(|feature| feature == "official_rulesets"),
                                 campaign_rooms: session.features.iter().any(|feature| feature == "campaign_rooms"),
+                                room_policy: crate::app::match_protocol::room_policy::RoomPolicyLimits::from_sign_in(
+                                    &session.features,
+                                    session.room_policy_limits.as_ref(),
+                                ),
                                 sign_in_token: session
                                     .sign_in_token
                                     .filter(|_| matches!(credential, Credential::Password { remember: true, .. })),
@@ -1787,6 +1793,24 @@ mod tests {
             playing.command_failure("join"),
             CommandFailure::Rejected(0x8000_4005)
         );
+        // A refused `room_policy` in either lobby's words is a plain
+        // refusal, which the room takes quietly: YuriNET's and VERA's.
+        for (status, code) in [
+            (403, "not_owner"),
+            (409, "already_started"),
+            (403, "forbidden"),
+            (409, "match_active"),
+            (400, "unknown_operation"),
+            (400, "invalid_request"),
+        ] {
+            let body = format!(r#"{{"error":{{"code":"{code}"}}}}"#);
+            let refused = RequestFailure::response(status, body.as_bytes());
+            assert_eq!(
+                refused.command_failure("room_policy"),
+                CommandFailure::Rejected(0x8000_4005),
+                "{status} {code}"
+            );
+        }
         // Options a lobby cannot take, apart from a player who has left.
         let options = RequestFailure::response(400, br#"{"error":{"code":"invalid_options"}}"#);
         assert_eq!(

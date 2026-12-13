@@ -13,6 +13,8 @@ pub use cooperative::resume as resume_cooperative;
 pub mod maps;
 #[cfg(all(test, tests_app_online))]
 mod network_build;
+mod ready_policy;
+pub(crate) use ready_policy::room_policy;
 mod service;
 pub use service::{
     HOST_LEFT_LABEL, HostOptions, NetworkSetupEvent, SetupServiceOutcome,
@@ -131,6 +133,9 @@ pub struct NetworkSetupProtocol {
     /// options carry until the online lobby refuses it. Off in every other
     /// setup, whose options leave it out.
     watching: RoomWatching,
+    /// VERA's rooms: what the room policy keeps for the local player
+    /// (`ready_policy`).
+    ready: ready_policy::ReadyState,
     requests: Vec<NetworkSetupRequest>,
 }
 
@@ -327,6 +332,7 @@ impl NetworkSetupProtocol {
             queue_place: None,
             quiet_joins_until: (!dialog.wol() && !host).then(|| Instant::now() + QUIET_JOINS),
             watching: RoomWatching::Off,
+            ready: ready_policy::ReadyState::default(),
             requests: if wol_host {
                 // C2 0x497: the advertisement 78F000.
                 vec![
@@ -377,6 +383,29 @@ impl NetworkSetupProtocol {
     /// Whether the lobby's `start` waits for the countdown.
     pub fn start_held(&self) -> bool {
         self.start_held
+    }
+
+    /// A LAN room's Auto-ready: the host's switch, which its options carry
+    /// to the guests ([`Self::set_lan_auto_ready`]).
+    pub fn lan_auto_ready(&self) -> bool {
+        self.ready.lan_auto_ready
+    }
+
+    /// A LAN guest takes its host's Auto-ready from each options revision.
+    pub fn set_lan_auto_ready(&mut self, on: bool) {
+        self.ready.lan_auto_ready = on;
+    }
+
+    /// The online host's start after the lobby's `start_due`, in a room
+    /// whose Start runs no countdown: Start is pressed at `at`, unless a new
+    /// revision comes first.
+    pub fn schedule_auto_start(&mut self, at: Instant) {
+        self.ready.schedule_auto_start(at);
+    }
+
+    /// Whether the scheduled start is due now; it is then cleared.
+    pub fn take_due_auto_start(&mut self, now: Instant) -> bool {
+        self.ready.take_due_auto_start(now).0
     }
 
     /// The host's StartGame with every channel user (C2's `0x790BB9`, Quick
@@ -739,7 +768,7 @@ pub fn dialog(
 }
 
 /// The setup dialog this process presents. Only native diagnostics keep the
-/// guest's Accept and the WOL Page buttons (`SetupDialog::modern`).
+/// WOL Page buttons; VERA's guest Accept stands in the host's Start place (`SetupDialog::modern`).
 pub fn setup_dialog(
     wol: Option<&WolVisit>,
     shell_layout: &ShellLayout,
@@ -1089,6 +1118,11 @@ fn install_setup(
     // also when it comes back after a match; Quick Match's lobby decides.
     if dialog.host && dialog.modern && dialog.wol() && !quick_match {
         protocol.watching = room_prefs.wol_room_watching();
+    }
+    // A LAN host's room keeps its host's last Auto-ready; online the lobby
+    // holds the room's policy.
+    if dialog.host && dialog.modern && !dialog.wol() {
+        protocol.ready.lan_auto_ready = room_prefs.auto_ready().unwrap_or(true);
     }
     *protocol_slot = Some(protocol);
     if !quick_match && session.host() {

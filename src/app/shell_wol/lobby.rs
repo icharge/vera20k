@@ -1931,6 +1931,12 @@ fn refill_games(
         if cooperative_campaign(multiplayer_shell_runtime, channel).is_some() {
             row.tag = tag.clone();
         }
+        // VERA: the room's Auto-ready, from a lobby with room policy.
+        if lobby.ui.is_modern()
+            && let Some(auto_ready) = channel.auto_ready
+        {
+            row.tag = Some(ready_tag(row.tag.take(), auto_ready));
+        }
     }
     if lobby.ui.is_modern() {
         let tags = MatchTags {
@@ -1947,6 +1953,19 @@ fn refill_games(
     }
     if let Some(lobby) = lobby_mut(wol.as_deref_mut()) {
         lobby.ui.replace_games(rows);
+    }
+}
+
+/// A room row's tag with its Auto-ready badge after any other tag.
+fn ready_tag(tag: Option<String>, auto_ready: bool) -> String {
+    let badge = crate::i18n::tr(if auto_ready {
+        "VERA:RoomBadgeAutoReady"
+    } else {
+        "VERA:RoomBadgeManualReady"
+    });
+    match tag {
+        Some(tag) if !tag.is_empty() => format!("{tag} · {badge}"),
+        _ => badge,
     }
 }
 

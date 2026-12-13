@@ -370,6 +370,7 @@ fn setup_request(
         | NetworkSetupRequest::CancelStart
         | NetworkSetupRequest::Advertise
         | NetworkSetupRequest::Balance
+        | NetworkSetupRequest::RoomPolicy { .. }
         | NetworkSetupRequest::ObserverSlot { .. } => return Ok(false),
     };
     let require_rules = matches!(
