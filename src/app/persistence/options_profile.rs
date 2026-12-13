@@ -181,6 +181,8 @@ pub struct RetailOptionsProfile {
     /// Yuri's Revenge's art. YuriNET: on by default, so a new profile that
     /// starts Yuri's Revenge shows its own boot image and menu movie (upstream
     /// defaults it off and shows Red Alert 2's). RA2 Mode still sets it aside.
+    /// YuriNET: it also leaves VERA's appended RA2 songs out of the Yuri's
+    /// Revenge playlist (`ThemeRuntime::set_edition_songs_only`).
     /// Only those surfaces read it; see
     /// [`LauncherCheckboxId::YrOriginalStyle`](crate::ui::main_menu_dialogs::options::LauncherCheckboxId::YrOriginalStyle).
     yr_original_style: bool,
