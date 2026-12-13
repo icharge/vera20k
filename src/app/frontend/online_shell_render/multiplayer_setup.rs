@@ -220,7 +220,7 @@ pub fn render_multiplayer_setup(
     let accept_highlight = multiplayer_setup
         .as_mut()
         .expect("active setup")
-        .accept_highlight(!view.dialog.host && view.start_requested, now);
+        .accept_highlight(view.enabled(ACCEPT) && view.start_requested, now);
     let controller = &mut *dialogs;
     if let Some(node) = controller.control(view.page().dialog, ACCEPT) {
         let lit = vera20k_gui::Value::Bool(accept_highlight);
@@ -1504,6 +1504,7 @@ mod tests {
             start_requested: false,
             auto_ready: Default::default(),
             ready_star: None,
+            ready_toggle: false,
             local_ready: false,
             ready_label: None,
             combos: Vec::new(),

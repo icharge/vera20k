@@ -1236,6 +1236,9 @@ pub struct SetupView {
     /// The page row of the local guest's ready star ([`READY_STAR`]), in a
     /// room whose guests do not accept by themselves.
     pub ready_star: Option<usize>,
+    /// VERA's room: the local guest's ready is theirs to toggle (a manual or
+    /// delayed room), whether or not its row is on the page.
+    pub ready_toggle: bool,
     /// VERA's room: the local guest has accepted the current options, so
     /// its Accept reads Ready, pressed ([`accept_button`]).
     pub local_ready: bool,
@@ -1326,7 +1329,7 @@ impl SetupView {
             // is, and only shows the guest's state where the game accepts.
             ACCEPT if self.dialog.modern => {
                 !self.dialog.host
-                    && self.ready_star.is_some()
+                    && self.ready_toggle
                     && (self.accept_enabled || self.local_ready)
             }
             ACCEPT => !self.dialog.host && self.accept_enabled,
@@ -3634,7 +3637,7 @@ pub fn room_help_key(view: &SetupView, control: u16) -> Option<String> {
     }
     if control == ACCEPT && view.dialog.modern && !view.dialog.host {
         return Some(
-            if view.ready_star.is_some() {
+            if view.ready_toggle {
                 "VERA:ReadyStarHelp"
             } else {
                 "VERA:AcceptAutoHelp"

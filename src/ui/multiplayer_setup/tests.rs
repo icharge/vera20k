@@ -662,7 +662,10 @@ fn the_guest_accept_button_follows_the_ready_star() {
         view.accept_enabled = false;
         assert!(!view.enabled(ACCEPT));
         assert_eq!(label(&view), Some(Value::Text("Ready".into())));
-        // A manual or delayed room: Accept, then Ready to take back.
+        // A manual or delayed room: Accept, then Ready to take back, also
+        // while the guest's own row is scrolled off the page.
+        view.ready_toggle = true;
+        assert!(view.enabled(ACCEPT));
         view.ready_star = Some(1);
         assert!(view.enabled(ACCEPT));
         assert_eq!(accept_button(&view), Some(("Ready".into(), true)));
@@ -677,6 +680,7 @@ fn the_guest_accept_button_follows_the_ready_star() {
             Some(SetupAction::ToggleReady)
         );
         view.ready_star = None;
+        view.ready_toggle = false;
         assert_eq!(room_help_key(&view, ACCEPT).as_deref(), Some("VERA:AcceptAutoHelp"));
     }
     // gamemd's own guest dialogs keep their Accept.
@@ -1110,6 +1114,7 @@ fn vera_room_view() -> SetupView {
         start_requested: false,
         auto_ready: Default::default(),
         ready_star: None,
+        ready_toggle: false,
         local_ready: false,
         ready_label: None,
         combos: Vec::new(),

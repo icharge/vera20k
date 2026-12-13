@@ -1224,6 +1224,7 @@ pub fn view(
                 && crate::app::shell_wol::has_room_policy(ctx.wol)
                 && crate::app::shell_wol::room_policy(ctx.wol).ready_mode_locked,
         },
+        ready_toggle: super::ready_policy::ready_toggle(ctx.wol, ctx.protocol, dialog),
         ready_star: super::ready_policy::ready_toggle(ctx.wol, ctx.protocol, dialog)
             .then(|| row_icons.iter().position(|icon| icon.as_ref().is_some_and(|icon| icon.local)))
             .flatten(),

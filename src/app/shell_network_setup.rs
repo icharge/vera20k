@@ -768,7 +768,7 @@ pub fn dialog(
 }
 
 /// The setup dialog this process presents. Only native diagnostics keep the
-/// guest's Accept and the WOL Page buttons (`SetupDialog::modern`).
+/// WOL Page buttons; VERA's guest Accept stands in the host's Start place (`SetupDialog::modern`).
 pub fn setup_dialog(
     wol: Option<&WolVisit>,
     shell_layout: &ShellLayout,
