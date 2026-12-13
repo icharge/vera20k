@@ -168,9 +168,11 @@ const ROSTER_W: i32 = 751;
 const ROSTER_CELLS: [(i32, i32); 5] = [(52, 202), (258, 244), (506, 74), (584, 74), (662, 74)];
 const ROSTER_CAPTION_W: i32 = 240;
 const ROSTER_ADD_AI: (i32, i32) = (258, 155);
-/// Where a roster row's entries begin, the left edge they narrow from: the
-/// status, rank and ping slots stand here, before the Player face.
-const ROSTER_ROW_LEFT: i32 = 18;
+/// Where a roster row's lists begin: the status, rank and ping slots fill the
+/// row's fixed gutter before it, and only the lists narrow with the column.
+const ROSTER_ROW_LEFT: i32 = 52;
+/// The narrowest list face the game has art for (`combo_face_38`).
+const ROSTER_SMALL_LIST_MIN_W: i32 = 38;
 /// A group header's Join (or Watch) button: its label plus this padding at
 /// each side, at least this wide, this tall, and kept this far inside the
 /// group box's right edge (the box reaches [`ROSTER_BOX_MARGIN`].0 past the
@@ -226,16 +228,32 @@ impl RosterColumns {
     }
     /// Entries `w` wide from `x`.
     fn across(x: i32, w: i32) -> Self {
-        let narrow = |length: i32| length * w.clamp(0, ROSTER_W) / ROSTER_W;
-        let first = ROSTER_ROW_LEFT;
-        let at = |dx: i32| first + narrow(dx - first);
+        // The gutter keeps its width; the lists share what is left.
+        let span = ROSTER_W - ROSTER_ROW_LEFT;
+        let narrow = |length: i32| length * (w - ROSTER_ROW_LEFT).clamp(0, span) / span;
+        let at = |dx: i32| ROSTER_ROW_LEFT + narrow(dx - ROSTER_ROW_LEFT);
         Self {
             x,
             w,
-            cells: ROSTER_CELLS.map(|(dx, width)| (at(dx), narrow(width))),
+            cells: Self::keep_small_lists(ROSTER_CELLS.map(|(dx, width)| (at(dx), narrow(width)))),
             caption_w: narrow(ROSTER_CAPTION_W),
             add_ai: (at(ROSTER_ADD_AI.0), narrow(ROSTER_ADD_AI.1)),
         }
+    }
+    /// Colour, Start and Team keep the narrowest list face the game has art
+    /// for ([ROSTER_SMALL_LIST_MIN_W]); Side gives up the width they need.
+    fn keep_small_lists(mut cells: [(i32, i32); 5]) -> [(i32, i32); 5] {
+        let short = (ROSTER_SMALL_LIST_MIN_W - cells[SetupColumn::Team as usize].1).max(0);
+        for (moved, column) in [SetupColumn::Color, SetupColumn::Start, SetupColumn::Team]
+            .into_iter()
+            .enumerate()
+        {
+            let cell = &mut cells[column as usize];
+            cell.0 -= short * (3 - moved as i32);
+            cell.1 += short;
+        }
+        cells[SetupColumn::Country as usize].1 -= 3 * short;
+        cells
     }
     /// A header's Join button: its label plus a pad at each side, at least
     /// [`ROSTER_JOIN_MIN_W`]. The label estimate does not shrink with the
@@ -3799,6 +3817,10 @@ mod tests {
                 group.x + group.w - team.x - team.w >= min_gap,
                 "{width}x{height}: Team field {team:?} should sit inside group {group:?}"
             );
+            // The status slot before the name stays inside the box too, on
+            // the narrowed 800x600 roster as well.
+            let status = layout.status_rect(1).unwrap();
+            assert!(status.x > group.x, "{width}x{height}: status {status:?} vs group {group:?}");
             let add_ai = layout.header_controls[0].1;
             assert!(
                 add_ai.w >= 64,
