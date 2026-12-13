@@ -2670,7 +2670,6 @@ impl App {
                 // PR 2270: the wheel scrolls the unit list.
                 if let Some(screen) = state
                     .match_state
-                    .match_presentation
                     .dropship_screen
                     .as_mut()
                 {

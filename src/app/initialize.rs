@@ -1340,6 +1340,7 @@ impl App {
                                 },
                             ),
                         menus: Default::default(),
+                        dropship_screen: None,
                         match_audio: Default::default(),
                         match_diagnostics: Default::default(),
                         network_quality: Default::default(),
