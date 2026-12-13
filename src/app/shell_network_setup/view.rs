@@ -127,7 +127,6 @@ pub fn player_help(
                 crate::ui::multiplayer_setup::ROW_FLAG,
                 crate::ui::multiplayer_setup::ROW_STATUS,
                 crate::ui::multiplayer_setup::ROW_PING,
-                crate::ui::multiplayer_setup::ROW_READY,
                 crate::ui::multiplayer_setup::ROW_COUNTRY,
             ]
             .into_iter()

@@ -48,6 +48,10 @@ pub const SEAT_MENU: u16 = 0x7F0F;
 /// VERA-only, the host's, in the team bar: Room size, the most people the
 /// room holds, spectators too.
 pub const ROOM_SIZE: u16 = 0x7F10;
+/// VERA-only, the host's, in the team bar: Auto-ready, shown checked and
+/// disabled. Every VERA guest accepts by itself today; the switch that
+/// lets the host turn it off is a planned room option.
+pub const AUTO_READY: u16 = 0x7F1D;
 /// VERA-only, in an online room: Lobby, to the public lobby while the room
 /// goes on hidden (docs/en/lobby-protocol.md "Visiting the lobby").
 pub const LOBBY: u16 = 0x7F16;
@@ -128,6 +132,9 @@ pub const SIDE_PICTURE_TEXT_INSET: i32 = SIDE_PICTURE_AT + SIDE_PICTURE_W + 4;
 /// gutter just left of the Player cell. The ping stands at the Player cell's
 /// right end.
 pub const ROW_ICON_W: i32 = 16;
+/// Where a roster name starts in its Player face: after the rank badge and
+/// the ping.
+const NAME_INSET: i32 = 2 * ROW_ICON_W + 6;
 pub const ROW_ICON_STEP: i32 = 16;
 const ROW_BADGE_GUTTER: i32 = 18;
 /// How long one hourglass frame shows, in milliseconds.
@@ -155,7 +162,8 @@ const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// text like the rows', no button art. A narrower column narrows them all
 /// ([`RosterColumns`]).
 const ROSTER_W: i32 = 751;
-const ROSTER_CELLS: [(i32, i32); 5] = [(18, 240), (266, 234), (506, 74), (584, 74), (662, 74)];
+// Side takes the width a wider gap used to leave after Team, for its badge and name.
+const ROSTER_CELLS: [(i32, i32); 5] = [(18, 240), (266, 242), (514, 74), (592, 74), (670, 74)];
 const ROSTER_CAPTION_W: i32 = 240;
 const ROSTER_ADD_AI: (i32, i32) = (266, 155);
 /// A group header's Join (or Watch) button: its label plus this padding at
@@ -191,6 +199,8 @@ const TEAM_BAR_TRACKBAR_WINDOW: (i32, i32) = (172, 21);
 /// The host's lists at the shell's own size, on a face the shell has art
 /// for (`combo_face_150`).
 const TEAM_BAR_MENU: RectPx = RectPx::new(0, 3, 132, 24);
+/// The host's Auto-ready checkbox and its label, on its own team bar row.
+const TEAM_BAR_CHECKBOX: RectPx = RectPx::new(0, 4, 194, 17);
 /// The chat's log ends here, its edit line under it.
 const CHAT_LOG_BOTTOM: i32 = 526;
 
@@ -287,14 +297,6 @@ pub fn ping_level(ms: Option<u16>) -> u8 {
 
 /// Whether VERA's roster draws a list face on a cell: one that opens its
 /// list, and the team bar's and a campaign's lists, which always have one.
-/// VERA's roster: the arrow a row's Player cell shows while it has a face
-/// (an AI's difficulty list), which its ready mark and name stay left of.
-fn player_arrow_w(view: &SetupView, row: usize) -> i32 {
-    view.combo(SetupColumn::Player.control(row))
-        .filter(|combo| roster_cell_faced(view, combo))
-        .map_or(0, |_| vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W)
-}
-
 pub fn roster_cell_faced(view: &SetupView, combo: &SetupCombo) -> bool {
     // Roster cells with one available choice stay plain; otherwise the face
     // communicates that the value can be changed. Disabled lists retain a
@@ -343,15 +345,11 @@ pub struct RosterPlace {
 /// clear the group's top/bottom frame, while middle rows clear both shared
 /// frame lines. Offsets are in the roster's authored 800x600 coordinates.
 fn side_picture_vertical_offset(place: &RosterPlace) -> i32 {
-    if place.header || place.blank {
-        return 0;
-    }
-    match (place.first_in_group, place.last_in_group) {
-        (true, true) => 2,
-        (true, false) => 1,
-        (false, true) => 3,
-        (false, false) => 2,
-    }
+    // Every row's Side face is the same list face, so its picture sits the
+    // same 2 px down in each: the first and last row of a group used to sit
+    // 1 px higher and lower, which pushed their pictures over the face's
+    // top and bottom edges.
+    if place.header || place.blank { 0 } else { 2 }
 }
 
 /// Where VERA's roster's entries fit: above `bottom` (800x600 pixels: over
@@ -1057,9 +1055,6 @@ pub const ROW_PING: u16 = 0x7380;
 /// VERA's roster: a row's country flag, from the member's locale, in the
 /// flag slot after the rank badge (only while the room shows flags).
 pub const ROW_COUNTRY: u16 = 0x73C0;
-/// VERA's roster: a row's host or accepted icon (`wolhost.pcx`,
-/// `wolacpt.pcx`), at the right end of its name.
-pub const ROW_READY: u16 = 0x71C0;
 /// The Difficulty trackbar's words and where they stand (800x600).
 const DIFFICULTY_WORDS: [(&str, i32); 3] =
     [("TXT_Easy", 170), ("TXT_Normal", 295), ("TXT_Hard", 430)];
@@ -1643,7 +1638,6 @@ pub struct MultiplayerSetupLayout {
     pub row_rank: [RectPx; MODERN_SETUP_ROWS],
     pub row_flag: [RectPx; MODERN_SETUP_ROWS],
     pub row_ping: [RectPx; MODERN_SETUP_ROWS],
-    pub row_ready: [RectPx; MODERN_SETUP_ROWS],
     pub acceptance: [RectPx; MODERN_SETUP_ROWS],
     /// C2/C9 emote button; `None` on BC/BD.
     pub emote: Option<RectPx>,
@@ -1670,6 +1664,8 @@ pub struct MultiplayerSetupLayout {
     pub room_size_label: RectPx,
     pub team_menu: Option<RectPx>,
     pub seat_menu: Option<RectPx>,
+    /// The team bar's Auto-ready checkbox, the host's, over its lists.
+    pub auto_ready: Option<RectPx>,
     pub trackbars: [(u16, RectPx); 8],
     pub labels: Vec<(&'static str, RectPx)>,
     pub option_labels: [(&'static str, RectPx); 3],
@@ -1762,7 +1758,6 @@ impl MultiplayerSetupLayout {
             row_rank: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             row_flag: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             row_ping: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
-            row_ready: [RectPx::new(0, 0, 0, 0); MODERN_SETUP_ROWS],
             acceptance: std::array::from_fn(|row| {
                 if dialog.wol() {
                     rect(50, icon_y(row), 16, 21)
@@ -1784,6 +1779,7 @@ impl MultiplayerSetupLayout {
             room_size_label: RectPx::new(0, 0, 0, 0),
             team_menu: None,
             seat_menu: None,
+            auto_ready: None,
             trackbars: [
                 (SPEED, at(SPEED)),
                 (CREDITS, at(CREDITS)),
@@ -2099,8 +2095,10 @@ impl MultiplayerSetupLayout {
         let (mx, my) = ROSTER_BOX_MARGIN;
         let slider_rows = i32::from(teams) + i32::from(room_size);
         let menus = host && slider_rows > 0;
-        let rows = slider_rows + i32::from(menus);
-        let bar_h = slider_rows * TEAM_BAR_ROW_H + i32::from(menus) * TEAM_BAR_MENU_ROW_H;
+        // The host's Auto-ready row sits between the sliders and the lists.
+        let check_rows = i32::from(menus);
+        let rows = slider_rows + check_rows + i32::from(menus);
+        let bar_h = (slider_rows + check_rows) * TEAM_BAR_ROW_H + i32::from(menus) * TEAM_BAR_MENU_ROW_H;
         let bar = RectPx::new(
             self.roster_columns.x - mx,
             self.roster_limit + my - bar_h,
@@ -2143,8 +2141,9 @@ impl MultiplayerSetupLayout {
         }
         let menu = |column| {
             let part = TEAM_BAR_MENU.translate(column * (TEAM_BAR_MENU.w + TEAM_BAR_GAP), 0);
-            at(part, slider_rows)
+            at(part, slider_rows + check_rows)
         };
+        self.auto_ready = menus.then(|| at(TEAM_BAR_CHECKBOX, slider_rows));
         self.team_menu = (menus && teams).then(|| menu(0));
         self.seat_menu = menus.then(|| menu(i32::from(teams)));
     }
@@ -2240,14 +2239,17 @@ impl MultiplayerSetupLayout {
                     )
                 });
                 self.side_picture[position] = side_picture;
-                // The row's status and rank pictures share the gutter just
-                // left of the Player face. The busy hourglass takes priority.
+                // The row's status in the gutter just left of the Player face
+                // (the busy hourglass, else the host's or a ready player's
+                // icon, as gamemd's room shows them before the name), then the
+                // rank badge and the ping at the face's left, before the name.
                 let player = self.combos[position][SetupColumn::Player as usize];
-                let badge_slot = scale.derive_rect(player, |player| {
+                self.row_status[position] = scale.derive_rect(player, |player| {
                     RectPx::new(player.x - ROW_BADGE_GUTTER, player.y, ROW_ICON_W, player.h)
                 });
-                self.row_status[position] = badge_slot;
-                self.row_rank[position] = badge_slot;
+                self.row_rank[position] = scale.derive_rect(player, |player| {
+                    RectPx::new(player.x, player.y, ROW_ICON_W, player.h)
+                });
                 // The online room hides the separate locale flag. Keep its
                 // historic rect available for the shared layout API.
                 self.row_flag[position] = scale.derive_rect(player, |player| {
@@ -2262,12 +2264,7 @@ impl MultiplayerSetupLayout {
                     // The ping keeps the same scaled icon slot it had at the
                     // right of wide rows; only its position moves. At 800x600
                     // this is already the existing mini-icon position.
-                    RectPx::new(player.x, player.y, ROW_ICON_W, player.h)
-                });
-                // The ready mark at the right end of the name, as gamemd's
-                // room shows its host and accepted icons beside each row.
-                self.row_ready[position] = scale.derive_rect(player, |player| {
-                    RectPx::new(player.x + player.w - ROW_ICON_W - 2, player.y, ROW_ICON_W, player.h)
+                    RectPx::new(player.x + ROW_ICON_W + 1, player.y, ROW_ICON_W, player.h)
                 });
             }
         }
@@ -2309,12 +2306,10 @@ impl MultiplayerSetupLayout {
         };
         let icon = view.row_icons.get(row)?.as_ref()?;
         icon.badge?;
-        if icon.busy.is_some() {
-            return None;
-        }
         self.roster.then(|| self.row_rank[row])
     }
-    /// VERA's roster: the status slot of a row, the hourglass's place.
+    /// VERA's roster: the status slot of a row: the busy hourglass, or the
+    /// host's or a ready player's icon.
     pub fn status_rect(&self, row: usize) -> Option<RectPx> {
         self.roster.then(|| self.row_status[row])
     }
@@ -2322,10 +2317,6 @@ impl MultiplayerSetupLayout {
     /// room has a locale for it (country flags on).
     pub fn locale_flag_rect(&self, row: usize) -> Option<RectPx> {
         self.roster.then(|| self.row_flag[row])
-    }
-    /// VERA's roster: the ready mark's place at the right end of a row's name.
-    pub fn ready_rect(&self, row: usize) -> Option<RectPx> {
-        self.roster.then(|| self.row_ready[row])
     }
     /// VERA's roster: the ping's place at the right end of a row's name.
     pub fn ping_rect(&self, row: usize) -> Option<RectPx> {
@@ -2335,8 +2326,8 @@ impl MultiplayerSetupLayout {
     /// rank/status pictures and the optional signal icon live in the left
     /// gutter. The fixed signal slot keeps the name start the same in every
     /// row, whether or not ping data is available.
-    pub fn name_inset(&self, view: &SetupView, row: usize) -> RectPx {
-        RectPx::new(ROW_ICON_W + 5, 0, ROW_ICON_W + 4 + player_arrow_w(view, row), 0)
+    pub fn name_inset(&self, _view: &SetupView, _row: usize) -> RectPx {
+        RectPx::new(NAME_INSET, 0, 2, 0)
     }
     /// Make room for navigation only on an extended roster. Resource placement
     /// of all ordinary <=8-player dialogs remains unchanged.
@@ -2414,6 +2405,7 @@ impl MultiplayerSetupLayout {
             CAMPAIGN_SERIES => Some(self.mode_label),
             CAMPAIGN_STAGE => Some(self.map_label),
             TEAM_MENU => self.team_menu,
+            AUTO_READY => self.auto_ready,
             SEAT_MENU => self.seat_menu,
             MAP_OFFER_DOWNLOAD => Some(self.map_offer.button(0)),
             MAP_OFFER_BODY => Some(self.map_offer.body),
@@ -2571,6 +2563,7 @@ fn page_spec(dialog: SetupDialog) -> NodeSpec {
             }
         }))
         .children(option_spec(native(&CHECKBOXES), trackbars))
+        .child(node(NodeKind::Checkbox, AUTO_READY).label("VERA:AutoReady").with(Prop::DisabledColor, Value::Rgba(vera20k_gui::Rgba(0x99, 0x99, 0, 0xFF))))
         .children(buttons.map(button))
         .child(node(NodeKind::Edit, CHAT).tooltip(&help))
         .child(list(ROSTER_SCROLL))
@@ -2605,8 +2598,6 @@ fn icons_spec(dialog: SetupDialog) -> NodeSpec {
             // The busy hourglass and the ping, which also name their player.
             node(NodeKind::Image, ROW_STATUS + row).with(Prop::PressThrough, Value::Bool(true)),
             node(NodeKind::Image, ROW_PING + row).with(Prop::PressThrough, Value::Bool(true)),
-            // The host or accepted icon at the right end of the name.
-            node(NodeKind::Image, ROW_READY + row).with(Prop::PressThrough, Value::Bool(true)),
             // The member's country flag, in the slot after the rank badge.
             node(NodeKind::Image, ROW_COUNTRY + row).with(Prop::PressThrough, Value::Bool(true)),
         ],
@@ -2807,25 +2798,17 @@ fn painted_rect(
                         }
                     })
             } else if let Some(row) = page_row(id, ROW_STATUS) {
+                // A player is never busy and ready at once: the slot shows
+                // the hourglass, else the host's or the accepted icon.
                 if layout.roster {
                     icon(row)
-                        .filter(|icon| icon.busy.is_some())
+                        .filter(|icon| icon.busy.is_some() || icon.host || icon.accepted)
                         .and_then(|_| layout.status_rect(row))
                 } else {
                     icon(row).map(|_| layout.acceptance[row])
                 }
             } else if let Some(row) = page_row(id, ROW_PING) {
                 icon(row).and_then(|_| layout.ping_rect(row))
-            } else if let Some(row) = page_row(id, ROW_READY) {
-                // Not while busy: the hourglass says why they are not ready.
-                // Left of a faced name's arrow, not over it.
-                let arrow = player_arrow_w(view, row);
-                icon(row)
-                    .filter(|icon| icon.busy.is_none() && (icon.host || icon.accepted))
-                    .and_then(|_| layout.ready_rect(row))
-                    .map(|rect| {
-                        layout.page.scale.derive_rect(rect, |rect| RectPx::new(rect.x - arrow, rect.y, rect.w, rect.h))
-                    })
             } else if page_row(id, ROW_COUNTRY).is_some() {
                 // Hide per-player flags in the room to reclaim name width.
                 None
@@ -3228,6 +3211,9 @@ fn props(
                 (Prop::PopupRect, Value::Rect(list.rect)),
             ]);
         }
+    } else if id == AUTO_READY {
+        // Always on, until the room option that lets the host turn it off.
+        props.push((Prop::Checked, Value::Bool(true)));
     } else if let Some(index) = CHECKBOXES.iter().position(|check| *check == id) {
         props.push((Prop::Checked, Value::Bool(view.checks[index])));
     } else if let Some(index) = SESSION_CHECKBOXES.iter().position(|check| *check == id) {
@@ -3459,6 +3445,9 @@ pub fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Option<Setup
 /// controls retain their own help even while disabled; no invented fallback.
 pub fn tooltip_key(dialog: SetupDialog, control: u16) -> Option<String> {
     let host = dialog.host;
+    if control == AUTO_READY {
+        return Some("VERA:AutoReadyHelp".into());
+    }
     if dialog.wol() {
         match control {
             BACK => return Some("STT:WOLNewGameCancel".into()),
@@ -3763,10 +3752,10 @@ mod tests {
             "Team should keep an inset from the group edge"
         );
         assert_eq!(columns.cells[SetupColumn::Player as usize], (18, 240));
-        assert_eq!(columns.cells[SetupColumn::Country as usize], (266, 234));
-        assert_eq!(columns.cells[SetupColumn::Color as usize], (506, 74));
-        assert_eq!(columns.cells[SetupColumn::Start as usize], (584, 74));
-        assert_eq!(columns.cells[SetupColumn::Team as usize], (662, 74));
+        assert_eq!(columns.cells[SetupColumn::Country as usize], (266, 242));
+        assert_eq!(columns.cells[SetupColumn::Color as usize], (514, 74));
+        assert_eq!(columns.cells[SetupColumn::Start as usize], (592, 74));
+        assert_eq!(columns.cells[SetupColumn::Team as usize], (670, 74));
         assert_eq!(columns.caption_w, 240);
         assert_eq!(columns.add_ai, (266, 155));
     }
@@ -3946,9 +3935,9 @@ mod tests {
         view.row_icons[1] = Some(icon(None));
         view.country_flags = true;
         assert_eq!(layout.name_inset(&view, 0), layout.name_inset(&view, 1));
-        assert_eq!(layout.name_inset(&view, 0).x, ROW_ICON_W + 5);
+        assert_eq!(layout.name_inset(&view, 0).x, NAME_INSET);
         view.country_flags = false;
-        assert_eq!(layout.name_inset(&view, 0).x, ROW_ICON_W + 5);
+        assert_eq!(layout.name_inset(&view, 0).x, NAME_INSET);
     }
 
     #[test]
@@ -4035,11 +4024,11 @@ mod tests {
         assert_eq!(control_rect(&view, &layout, ROW_COUNTRY), None);
     }
 
-    /// VERA's roster shows the game's accepted icon at the right end of a
-    /// ready player's name, and none while the player is busy (the
-    /// hourglass says why) or not ready.
+    /// VERA's roster shows the game's accepted icon in the status slot before
+    /// a ready player's name, the slot the busy hourglass takes: a player is
+    /// never both. A row that is neither ready nor busy leaves it empty.
     #[test]
-    fn a_ready_roster_row_shows_its_ready_mark_unless_busy() {
+    fn the_status_slot_shows_ready_or_busy_before_the_name() {
         let mut view = vera_room_view();
         let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
         let mut icon = SetupRowIcon {
@@ -4053,39 +4042,33 @@ mod tests {
             locale: None,
             local: false,
         };
+        let status = layout.status_rect(0);
         view.row_icons[0] = Some(icon.clone());
-        assert!(layout.ready_rect(0).is_some());
-        assert_eq!(control_rect(&view, &layout, ROW_READY), layout.ready_rect(0));
+        assert_eq!(control_rect(&view, &layout, ROW_STATUS), status);
+        icon.accepted = false;
         icon.busy = Some(RoomBusy::ScoreScreen);
         view.row_icons[0] = Some(icon.clone());
-        assert_eq!(control_rect(&view, &layout, ROW_READY), None);
+        assert_eq!(control_rect(&view, &layout, ROW_STATUS), status);
         icon.busy = None;
-        icon.accepted = false;
-        view.row_icons[0] = Some(icon.clone());
-        assert_eq!(control_rect(&view, &layout, ROW_READY), None);
-        // An AI's difficulty list has a face: the mark moves left of its
-        // arrow instead of covering it.
-        icon.accepted = true;
-        icon.ai = true;
         view.row_icons[0] = Some(icon);
-        let choice = |value| SetupChoice {
-            value,
-            text: "AI".into(),
-            swatch: None,
-            greyed: false,
-        };
-        view.combos.push(SetupCombo {
-            id: SetupColumn::Player.control(0),
-            row: 0,
-            enabled: true,
-            visible: true,
-            selected: Some(0),
-            choices: vec![choice(4), choice(6)],
-            list_w: 0,
-        });
-        let plain = layout.ready_rect(0).unwrap();
-        let faced = control_rect(&view, &layout, ROW_READY).unwrap();
-        assert_eq!(faced.x, plain.x - vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W);
+        assert_eq!(control_rect(&view, &layout, ROW_STATUS), None);
+        let player = layout.combos[0][SetupColumn::Player as usize];
+        assert!(status.is_some_and(|slot| slot.x + slot.w <= player.x), "{status:?} {player:?}");
+    }
+    /// The host's team bar shows Auto-ready, checked and greyed, on its own
+    /// row between the sliders and the lists; the lists stay inside the bar.
+    #[test]
+    fn the_host_team_bar_shows_auto_ready_checked_and_greyed() {
+        let view = vera_room_view();
+        let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+        let bar = layout.team_bar.expect("host team bar");
+        let check = layout.control_rect(AUTO_READY).expect("Auto-ready checkbox");
+        let menu = layout.seat_menu.expect("host's list");
+        assert!(check.y >= bar.y && check.y + check.h <= menu.y, "{check:?} {menu:?}");
+        assert!(menu.y + menu.h <= bar.y + bar.h, "{menu:?} {bar:?}");
+        assert!(!view.enabled(AUTO_READY));
+        let props = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
+        assert!(props.contains(&(Prop::Checked, Value::Bool(true))), "{props:?}");
     }
 
     /// VERA's room greys Start until every person is ready, and the host's
@@ -4150,7 +4133,11 @@ mod tests {
             layout.arrange_roster(&places, &headers);
             let ping = layout.ping_rect(1).expect("the row's ping");
             let player = layout.combos[1][SetupColumn::Player as usize];
-            assert_eq!(ping.x, player.x, "{width}x{height}");
+            // After the rank badge's slot at the face's left.
+            let after_rank = layout.page.scale.derive_rect(player, |player| {
+                RectPx::new(player.x + ROW_ICON_W + 1, player.y, ROW_ICON_W, player.h)
+            });
+            assert_eq!(ping.x, after_rank.x, "{width}x{height}");
             assert_eq!(ping.y, player.y, "{width}x{height}");
             assert_eq!(ping.h, player.h, "{width}x{height}");
             assert_eq!(
@@ -4163,7 +4150,7 @@ mod tests {
                 "the ping keeps its normal scaled width at {width}x{height}"
             );
             let name_inset = layout.name_inset(&vera_room_view(), 1).x;
-            assert_eq!(name_inset, ROW_ICON_W + 5, "{width}x{height}");
+            assert_eq!(name_inset, NAME_INSET, "{width}x{height}");
             assert_eq!(expected_name_inset.get_or_insert(name_inset), &name_inset);
         }
     }
@@ -4200,7 +4187,7 @@ mod tests {
                 layout.status_rect(1).unwrap().x,
                 player.x - ROW_BADGE_GUTTER
             );
-            assert_eq!(layout.row_rank[1].x, layout.status_rect(1).unwrap().x);
+            assert_eq!(layout.row_rank[1].x, player.x);
             for icon in [
                 layout.status_rect(1).unwrap(),
                 layout
@@ -4259,7 +4246,7 @@ mod tests {
         let mut layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
         layout.arrange_roster(&places, &headers);
 
-        for (position, expected_offset) in [(1, 1), (2, 2), (3, 3)] {
+        for (position, expected_offset) in [(1, 2), (2, 2), (3, 2)] {
             assert_eq!(
                 layout.side_picture[position].y - layout.roster_rows[position].y,
                 expected_offset,
@@ -4303,15 +4290,8 @@ mod tests {
                     let last_y = group_rows.iter().map(|row| row.y).max().unwrap();
                     let first_row = place.first_in_group && place.y == first_y;
                     let last_row = place.last_in_group && place.y == last_y;
-                    let row_offset = if first_row && last_row {
-                        2
-                    } else if first_row {
-                        1
-                    } else if last_row {
-                        3
-                    } else {
-                        2
-                    };
+                    let _ = (first_row, last_row);
+                    let row_offset = 2;
                     let expected_y = layout
                         .page
                         .scale
