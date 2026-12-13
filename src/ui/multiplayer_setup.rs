@@ -134,9 +134,11 @@ pub const SIDE_PICTURE_TEXT_INSET: i32 = SIDE_PICTURE_AT + SIDE_PICTURE_W + 4;
 pub const ROW_ICON_W: i32 = 16;
 /// Where a roster name starts in its Player face: after the rank badge and
 /// the ping.
-const NAME_INSET: i32 = 2 * ROW_ICON_W + 6;
+const NAME_INSET: i32 = 5;
 pub const ROW_ICON_STEP: i32 = 16;
-const ROW_BADGE_GUTTER: i32 = 18;
+/// The status, rank and ping slots stand before the Player face, one
+/// [`ROW_ICON_W`] plus a pixel apart, ending this far left of it.
+const ROW_ICON_PITCH: i32 = ROW_ICON_W + 1;
 /// How long one hourglass frame shows, in milliseconds.
 pub const HOURGLASS_FRAME_MS: u128 = 500;
 /// The roster's entries start this far into its column, which is this much
@@ -163,9 +165,12 @@ const ROSTER_PAIR_GAP: i32 = 2 * ROSTER_BOX_MARGIN.0 + ROSTER_GROUP_GAP;
 /// ([`RosterColumns`]).
 const ROSTER_W: i32 = 751;
 // Side takes the width a wider gap used to leave after Team, for its badge and name.
-const ROSTER_CELLS: [(i32, i32); 5] = [(18, 240), (266, 242), (514, 74), (592, 74), (670, 74)];
+const ROSTER_CELLS: [(i32, i32); 5] = [(52, 202), (258, 244), (506, 74), (584, 74), (662, 74)];
 const ROSTER_CAPTION_W: i32 = 240;
-const ROSTER_ADD_AI: (i32, i32) = (266, 155);
+const ROSTER_ADD_AI: (i32, i32) = (258, 155);
+/// Where a roster row's entries begin, the left edge they narrow from: the
+/// status, rank and ping slots stand here, before the Player face.
+const ROSTER_ROW_LEFT: i32 = 18;
 /// A group header's Join (or Watch) button: its label plus this padding at
 /// each side, at least this wide, this tall, and kept this far inside the
 /// group box's right edge (the box reaches [`ROSTER_BOX_MARGIN`].0 past the
@@ -222,7 +227,7 @@ impl RosterColumns {
     /// Entries `w` wide from `x`.
     fn across(x: i32, w: i32) -> Self {
         let narrow = |length: i32| length * w.clamp(0, ROSTER_W) / ROSTER_W;
-        let first = ROSTER_CELLS[0].0;
+        let first = ROSTER_ROW_LEFT;
         let at = |dx: i32| first + narrow(dx - first);
         Self {
             x,
@@ -2244,12 +2249,13 @@ impl MultiplayerSetupLayout {
                 // icon, as gamemd's room shows them before the name), then the
                 // rank badge and the ping at the face's left, before the name.
                 let player = self.combos[position][SetupColumn::Player as usize];
-                self.row_status[position] = scale.derive_rect(player, |player| {
-                    RectPx::new(player.x - ROW_BADGE_GUTTER, player.y, ROW_ICON_W, player.h)
-                });
-                self.row_rank[position] = scale.derive_rect(player, |player| {
-                    RectPx::new(player.x, player.y, ROW_ICON_W, player.h)
-                });
+                let before = |slots: i32| {
+                    scale.derive_rect(player, move |player| {
+                        RectPx::new(player.x - slots * ROW_ICON_PITCH, player.y, ROW_ICON_W, player.h)
+                    })
+                };
+                self.row_status[position] = before(3);
+                self.row_rank[position] = before(2);
                 // The online room hides the separate locale flag. Keep its
                 // historic rect available for the shared layout API.
                 self.row_flag[position] = scale.derive_rect(player, |player| {
@@ -2264,7 +2270,7 @@ impl MultiplayerSetupLayout {
                     // The ping keeps the same scaled icon slot it had at the
                     // right of wide rows; only its position moves. At 800x600
                     // this is already the existing mini-icon position.
-                    RectPx::new(player.x + ROW_ICON_W + 1, player.y, ROW_ICON_W, player.h)
+                    RectPx::new(player.x - ROW_ICON_PITCH, player.y, ROW_ICON_W, player.h)
                 });
             }
         }
@@ -3751,13 +3757,13 @@ mod tests {
             team_x + team_w <= columns.w + 1,
             "Team should keep an inset from the group edge"
         );
-        assert_eq!(columns.cells[SetupColumn::Player as usize], (18, 240));
-        assert_eq!(columns.cells[SetupColumn::Country as usize], (266, 242));
-        assert_eq!(columns.cells[SetupColumn::Color as usize], (514, 74));
-        assert_eq!(columns.cells[SetupColumn::Start as usize], (592, 74));
-        assert_eq!(columns.cells[SetupColumn::Team as usize], (670, 74));
+        assert_eq!(columns.cells[SetupColumn::Player as usize], (52, 202));
+        assert_eq!(columns.cells[SetupColumn::Country as usize], (258, 244));
+        assert_eq!(columns.cells[SetupColumn::Color as usize], (506, 74));
+        assert_eq!(columns.cells[SetupColumn::Start as usize], (584, 74));
+        assert_eq!(columns.cells[SetupColumn::Team as usize], (662, 74));
         assert_eq!(columns.caption_w, 240);
-        assert_eq!(columns.add_ai, (266, 155));
+        assert_eq!(columns.add_ai, (258, 155));
     }
 
     #[test]
@@ -4133,9 +4139,9 @@ mod tests {
             layout.arrange_roster(&places, &headers);
             let ping = layout.ping_rect(1).expect("the row's ping");
             let player = layout.combos[1][SetupColumn::Player as usize];
-            // After the rank badge's slot at the face's left.
+            // The last slot before the face, after the status and the rank.
             let after_rank = layout.page.scale.derive_rect(player, |player| {
-                RectPx::new(player.x + ROW_ICON_W + 1, player.y, ROW_ICON_W, player.h)
+                RectPx::new(player.x - ROW_ICON_PITCH, player.y, ROW_ICON_W, player.h)
             });
             assert_eq!(ping.x, after_rank.x, "{width}x{height}");
             assert_eq!(ping.y, player.y, "{width}x{height}");
@@ -4185,9 +4191,13 @@ mod tests {
             let player = layout.combos[1][SetupColumn::Player as usize];
             assert_eq!(
                 layout.status_rect(1).unwrap().x,
-                player.x - ROW_BADGE_GUTTER
+                layout
+                    .page
+                    .scale
+                    .derive_rect(player, |p| RectPx::new(p.x - 3 * ROW_ICON_PITCH, p.y, ROW_ICON_W, p.h))
+                    .x
             );
-            assert_eq!(layout.row_rank[1].x, player.x);
+            assert!(layout.row_rank[1].x < player.x);
             for icon in [
                 layout.status_rect(1).unwrap(),
                 layout
