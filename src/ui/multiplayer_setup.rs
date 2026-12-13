@@ -113,7 +113,11 @@ pub fn interpolate_chat_log(rest: RectPx, expanded: RectPx, progress: f32) -> Re
 /// top and height.
 const ROSTER_TOP: i32 = 40;
 const ROSTER_BOTTOM: i32 = 551;
-const ROSTER_ROW_H: i32 = 20;
+const ROSTER_ROW_H: i32 = 26;
+/// A row's list faces stand at the game's own face height, one pixel down in
+/// the row, so the face and its arrow draw at their authored pixel size.
+const ROSTER_ROW_PAD: i32 = 1;
+const ROSTER_FACE_H: i32 = vera20k_gui::shell::combobox::COMBO_FACE_H;
 const ROSTER_HEADER_H: i32 = 23;
 const ROSTER_LABEL_Y: i32 = 14;
 const ROSTER_LABEL_H: i32 = 18;
@@ -372,7 +376,7 @@ fn side_picture_vertical_offset(place: &RosterPlace) -> i32 {
     // same 2 px down in each: the first and last row of a group used to sit
     // 1 px higher and lower, which pushed their pictures over the face's
     // top and bottom edges.
-    if place.header || place.blank { 0 } else { 2 }
+    if place.header || place.blank { 0 } else { 1 }
 }
 
 /// Where VERA's roster's entries fit: above `bottom` (800x600 pixels: over
@@ -2248,7 +2252,7 @@ impl MultiplayerSetupLayout {
             } else {
                 self.combos[position] = columns
                     .cells
-                    .map(|(dx, w)| rect(x + dx, y, w, ROSTER_ROW_H));
+                    .map(|(dx, w)| rect(x + dx, y + ROSTER_ROW_PAD, w, ROSTER_FACE_H));
                 self.roster_rows[position] = rect(x, y, columns.w, ROSTER_ROW_H);
                 // The full side badge inside the Side cell's face, at its left.
                 let side = self.combos[position][SetupColumn::Country as usize];
@@ -3971,7 +3975,7 @@ mod tests {
     #[test]
     fn chat_log_is_visible_at_reference_size_and_opens_upward_short_of_the_roster() {
         let dialog = dialog(true, SetupFlavor::Wol, true);
-        for (width, height, responsive) in [(800, 600, false), (1280, 720, true)] {
+        for (width, height, responsive) in [(800, 600, false), (1024, 768, false), (1280, 720, true), (1366, 768, true), (1600, 900, true), (1920, 1080, true)] {
             let collapsed = MultiplayerSetupLayout::new(dialog, width, height, responsive);
             let expanded =
                 MultiplayerSetupLayout::new_with_chat_log(dialog, width, height, responsive, true);
@@ -3981,7 +3985,8 @@ mod tests {
                 .scale
                 .scale_rect(RectPx::new(0, 0, 10, CHAT_LOG_REST_H))
                 .h;
-            assert_eq!(collapsed.chat_log.h, resting_log_h);
+            // Rounded to a pixel: the frame spacing may take one off.
+            assert!(collapsed.chat_log.h.abs_diff(resting_log_h) <= 1, "{width}x{height}: {} vs {resting_log_h}", collapsed.chat_log.h);
             // The open drawer is about twice the resting panel and keeps the
             // roster's upper half in view; it used to reach the roster top.
             let open_log_h = collapsed

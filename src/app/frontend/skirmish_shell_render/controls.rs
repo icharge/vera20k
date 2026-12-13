@@ -709,7 +709,19 @@ pub fn paint_control(
                 // The arrow grows with its face: the anchor and the glyph's own
                 // authored box both stretch, so the gaps to the face's right and
                 // top edges keep their authored size in stretched pixels too.
-                if scale.base_rect(rect).h < vera20k_gui::shell::combobox::COMBO_FACE_H {
+                // Compared in device pixels: a face of the native height,
+                // scaled and read back through `base_rect`, can come back a
+                // pixel short at a fractional scale and fall into the squeezed
+                // arrow below, drawn off its face's border.
+                let native_face_h = scale
+                    .scale_rect(RectPx::new(
+                        0,
+                        0,
+                        0,
+                        vera20k_gui::shell::combobox::COMBO_FACE_H,
+                    ))
+                    .h;
+                if rect.h < native_face_h {
                     // Compact roster cells are shorter than a retail combo
                     // face. Fit the arrow into that row, so neither its art
                     // nor its click area intrudes into the row below.
