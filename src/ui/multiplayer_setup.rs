@@ -85,11 +85,11 @@ const ROSTER_SCROLL_LANE_W: i32 =
 /// room keeps it at its own width where it spreads the background.
 pub const ROOM_FRAME_W: i32 = 9;
 const ROOM_RIGHT_PANEL_W: i32 = 168;
-/// The visible chat panel's resting height, matching the room reference image.
-const CHAT_LOG_REST_H: i32 = 96;
+/// The visible chat panel's resting height: the room reference's 96 px plus a roster row's worth.
+const CHAT_LOG_REST_H: i32 = 120;
 /// VERA: the open chat drawer's height, about twice the resting panel, so
 /// the roster above it stays in view; it never reaches past the roster top.
-const CHAT_LOG_OPEN_H: i32 = 190;
+const CHAT_LOG_OPEN_H: i32 = 230;
 /// The Host Screen's chat drawer expands and collapses over this duration.
 const CHAT_LOG_EXPANSION_MS: u64 = 240;
 /// VERA: the seconds between the host's Start and the match starting.
