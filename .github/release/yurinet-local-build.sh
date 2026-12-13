@@ -64,7 +64,7 @@ fi
 
 dir="$work/package"
 mkdir -p "$dir/Maps" "$dir/Terrain"
-cp "target/$TARGET/shipping/vera20k" config.toml.example LICENSE-GPL LEGAL.md "$notices" "$dir/"
+cp "target/$TARGET/shipping/vera20k" VERA.INI.example LICENSE-GPL LEGAL.md "$notices" "$dir/"
 cp -R LICENSES "$dir/"
 cp data/Maps/Arctic_Circle_16_Ice_Passages.map "$dir/Maps/"
 cp data/Terrain/vera_ice.mix data/Terrain/vera_ice_tiles.ini "$dir/Terrain/"
