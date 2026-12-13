@@ -19,7 +19,7 @@ mod hunt_mission;
 mod idle_entry;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use idle_entry::record_idle_calls_for_test;
-pub(crate) use idle_entry::{enter_idle_mode_after_attack, enter_idle_mode_for};
+pub(crate) use idle_entry::{IdleEntry, enter_idle_mode_for, enter_idle_mode_with};
 pub(crate) mod landing_base;
 mod leave_map;
 pub(crate) mod move_mission;
@@ -64,8 +64,9 @@ pub(crate) use trailer::emit_aircraft_trailer;
 
 /// Techno `+0x3D4` (VERA name; the native name is unconfirmed): the object
 /// was placed for a mission rather than for its owner to command. The
-/// constructor clears it (`0x006F2F55`) and every other writer only sets it
-/// ([`Self::mark`]):
+/// constructor clears it (`0x006F2F55`); Aircraft UnLimbo writes the stock
+/// Selectable/Landable/camera answer, or Phobos `IsALoaner` when authored,
+/// and every other writer only sets it ([`Self::mark`]):
 /// - `AircraftClass::Unlimbo` (`0x004143EB`), for a type that is not
 ///   `Selectable=`, not `Landable=` or whose weapon 0 is a Camera;
 /// - the reinforcement spawners, `TeamTypeClass::SpawnReinforcements`
@@ -92,6 +93,12 @@ impl MissionOnly {
     /// Mark the object mission-only, for the rest of its life.
     pub fn mark(&mut self) {
         self.0 = true;
+    }
+
+    /// Apply an authored `IsALoaner` at UnLimbo. `no` must clear the stock
+    /// determination as well as `yes` setting it.
+    pub(crate) fn apply_is_a_loaner(&mut self, value: bool) {
+        self.0 = value;
     }
 }
 
@@ -281,6 +288,13 @@ pub(crate) fn dispatch_mission(
             sim.aircraft_mission_guard(id, rules, ctx)
         }
         Some(MissionType::AreaGuard) => sim.aircraft_mission_area_guard(id, rules, ctx),
+        Some(MissionType::Sleep) => idle_entry::aircraft_mission_sleep(
+            entity.navigation.nav_com(),
+            entity.ammo().and_then(|ammo| ammo.dock()),
+            || {
+                enter_idle_mode_for(sim, id, rules, &mut ctx.effects);
+            },
+        ),
         Some(MissionType::Enter) => sim.aircraft_mission_enter(id, rules, &mut ctx.effects),
         Some(MissionType::Hunt) => sim.aircraft_mission_hunt(id, rules, ctx),
         Some(MissionType::Patrol) => sim.aircraft_mission_patrol(id, rules, ctx),
