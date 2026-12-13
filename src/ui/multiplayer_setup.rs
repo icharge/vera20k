@@ -287,6 +287,14 @@ pub fn ping_level(ms: Option<u16>) -> u8 {
 
 /// Whether VERA's roster draws a list face on a cell: one that opens its
 /// list, and the team bar's and a campaign's lists, which always have one.
+/// VERA's roster: the arrow a row's Player cell shows while it has a face
+/// (an AI's difficulty list), which its ready mark and name stay left of.
+fn player_arrow_w(view: &SetupView, row: usize) -> i32 {
+    view.combo(SetupColumn::Player.control(row))
+        .filter(|combo| roster_cell_faced(view, combo))
+        .map_or(0, |_| vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W)
+}
+
 pub fn roster_cell_faced(view: &SetupView, combo: &SetupCombo) -> bool {
     // Roster cells with one available choice stay plain; otherwise the face
     // communicates that the value can be changed. Disabled lists retain a
@@ -2327,8 +2335,8 @@ impl MultiplayerSetupLayout {
     /// rank/status pictures and the optional signal icon live in the left
     /// gutter. The fixed signal slot keeps the name start the same in every
     /// row, whether or not ping data is available.
-    pub fn name_inset(&self, _view: &SetupView, _row: usize) -> RectPx {
-        RectPx::new(ROW_ICON_W + 5, 0, ROW_ICON_W + 4, 0)
+    pub fn name_inset(&self, view: &SetupView, row: usize) -> RectPx {
+        RectPx::new(ROW_ICON_W + 5, 0, ROW_ICON_W + 4 + player_arrow_w(view, row), 0)
     }
     /// Make room for navigation only on an extended roster. Resource placement
     /// of all ordinary <=8-player dialogs remains unchanged.
@@ -2810,9 +2818,14 @@ fn painted_rect(
                 icon(row).and_then(|_| layout.ping_rect(row))
             } else if let Some(row) = page_row(id, ROW_READY) {
                 // Not while busy: the hourglass says why they are not ready.
+                // Left of a faced name's arrow, not over it.
+                let arrow = player_arrow_w(view, row);
                 icon(row)
                     .filter(|icon| icon.busy.is_none() && (icon.host || icon.accepted))
                     .and_then(|_| layout.ready_rect(row))
+                    .map(|rect| {
+                        layout.page.scale.derive_rect(rect, |rect| RectPx::new(rect.x - arrow, rect.y, rect.w, rect.h))
+                    })
             } else if page_row(id, ROW_COUNTRY).is_some() {
                 // Hide per-player flags in the room to reclaim name width.
                 None
@@ -4048,8 +4061,31 @@ mod tests {
         assert_eq!(control_rect(&view, &layout, ROW_READY), None);
         icon.busy = None;
         icon.accepted = false;
-        view.row_icons[0] = Some(icon);
+        view.row_icons[0] = Some(icon.clone());
         assert_eq!(control_rect(&view, &layout, ROW_READY), None);
+        // An AI's difficulty list has a face: the mark moves left of its
+        // arrow instead of covering it.
+        icon.accepted = true;
+        icon.ai = true;
+        view.row_icons[0] = Some(icon);
+        let choice = |value| SetupChoice {
+            value,
+            text: "AI".into(),
+            swatch: None,
+            greyed: false,
+        };
+        view.combos.push(SetupCombo {
+            id: SetupColumn::Player.control(0),
+            row: 0,
+            enabled: true,
+            visible: true,
+            selected: Some(0),
+            choices: vec![choice(4), choice(6)],
+            list_w: 0,
+        });
+        let plain = layout.ready_rect(0).unwrap();
+        let faced = control_rect(&view, &layout, ROW_READY).unwrap();
+        assert_eq!(faced.x, plain.x - vera20k_gui::shell::combobox::COMBO_ARROW_RESERVE_W);
     }
 
     /// VERA's room greys Start until every person is ready, and the host's
