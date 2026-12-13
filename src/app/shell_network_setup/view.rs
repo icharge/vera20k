@@ -127,7 +127,6 @@ pub fn player_help(
                 crate::ui::multiplayer_setup::ROW_FLAG,
                 crate::ui::multiplayer_setup::ROW_STATUS,
                 crate::ui::multiplayer_setup::ROW_PING,
-                crate::ui::multiplayer_setup::ROW_READY,
                 crate::ui::multiplayer_setup::ROW_COUNTRY,
             ]
             .into_iter()
@@ -488,6 +487,7 @@ pub fn view(
         session.campaign_room(),
         host,
         &stock_mode_label,
+        |key, fallback| strings.label(key, fallback),
     );
     let mut row_icons = std::array::from_fn(|_| None);
     let mut headers = std::array::from_fn(|_| None);
@@ -641,6 +641,7 @@ pub fn view(
                             item(4, label(strings, "GUI:AIEasy")),
                             item(5, label(strings, "GUI:AINormal")),
                             item(6, label(strings, "GUI:AIHard")),
+                            item(8, label(strings, "VERA:DifficultyVera")),
                         ],
                         list_w: 0,
                     });
@@ -688,6 +689,7 @@ pub fn view(
                 AiDifficulty::Easy => 4,
                 AiDifficulty::Normal => 5,
                 AiDifficulty::Hard => 6,
+                AiDifficulty::Vera => 8,
             }
         } else {
             match vacancy.unwrap_or(NetworkVacancy::Closed) {
@@ -715,12 +717,18 @@ pub fn view(
                         4 => "GUI:AIEasy",
                         5 => "GUI:AINormal",
                         6 => "GUI:AIHard",
+                        8 => "VERA:DifficultyVera",
                         7 => "GUI:OpenObserver",
                         _ => "GUI:Waiting",
                     },
                 )
             });
-        let ai_choices = [(4, "GUI:AIEasy"), (5, "GUI:AINormal"), (6, "GUI:AIHard")];
+        let ai_choices = [
+            (4, "GUI:AIEasy"),
+            (5, "GUI:AINormal"),
+            (6, "GUI:AIHard"),
+            (8, "VERA:DifficultyVera"),
+        ];
         let mut players = Vec::new();
         if several {
             // VERA's host kicks a person to an Open seat, puts an AI in an
@@ -1203,7 +1211,7 @@ pub fn view(
         start_label: dialog.modern.then(|| {
             let now = crate::util::time::Instant::now();
             match ctx.multiplayer_setup.and_then(|ui| ui.start_countdown_left(now)) {
-                Some(left) => crate::i18n::tr_fill("VERA:StartCancel", &[("seconds", &left)]),
+                Some(_) => crate::i18n::tr("VERA:StartCancel"),
                 None => "GUI:StartGame".to_owned(),
             }
         }),
@@ -1225,6 +1233,7 @@ pub fn view(
             options.harvester_truce,
             options.no_harvester_auto_attack,
         ],
+        vera_pathfinding: !options.host_rules.retail_pathfinding,
         room_checks: [
             options.bridges_destroyable,
             options.ally_change_allowed,

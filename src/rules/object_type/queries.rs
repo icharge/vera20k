@@ -299,6 +299,18 @@ impl ObjectType {
         self.ai_paradrop_mission
     }
 
+    /// Phobos `AircraftTypeExt::ParadropDelay`: `None` inherits
+    /// `[General] ParadropDelay=`.
+    pub fn paradrop_delay(&self) -> Option<i32> {
+        self.paradrop_delay
+    }
+
+    /// Phobos `AircraftTypeExt::ParadropEndDelay`: `None` inherits
+    /// `[General] ParadropEndDelay=`.
+    pub fn paradrop_end_delay(&self) -> Option<i32> {
+        self.paradrop_end_delay
+    }
+
     #[inline]
     pub fn emp_rules(&self) -> Option<&crate::rules::ares_emp::EmpTypeRules> {
         self.emp.as_ref()
@@ -1218,6 +1230,11 @@ impl ObjectType {
         self.firing_force_scatter
     }
 
+    /// Phobos `AircraftTypeExt::IsALoaner`, unset when the key is absent.
+    pub const fn phobos_is_a_loaner(&self) -> Option<bool> {
+        self.phobos_is_a_loaner
+    }
+
     /// Phobos `TechnoTypeExt::LaserTargetColor`, unset when the key is absent.
     pub const fn laser_target_color(&self) -> Option<i32> {
         self.laser_target_color
@@ -1954,6 +1971,69 @@ impl ObjectType {
                 .is_some_and(|primary| !is_native_none_type_name(primary))
     }
 
+    /// Phobos `AircraftTypeExt::ExtendedAircraftMissions` with its global
+    /// fallback. Only an Aircraft type can answer true, and a type key that
+    /// is unset defers to `[General] ExtendedAircraftMissions`.
+    pub fn extended_aircraft_missions(&self, global: bool) -> bool {
+        self.category == ObjectCategory::Aircraft
+            && self.phobos_extended_aircraft_missions.unwrap_or(global)
+    }
+
+    /// `ExtendedAircraftMissions.SmoothMoving=`, defaulting to the type's
+    /// effective extended-missions answer.
+    pub fn extended_aircraft_smooth_moving(&self, extended: bool) -> bool {
+        self.category == ObjectCategory::Aircraft
+            && self
+                .phobos_extended_aircraft_smooth_moving
+                .unwrap_or(extended)
+    }
+
+    /// `ExtendedAircraftMissions.EarlyDescend=`, same fallback.
+    pub fn extended_aircraft_early_descend(&self, extended: bool) -> bool {
+        self.category == ObjectCategory::Aircraft
+            && self
+                .phobos_extended_aircraft_early_descend
+                .unwrap_or(extended)
+    }
+
+    /// `ExtendedAircraftMissions.RearApproach=`, same fallback.
+    pub fn extended_aircraft_rear_approach(&self, extended: bool) -> bool {
+        self.category == ObjectCategory::Aircraft
+            && self
+                .phobos_extended_aircraft_rear_approach
+                .unwrap_or(extended)
+    }
+
+    /// `ExtendedAircraftMissions.FastScramble=`, same fallback.
+    pub fn extended_aircraft_fast_scramble(&self, extended: bool) -> bool {
+        self.category == ObjectCategory::Aircraft
+            && self
+                .phobos_extended_aircraft_fast_scramble
+                .unwrap_or(extended)
+    }
+
+    /// `ExtendedAircraftMissions.UnlandDamage=`, defaulting to the global
+    /// value (-1 when unset).
+    pub fn extended_aircraft_unland_damage(&self, global: i32) -> i32 {
+        if self.category == ObjectCategory::Aircraft {
+            self.phobos_extended_aircraft_unland_damage
+                .unwrap_or(global)
+        } else {
+            global
+        }
+    }
+
+    /// Phobos `AircraftTypeClass_CanUseWaypoint` (`0x0041CB50` vtable
+    /// `0x7E2908`): an Aircraft accepts planning waypoints only with
+    /// extended missions; Infantry and Vehicle types keep the stock true.
+    pub fn can_use_waypoint(&self, extended: bool) -> bool {
+        match self.category {
+            ObjectCategory::Aircraft => extended,
+            ObjectCategory::Infantry | ObjectCategory::Vehicle => true,
+            _ => false,
+        }
+    }
+
     /// Elite weapon-array slot 0 (`TechnoTypeClass+0xA94`), gamemd's
     /// `ElitePrimary` field: `ElitePrimary=` or `EliteWeapon1=`. Replaces
     /// [`Self::primary`] when the unit is at Elite tier (veterancy >= 200) and
@@ -2150,6 +2230,25 @@ impl ObjectType {
     /// VERA clamps it to [`DOCK_CONTACT_LIMIT`].
     pub fn dock_contact_capacity(&self) -> u32 {
         self.number_of_docks.clamp(1, DOCK_CONTACT_LIMIT) as u32
+    }
+
+    /// Phobos `BuildingTypeExt::AircraftDockingDirs`: the landing heading for
+    /// an aircraft in dock contact slot `slot`. A slot without its own
+    /// `AircraftDockingDirN` falls back to `AircraftDockingDir`/slot 0, as the
+    /// documentation defines those keys; an unknown or absent contact also
+    /// reads slot 0. `None` means the building has no override and the
+    /// aircraft's own `LandingDir` applies.
+    pub fn phobos_aircraft_docking_dir(&self, slot: Option<usize>) -> Option<u8> {
+        let slot_zero = self.phobos_aircraft_docking_dirs.first().copied().flatten();
+        match slot {
+            Some(index) => self
+                .phobos_aircraft_docking_dirs
+                .get(index)
+                .copied()
+                .flatten()
+                .or(slot_zero),
+            None => slot_zero,
+        }
     }
 
     /// BuildingType virtual used by the Building receive-damage prelude and

@@ -96,9 +96,17 @@ pub struct GeneralRules {
     /// `[AudioVisual] PoseDir=`, Rules `+0x44`: the constructor's 0
     /// (`0x006656B9`), then ReadInteger (`0x00669268`) stored raw, without
     /// DeployDir's shift. An aircraft with no radio contact and no passengers
-    /// lands facing it (`AircraftClass::Landing_Direction @ 0x0041B760`,
-    /// which Fly shifts left by 13).
+    /// lands facing it (`AircraftClass::Landing_Direction @ 0x0041B760`;
+    /// VERA shifts the raw value left by 13 inside `landing_direction`).
     pub pose_dir: i32,
+    /// Phobos `[AudioVisual] PoseDir.Production=`: a nullable 256ths-of-a-circle
+    /// override for the direction a produced aircraft takes. `None` follows
+    /// [`Self::pose_dir`], as Phobos' `PoseDir_Production.Get(poseDir)` does.
+    pub pose_dir_production_override: Option<i32>,
+    /// Phobos `[AudioVisual] PoseDir.Field=`: a nullable 256ths-of-a-circle
+    /// override for the default direction of a field landing. `None` follows
+    /// `PoseDir * 32`, preserving stock's eight-way `PoseDir=`.
+    pub pose_dir_field_override: Option<i32>,
     /// Rules+48, constructor6656BD zero; AudioVisual669272..66929B reads
     /// DeployDir with ReadInteger5276D0 then wrapping SHL5, after PoseDir.
     /// Jumpjet54C765 takes the low byte; retain the raw signed stored dword.
@@ -521,6 +529,14 @@ pub struct GeneralRules {
     /// for a non-retail INI missing the key. A type's own `FlightLevel=`
     /// overrides it through `ObjectType::flight_level`.
     pub flight_level: i32,
+    /// Phobos `[General] ExtendedAircraftMissions=` (default false): aircraft
+    /// accept planning waypoints, attack-move, area guard and the rest of the
+    /// extended mission family.
+    pub extended_aircraft_missions: bool,
+    /// Phobos `[General] ExtendedAircraftMissions.UnlandDamage=` (default
+    /// -1): damage an airborne `AirportBound=` aircraft takes every four
+    /// frames while it has no dock. Negative values crash it immediately.
+    pub extended_aircraft_missions_unland_damage: i32,
     /// `[General] AttackingAircraftSightRange=` (`Rules+0x18`, ReadInt at
     /// `0x00670F2E` over the constructor's 5, `0x00665682`): the radius
     /// `AircraftClass::Fire_At` reveals around the current player's shooting
@@ -626,6 +642,17 @@ pub struct GeneralRules {
     /// paradropped Infantry or Unit takes: Hunt by default. A TechnoType's own
     /// `AIParadropMission=` overrides it until cleared.
     pub ai_paradrop_mission: crate::rules::mission_data::MissionType,
+    /// Phobos `[General] ParadropDelay=`: the frames a paradrop plane waits
+    /// after a drop that left passengers aboard, 5 by default (the original
+    /// Overfly visit's fixed return). An AircraftType's own
+    /// `ParadropDelay=` overrides it until cleared.
+    pub paradrop_delay: i32,
+    /// Phobos `[General] ParadropEndDelay=`: the frames it waits after the
+    /// drop that emptied its cargo, 5 by default. Negative answers
+    /// `INT32_MAX`, which keeps the plane on Overfly - the original edge code
+    /// (`FlyLocomotionClass @ 0x004CD510`) then removes it once it leaves the
+    /// playfield, so it flies straight off the map.
+    pub paradrop_end_delay: i32,
     /// `[General] AmerParaDropInf=`/`AmerParaDropNum=` (`+0xC04`/`+0xC20`):
     /// the American Paradrop's planes.
     pub amer_paradrop: ParadropList,
@@ -1621,8 +1648,8 @@ pub struct GeneralRules {
     /// each player factory building (Construction Yard, Barracks, War Factory,
     /// Airbase, Naval Yard) maintains its own independent production queue.
     pub per_factory_queues: bool,
-    /// Experimental `[General] AStarCorridor=yes` keeps the A* frontier
-    /// when a mover needs a detour outside its initial corridor.
+    /// Corridor A* is the default. `[General] AStarCorridor=no` selects
+    /// the original routing and group movement for the whole match.
     pub astar_corridor: bool,
     /// Phobos `[General] BuildingTypeSelectable=` (default false): type select
     /// admits every building, not only the `UndeploysInto=` ones the retail ID
@@ -2294,9 +2321,7 @@ pub(crate) fn default_missing_cameo() -> String {
 /// ceil(rate × 900), taken at full double precision (no tenths rounding).
 /// Clamped to `u16::MAX` to keep the frame threshold in range.
 pub(crate) fn dump_gate_frames(rate_minutes: f64) -> u16 {
-    (rate_minutes * 900.0)
-        .clamp(0.0, u16::MAX as f64)
-        .ceil() as u16
+    (rate_minutes * 900.0).clamp(0.0, u16::MAX as f64).ceil() as u16
 }
 
 impl Default for GeneralRules {
@@ -2326,6 +2351,8 @@ impl Default for GeneralRules {
             crater_level: 4,
             detail: DetailRules::default(),
             pose_dir: 0,
+            pose_dir_production_override: None,
+            pose_dir_field_override: None,
             deploy_dir: 0,
             scroll_multiplier: 0.07,
             // RulesClass__Constructor @ 0x00665650 writes the double
@@ -2426,6 +2453,8 @@ impl Default for GeneralRules {
             line_trail_color_override: [0; 3],
             chrono_beam_color: [0; 3],
             flight_level: 500,
+            extended_aircraft_missions: false,
+            extended_aircraft_missions_unland_damage: -1,
             attacking_aircraft_sight_range: 5,
             display_cruise_height: 400, // Rules constructor665C3A
             jumpjet_defaults: JumpjetDefaults::default(),
@@ -2453,6 +2482,10 @@ impl Default for GeneralRules {
             vehicle_parachute: None,
             paradrop_mission: crate::rules::mission_data::MissionType::Guard,
             ai_paradrop_mission: crate::rules::mission_data::MissionType::Hunt,
+            // Phobos `RulesExt`'s constructor: `ParadropDelay`/`ParadropEndDelay`
+            // start at the original Overfly visit's five frames.
+            paradrop_delay: 5,
+            paradrop_end_delay: 5,
             amer_paradrop: ParadropList::default(),
             ally_paradrop: ParadropList::default(),
             sov_paradrop: ParadropList::default(),
@@ -2694,7 +2727,7 @@ impl Default for GeneralRules {
             reset_scenario_screen_shake: true,
             clear_held_scroll_keys_on_pause: true,
             per_factory_queues: false,
-            astar_corridor: false,
+            astar_corridor: true,
             building_type_selectable: false,
             ai_fire_sale: true,
             ai_fire_sale_delay: 0,
@@ -3190,6 +3223,13 @@ impl GeneralRules {
         let savour_delay_minutes =
             audio_visual.read_double("SavourDelay", defaults.savour_delay_minutes);
         let pose_dir = audio_visual.read_int("PoseDir", defaults.pose_dir);
+        // Phobos' `PoseDir_Production`/`PoseDir_Field` are nullable RulesExt
+        // integers read after stock PoseDir; an absent key leaves the stock
+        // derivation to the accessors on `RuleSet`.
+        let pose_dir_production_override =
+            phobos_read(|| audio_visual.read_phobos_nullable_int("PoseDir.Production", None));
+        let pose_dir_field_override =
+            phobos_read(|| audio_visual.read_phobos_nullable_int("PoseDir.Field", None));
         let deploy_dir = audio_visual
             .read_int("DeployDir", defaults.deploy_dir >> 5)
             .wrapping_shl(5);
@@ -3345,6 +3385,8 @@ impl GeneralRules {
                 message_delay_minutes,
                 savour_delay_minutes,
                 pose_dir,
+                pose_dir_production_override,
+                pose_dir_field_override,
                 deploy_dir,
                 iq_production,
                 iq_harvester,
@@ -3428,6 +3470,8 @@ impl GeneralRules {
         Self {
             ice,
             pose_dir,
+            pose_dir_production_override,
+            pose_dir_field_override,
             deploy_dir,
             max_waypoint_path_length: general
                 .read_int("MaxWaypointPathLength", defaults.max_waypoint_path_length),
@@ -3724,6 +3768,12 @@ impl GeneralRules {
             subterranean_height: phobos_read(|| general.read_int("SubterraneanHeight", -0x100)),
             subterranean_speed: phobos_read(|| general.read_speed_double("SubterraneanSpeed", 19)),
             flight_level: general.read_int("FlightLevel", 500),
+            extended_aircraft_missions: phobos_read(|| {
+                general.read_bool("ExtendedAircraftMissions", false)
+            }),
+            extended_aircraft_missions_unland_damage: phobos_read(|| {
+                general.read_int("ExtendedAircraftMissions.UnlandDamage", -1)
+            }),
             attacking_aircraft_sight_range: general.read_int(
                 "AttackingAircraftSightRange",
                 defaults.attacking_aircraft_sight_range,
@@ -3758,6 +3808,12 @@ impl GeneralRules {
             }),
             ai_paradrop_mission: phobos_read(|| {
                 general.read_phobos_mission("AIParadropMission", defaults.ai_paradrop_mission)
+            }),
+            paradrop_delay: phobos_read(|| {
+                general.read_phobos_int("ParadropDelay", defaults.paradrop_delay)
+            }),
+            paradrop_end_delay: phobos_read(|| {
+                general.read_phobos_int("ParadropEndDelay", defaults.paradrop_end_delay)
             }),
             parachute_shp: defaults.parachute_shp.clone(),
             // The ordered RulesTypeReferences owner publishes the retained
@@ -4096,7 +4152,7 @@ impl GeneralRules {
             reset_scenario_screen_shake: general.read_bool("ResetScenarioScreenShake", true),
             clear_held_scroll_keys_on_pause: general.read_bool("ClearHeldScrollKeysOnPause", true),
             per_factory_queues: general.read_bool("PerFactoryQueues", false),
-            astar_corridor: general.read_bool("AStarCorridor", false),
+            astar_corridor: general.read_bool("AStarCorridor", defaults.astar_corridor),
             building_type_selectable: phobos_read(|| {
                 general.read_bool("BuildingTypeSelectable", false)
             }),
@@ -4131,7 +4187,9 @@ impl GeneralRules {
             approach_target_reset_multiplier: general.read_int("ApproachTargetResetMultiplier", 1),
             chrono_harv_too_far_distance: general.read_int("ChronoHarvTooFarDistance", 50),
             harvester_load_rate: general.read_int("HarvesterLoadRate", 2),
-            harvester_dump_frames: dump_gate_frames(general.read_double("HarvesterDumpRate", 0.016)),
+            harvester_dump_frames: dump_gate_frames(
+                general.read_double("HarvesterDumpRate", 0.016),
+            ),
             phobos_harvester_dump_amount: phobos_read(|| {
                 general.read_phobos_double("HarvesterDumpAmount", 0.0) as f32
             }),

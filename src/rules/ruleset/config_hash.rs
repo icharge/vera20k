@@ -19,6 +19,23 @@ impl RuleSet {
     /// it across platforms, so it folds with the portable
     /// [`StateHasher`](crate::util::state_hasher::StateHasher).
     pub fn simulation_config_hash(&self) -> u64 {
+        self.config_hash_with_pathfinder(
+            self.general.astar_corridor.then_some(b"astar-corridor-v19"),
+        )
+    }
+
+    /// The preceding save writer used the original routes unless the saved
+    /// rules explicitly enabled the corridor. Validate the entire old digest
+    /// before upgrading a player save. Live matches and replays use the current one.
+    pub fn matches_previous_pathfinder_save(&self, ini: &super::IniFile, saved: u64) -> bool {
+        let enabled = ini
+            .section_or_empty("General")
+            .read_bool("AStarCorridor", false);
+        self.general.astar_corridor
+            && self.config_hash_with_pathfinder(enabled.then_some(b"astar-corridor-v18")) == saved
+    }
+
+    fn config_hash_with_pathfinder(&self, pathfinder: Option<&[u8]>) -> u64 {
         let mut hasher = crate::util::state_hasher::StateHasher::new();
         // v34: Country starting-veterancy; optional extensions add domains below.
         b"rules-simulation-config-v34".hash(&mut hasher);
@@ -826,6 +843,44 @@ impl RuleSet {
                 self.aircraft_firing_force_scatter.hash(&mut hasher);
                 scatter_values.hash(&mut hasher);
             }
+            // IsALoaner replaces the stock Selectable/Landable/camera
+            // determination for an AircraftType, so authored values change
+            // multiplayer compatibility. Absent values keep the earlier digest.
+            let loaner_values: BTreeMap<String, bool> = self
+                .object_list
+                .iter()
+                .filter(|object| {
+                    object.category == crate::rules::object_type::ObjectCategory::Aircraft
+                })
+                .filter_map(|object| {
+                    object
+                        .phobos_is_a_loaner()
+                        .map(|value| (object.id.to_ascii_uppercase(), value))
+                })
+                .collect();
+            if !loaner_values.is_empty() {
+                b"phobos-aircraft-is-a-loaner-v1".hash(&mut hasher);
+                loaner_values.hash(&mut hasher);
+            }
+            // CurleyShuffle changes whether an aircraft moves between attack
+            // passes. The global alone already changes this, so hash only the
+            // AircraftTypes that author the per-type override.
+            let curley_shuffle_values: BTreeMap<String, bool> = self
+                .object_list
+                .iter()
+                .filter(|object| {
+                    object.category == crate::rules::object_type::ObjectCategory::Aircraft
+                })
+                .filter_map(|object| {
+                    object
+                        .curley_shuffle
+                        .map(|value| (object.id.to_ascii_uppercase(), value))
+                })
+                .collect();
+            if !curley_shuffle_values.is_empty() {
+                b"phobos-aircraft-curley-shuffle-v1".hash(&mut hasher);
+                curley_shuffle_values.hash(&mut hasher);
+            }
         }
         // Ammo.AddOnDeploy changes a Vehicle's ammo on a completed simple
         // deploy or undeploy; hash only authored non-zero values so a Phobos
@@ -990,6 +1045,18 @@ impl RuleSet {
                 })
                 .collect::<Vec<_>>()
                 .hash(&mut hasher);
+        }
+        // Phobos `[AudioVisual] PoseDir.Production` and `PoseDir.Field` decide
+        // the default direction of produced aircraft and field landings. Stock
+        // data sets neither, so it adds no tag; a key that only repeats the
+        // fallback still names the rule the match plays under.
+        if self.phobos
+            && (self.general.pose_dir_production_override.is_some()
+                || self.general.pose_dir_field_override.is_some())
+        {
+            b"phobos-pose-dir-split-v1".hash(&mut hasher);
+            self.general.pose_dir_production_override.hash(&mut hasher);
+            self.general.pose_dir_field_override.hash(&mut hasher);
         }
         if self.object_list.iter().any(|object| {
             object.health_bar_permanent()
@@ -2306,8 +2373,8 @@ impl RuleSet {
             b"per-factory-queues".hash(&mut hasher);
         }
         // Routes and the number of re-paths answered in a frame can change.
-        if self.general.astar_corridor {
-            b"astar-corridor-v17".hash(&mut hasher);
+        if let Some(tag) = pathfinder {
+            tag.hash(&mut hasher);
         }
         // VERA improvement: on by default; hash only when switched off so stock
         // rules keep their existing config hash while explicit `=no` differs.
@@ -2366,6 +2433,27 @@ impl RuleSet {
                 self.general.paradrop_mission.hash(&mut hasher);
                 self.general.ai_paradrop_mission.hash(&mut hasher);
                 paradrop_missions.hash(&mut hasher);
+            }
+            // The paradrop plane's drop spacing decides when units land, and a
+            // negative end delay decides whether it leaves the map at all. Both
+            // keys live in AircraftTypeExt, so only an AircraftType's authored
+            // value counts; default values add no tag, so a game with none
+            // keeps its identity.
+            let paradrop_delays = Self::by_upper_id(self.object_list.iter().filter_map(|object| {
+                if object.category != crate::rules::object_type::ObjectCategory::Aircraft {
+                    return None;
+                }
+                let value = (object.paradrop_delay(), object.paradrop_end_delay());
+                (value.0.is_some() || value.1.is_some()).then_some((&object.id, value))
+            }));
+            if self.general.paradrop_delay != 5
+                || self.general.paradrop_end_delay != 5
+                || !paradrop_delays.is_empty()
+            {
+                b"phobos-paradrop-delay-v1".hash(&mut hasher);
+                self.general.paradrop_delay.hash(&mut hasher);
+                self.general.paradrop_end_delay.hash(&mut hasher);
+                paradrop_delays.hash(&mut hasher);
             }
             let guard_ranges = Self::by_upper_id(self.object_list.iter().filter_map(|object| {
                 let value = (object.area_guard_range, object.max_guard_range);
