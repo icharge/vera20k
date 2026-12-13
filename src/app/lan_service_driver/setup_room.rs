@@ -367,7 +367,6 @@ fn setup_request(
         | NetworkSetupRequest::WolChat(_)
         | NetworkSetupRequest::WolEmote(_)
         | NetworkSetupRequest::StartGame { .. }
-        | NetworkSetupRequest::CancelStart
         | NetworkSetupRequest::Advertise
         | NetworkSetupRequest::Balance
         | NetworkSetupRequest::ObserverSlot { .. } => return Ok(false),
