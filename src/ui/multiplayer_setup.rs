@@ -3812,7 +3812,7 @@ mod tests {
                 span: RosterSpan::Full,
             },
         ];
-        for (width, height, min_gap) in [(800, 600, 4), (1100, 825, 5)] {
+        for (width, height, min_gap) in [(800, 600, 4), (1024, 768, 4), (1100, 825, 5), (1280, 720, 4), (1366, 768, 4), (1600, 900, 4), (1920, 1080, 4)] {
             let mut layout = MultiplayerSetupLayout::new(view.dialog, width, height, false);
             layout.arrange_roster(&places, &headers);
             let group = layout.group_boxes[0].unwrap();
