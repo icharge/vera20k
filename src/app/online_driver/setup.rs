@@ -258,7 +258,11 @@ fn toggle_start_countdown(state: &mut AppState) -> bool {
         }
         return true;
     }
-    // The first second's line goes out on the next poll ([`countdown_notice`]).
+    let line = crate::i18n::tr_fill(
+        "VERA:StartCountdown",
+        &[("seconds", &crate::ui::multiplayer_setup::START_COUNTDOWN_SECS)],
+    );
+    run_action(state, SetupAction::Chat(line.encode_utf16().collect()));
     true
 }
 
@@ -273,11 +277,19 @@ fn start_phase_lost(state: &AppState) -> bool {
             .in_progress()
 }
 
-/// One second of the countdown, sent to the whole room as a chat line
-/// ("Game is starting in 5..."): guests hear of it only through the room's chat.
+/// The countdown's seconds, told in the room as system lines.
 fn countdown_notice(state: &mut AppState, left: u64) {
-    let line = crate::i18n::tr_fill("VERA:StartCountdown", &[("seconds", &left)]);
-    run_action(state, SetupAction::Chat(line.encode_utf16().collect()));
+    shell_network_setup::room_notice(
+        &state.renderer,
+        state.frontend.chrome.shell_route(),
+        &mut state.frontend.multiplayer_setup,
+        &mut state.frontend.wol,
+        &mut state.dialogs,
+        &state.shell_layout,
+        &state.match_state.session,
+        state.match_state.session_mode(),
+        &left.to_string(),
+    );
 }
 
 fn run_action(state: &mut AppState, action: SetupAction) {
