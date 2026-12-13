@@ -210,8 +210,9 @@ const TEAM_BAR_TRACKBAR_WINDOW: (i32, i32) = (172, 21);
 /// The host's lists at the shell's own size, on a face the shell has art
 /// for (`combo_face_150`).
 const TEAM_BAR_MENU: RectPx = RectPx::new(0, 3, 132, 24);
-/// The host's Auto-ready checkbox and its label, on its own team bar row.
-const TEAM_BAR_CHECKBOX: RectPx = RectPx::new(0, 4, 194, 17);
+/// The host's Auto-ready checkbox and its label, on its own team bar row,
+/// starting at the sliders' left edge.
+const TEAM_BAR_CHECKBOX: RectPx = RectPx::new(TEAM_BAR_TRACKBAR.x, 4, 130, 17);
 /// The chat's log ends here, its edit line under it.
 const CHAT_LOG_BOTTOM: i32 = 526;
 
