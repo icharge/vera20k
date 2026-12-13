@@ -178,8 +178,10 @@ pub struct RetailOptionsProfile {
     sidebar_columns: crate::ui::main_menu_dialogs::options::SidebarColumns,
     /// `[VERA] YROriginalStyle=`: whether the startup splash, the menu movie,
     /// the offline Skirmish background and the LAN/WOL lobby backgrounds use
-    /// Yuri's Revenge's art. Off by default, so new profiles show Red Alert
-    /// 2's. Only those surfaces read it; see
+    /// Yuri's Revenge's art. YuriNET: on by default, so a new profile that
+    /// starts Yuri's Revenge shows its own boot image and menu movie (upstream
+    /// defaults it off and shows Red Alert 2's). RA2 Mode still sets it aside.
+    /// Only those surfaces read it; see
     /// [`LauncherCheckboxId::YrOriginalStyle`](crate::ui::main_menu_dialogs::options::LauncherCheckboxId::YrOriginalStyle).
     yr_original_style: bool,
     /// `[VERA] SkipIntro=`: start straight at the main menu, without the logo
@@ -595,7 +597,7 @@ impl Default for RetailOptionsProfile {
             original_shape: false,
             sidebar: crate::ui::main_menu_dialogs::options::SidebarSize::Normal,
             sidebar_columns: crate::ui::main_menu_dialogs::options::SidebarColumns::Two,
-            yr_original_style: false,
+            yr_original_style: true,
             skip_intro: false,
             show_string_keys: false,
             mouse_wheel_zoom: false,
@@ -2787,7 +2789,8 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
             defaults.retained_profile.sidebar_columns,
             SidebarColumns::Two
         );
-        assert!(!defaults.retained_profile.yr_original_style);
+        // YuriNET: new profiles show Yuri's Revenge's own art.
+        assert!(defaults.retained_profile.yr_original_style);
         // Shift + left click queues one copy, as in gamemd, until it is ticked.
         assert!(!defaults.retained_profile.shift_queue);
         // The retail minimum-player gate stays until SoloSkirmish= is enabled.
@@ -2806,7 +2809,7 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         assert_eq!(load.retained_profile.zoom, Zoom::Percent(200));
         assert!(load.retained_profile.original_shape);
         assert_eq!(load.retained_profile.sidebar, SidebarSize::Large);
-        assert!(!load.retained_profile.yr_original_style);
+        assert!(load.retained_profile.yr_original_style);
         assert!(!load.retained_profile.skip_intro);
         assert!(load.retained_profile.shift_queue);
         assert!(load.retained_profile.solo_skirmish);

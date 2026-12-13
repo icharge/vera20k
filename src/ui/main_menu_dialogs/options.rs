@@ -1783,6 +1783,7 @@ impl Default for LauncherOptionsValues {
         for on in [
             C::Tooltips,
             C::TargetLines,
+            C::YrOriginalStyle,
             C::VSync,
             C::RenderInterpolation,
             C::HdMapPreviews,
