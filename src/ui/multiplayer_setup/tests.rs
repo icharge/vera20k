@@ -571,11 +571,17 @@ fn the_status_slot_shows_ready_or_busy_before_the_name() {
     let player = layout.combos[0][SetupColumn::Player as usize];
     assert!(status.is_some_and(|slot| slot.x + slot.w <= player.x), "{status:?} {player:?}");
 }
-/// The host's team bar shows Auto-ready, checked and greyed, on its own
-/// row between the sliders and the lists; the lists stay inside the bar.
+/// The host's team bar shows Auto-ready on its own row between the sliders
+/// and the lists; the lists stay inside the bar. It is greyed unless the
+/// host may switch it, and a lobby's lock says why.
 #[test]
-fn the_host_team_bar_shows_auto_ready_checked_and_greyed() {
-    let view = vera_room_view();
+fn the_host_team_bar_shows_auto_ready_as_the_room_has_it() {
+    let mut view = vera_room_view();
+    view.auto_ready = AutoReadyView {
+        checked: true,
+        switchable: false,
+        locked: true,
+    };
     let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
     let bar = layout.team_bar.expect("host team bar");
     let check = layout.control_rect(AUTO_READY).expect("Auto-ready checkbox");
@@ -583,8 +589,65 @@ fn the_host_team_bar_shows_auto_ready_checked_and_greyed() {
     assert!(check.y >= bar.y && check.y + check.h <= menu.y, "{check:?} {menu:?}");
     assert!(menu.y + menu.h <= bar.y + bar.h, "{menu:?} {bar:?}");
     assert!(!view.enabled(AUTO_READY));
-    let props = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
-    assert!(props.contains(&(Prop::Checked, Value::Bool(true))), "{props:?}");
+    let on = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
+    assert!(on.contains(&(Prop::Checked, Value::Bool(true))), "{on:?}");
+    assert_eq!(room_help_key(&view, AUTO_READY).as_deref(), Some("VERA:AutoReadyLocked"));
+    view.auto_ready = AutoReadyView {
+        checked: false,
+        switchable: true,
+        locked: false,
+    };
+    assert!(view.enabled(AUTO_READY));
+    let off = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
+    assert!(off.contains(&(Prop::Checked, Value::Bool(false))), "{off:?}");
+}
+
+/// A guest whose room waits for its own ready gets a star to click on its
+/// row, faint until it accepts; the click is the ready toggle.
+#[test]
+fn a_manual_room_gives_the_guest_its_ready_star() {
+    let mut view = vera_room_view();
+    let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+    assert_eq!(control_rect(&view, &layout, READY_STAR), None);
+    let row = 1;
+    view.row_icons[row] = Some(SetupRowIcon {
+        country: None,
+        host: false,
+        accepted: false,
+        badge: None,
+        busy: None,
+        ai: false,
+        ping_ms: None,
+        locale: None,
+        local: true,
+    });
+    assert_eq!(row_status(&view, row), Some((false, false, false)));
+    view.ready_star = Some(row);
+    view.accept_enabled = true;
+    assert_eq!(control_rect(&view, &layout, READY_STAR), layout.status_rect(row));
+    assert!(view.enabled(READY_STAR));
+    assert_eq!(row_status(&view, row), Some((false, false, true)));
+    assert_eq!(
+        action(&view, RoomBox::GameOptions, PageEvent::Activated(READY_STAR)),
+        Some(SetupAction::ToggleReady)
+    );
+}
+
+/// A start the online lobby says is due counts the lobby's seconds; the
+/// host's own Start after it counts five again.
+#[test]
+fn a_due_start_counts_the_lobbys_seconds() {
+    let mut ui = MultiplayerSetupState::default();
+    let now = Instant::now();
+    ui.set_countdown_secs(2);
+    assert!(ui.toggle_start_countdown(now));
+    assert_eq!(ui.start_countdown_left(now), Some(2));
+    assert_eq!(
+        ui.poll_start_countdown(now + crate::util::time::Duration::from_secs(2)),
+        (true, None)
+    );
+    assert!(ui.toggle_start_countdown(now));
+    assert_eq!(ui.start_countdown_left(now), Some(START_COUNTDOWN_SECS));
 }
 
 /// VERA's room greys Start until every person is ready, and the host's
@@ -987,6 +1050,8 @@ fn vera_room_view() -> SetupView {
         players_ready: true,
         start_label: None,
         start_requested: false,
+        auto_ready: Default::default(),
+        ready_star: None,
         combos: Vec::new(),
         trackbars: Vec::new(),
         checks: [false; 5],

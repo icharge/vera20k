@@ -37,6 +37,10 @@ pub struct Channel {
     /// sends it.
     #[serde(default, skip_serializing)]
     pub id: String,
+    /// VERA: the room's short room policy, `{ready_mode}`, from a lobby that
+    /// offers it; read leniently, never sent.
+    #[serde(default, skip_serializing)]
+    pub policy: Option<serde_json::Value>,
 }
 
 // Optional display data must never prevent listing or joining a room with an
@@ -86,6 +90,7 @@ impl From<WolChannel> for Channel {
             ex_info: channel.ex_info,
             summary: None,
             id: channel.id,
+            policy: None,
         }
     }
 }
@@ -104,6 +109,10 @@ impl From<Channel> for WolChannel {
             ex_info: channel.ex_info,
             summary: channel.summary,
             id: channel.id,
+            auto_ready: crate::app::match_protocol::room_policy::listed_ready_mode(
+                channel.policy.as_ref(),
+            )
+            .map(crate::app::match_protocol::room_policy::ReadyMode::automatic),
         }
     }
 }
@@ -254,6 +263,10 @@ pub struct Session {
     /// (docs/en/lobby-protocol.md "Visiting the lobby").
     #[serde(default)]
     pub features: Vec<String>,
+    /// With `room_policy` in `features`: what a host may set
+    /// (docs/en/lobby-protocol.md "Room policy"), read leniently.
+    #[serde(default)]
+    pub room_policy_limits: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]

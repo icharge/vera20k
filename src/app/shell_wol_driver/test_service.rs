@@ -400,6 +400,7 @@ fn answer(state: &mut AppState, request: WolServiceRequest) {
             lobby_visits: true,
             campaign_rooms: false,
             official_rulesets: false,
+            room_policy: None,
         })),
         WolServiceRequest::ListChannels { kind, .. } => WolServiceEvent::Channels {
             kind,

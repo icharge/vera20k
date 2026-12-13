@@ -143,6 +143,13 @@ pub(super) fn apply_event(
             );
         }
         "joined" | "created" | "room_reopened" => {
+            // The room's policy, from a lobby that offers it.
+            let policy = payload
+                .get("policy")
+                .and_then(crate::app::match_protocol::room_policy::RoomPolicy::parse);
+            if let Some(visit) = state.frontend.wol.as_mut() {
+                visit.set_room_policy(policy);
+            }
             let joined: wire::Joined = decode(payload)?;
             service.set_revision(0);
             service.reset_room();
@@ -398,6 +405,70 @@ pub(super) fn apply_event(
                 service,
             );
             service.publish_options_agreement(agreement, status, state.match_state.session.host());
+        }
+        // The host changed the room's policy (docs/en/lobby-protocol.md
+        // "Room policy"): the whole policy as it now stands.
+        "room_policy" => {
+            let policy = payload
+                .get("policy")
+                .and_then(crate::app::match_protocol::room_policy::RoomPolicy::parse);
+            if let (Some(visit), Some(policy)) = (state.frontend.wol.as_mut(), policy) {
+                visit.set_room_policy(Some(policy));
+            }
+        }
+        // Everyone agreed to this revision: the host's game may start
+        // (docs/en/lobby-protocol.md "Room policy"). A stale one is dropped.
+        "start_due" => {
+            let revision = payload["revision"].as_u64();
+            let seconds = payload["seconds"].as_f64().filter(|seconds| seconds.is_finite());
+            if let (Some(revision), Some(seconds)) = (revision, seconds)
+                && revision == service.revision()
+                && state.match_state.session.host()
+                && crate::app::shell_wol::has_room_policy(state.frontend.wol.as_ref())
+            {
+                let seconds = seconds
+                    .round()
+                    .clamp(0.0, f64::from(crate::app::match_protocol::room_policy::AUTO_START_MAX))
+                    as u64;
+                // Everyone agreed: the host's game starts the match through
+                // the Start the host presses, which still refuses if anything
+                // changed. VERA's room counts the lobby's seconds down first;
+                // a room without the countdown waits them, then presses Start
+                // (`online_driver::setup::poll`), unless a new revision comes
+                // first. Quick Match starts on its own path.
+                use crate::app::shell_network_setup as setup;
+                let protocol = state.frontend.network_setup_protocol.as_ref();
+                let dialog = setup::dialog(
+                    state.frontend.wol.as_ref(),
+                    &state.shell_layout,
+                    &state.match_state.session,
+                    state.match_state.session_mode(),
+                );
+                let counting = state
+                    .frontend
+                    .multiplayer_setup
+                    .as_ref()
+                    .is_some_and(|ui| ui.start_counting());
+                if !dialog.host
+                    || counting
+                    || setup::quick_match(protocol)
+                    || setup::start_phase(protocol).in_progress()
+                {
+                    return Ok(());
+                }
+                if dialog.modern
+                    && let Some(ui) = state.frontend.multiplayer_setup.as_mut()
+                {
+                    ui.set_countdown_secs(seconds);
+                    crate::app::online_driver::setup::apply_action(
+                        state,
+                        crate::ui::multiplayer_setup::SetupAction::Start,
+                    );
+                } else if let Some(protocol) = state.frontend.network_setup_protocol.as_mut() {
+                    let at = Instant::now() + crate::util::time::Duration::from_secs(seconds);
+                    protocol.schedule_auto_start(at);
+                }
+            }
         }
         "choices" => {
             #[derive(Deserialize)]

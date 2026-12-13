@@ -412,6 +412,13 @@ pub struct WolVisit {
     /// `campaign_rooms` and it has refused no campaign room's options since.
     lobby_campaign_rooms: bool,
     lobby_official_rulesets: bool,
+    /// VERA: the lobby offers `room_policy`, with these limits, as its
+    /// sign-in answered (docs/en/lobby-protocol.md "Room policy").
+    room_policy_limits: Option<crate::app::match_protocol::room_policy::RoomPolicyLimits>,
+    /// VERA: the current game room's policy, from its `created`, `joined`
+    /// or `room_reopened` and each `room_policy` since; `None` from a lobby
+    /// without the feature.
+    room_policy: Option<crate::app::match_protocol::room_policy::RoomPolicy>,
     /// `![0xB77DC0]`: connected to a server. A WOLAPI creation
     /// (`0x00786485`) and a failed login clear it, a connect sets it, and a
     /// lost connection outside a match clears it.
@@ -509,6 +516,8 @@ impl WolVisit {
             lobby_visits: false,
             lobby_campaign_rooms: false,
             lobby_official_rulesets: false,
+            room_policy_limits: None,
+            room_policy: None,
             connected: false,
             disconnected: false,
             relogin: None,
@@ -690,6 +699,15 @@ impl WolVisit {
         self.lobby_campaign_rooms = value;
     }
 
+    /// The current game room's policy as the lobby last sent it. A lobby
+    /// without `room_policy` sends none, and the room keeps the old ways.
+    pub fn set_room_policy(
+        &mut self,
+        policy: Option<crate::app::match_protocol::room_policy::RoomPolicy>,
+    ) {
+        self.room_policy = self.room_policy_limits.as_ref().and(policy);
+    }
+
     pub fn take_problem_line(&mut self) -> Option<String> {
         self.problem_line.take()
     }
@@ -838,6 +856,25 @@ impl WolVisit {
     pub fn lobby_watches(&self) -> Option<bool> {
         self.lobby_watches
     }
+}
+
+/// VERA: the online lobby's room policy limits, when it offers the feature.
+pub fn room_policy_limits(
+    wol: Option<&WolVisit>,
+) -> Option<&crate::app::match_protocol::room_policy::RoomPolicyLimits> {
+    wol?.room_policy_limits.as_ref()
+}
+
+/// VERA: the current online room's policy, or the old ways
+/// ([`RoomPolicy::LEGACY`](crate::app::match_protocol::room_policy::RoomPolicy::LEGACY))
+/// from a lobby without the feature.
+pub fn room_policy(wol: Option<&WolVisit>) -> crate::app::match_protocol::room_policy::RoomPolicy {
+    wol.and_then(|visit| visit.room_policy).unwrap_or_default()
+}
+
+/// VERA: whether the current online room has a policy from the lobby.
+pub fn has_room_policy(wol: Option<&WolVisit>) -> bool {
+    wol.is_some_and(|visit| visit.room_policy.is_some())
 }
 
 /// VERA: whether the online lobby takes Multiplayer Campaign rooms.

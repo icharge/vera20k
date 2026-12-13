@@ -69,6 +69,9 @@ pub struct WolLoginAccepted {
     /// VERA: the lobby offers `campaign_rooms` (docs/en/lobby-protocol.md).
     pub campaign_rooms: bool,
     pub official_rulesets: bool,
+    /// VERA: the lobby offers `room_policy`, with these limits
+    /// (docs/en/lobby-protocol.md "Room policy").
+    pub room_policy: Option<super::room_policy::RoomPolicyLimits>,
 }
 
 /// One ladder record (`0x6C` bytes) of the ladder sink

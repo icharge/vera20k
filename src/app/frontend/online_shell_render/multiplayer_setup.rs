@@ -1248,9 +1248,11 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
             let frame = ((now / HOURGLASS_FRAME_MS) % 4) as usize;
             return Some(Picture::Hourglass(frame));
         }
+        let (host, accepted, pending) = crate::ui::multiplayer_setup::row_status(view, row)?;
         return Some(Picture::Status {
-            host: icon.host,
-            accepted: icon.accepted,
+            host,
+            accepted,
+            pending,
         });
     }
     if let Some(row) = painted_row(id, BADGE) {
@@ -1494,11 +1496,14 @@ mod tests {
             players_ready: true,
             start_label: None,
             start_requested: false,
+            auto_ready: Default::default(),
+            ready_star: None,
             combos: Vec::new(),
             trackbars: Vec::new(),
             checks: [false; 5],
             session_checks: [false; 5],
             room_checks: [false; 9],
+            vera_pathfinding: false,
             row_icons: std::array::from_fn(|row| {
                 (row == 0).then_some(SetupRowIcon {
                     country: None,

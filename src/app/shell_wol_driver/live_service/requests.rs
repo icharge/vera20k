@@ -155,7 +155,10 @@ pub(super) fn request_service(
             ranked,
         } => {
             if lobby::bind_online_request(state.frontend.wol.as_mut(), service.next_request_id()) {
-                service.command("create", create_payload(channel, key, ranked));
+                // The host's last Auto-ready, to a lobby with room policy.
+                let auto_ready = crate::app::shell_wol::room_policy_limits(state.frontend.wol.as_ref())
+                    .and(state.frontend.room_prefs.auto_ready());
+                service.command("create", create_payload(channel, key, ranked, auto_ready));
             }
         }
         WolServiceRequest::LeaveChannel => {
@@ -725,6 +728,16 @@ pub(super) fn request_setup(
         // VERA's room: the host's Balance is `/balance` as typed.
         NetworkSetupRequest::Balance => {
             service.command("chat", json!({"text":"/balance","to":[],"action":false}))
+        }
+        // VERA's room: the host's Auto-ready, only to a lobby that offers
+        // room policy; one without it refuses the operation.
+        NetworkSetupRequest::RoomPolicy { ready_mode } => {
+            if crate::app::shell_wol::room_policy_limits(state.frontend.wol.as_ref()).is_some() {
+                service.command(
+                    "room_policy",
+                    json!({"policy": {"ready_mode": ready_mode.wire()}}),
+                );
+            }
         }
         NetworkSetupRequest::WolChat(line) => chat(state, service, line, Vec::new(), false),
         NetworkSetupRequest::WolEmote(text) => service.command(

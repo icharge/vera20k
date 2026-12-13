@@ -328,6 +328,7 @@ pub(crate) fn apply_action(state: &mut AppState, mut action: SetupAction) {
     }
 }
 
+
 /// The host's countdown ends without a start: its label is back to Start and
 /// the lobby's `start` is no longer held.
 fn end_countdown(
@@ -955,6 +956,16 @@ pub(crate) fn mouse(state: &mut AppState, button: MouseButton, pressed: bool) {
 pub(crate) fn poll(state: &mut AppState) -> Option<Instant> {
     if shell_network_setup::verify(state.frontend.network_setup_protocol.as_ref()).is_some() {
         return shell_network_setup::verify_poll_scroll(&mut state.frontend.network_setup_protocol);
+    }
+    // A start the online lobby said was due, in a room without a countdown;
+    // the setup's own poll wakes the frame loop for it.
+    if state
+        .frontend
+        .network_setup_protocol
+        .as_mut()
+        .is_some_and(|protocol| protocol.take_due_auto_start(Instant::now()))
+    {
+        apply_action(state, SetupAction::Start);
     }
     if multiplayer_setup::notice_active(state.frontend.multiplayer_setup.as_ref()) {
         return None;

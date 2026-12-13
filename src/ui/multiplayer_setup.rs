@@ -49,10 +49,14 @@ pub const SEAT_MENU: u16 = 0x7F0F;
 /// VERA-only, the host's, in the team bar: Room size, the most people the
 /// room holds, spectators too.
 pub const ROOM_SIZE: u16 = 0x7F10;
-/// VERA-only, the host's, in the team bar: Auto-ready, shown checked and
-/// disabled. Every VERA guest accepts by itself today; the switch that
-/// lets the host turn it off is a planned room option.
+/// VERA-only, the host's, in the team bar: Auto-ready, whether the room's
+/// guests accept by themselves (docs/en/lobby-protocol.md "Room policy").
+/// Greyed while the online lobby fixes it, or offers no room policy: then
+/// every guest accepts by itself, as before.
 pub const AUTO_READY: u16 = 0x7F1E;
+/// VERA-only: over the local guest's own ready star, in a room whose guests
+/// do not accept by themselves; a click accepts or takes the ready back.
+pub const READY_STAR: u16 = 0x7F1F;
 /// VERA-only, in an online room: Lobby, to the public lobby while the room
 /// goes on hidden (docs/en/lobby-protocol.md "Visiting the lobby").
 pub const LOBBY: u16 = 0x7F16;
@@ -959,6 +963,26 @@ pub struct SetupRowIcon {
     pub local: bool,
 }
 
+/// The host's Auto-ready in VERA's team bar ([`AUTO_READY`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AutoReadyView {
+    /// The room's guests accept by themselves.
+    pub checked: bool,
+    /// The host may switch it.
+    pub switchable: bool,
+    /// The online lobby fixed it for this kind of room.
+    pub locked: bool,
+}
+
+/// The ready star on a row, as VERA's roster paints it: the host's icon, the
+/// accepted star, or the local guest's star still to click (`pending`),
+/// faint.
+pub fn row_status(view: &SetupView, row: usize) -> Option<(bool, bool, bool)> {
+    let icon = view.row_icons.get(row)?.as_ref()?;
+    let pending = view.ready_star == Some(row) && !icon.host && !icon.accepted;
+    Some((icon.host, icon.accepted, pending))
+}
+
 /// Why a room member is not in the room, as the server reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomBusy {
@@ -1188,6 +1212,11 @@ pub struct SetupView {
     /// while its countdown runs.
     pub start_label: Option<String>,
     pub start_requested: bool,
+    /// The host's Auto-ready ([`AUTO_READY`]).
+    pub auto_ready: AutoReadyView,
+    /// The page row of the local guest's ready star ([`READY_STAR`]), in a
+    /// room whose guests do not accept by themselves.
+    pub ready_star: Option<usize>,
     pub combos: Vec<SetupCombo>,
     pub trackbars: Vec<SetupTrackbar>,
     pub checks: [bool; 5],
@@ -1270,6 +1299,13 @@ impl SetupView {
             PREVIOUS_ROWS => self.first_row > 0,
             NEXT_ROWS => self.first_row + self.page_len < self.row_count,
             ACCEPT => !self.dialog.host && self.accept_enabled,
+            AUTO_READY => self.dialog.host && self.auto_ready.switchable,
+            // Ready again takes what Accept takes; the ready star is always
+            // the player's own to take back.
+            READY_STAR => self.ready_star.is_some_and(|row| {
+                self.accept_enabled
+                    || self.row_icons[row].as_ref().is_some_and(|icon| icon.accepted)
+            }),
             0x54E | BASES if self.short_game_locked => false,
             id if CHECKBOXES.contains(&id)
                 || id == VERA_PATHFINDING
@@ -1297,6 +1333,9 @@ impl SetupView {
 pub enum SetupAction {
     Start,
     Accept,
+    /// The local guest's ready star ([`READY_STAR`]): Accept, or Not ready
+    /// once accepted.
+    ToggleReady,
     Back,
     ChooseMap,
     Select {
@@ -1402,6 +1441,10 @@ pub struct MultiplayerSetupState {
     /// VERA: when the host's Start began its countdown; the match starts
     /// when it runs out, and another Start press cancels it.
     start_countdown: Option<Instant>,
+    /// How long the countdown runs: [`START_COUNTDOWN_SECS`], or the online
+    /// lobby's `start_due` seconds for the start it asks for
+    /// ([`Self::set_countdown_secs`]).
+    countdown_secs: u64,
     /// The last second of the countdown the chat already counted down.
     countdown_announced: Option<u64>,
     /// The room's painted nodes, found when its page was built.
@@ -1427,6 +1470,7 @@ impl Default for MultiplayerSetupState {
             map_offer: None,
             briefings_checked: Vec::new(),
             start_countdown: None,
+            countdown_secs: START_COUNTDOWN_SECS,
             countdown_announced: None,
             room_nodes: std::cell::Cell::default(),
         }
@@ -1470,11 +1514,23 @@ impl MultiplayerSetupState {
     /// whether it is running now.
     pub fn toggle_start_countdown(&mut self, now: Instant) -> bool {
         self.start_countdown = match self.start_countdown {
-            Some(_) => None,
+            Some(_) => {
+                self.countdown_secs = START_COUNTDOWN_SECS;
+                None
+            }
             None => Some(now),
         };
         self.countdown_announced = None;
         self.start_countdown.is_some()
+    }
+
+    /// The next countdown's length, for a start the online lobby says is due
+    /// (at least a second, so the room still counts it); the countdown after
+    /// it runs [`START_COUNTDOWN_SECS`] again.
+    pub fn set_countdown_secs(&mut self, secs: u64) {
+        if self.start_countdown.is_none() {
+            self.countdown_secs = secs.max(1);
+        }
     }
 
     /// Whether the start countdown is running.
@@ -1497,7 +1553,7 @@ impl MultiplayerSetupState {
     pub fn start_countdown_left(&self, now: Instant) -> Option<u64> {
         let started = self.start_countdown?;
         let elapsed = now.saturating_duration_since(started).as_millis() as u64;
-        Some(START_COUNTDOWN_SECS.saturating_sub(elapsed / 1000))
+        Some(self.countdown_secs.saturating_sub(elapsed / 1000))
     }
 
     /// Ends a countdown that has run out, and says so: the caller starts
@@ -1507,9 +1563,10 @@ impl MultiplayerSetupState {
             return (false, None);
         };
         let elapsed = now.saturating_duration_since(started);
-        let total = crate::util::time::Duration::from_secs(START_COUNTDOWN_SECS);
+        let total = crate::util::time::Duration::from_secs(self.countdown_secs);
         if elapsed >= total {
             self.start_countdown = None;
+            self.countdown_secs = START_COUNTDOWN_SECS;
             return (true, None);
         }
         let next_second = crate::util::time::Duration::from_millis(1000 - (elapsed.as_millis() % 1000) as u64);
@@ -2635,6 +2692,8 @@ fn page_spec(dialog: SetupDialog) -> NodeSpec {
         }))
         .children(option_spec(native(&CHECKBOXES), trackbars))
         .child(node(NodeKind::Checkbox, AUTO_READY).label("VERA:AutoReady").with(Prop::DisabledColor, Value::Rgba(vera20k_gui::Rgba(0x99, 0x99, 0, 0xFF))))
+        // Over the ready star, which paints under it with the row's icons.
+        .child(node(NodeKind::Button, READY_STAR))
         .children(buttons.map(button))
         .child(node(NodeKind::Edit, CHAT).tooltip(&help))
         .child(list(ROSTER_SCROLL))
@@ -2873,7 +2932,12 @@ fn painted_rect(
                 // the hourglass, else the host's or the accepted icon.
                 if layout.roster {
                     icon(row)
-                        .filter(|icon| icon.busy.is_some() || icon.host || icon.accepted)
+                        .filter(|icon| {
+                            icon.busy.is_some()
+                                || icon.host
+                                || icon.accepted
+                                || view.ready_star == Some(row)
+                        })
                         .and_then(|_| layout.status_rect(row))
                 } else {
                     icon(row).map(|_| layout.acceptance[row])
@@ -2985,6 +3049,7 @@ fn control_rect(view: &SetupView, layout: &MultiplayerSetupLayout, id: u16) -> O
             return layout.group_boxes[usize::from(id - GROUP_BOX)];
         }
         MAP_PREVIEW => return Some(layout.map_preview),
+        READY_STAR => return view.ready_star.and_then(|row| layout.status_rect(row)),
         PREVIOUS_ROWS | NEXT_ROWS => view.pages.len() > 1 && view.enabled(id),
         id if team_join_row(id).is_some() => view.header_button(id).is_some(),
         id if view.combo(id).is_some() => view.combo(id).is_some_and(|combo| combo.visible),
@@ -3284,8 +3349,7 @@ fn props(
             ]);
         }
     } else if id == AUTO_READY {
-        // Always on, until the room option that lets the host turn it off.
-        props.push((Prop::Checked, Value::Bool(true)));
+        props.push((Prop::Checked, Value::Bool(view.auto_ready.checked)));
     } else if id == VERA_PATHFINDING {
         props.push((Prop::Checked, Value::Bool(view.vera_pathfinding)));
         if let Some(popup) = layout.game_options {
@@ -3486,6 +3550,7 @@ pub fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Option<Setup
         PageEvent::Activated(control) => match control {
             START => SetupAction::Start,
             ACCEPT => SetupAction::Accept,
+            READY_STAR => SetupAction::ToggleReady,
             BACK => SetupAction::Back,
             CHOOSE_MAP => SetupAction::ChooseMap,
             EMOTE => SetupAction::Emote,
@@ -3524,6 +3589,15 @@ pub fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Option<Setup
     })
 }
 
+/// The room's status help for `control` as it stands: [`tooltip_key`], but
+/// a host's Auto-ready the lobby fixed says so.
+pub fn room_help_key(view: &SetupView, control: u16) -> Option<String> {
+    if control == AUTO_READY && view.auto_ready.locked {
+        return Some("VERA:AutoReadyLocked".into());
+    }
+    tooltip_key(view.dialog, control)
+}
+
 /// OwnerDraw__GetTooltipStringLabel6040B0 BC/BD and C2/C9 branches. Guest
 /// controls retain their own help even while disabled; no invented fallback.
 pub fn tooltip_key(dialog: SetupDialog, control: u16) -> Option<String> {
@@ -3540,6 +3614,9 @@ pub fn tooltip_key(dialog: SetupDialog, control: u16) -> Option<String> {
     let host = dialog.host;
     if control == AUTO_READY {
         return Some("VERA:AutoReadyHelp".into());
+    }
+    if control == READY_STAR {
+        return Some("VERA:ReadyStarHelp".into());
     }
     if dialog.wol() {
         match control {

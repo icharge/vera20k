@@ -879,6 +879,35 @@ one past its lobby phase refuses it (409 `room_busy`). A lobby from before it li
 `visit_lobby` in the sign-in's `features` and refuses the command as unknown. `locate`
 names the visitor's room, not the lobby.
 
+## Room policy
+
+A lobby that lists `room_policy` in the sign-in's `features` sends a game room's
+room policy: how its guests accept the host's options and whether the host's game starts
+the match by itself. The sign-in also carries `room_policy_limits`
+`{ready_modes, keep_ready, timeout_actions, ranges, kinds:{custom, ranked, quick_match}}`,
+each kind's starting policy with its `locked` fields. A room's policy is on its `created`,
+`joined` and `room_reopened` as `policy`, and each change reaches the room as
+`room_policy {policy, by}` with the whole policy. The room list's channel objects carry
+`policy:{ready_mode}`. The policy is not part of the options: changing it never bumps
+`revision` and never clears a `ready`.
+
+| Field | Values | What the game does |
+| --- | --- | --- |
+| `ready_mode` | `manual`, `auto`, `auto_delay` | `auto`: the guest's game accepts each revision as soon as it can, as before this feature. `manual`: the player clicks the star on their own row. `auto_delay`: the game accepts `ready_delay_s` after it could, unless the player clicked Not ready first. |
+| `ready_delay_s` | 0 to 30 | The `auto_delay` wait. |
+| `keep_ready` | `never`, `minor`, `always` | A guest that was ready sends `ready` for the next revision by itself: never, only after a change the material-change test (`0x005E3D10`) passes over, or always. Every setting keeps a ready across the host's final Start revision, which only resolves Random sides, colours and starts. |
+| `ready_timeout_s`, `timeout_action` | 0 to 300, `notice` | The lobby's reminder to players not ready (`NotReadyReminder`, shown from `VERA:LobbyNotReadyReminder`). |
+| `auto_start_s` | 0 to 10 | After `start_due {revision, seconds}`, which only the host gets, its game counts `seconds` down and starts through its Start, which still refuses if anything changed. |
+| `locked` | field names | Fields the lobby fixed for the room; the host's changes to them are dropped. |
+
+Every field is optional, and a missing field or an unknown value keeps the game's
+behaviour before the feature. The host's Auto-ready (the team bar) sends
+`room_policy {policy:{ready_mode}}`, greyed while `ready_mode` is locked, and `create`
+carries `policy:{ready_mode}` once the host has switched it. A lobby without the feature
+gets neither, and every guest accepts by itself as before. A game from before the feature
+ignores the policy, the events and `start_due`, and accepts by itself; the lobby's start
+check is the same for every game in the room.
+
 ## Watching
 
 A player in the lobby can watch a match being played. Their game runs it from its first
