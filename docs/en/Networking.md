@@ -997,7 +997,7 @@ refusal before the close. A lobby from before host handover closes every such ro
 
 A lobby that offers room policy (docs/en/lobby-protocol.md "Room policy") tells each game
 how its room's guests accept: by themselves (Auto-ready, the old way), after a delay, or by
-the player's own ready star; and its host's game may start the match by itself after the
+the player's own Accept button or ready star; and its host's game may start the match by itself after the
 lobby's `start_due`. The policy rides beside the options, never in them. A released game
 ignores the new fields and events and accepts by itself, as it always has; the lobby's start
 still needs every player's `ready`, so a mixed room starts the same way. A game on a lobby

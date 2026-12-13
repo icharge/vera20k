@@ -546,6 +546,14 @@ pub(super) fn apply_response(
             // A refused ladder lookup leaves the tables as they were; the
             // high-score sink only logs a failure (`0x007A3B30`).
             "ladder" => {}
+            // VERA: the host's Auto-ready switch refused. The lobbies word it
+            // differently (YuriNET 403 `not_owner`, 409 `already_started`; VERA's
+            // 403 `forbidden`, 409 `match_active`, 400 `unknown_operation` or
+            // `invalid_request`), but the room's policy simply stays as the
+            // lobby last sent it, so the switch shows that without a notice.
+            "room_policy" => {
+                log::info!("Online room policy change refused: {failure:?}");
+            }
             // The match ended for its players: the watcher plays on to the
             // end of the stream with the grant it holds, which outlasts the
             // delay (docs/en/lobby-protocol.md "Watching").

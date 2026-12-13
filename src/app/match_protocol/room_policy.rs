@@ -172,13 +172,13 @@ fn seconds(value: Option<&Value>, max: u8) -> Option<u8> {
 
 /// What the sign-in answer's `room_policy_limits` allow, as far as this game
 /// offers the host a choice: the ready modes it knows, and each room kind's
-/// starting policy.
+/// starting policy. Both lobbies send only `custom` and `ranked`: a Quick
+/// Match room has no policy, and any other kind is ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomPolicyLimits {
     pub ready_modes: Vec<ReadyMode>,
     pub custom: RoomPolicy,
     pub ranked: RoomPolicy,
-    pub quick_match: RoomPolicy,
 }
 
 impl Default for RoomPolicyLimits {
@@ -189,7 +189,6 @@ impl Default for RoomPolicyLimits {
             ready_modes: vec![ReadyMode::Manual, ReadyMode::Auto, ReadyMode::AutoDelay],
             custom: RoomPolicy::LEGACY,
             ranked: RoomPolicy::LEGACY,
-            quick_match: RoomPolicy::LEGACY,
         }
     }
 }
@@ -216,7 +215,6 @@ impl RoomPolicyLimits {
             for (name, kind) in [
                 ("custom", &mut parsed.custom),
                 ("ranked", &mut parsed.ranked),
-                ("quick_match", &mut parsed.quick_match),
             ] {
                 if let Some(policy) = kinds.get(name).and_then(RoomPolicy::parse) {
                     *kind = policy;
@@ -281,6 +279,15 @@ mod tests {
             RoomPolicyLimits::from_sign_in(&features, None),
             Some(RoomPolicyLimits::default())
         );
+        // What both lobbies send: no `quick_match` kind, and one sent anyway
+        // changes nothing.
+        let sent = json!({"ready_modes": ["manual", "auto", "auto_delay"],
+            "kinds": {"custom": {"ready_mode": "auto"}, "ranked": {"ready_mode": "manual"}}});
+        let without = RoomPolicyLimits::from_sign_in(&features, Some(&sent)).unwrap();
+        assert_eq!(without.ranked.ready_mode, ReadyMode::Manual);
+        let mut with = sent.clone();
+        with["kinds"]["quick_match"] = json!({"ready_mode": "manual"});
+        assert_eq!(RoomPolicyLimits::from_sign_in(&features, Some(&with)), Some(without));
     }
 
     #[test]

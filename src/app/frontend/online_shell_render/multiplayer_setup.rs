@@ -385,6 +385,11 @@ pub fn render_multiplayer_setup(
     let controller = &*dialogs;
     let page_root = controller.root_in(view.page().dialog);
     let text_of = |id: i32| widget_text(skirmish_shell_state, strings, &view, &layout, id);
+    // VERA's guest Accept stays pressed while it reads Ready.
+    let ready_pressed = crate::ui::multiplayer_setup::accept_button(&view)
+        .is_some_and(|(_, pressed)| pressed);
+    let accept_pressed =
+        |id: i32| (ready_pressed && id == i32::from(ACCEPT)).then_some(true);
     let room_style = GuiStyle {
         buttons: ButtonArt::Modal,
         text_of: Some(&text_of),
@@ -801,6 +806,7 @@ pub fn render_multiplayer_setup(
             let ids: Vec<u16> = view.page().buttons().map(|button| button.id).collect();
             let style = GuiStyle {
                 buttons: super::gui_paint::ButtonArt::Panel,
+                pressed_of: Some(&accept_pressed),
                 ..room_style
             };
             let buttons = paint_ids(page_root, &ids, scale, style);
@@ -1498,6 +1504,8 @@ mod tests {
             start_requested: false,
             auto_ready: Default::default(),
             ready_star: None,
+            local_ready: false,
+            ready_label: None,
             combos: Vec::new(),
             trackbars: Vec::new(),
             checks: [false; 5],

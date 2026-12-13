@@ -1458,7 +1458,12 @@ pub(super) fn accept(
         )
         .ok_or_else(|| anyhow::anyhow!("no setup"))?
     };
-    anyhow::ensure!(current.enabled(ACCEPT), "Accept is not eligible");
+    // VERA's room greys its Accept where the game accepts by itself, so the
+    // eligibility is the view's, not the button's.
+    anyhow::ensure!(
+        !current.dialog.host && current.accept_enabled,
+        "Accept is not eligible"
+    );
     let index = session
         .network_setup()
         .expect("view has setup")

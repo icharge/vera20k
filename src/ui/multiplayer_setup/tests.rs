@@ -633,6 +633,64 @@ fn a_manual_room_gives_the_guest_its_ready_star() {
     );
 }
 
+/// VERA's guest has an Accept where the host has Start, which reads Ready
+/// (pressed) once accepted and toggles like the row star in a room whose
+/// guests accept themselves; elsewhere it only shows the guest's state.
+#[test]
+fn the_guest_accept_button_follows_the_ready_star() {
+    for flavor in [SetupFlavor::Wol, SetupFlavor::Lan] {
+        let mut view = vera_room_view();
+        view.dialog = dialog(false, flavor, true);
+        view.ready_label = Some("Ready".into());
+        let host = MultiplayerSetupLayout::new(dialog(true, flavor, true), 800, 600, false);
+        let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
+        let accept = layout.control_rect(ACCEPT).expect("guest Accept");
+        let start = host.control_rect(START).expect("host Start");
+        assert_eq!((accept.x, accept.y), (start.x, start.y), "{flavor:?}");
+        assert!(layout.control_rect(GAME_OPTIONS).is_some_and(|options| options.y > accept.y));
+        let ui = MultiplayerSetupState::default();
+        let label = |view: &SetupView| {
+            props(&ui, view, &layout, ACCEPT).into_iter().find_map(|(prop, value)| {
+                matches!(prop, Prop::Label).then_some(value)
+            })
+        };
+        // An auto room: the button only shows the state.
+        view.accept_enabled = true;
+        assert!(!view.enabled(ACCEPT));
+        assert_eq!(accept_button(&view), Some(("GUI:Accept".into(), false)));
+        view.local_ready = true;
+        view.accept_enabled = false;
+        assert!(!view.enabled(ACCEPT));
+        assert_eq!(label(&view), Some(Value::Text("Ready".into())));
+        // A manual or delayed room: Accept, then Ready to take back.
+        view.ready_star = Some(1);
+        assert!(view.enabled(ACCEPT));
+        assert_eq!(accept_button(&view), Some(("Ready".into(), true)));
+        assert_eq!(room_help_key(&view, ACCEPT).as_deref(), Some("VERA:ReadyStarHelp"));
+        view.local_ready = false;
+        assert!(!view.enabled(ACCEPT), "nothing to accept yet");
+        view.accept_enabled = true;
+        assert!(view.enabled(ACCEPT));
+        assert_eq!(label(&view), Some(Value::Text("GUI:Accept".into())));
+        assert_eq!(
+            action(&view, RoomBox::GameOptions, PageEvent::Activated(ACCEPT)),
+            Some(SetupAction::ToggleReady)
+        );
+        view.ready_star = None;
+        assert_eq!(room_help_key(&view, ACCEPT).as_deref(), Some("VERA:AcceptAutoHelp"));
+    }
+    // gamemd's own guest dialogs keep their Accept.
+    let mut native = vera_room_view();
+    native.dialog = dialog(false, SetupFlavor::Wol, false);
+    native.accept_enabled = true;
+    assert!(native.enabled(ACCEPT));
+    assert_eq!(accept_button(&native), None);
+    assert_eq!(
+        action(&native, RoomBox::GameOptions, PageEvent::Activated(ACCEPT)),
+        Some(SetupAction::Accept)
+    );
+}
+
 /// A start the online lobby says is due counts the lobby's seconds; the
 /// host's own Start after it counts five again.
 #[test]
@@ -1052,6 +1110,8 @@ fn vera_room_view() -> SetupView {
         start_requested: false,
         auto_ready: Default::default(),
         ready_star: None,
+        local_ready: false,
+        ready_label: None,
         combos: Vec::new(),
         trackbars: Vec::new(),
         checks: [false; 5],

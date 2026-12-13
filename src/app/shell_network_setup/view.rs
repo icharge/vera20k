@@ -1227,6 +1227,8 @@ pub fn view(
         ready_star: super::ready_policy::ready_toggle(ctx.wol, ctx.protocol, dialog)
             .then(|| row_icons.iter().position(|icon| icon.as_ref().is_some_and(|icon| icon.local)))
             .flatten(),
+        local_ready: !host && session.network_player_ready(launch.local_player_index),
+        ready_label: (dialog.modern && !host).then(|| crate::i18n::tr("VERA:RoomReady")),
         combos,
         trackbars,
         checks: [

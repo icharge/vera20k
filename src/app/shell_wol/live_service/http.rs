@@ -1793,6 +1793,24 @@ mod tests {
             playing.command_failure("join"),
             CommandFailure::Rejected(0x8000_4005)
         );
+        // A refused `room_policy` in either lobby's words is a plain
+        // refusal, which the room takes quietly: YuriNET's and VERA's.
+        for (status, code) in [
+            (403, "not_owner"),
+            (409, "already_started"),
+            (403, "forbidden"),
+            (409, "match_active"),
+            (400, "unknown_operation"),
+            (400, "invalid_request"),
+        ] {
+            let body = format!(r#"{{"error":{{"code":"{code}"}}}}"#);
+            let refused = RequestFailure::response(status, body.as_bytes());
+            assert_eq!(
+                refused.command_failure("room_policy"),
+                CommandFailure::Rejected(0x8000_4005),
+                "{status} {code}"
+            );
+        }
         // Options a lobby cannot take, apart from a player who has left.
         let options = RequestFailure::response(400, br#"{"error":{"code":"invalid_options"}}"#);
         assert_eq!(
