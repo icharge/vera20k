@@ -2152,7 +2152,13 @@ impl MultiplayerSetupLayout {
             Self::team_bar_width(teams, host, room_size),
             bar_h,
         );
-        self.team_bar = (rows > 0).then(|| scale.scale_rect(bar));
+        // Its painted bottom line sits one pixel below the chat editor's frame at every
+        // size (measured at 1.0 and 1.3), so the box ends a pixel short of it.
+        self.team_bar = (rows > 0).then(|| {
+            let mut rect = scale.scale_rect(bar);
+            rect.h -= 1;
+            rect
+        });
         self.roster_bottom = (if rows == 0 {
             self.roster_limit
         } else {
@@ -4042,7 +4048,7 @@ mod tests {
                 let team_bar_bottom = team_bar.y + team_bar.h;
                 let chat_frame_bottom = chat_frame.y + chat_frame.h;
                 assert!(
-                    team_bar_bottom.abs_diff(chat_frame_bottom) <= 1,
+                    team_bar_bottom + 1 == chat_frame_bottom,
                     "team bar bottom {team_bar_bottom}, painted chat frame bottom {chat_frame_bottom}"
                 );
             }
