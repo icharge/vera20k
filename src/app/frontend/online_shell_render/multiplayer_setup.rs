@@ -677,6 +677,17 @@ pub fn render_multiplayer_setup(
             controls.extend(bar.lane(Material::Controls).copied());
             texts.extend(bar.texts);
         }
+        // The host's Auto-ready checkbox on the team bar, greyed: it is
+        // always on for now. Its label at the roster's text size.
+        if layout.auto_ready.is_some() {
+            let style = GuiStyle {
+                text_factor: Some(scale.factor() * ROSTER_TEXT_SCALE),
+                ..room_style
+            };
+            let check = paint_ids(page_root, &[AUTO_READY], scale, style);
+            controls.extend(check.lane(Material::Controls).copied());
+            texts.extend(check.texts);
+        }
         // A cooperative map's description and Difficulty's words.
         let notes = paint_node(nodes.notes, room_style);
         texts.extend(notes.texts);
@@ -1228,8 +1239,8 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
     }
     if let Some(row) = painted_row(id, ROW_STATUS) {
         let icon = view.row_icons[row].as_ref()?;
-        if view.dialog.modern {
-            icon.busy?;
+        // VERA's roster: the busy hourglass, else the host's or accepted icon.
+        if view.dialog.modern && icon.busy.is_some() {
             let now = crate::util::time::SystemTime::now()
                 .duration_since(crate::util::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1237,13 +1248,6 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
             let frame = ((now / HOURGLASS_FRAME_MS) % 4) as usize;
             return Some(Picture::Hourglass(frame));
         }
-        return Some(Picture::Status {
-            host: icon.host,
-            accepted: icon.accepted,
-        });
-    }
-    if let Some(row) = painted_row(id, ROW_READY) {
-        let icon = view.row_icons[row].as_ref()?;
         return Some(Picture::Status {
             host: icon.host,
             accepted: icon.accepted,
