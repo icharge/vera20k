@@ -83,6 +83,17 @@ compares it with the official VERA20k (`upstream/main`, checked 2026-11-30 at 69
 
 ### In YuriNET builds (`yurinet/main`)
 
+As of 2026-12-15 `yurinet/main` is upstream `main` 8ce351d531 with these merged on top: room
+policy, room roster and its countdown, Yuri's Revenge art by default, lobby country flags,
+the spectators caption width fix, the in-match chat box (`feature/in-match-chat-box`, on in
+YuriNET matches through the lobby's `chat_box`), the call to the front and the host's Start
+nudge (`feature/room-start-nudge`, upstream drafts #6385 and #6390; the nudge needs the
+lobby's `start_prompt`), and room ping bars and busy hourglass
+(`yurinet/room-member-fields`; needs the lobby's `room_member_fields`). Upstream's edition
+playlists (#6362) replaced `yurinet/yr-only-music`. Some rows in the next table are therefore
+already merged. Releases come from `yurinet/release-<version>` = `yurinet/main` plus the
+release CI and browser-build commits.
+
 | Feature | What it does | Setting | Branch / commits | Upstream |
 | --- | --- | --- | --- | --- |
 | Map picker preview | Shows the map's built-in thumbnail while the HD image renders. Checks the generated PNG before displaying it and avoids repeatedly rendering a failed map. | None | `yurinet/map-picker-preview-integration`, from `fix/upstream-map-picker-preview` `74edb8fe59` | Offered separately to upstream. |
