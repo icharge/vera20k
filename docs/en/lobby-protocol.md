@@ -126,9 +126,11 @@ set identity and flags from the authenticated membership, never from user payloa
 Member fields that may also appear, each optional and each absent when unknown:
 
 - `status`: `"MapDownload"` during map setup, `"Joining"` while loading into a match,
-  `"InMatch"` during the game, or `"ScoreScreen"` after returning while others still play.
-  `"Joining"` can appear after match admission and clears back to `"InMatch"` once
-  loading completes. Absent when no status applies.
+  `"InMatch"` while the player is still in the room's match, or `"ScoreScreen"` once the
+  player's result is decided and their game shows the score screen. `"Joining"` and
+  `"ScoreScreen"` come from the game (`member_state`); without them a player who has not
+  finished shows `"InMatch"`. A player back in the room shows nothing, while others still
+  play too. Absent when no status applies.
 - `ping_ms`: the server's own WebSocket round trip to the player, in milliseconds. Sent with
   the roster and refreshed about every 10 seconds. Absent until measured.
 - `locale`: the player's WOL locale id, the country flag. Sent only while country flags are on.
@@ -154,7 +156,7 @@ Commands and their payloads:
 | `choices` | `{row,slot:<SkirmishLocalSlot>,observer}` |
 | `ready` | `{ready,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
 | `map_status` | `{status,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
-| `member_state` | `{state:"Joining" \| "MapDownload" \| null}` ([Member fields](#member-fields-and-live-updates)) |
+| `member_state` | `{state:"Joining" \| "MapDownload" \| "ScoreScreen" \| null}` ([Member fields](#member-fields-and-live-updates)) |
 | `advertise` | `{channel:<Channel>}` |
 | `start` | `{users:[name],revision,version,rules_digest,effective_map_digest,staging_digest}` |
 | `finish` | `{match_id,back_to_room?,result?,winners?,ended_ago?,network_quality?}` |
@@ -783,8 +785,9 @@ fields and `member_updated`, and takes `member_state`. Other lobbies omit all th
 never send `member_updated`, and the game never sends them `member_state`.
 
 - **`member_state` (client to server).** Send `{state:"MapDownload"}` when a map transfer
-  starts and `{state:"Joining"}` when loading into an admitted match. Send `{state:null}`
-  when neither applies, including when loading or a transfer is cancelled. Report changes
+  starts, `{state:"Joining"}` when loading into an admitted match and `{state:"ScoreScreen"}`
+  when the match's result is decided and the score screen shows. Send `{state:null}`
+  when none applies, including when loading or a transfer is cancelled. Report changes
   only. `map_status` reports map verification, so it does not tell the room when a download
   is in progress. The server clears the last reported state when a player changes rooms
   or at match start and finish. A supported server rejects other values with 400

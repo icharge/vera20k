@@ -202,13 +202,13 @@ V2 中继票据为 98 字节：版本 2 位于 0；对局 UUID 1..17；来源 17
 并接受 `member_state`。其他服务器省略这些字段和事件，游戏也不会向其发送 `member_state`。
 
 - `status` 在传输地图时为 `MapDownload`，获准进入对局并开始加载时为
-  `Joining`，对局中为 `InMatch`。玩家已返回房间而其他玩家仍在对局中时，
-  为 `ScoreScreen`。没有适用状态时省略该字段。
+  `Joining`，玩家仍在本房间的对局中时为 `InMatch`。玩家结果已定、游戏显示计分画面时为
+  `ScoreScreen`（由游戏通过 `member_state` 上报）。已返回房间的玩家不显示状态。没有适用状态时省略该字段。
 - `ping_ms` 是服务器测得的 WebSocket 往返时间，以毫秒为单位，约每十秒测量一次。
   首次测量前省略该字段。`locale` 是 WOL 国家或地区编号，仅在服务器开启国旗
   且编号已知时发送。
 - 地图开始传输时客户端发送 `member_state`，内容为 `{state:"MapDownload"}`。
-  获准进入对局并开始加载时发送 `{state:"Joining"}`。两种状态都不再适用时发送
+  获准进入对局并开始加载时发送 `{state:"Joining"}`。显示计分画面时发送 `{state:"ScoreScreen"}`。两种状态都不再适用时发送
   `{state:null}`，取消传输或加载时也是如此。`map_status` 用于地图校验。
   服务器在玩家更换房间以及对局开始和结束时清除客户端上报的状态。`member_state`
   失败时，客户端不做任何更改。

@@ -135,14 +135,15 @@ optionalen Felder und `member_updated` und nimmt `member_state` an. Andere Serve
 Felder und das Ereignis weg, und das Spiel sendet ihnen kein `member_state`.
 
 - `status` ist `MapDownload` während einer Kartenübertragung, `Joining` beim Laden in
-  ein zugelassenes Spiel, `InMatch` während des Spiels und `ScoreScreen` für
-  zurückgekehrte Spieler, solange andere noch spielen. Ohne aktiven Status fehlt das Feld.
+  ein zugelassenes Spiel, `InMatch`, solange der Spieler noch in der Partie des Raums ist, und `ScoreScreen`,
+  sobald sein Ergebnis feststeht und sein Spiel die Punkteübersicht zeigt (beides
+  meldet das Spiel mit `member_state`). Zurückgekehrte Spieler zeigen keinen Status. Ohne aktiven Status fehlt das Feld.
 - `ping_ms` ist die vom Server gemessene WebSocket-Umlaufzeit in Millisekunden. Der
   Server misst sie etwa alle zehn Sekunden. Bis zur ersten Messung fehlt das Feld.
   `locale` ist die WOL-Länderkennung und erscheint nur bei aktivierten Länderflaggen
   und bekannter Kennung.
 - Der Client sendet `member_state` mit `{state:"MapDownload"}` zu Beginn einer
-  Kartenübertragung, mit `{state:"Joining"}` beim Laden und mit `{state:null}`, sobald
+  Kartenübertragung, mit `{state:"Joining"}` beim Laden, mit `{state:"ScoreScreen"}` bei der Punkteübersicht und mit `{state:null}`, sobald
   beides nicht mehr zutrifft, auch nach einem Abbruch. `map_status` meldet die
   Kartenprüfung. Der Server verwirft den gemeldeten Zustand beim Raumwechsel sowie
   bei Matchbeginn und -ende. Schlägt `member_state` fehl, ändert der Client
