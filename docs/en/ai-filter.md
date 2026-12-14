@@ -2,7 +2,9 @@
 
 An optional ONNX Runtime image filter over the **battlefield only**. The
 sidebar, messages, tooltips and the cursor are drawn after it, so they stay
-sharp and are never delayed by it. It is a VERA-only presentation extension:
+sharp and are never delayed by it. What is drawn inside the battlefield pass
+(selection boxes, health bars and pips, building text, the outcome banner)
+is filtered with it. It is a VERA-only presentation extension:
 nothing reaches the simulation, the network, saves or replays, so players in
 one match may have it on or off without a desync.
 
@@ -35,11 +37,17 @@ AiFilterProvider=auto
 AiFilterMaxPixels=518400
 ```
 
+With `AiFilterRuntime=` outside the game folder, the libraries that runtime
+needs (for the DirectML package, its `DirectML.dll`) must also sit beside the
+game or on `PATH`: Windows resolves them from there, not from the runtime's
+folder, and may otherwise pick an older copy from the system.
+
 The game writes back only `AiFilter=` and `AiFilterStrength=`. It never
 rewrites the paths. One ONNX Runtime library is loaded per run: changing
 `AiFilterRuntime=` takes effect after a restart. A failure (no library, a bad
-model, a provider error) is logged once as `AI filter off: …` and the
-battlefield is drawn unfiltered.
+model, a provider error, a stopped worker thread) is logged once as
+`AI filter off: …` and the battlefield is drawn unfiltered. At strength 0 the
+filter captures and infers nothing.
 
 ## How it works
 
@@ -72,8 +80,9 @@ The cost stays low on mid-range GPUs for three reasons:
 - The clamp keeps a model from repainting the scene: the retail palette look
   stays, and the filter only nudges it.
 
-A delta is skipped after a resize or a wheel zoom, or once it is more than 30
-frames old.
+A delta is skipped after a resize, a moved battlefield or a wheel zoom, or
+once it is more than 30 frames or half a second old (so one match's last
+delta never shows in the next).
 
 ## Models
 

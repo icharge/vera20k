@@ -81,6 +81,12 @@ pub struct ViewPose {
 /// worker has stalled and the battlefield has moved on.
 const MAX_DELTA_AGE_FRAMES: u64 = 30;
 
+/// The same limit in wall-clock time. The frame count only advances while a
+/// match draws, so this is what stops one match's last delta from showing
+/// in the next.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_DELTA_AGE: std::time::Duration = std::time::Duration::from_millis(500);
+
 const MAP_PENDING: u8 = 0;
 const MAP_DONE: u8 = 1;
 const MAP_FAILED: u8 = 2;
@@ -100,8 +106,10 @@ struct Capture {
     tag: u64,
     frame: u64,
     pose: ViewPose,
-    tactical_size: [u32; 2],
+    tactical: [u32; 4],
     grid: [u32; 2],
+    #[cfg(not(target_arch = "wasm32"))]
+    captured_at: std::time::Instant,
 }
 
 enum Stage {
@@ -230,7 +238,8 @@ impl BattlefieldAiFilter {
         if tw < 8 || th < 8 || tactical[0] + tw > size.width || tactical[1] + th > size.height {
             return;
         }
-        if !self.ensure_worker(settings) {
+        // At strength 0 nothing would be drawn: keep the thread, skip the work.
+        if settings.strength <= 0.0 || !self.ensure_worker(settings) {
             return;
         }
         self.drain_events(gpu, settings);
@@ -358,7 +367,8 @@ impl BattlefieldAiFilter {
                             self.stage = Stage::Inferring(capture);
                         }
                     }
-                    _ => targets.readback.unmap(),
+                    // A failed map left the buffer unmapped; capture again.
+                    _ => {}
                 }
             }
             other => self.stage = other,
@@ -469,8 +479,10 @@ impl BattlefieldAiFilter {
             tag,
             frame: self.frame,
             pose,
-            tactical_size: [tactical[2], tactical[3]],
+            tactical,
             grid,
+            #[cfg(not(target_arch = "wasm32"))]
+            captured_at: std::time::Instant::now(),
         });
     }
 
@@ -566,13 +578,18 @@ impl BattlefieldAiFilter {
         };
         let strength = strength.clamp(0.0, 1.0);
         let then = delta.capture;
-        // A resize or a wheel zoom since the capture: the delta's pixels no
-        // longer line up by a plain shift, so wait for the next one.
+        // A resize, a moved battlefield or a wheel zoom since the capture:
+        // the delta's pixels no longer line up by a plain shift, so wait for
+        // the next one.
         if strength <= 0.0
-            || then.tactical_size != [tactical[2], tactical[3]]
+            || then.tactical != tactical
             || (then.pose.pixels_per_world - pose.pixels_per_world).abs() > 1e-4
             || self.frame.saturating_sub(then.frame) > MAX_DELTA_AGE_FRAMES
         {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if then.captured_at.elapsed() > MAX_DELTA_AGE {
             return;
         }
         let shift = pixels::scroll_shift(pose.camera, then.pose.camera, pose.pixels_per_world);

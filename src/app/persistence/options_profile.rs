@@ -134,11 +134,14 @@ impl AiFilterProfile {
         self.strength_percent = vera
             .read_int("AiFilterStrength", i32::from(self.strength_percent))
             .clamp(0, 100) as u8;
-        // Below 64x64 a network sees nothing useful; above 4K it is no
-        // longer a light filter.
+        // Below 160x120 a network sees nothing useful (and the adaptive
+        // budget never goes lower); above 4K it is no longer a light filter.
         self.max_pixels = vera
             .read_int("AiFilterMaxPixels", self.max_pixels as i32)
-            .clamp(64 * 64, 3840 * 2160) as u32;
+            .clamp(
+                crate::render::ai_filter::pixels::MIN_PIXEL_BUDGET as i32,
+                3840 * 2160,
+            ) as u32;
         for (key, field) in [
             ("AiFilterRuntime", &mut self.runtime),
             ("AiFilterModel", &mut self.model),
@@ -3483,7 +3486,10 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         let settings = profile.ai_filter_settings();
         assert!(settings.enabled);
         assert_eq!(settings.strength, 1.0);
-        assert_eq!(settings.max_pixels, 64 * 64);
+        assert_eq!(
+            settings.max_pixels,
+            crate::render::ai_filter::pixels::MIN_PIXEL_BUDGET
+        );
         assert_eq!(settings.backend.model, ModelSource::BuiltIn);
         assert_eq!(settings.backend.provider, Provider::DirectMl);
         assert_eq!(

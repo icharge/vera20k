@@ -93,7 +93,17 @@ impl Worker {
         let thread_spec = spec.clone();
         let spawned = std::thread::Builder::new()
             .name("vera-ai-filter".into())
-            .spawn(move || run(thread_spec, job_rx, event_tx));
+            .spawn(move || {
+                // A panic in the runtime or a provider ends the thread; say so
+                // instead of leaving the filter waiting.
+                let panic_events = event_tx.clone();
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(thread_spec, job_rx, event_tx)
+                }));
+                if ran.is_err() {
+                    let _ = panic_events.send(Event::Failed("its thread panicked".into()));
+                }
+            });
         let jobs = match spawned {
             Ok(_) => Some(job_tx),
             Err(error) => {
@@ -122,7 +132,9 @@ impl Worker {
         match self.events.try_recv() {
             Ok(event) => Some(event),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => None,
+            // The thread is gone (it never started, or it ended): the filter
+            // stops instead of waiting for an answer that cannot come.
+            Err(TryRecvError::Disconnected) => Some(Event::Failed("its thread stopped".into())),
         }
     }
 }
@@ -206,8 +218,12 @@ mod ort_backend {
     fn environment(library: &Path) -> Result<&'static Environment, String> {
         let (loaded, environment) = ENVIRONMENT
             .get_or_init(|| {
-                let builder = ort::init_from(library)
-                    .map_err(|e| format!("cannot load {}: {e}", library.display()))?;
+                let builder = ort::init_from(library).map_err(|e| {
+                    format!(
+                        "cannot load {}: {e} (restart the game to try again)",
+                        library.display()
+                    )
+                })?;
                 let environment = builder.build().map_err(|e| e.to_string())?;
                 Ok((library.to_path_buf(), environment))
             })
@@ -283,9 +299,16 @@ mod ort_backend {
             if *channels < 3 {
                 return Err(format!("model output has {channels} channels, needs RGB"));
             }
+            if *ow <= 0 || *oh <= 0 {
+                return Err(format!("model output shape {dims:?} is empty"));
+            }
             let (ow, oh) = (*ow as usize, *oh as usize);
-            // Keep only the first three planes.
-            Ok((data[..3 * ow * oh].to_vec(), ow, oh))
+            // Keep only the first three planes; a model whose data disagrees
+            // with its reported shape is an error, not a panic.
+            let planes = data
+                .get(..3 * ow * oh)
+                .ok_or_else(|| format!("model output data is shorter than its shape {dims:?}"))?;
+            Ok((planes.to_vec(), ow, oh))
         });
         Ok((infer, description))
     }
