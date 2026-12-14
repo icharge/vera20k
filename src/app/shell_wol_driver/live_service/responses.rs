@@ -101,6 +101,7 @@ pub(super) fn apply_response(
             room_policy,
             chat_box,
             start_prompt,
+            room_member_fields,
         } if attempt == service.auth_attempt()
             && state
                 .frontend
@@ -128,6 +129,7 @@ pub(super) fn apply_response(
                 remember_online_name(state.config.game_config(), &mut state.settings, &nickname);
             }
             service.set_player_id(player_id);
+            service.set_room_member_fields(room_member_fields);
             state.frontend.wol_account.set_nickname(nickname);
             // The operator's welcome is the only one: the game has none of its own.
             let motd = motd
@@ -567,6 +569,9 @@ pub(super) fn apply_response(
                 service.set_relay_renewal_due(None);
             }
             "renew_watch" | "unwatch" | "kick_watcher" | "unban_watcher" => {}
+            // Only the other members' hourglass depends on it
+            // (docs/en/lobby-protocol.md "Member fields and live updates").
+            "member_state" => {}
             "relay_ready" | "latency_ready" => {
                 if !service.report_failed(id, failure, Instant::now()) {
                     notice(

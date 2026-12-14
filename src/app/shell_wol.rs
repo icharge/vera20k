@@ -38,6 +38,7 @@ pub mod quick_match;
 pub mod service;
 pub mod translation;
 
+use crate::app::services_protocol::RoomMemberState;
 pub use live_service::OnlineCleanup;
 pub use live_service::{
     DecodedRelayGrant, decode_external_relay_grant, decode_external_watch_grant,
@@ -448,6 +449,10 @@ pub struct WolVisit {
     /// tooltip `0x00780A90` looks up with (`0x007B5B30`); `0x00780110`
     /// clears it.
     locales: std::collections::HashMap<String, i32>,
+    /// VERA: the game room members' ping and busy state, keyed by the
+    /// ASCII-lowered name, from a lobby that sends them
+    /// (docs/en/lobby-protocol.md "Member fields and live updates").
+    room_member_states: std::collections::HashMap<String, RoomMemberState>,
     /// The custom lobby runner; kept hidden while C2/C9 run over it.
     lobby: Option<Box<lobby::WolLobby>>,
     /// A chat lobby was joined earlier in this visit: the picker passes
@@ -550,6 +555,7 @@ impl WolVisit {
             relogin: None,
             locate_name: None,
             locales: Default::default(),
+            room_member_states: Default::default(),
             lobby: None,
             lobby_joined_before: false,
             squad_id: 0,
@@ -632,6 +638,39 @@ impl WolVisit {
     }
 
     /// The custom lobby runner while the visit has one.
+    /// The lobby's round trip to the room member `name`, for the roster's ping
+    /// bars; `None` when the lobby sends none.
+    pub(crate) fn roster_ping(&self, name: &str) -> Option<u16> {
+        self.room_member_states
+            .get(&name.to_ascii_lowercase())?
+            .ping_ms
+    }
+
+    /// What keeps the room member `name` away from the room, for the roster's
+    /// hourglass; `None` when the lobby sends nothing.
+    pub(crate) fn roster_busy(&self, name: &str) -> Option<crate::ui::multiplayer_setup::RoomBusy> {
+        self.room_member_states
+            .get(&name.to_ascii_lowercase())?
+            .busy
+    }
+
+    /// Takes the lobby's room member states: a whole roster with `replace`,
+    /// else changes to the members named. A ping-only one keeps the state.
+    pub(crate) fn set_room_member_states(&mut self, states: Vec<RoomMemberState>, replace: bool) {
+        if replace {
+            self.room_member_states.clear();
+        }
+        for state in states {
+            let key = state.name.to_ascii_lowercase();
+            match self.room_member_states.get_mut(&key) {
+                Some(known) if state.ping_only => known.ping_ms = state.ping_ms,
+                _ => {
+                    self.room_member_states.insert(key, state);
+                }
+            }
+        }
+    }
+
     pub fn lobby(&self) -> Option<&lobby::WolLobby> {
         self.lobby.as_deref()
     }

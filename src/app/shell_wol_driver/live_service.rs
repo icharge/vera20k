@@ -386,6 +386,21 @@ pub(crate) fn poll(state: &mut AppState) -> Option<Instant> {
             &state.renderer,
             &mut service,
         );
+        // The other room members' hourglass (docs/en/lobby-protocol.md
+        // "Member fields and live updates").
+        let loading = service.match_id().is_some()
+            && crate::app::loading::pump::network_loading_active(
+                state.frontend.chrome.screen(),
+                &state.loading,
+            );
+        // Decided and out of the battle: the score screen, until `finish`.
+        let score_screen = state.external_launch.result_at().is_some()
+            && !matches!(
+                state.frontend.chrome.screen(),
+                crate::ui::game_screen::GameScreen::InGame
+                    | crate::ui::game_screen::GameScreen::Loading
+            );
+        service.sync_member_state(loading, score_screen);
         if let Err(error) = poll_watch(state, &mut service) {
             log::warn!("Could not watch the match: {error:#}");
             fail_watch(

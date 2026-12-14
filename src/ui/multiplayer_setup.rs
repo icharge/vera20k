@@ -1014,7 +1014,7 @@ pub enum RoomBusy {
     Joining,
     /// Getting the room's map.
     MapDownload,
-    /// Playing another match.
+    /// Still playing the room's match.
     InMatch,
 }
 impl RoomBusy {

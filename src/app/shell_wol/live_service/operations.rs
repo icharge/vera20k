@@ -112,6 +112,8 @@ impl LiveService {
             locally_refused_start: false,
             player_id: String::new(),
             member_ids: BTreeMap::new(),
+            room_member_fields: false,
+            reported_member_state: None,
             pending: None,
             match_id: None,
             switching_room: None,
