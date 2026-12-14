@@ -64,6 +64,9 @@ pub struct RendererState {
     pub native_z_seed: crate::render::native_z::ZSeed,
     /// What the camera's zoom has done for HD art this run.
     pub hd_art_zoom: HdArtZoom,
+    /// VERA-only, experimental: the image model over the battlefield
+    /// (`render::ai_filter`, `[VERA] AiFilter=`).
+    pub ai_filter: crate::render::ai_filter::BattlefieldAiFilter,
     /// Replay-video-only presentation gates and clock.
     #[cfg(feature = "video")]
     pub video: VideoCapture,
@@ -364,6 +367,7 @@ impl RendererState {
             terrain_picture: Default::default(),
             native_z_seed: Default::default(),
             hd_art_zoom: HdArtZoom { voxels_seen: false },
+            ai_filter: Default::default(),
             #[cfg(feature = "video")]
             video: Default::default(),
             #[cfg(feature = "telemetry-dashboard")]

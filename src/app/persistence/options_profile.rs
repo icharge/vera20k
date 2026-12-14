@@ -416,6 +416,12 @@ pub struct RetailOptionsProfile {
     /// (Page Up) set it. Client presentation only: the frame reads it live,
     /// and the simulation never sees it.
     hd_art_on: bool,
+    /// `[VERA] AiFilter=`, `AiFilterModel=`, `AiFilterRuntime=`,
+    /// `AiFilterStrength=` and `AiFilterSplit=`: VERA-only, experimental, the
+    /// ONNX image filter over the battlefield (`render::ai_filter`), off by
+    /// default. Read only: the profile writer keeps the keys a player wrote
+    /// and never adds them. Client presentation only.
+    ai_filter: crate::render::ai_filter::AiFilterConfig,
     // [VERA] Font, used only by client presentation.
     font: crate::ui::main_menu_dialogs::options::ClientFont,
     /// `[VERA] TranslateChat=` and `TranslateMatches=`: the language other
@@ -651,6 +657,7 @@ impl Default for RetailOptionsProfile {
             phobos: crate::util::phobos_launch::PhobosSetting::Auto,
             color_vision: crate::ui::main_menu_dialogs::options::ColorVisionMode::Off,
             hd_art_on: false,
+            ai_filter: crate::render::ai_filter::AiFilterConfig::default(),
             font: Default::default(),
             chat_translation: Default::default(),
             language: None,
@@ -1082,6 +1089,15 @@ impl RetailOptionsProfile {
                 );
             // Absent keeps the current value.
             self.hd_art_on = vera.read_bool("HdArt", self.hd_art_on);
+            // Absent keeps the current value; a strength past 100 is 100.
+            self.ai_filter.enabled = vera.read_bool("AiFilter", self.ai_filter.enabled);
+            self.ai_filter.model = vera.read_string("AiFilterModel", &self.ai_filter.model, 1024);
+            self.ai_filter.runtime =
+                vera.read_string("AiFilterRuntime", &self.ai_filter.runtime, 1024);
+            self.ai_filter.strength = vera
+                .read_int("AiFilterStrength", i32::from(self.ai_filter.strength))
+                .clamp(0, 100) as u8;
+            self.ai_filter.split = vera.read_bool("AiFilterSplit", self.ai_filter.split);
             if let Some(font) = vera.read_name("Font", 24) {
                 self.font = crate::ui::main_menu_dialogs::options::ClientFont::from_ini_value(font);
             }
@@ -1848,6 +1864,10 @@ impl RetailOptionsProfile {
 
     pub fn hd_art_on(&self) -> bool {
         self.hd_art_on
+    }
+    /// The experimental battlefield image filter's settings (`[VERA] AiFilter*=`).
+    pub fn ai_filter(&self) -> &crate::render::ai_filter::AiFilterConfig {
+        &self.ai_filter
     }
     pub fn chat_translation(&self) -> ChatTranslation {
         self.chat_translation
@@ -3356,6 +3376,31 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         );
         let off = b"[VERA]\nHdArt=no\n";
         assert!(!load_snapshot(&startup, off).retained_profile.hd_art_on);
+    }
+
+    /// The experimental AI filter starts off, reads its keys, and the profile
+    /// writer keeps what the player wrote without adding keys of its own.
+    #[test]
+    fn ai_filter_is_off_by_default_and_read_only() {
+        let startup = RetailStartupOptions::default();
+        let none = load_snapshot(&startup, b"").retained_profile;
+        assert_eq!(
+            none.ai_filter(),
+            &crate::render::ai_filter::AiFilterConfig::default()
+        );
+        assert!(!none.ai_filter().enabled);
+        let written = String::from_utf8(none.transform_settings(b"")).unwrap();
+        assert!(!written.contains("AiFilter"), "{written}");
+        let input = b"[VERA]\nAiFilter=yes\nAiFilterModel=C:\\models\\look.onnx\nAiFilterStrength=250\nAiFilterSplit=yes\n";
+        let profile = load_snapshot(&startup, input).retained_profile;
+        let filter = profile.ai_filter();
+        assert!(filter.enabled && filter.split);
+        assert_eq!(filter.model, "C:\\models\\look.onnx");
+        assert_eq!(filter.runtime, "");
+        assert_eq!(filter.strength, 100);
+        let written = String::from_utf8(profile.transform_settings(input)).unwrap();
+        assert!(written.contains("AiFilter=yes"), "{written}");
+        assert!(written.contains("AiFilterSplit=yes"), "{written}");
     }
 
     /// The three `CustomEndGame*=` switches start off and are independent:

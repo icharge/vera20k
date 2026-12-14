@@ -45,6 +45,9 @@ wasm = [
 wasm-threads = ["wasm", "vera20k-sim/wasm-threads", "dep:rayon"]
 # The offline performance recorder's GPU and phase counters (the client's `perf`).
 perf = []
+# VERA-only, experimental: the ONNX image filter over the battlefield
+# (`render::ai_filter`). ONNX Runtime itself is loaded at run time.
+ai-filter = ["dep:ort"]
 # The Noto/Unifont fallback fonts on Android (the client's `ui-fonts`).
 ui-fonts = []
 # Test helpers other crates' tests use; their dev-dependencies enable it.
@@ -114,6 +117,14 @@ features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxg
 
 [build-dependencies]
 sha2 = { workspace = true }
+
+# ONNX Runtime for the experimental battlefield filter (`ai-filter`), loaded
+# from a library the player names at run time: nothing is downloaded or linked.
+[target.'cfg(not(target_family = "wasm"))'.dependencies.ort]
+version = "=2.0.0-rc.15"
+default-features = false
+features = ["std", "load-dynamic", "cuda", "directml"]
+optional = true
 
 [dev-dependencies]
 vera20k-util = { path = "../util", features = ["test-support"] }

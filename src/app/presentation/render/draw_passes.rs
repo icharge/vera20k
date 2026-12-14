@@ -1309,6 +1309,25 @@ pub(super) fn dispatch_draw_passes<S>(
     // Original4F4480's53BAE0 gate skips tactical redraw during ChronoScreen,
     // but sidebar/UI still follow. Surface stores therefore precede chrome.
     drop(pass);
+    // VERA-only, experimental (`render::ai_filter`, `[VERA] AiFilter=`): the
+    // image model over the finished battlefield, before the chrome below draws
+    // the sidebar, messages, tooltips and cursor over it, so they stay sharp.
+    // While the chrono screen holds, the battlefield is its retained picture,
+    // which already went through the filter.
+    if !match_state
+        .match_presentation
+        .effects()
+        .chrono_screen()
+        .overrides_tactical_draw()
+    {
+        renderer.ai_filter.apply(
+            &renderer.gpu,
+            encoder,
+            renderer.combat_light_renderer.composition_texture(),
+            [tac_x, tac_y, tac_w, tac_h],
+            settings.ai_filter(),
+        );
+    }
     let bar_under = crate::app::presentation::sidebar_surface::sidebar_frame(
         platform,
         settings,

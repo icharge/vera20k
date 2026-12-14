@@ -223,6 +223,9 @@ perf = ["vera20k-core/telemetry", "vera20k-render/perf", "vera20k-app-leaf/perf"
 # arrival in `sim-bench --frame-profile` (core's `unit-ai-split`, which adds
 # its telemetry). A tool feature like `perf`: no build ships it.
 unit-ai-split = ["vera20k-core/unit-ai-split"]
+# VERA-only, experimental: the ONNX image filter over the battlefield
+# (`render::ai_filter`, `[VERA] AiFilter=`). Off unless built with it.
+ai-filter = ["vera20k-render/ai-filter"]
 # A focused test build (tools/README.md, "Test groups"): with `test-focus` only
 # the test groups whose `tests-*` feature is on compile. Without it every test
 # compiles, so a plain `cargo test` is always the full suite. Neither reaches

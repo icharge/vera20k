@@ -33,6 +33,7 @@ pub mod building_light;
 pub mod building_zshape;
 pub mod cell_window;
 pub mod chrome_atlas;
+pub mod ai_filter;
 pub mod chrono_screen;
 pub mod color_vision;
 pub mod combat_light;
