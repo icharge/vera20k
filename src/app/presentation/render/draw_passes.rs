@@ -1313,12 +1313,11 @@ pub(super) fn dispatch_draw_passes<S>(
     // image model over the finished battlefield, before the chrome below draws
     // the sidebar, messages, tooltips and cursor over it, so they stay sharp.
     // While the chrono screen holds, the battlefield is its retained picture,
-    // which already went through the filter.
-    if !match_state
-        .match_presentation
-        .effects()
-        .chrono_screen()
-        .overrides_tactical_draw()
+    // which already went through the filter; a frame on which it captures the
+    // live battlefield (the warp's destination, a resize) is filtered first.
+    let chrono = match_state.match_presentation.effects().chrono_screen();
+    if !chrono.overrides_tactical_draw()
+        || chrono.recaptures(renderer.game_frame_texture(), [tac_x, tac_y, tac_w, tac_h])
     {
         renderer.ai_filter.apply(
             &renderer.gpu,

@@ -162,7 +162,13 @@ impl BattlefieldAiFilter {
             return Ok(());
         }
         let order = ByteOrder::of(frame.format())
-            .ok_or_else(|| format!("unsupported frame format {:?}", frame.format()))?;
+            .ok_or_else(|| {
+                format!(
+                    "the battlefield's colour format {:?} is not 8-bit RGBA or BGRA, \
+                     the only ones the filter reads",
+                    frame.format()
+                )
+            })?;
         let started = Instant::now();
 
         // 1. Copy the battlefield into the mappable buffer and hand the frame
@@ -214,31 +220,17 @@ impl BattlefieldAiFilter {
             .submit([done.finish()])
             .ok_or("the frame so far could not be submitted")?;
 
-        // 2. Wait for it and read the battlefield's bytes.
-        let slice = buffer.slice(..size);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
-                timeout: Some(std::time::Duration::from_secs(2)),
-            })
-            .map_err(|e| format!("readback wait: {e}"))?;
-        rx.recv()
-            .map_err(|e| format!("readback: {e}"))?
-            .map_err(|e| format!("readback map: {e}"))?;
-        let mut pixels = Vec::with_capacity((tight * height) as usize);
-        {
-            let mapped = slice
-                .get_mapped_range()
-                .map_err(|e| format!("readback view: {e}"))?;
-            for row in mapped.chunks_exact(padded as usize).take(height as usize) {
-                pixels.extend_from_slice(&row[..tight as usize]);
+        // 2. Wait for it and read the battlefield's bytes. On a failure the
+        //    buffer may stay mapped or mapping, so it is dropped: a later
+        //    copy into it would be a validation error.
+        let pixels = read_back(gpu, buffer, size, index, [padded, tight, height]);
+        let mut pixels = match pixels {
+            Ok(pixels) => pixels,
+            Err(error) => {
+                self.readback = None;
+                return Err(error);
             }
-        }
-        buffer.unmap();
+        };
         let read = started.elapsed();
 
         // 3. The model.
@@ -284,6 +276,43 @@ impl BattlefieldAiFilter {
             .note(read, infer, started.elapsed(), [width, height], [in_w, in_h]);
         Ok(())
     }
+}
+
+/// Wait for submission `index` and read the battlefield's bytes out of
+/// `buffer`, whose rows are `padded` bytes long, `tight` of them used.
+#[cfg(all(feature = "ai-filter", not(target_family = "wasm")))]
+fn read_back(
+    gpu: &GpuContext,
+    buffer: &wgpu::Buffer,
+    size: u64,
+    index: wgpu::SubmissionIndex,
+    [padded, tight, height]: [u32; 3],
+) -> Result<Vec<u8>, String> {
+    let slice = buffer.slice(..size);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
+    gpu.device()
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: Some(std::time::Duration::from_secs(2)),
+        })
+        .map_err(|e| format!("readback wait: {e}"))?;
+    rx.recv()
+        .map_err(|e| format!("readback: {e}"))?
+        .map_err(|e| format!("readback map: {e}"))?;
+    let mut pixels = Vec::with_capacity((tight * height) as usize);
+    {
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|e| format!("readback view: {e}"))?;
+        for row in mapped.chunks_exact(padded as usize).take(height as usize) {
+            pixels.extend_from_slice(&row[..tight as usize]);
+        }
+    }
+    buffer.unmap();
+    Ok(pixels)
 }
 
 /// Per-frame timings, logged every few seconds while the filter runs, for
@@ -370,6 +399,8 @@ impl ByteOrder {
 
 /// The model's input: `pixels` (tight 4-byte texels) averaged down by
 /// `scale`, as planar RGB `f32` in `0..=1`. Returns the planes and their size.
+/// The size rounds up: a block cut by the right or bottom edge averages the
+/// texels it has, so the model's output covers the whole battlefield.
 /// The encoded bytes are used as they are: the model sees the picture as an
 /// image file would hold it.
 #[cfg_attr(
@@ -384,18 +415,20 @@ fn to_planar(
     order: ByteOrder,
 ) -> (Vec<f32>, u32, u32) {
     let scale = scale.max(1);
-    let (w, h) = (width / scale, height / scale);
+    let (w, h) = (width.div_ceil(scale), height.div_ceil(scale));
     let plane = (w * h) as usize;
     let mut out = vec![0.0f32; plane * 3];
     let rgb = order.rgb();
-    let norm = 1.0 / (255.0 * (scale * scale) as f32);
     for py in 0..h {
+        let rows = py * scale..((py + 1) * scale).min(height);
         for px in 0..w {
+            let columns = px * scale..((px + 1) * scale).min(width);
+            let norm = 1.0 / (255.0 * (rows.len() * columns.len()) as f32);
             let mut sum = [0u32; 3];
-            for sy in 0..scale {
-                let row = ((py * scale + sy) * width) as usize;
-                for sx in 0..scale {
-                    let texel = (row + (px * scale + sx) as usize) * 4;
+            for sy in rows.clone() {
+                let row = (sy * width) as usize;
+                for sx in columns.clone() {
+                    let texel = (row + sx as usize) * 4;
                     for (c, offset) in rgb.iter().enumerate() {
                         sum[c] += u32::from(pixels[texel + offset]);
                     }
@@ -675,16 +708,19 @@ mod tests {
 
     #[test]
     fn a_scaled_model_gets_the_battlefield_averaged_down() {
-        // 3x2 texels at scale 2: one 2x2 block, the odd column dropped.
+        // 3x2 texels at scale 2: one 2x2 block, and the odd column a 1x2
+        // block cut by the edge, averaged over the texels it has.
         let mut pixels = Vec::new();
-        for value in [0u8, 100, 7, 200, 60, 7] {
+        for value in [0u8, 100, 7, 200, 60, 9] {
             pixels.extend_from_slice(&[value, value, value, 255]);
         }
         let (planes, w, h) = to_planar(&pixels, 3, 2, 2, ByteOrder::Rgba);
-        assert_eq!((w, h), (1, 1));
-        let expected = (0.0 + 100.0 + 200.0 + 60.0) / 4.0 / 255.0;
+        assert_eq!((w, h), (2, 1));
+        let full = (0.0 + 100.0 + 200.0 + 60.0) / 4.0 / 255.0;
+        let edge = (7.0 + 9.0) / 2.0 / 255.0;
         for c in 0..3 {
-            assert!((planes[c] - expected).abs() < 1e-6, "{planes:?}");
+            assert!((planes[c * 2] - full).abs() < 1e-6, "{planes:?}");
+            assert!((planes[c * 2 + 1] - edge).abs() < 1e-6, "{planes:?}");
         }
     }
 

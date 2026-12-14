@@ -120,10 +120,17 @@ sha2 = { workspace = true }
 
 # ONNX Runtime for the experimental battlefield filter (`ai-filter`), loaded
 # from a library the player names at run time: nothing is downloaded or linked.
-[target.'cfg(not(target_family = "wasm"))'.dependencies.ort]
+# DirectML is Windows-only, so only Windows asks for it.
+[target.'cfg(windows)'.dependencies.ort]
 version = "=2.0.0-rc.15"
 default-features = false
 features = ["std", "load-dynamic", "cuda", "directml"]
+optional = true
+
+[target.'cfg(all(not(windows), not(target_family = "wasm")))'.dependencies.ort]
+version = "=2.0.0-rc.15"
+default-features = false
+features = ["std", "load-dynamic", "cuda"]
 optional = true
 
 [dev-dependencies]

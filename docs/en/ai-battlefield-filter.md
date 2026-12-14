@@ -91,7 +91,9 @@ CPU's pixel conversion and mixing: both go away with the GPU-resident path
 below.
 
 While the chrono screen holds the battlefield, the filter rests: the held
-picture was already filtered.
+picture was already filtered. On a frame where it captures the live
+battlefield (the warp's destination, or after a resize), the filter runs
+first.
 
 ## Limits of the prototype
 
@@ -102,6 +104,11 @@ picture was already filtered.
 * A failure (a missing file, a model that does not fit the contract, a run
   error) logs one line and turns the filter off until the setting changes.
 * Desktop builds only; the browser build ignores the feature.
+* The filter's mid-frame submit and wait are not counted as a submission in
+  the performance overlay: they show up in its draw time. Use the filter's
+  own log line to judge its cost.
+* Each filtered frame allocates its pixel and tensor buffers afresh; reusing
+  them would trim a little of the CPU time.
 * The next steps, if the look is worth it: keep the frame on the GPU (CUDA
   or DirectML interop, or the model run as wgpu compute) instead of the CPU
   round trip, and a hotkey to flip it in a match.

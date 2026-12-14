@@ -26,6 +26,20 @@ impl ChronoScreenPresentation {
         self.draw.is_some()
     }
 
+    /// Whether this frame's `draw_tactical` captures the live battlefield
+    /// (a pending prior or destination capture, or a resize) instead of
+    /// drawing only the picture it already holds. Post-processes that run
+    /// before it (`render::ai_filter`) must then treat the frame as live.
+    pub(crate) fn recaptures(&self, source: &wgpu::Texture, tactical: [u32; 4]) -> bool {
+        self.draw.is_some()
+            && (self.capture_prior
+                || self.capture_destination
+                || self
+                    .renderer
+                    .as_ref()
+                    .is_none_or(|renderer| !renderer.matches(source, tactical)))
+    }
+
     /// Whether a draw command or surface capture is pending: the next draws
     /// consume them.
     pub fn active(&self) -> bool {
