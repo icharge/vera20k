@@ -1335,6 +1335,28 @@ pub(super) fn dispatch_draw_passes<S>(
             .round() as u32
         }),
     );
+    // VERA's experimental AI filter (off by default) works on the finished
+    // battlefield only: the sidebar, messages, tooltips and the cursor below
+    // are drawn over it untouched. It never waits on inference.
+    // Off and never started is the default: no work, not even the settings.
+    if settings.ai_filter_on() || !renderer.ai_filter.is_dormant() {
+        let camera = renderer.batch_renderer.camera_uniform();
+        let pose = crate::render::ai_filter::ViewPose {
+            camera: camera.camera_pos,
+            pixels_per_world: camera.zoom * renderer.frame_scale(screen),
+        };
+        // Turned off, the call releases its thread and GPU state once.
+        let mut ai_filter = std::mem::take(&mut renderer.ai_filter);
+        ai_filter.encode(
+            &renderer.gpu,
+            encoder,
+            renderer.game_frame_texture(),
+            [tac_x, tac_y, tac_w, tac_h],
+            pose,
+            &settings.ai_filter_settings(),
+        );
+        renderer.ai_filter = ai_filter;
+    }
     // Screen-fixed chrome is withheld as a whole for a HUD-free replay video:
     // the sidebar copy, messages, tooltips and window-level text all follow
     // here. Tactical drawing above is untouched.

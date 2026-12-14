@@ -19,6 +19,7 @@
 //! - ui/ never depends on render/ (architecture_guards LAYER_RULES)
 //! - render/ does NOT depend on: app/, audio/, net/
 
+pub mod ai_filter;
 pub mod aircraft_shadow;
 pub mod area_scale;
 pub mod atlas_growth;

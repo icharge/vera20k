@@ -56,6 +56,10 @@ test-support = [
     "vera20k-ui/test-support",
     "vera20k-i18n/test-support",
 ]
+# Experimental battlefield AI filter (`render::ai_filter`): loads ONNX Runtime
+# at run time from a library the player names. Nothing is downloaded or linked
+# at build time; without it the filter's setting has no effect.
+ai-filter = ["dep:ort"]
 # A focused test build (tools/README.md, "Test groups").
 test-focus = []
 tests-render-a-r = []
@@ -97,6 +101,12 @@ web-sys = { version = "0.3", optional = true, features = ["Window", "Document", 
 rayon = { version = "1.11", optional = true, features = ["web_spin_lock"] }
 # Browser WebGL2 fallback for pages without WebGPU.
 wgpu = { workspace = true, features = ["webgl"] }
+
+# The battlefield AI filter's runtime (feature `ai-filter`). `load-dynamic`
+# opens the player's ONNX Runtime library at run time; the CUDA and DirectML
+# features only register those execution providers when the library has them.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "cuda", "directml"] }
 
 # Standalone Android builds need winit's backend, which the client adds for
 # the workspace.

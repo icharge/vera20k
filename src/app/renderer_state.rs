@@ -24,6 +24,9 @@ pub struct RendererState {
     pub combat_light_renderer: crate::render::combat_light::CombatLightRenderer,
     /// Process GPU resources for the native final client-pixel shake copy.
     pub screen_presentation: crate::render::screen_presentation::ScreenPresentationPass,
+    /// Experimental ONNX Runtime filter over the battlefield only, off by
+    /// default (`[VERA] AiFilter=`). GPU state is built on first use.
+    pub ai_filter: crate::render::ai_filter::BattlefieldAiFilter,
     /// Reusable GPU instance buffers — avoids per-frame GPU buffer allocation.
     pub instance_pool: crate::render::batch::InstanceBufferPool,
     /// GPU depth texture for back-to-front depth ordering.
@@ -341,6 +344,7 @@ impl RendererState {
             performance_overlay,
             combat_light_renderer,
             screen_presentation: crate::render::screen_presentation::ScreenPresentationPass::new(),
+            ai_filter: crate::render::ai_filter::BattlefieldAiFilter::new(),
             terrain_draw_renderer,
             pass_log: Default::default(),
             instance_pool: crate::render::batch::InstanceBufferPool::new(),

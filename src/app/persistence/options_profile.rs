@@ -92,6 +92,85 @@ pub fn player_launch_window_size(startup_shell_screen: ScreenSize) -> ScreenSize
     }
 }
 
+/// Destination units for `[VERA] AiFilterRuntime=` and `AiFilterModel=`: file
+/// paths, so the Windows long-path-free limit plus room.
+const AI_FILTER_PATH_CAPACITY: usize = 512;
+
+/// `[VERA] AiFilter*=`: the experimental battlefield AI filter.
+///
+/// - `AiFilter=` on/off (default off) and `AiFilterStrength=` 0..100 (60) are
+///   written back like every other option.
+/// - `AiFilterRuntime=` (the ONNX Runtime library; default `onnxruntime.dll`
+///   beside the game), `AiFilterModel=` (an `.onnx`; default the built-in
+///   detail filter), `AiFilterProvider=` (`auto`, `cuda`, `directml`, `cpu`)
+///   and `AiFilterMaxPixels=` (inference grid ceiling) are only read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiFilterProfile {
+    on: bool,
+    strength_percent: u8,
+    max_pixels: u32,
+    runtime: String,
+    model: String,
+    provider: String,
+}
+
+impl Default for AiFilterProfile {
+    fn default() -> Self {
+        let renderer = crate::render::ai_filter::AiFilterSettings::default();
+        Self {
+            on: renderer.enabled,
+            strength_percent: (renderer.strength * 100.0).round() as u8,
+            max_pixels: renderer.max_pixels,
+            runtime: String::new(),
+            model: String::new(),
+            provider: String::new(),
+        }
+    }
+}
+
+impl AiFilterProfile {
+    fn read(&mut self, vera: &IniSection) {
+        self.on = vera.read_bool("AiFilter", self.on);
+        self.strength_percent = vera
+            .read_int("AiFilterStrength", i32::from(self.strength_percent))
+            .clamp(0, 100) as u8;
+        // Below 64x64 a network sees nothing useful; above 4K it is no
+        // longer a light filter.
+        self.max_pixels = vera
+            .read_int("AiFilterMaxPixels", self.max_pixels as i32)
+            .clamp(64 * 64, 3840 * 2160) as u32;
+        for (key, field) in [
+            ("AiFilterRuntime", &mut self.runtime),
+            ("AiFilterModel", &mut self.model),
+            ("AiFilterProvider", &mut self.provider),
+        ] {
+            if let Some(value) = vera.read_name(key, AI_FILTER_PATH_CAPACITY) {
+                *field = value.trim_matches('"').to_owned();
+            }
+        }
+    }
+
+    fn settings(&self) -> crate::render::ai_filter::AiFilterSettings {
+        use crate::render::ai_filter::{AiFilterSettings, BackendSpec, ModelSource, Provider};
+        let path = |text: &str| (!text.is_empty()).then(|| std::path::PathBuf::from(text));
+        AiFilterSettings {
+            enabled: self.on,
+            strength: f32::from(self.strength_percent) / 100.0,
+            max_pixels: self.max_pixels,
+            backend: BackendSpec {
+                runtime_library: path(&self.runtime),
+                model: match path(&self.model) {
+                    Some(file) if !self.model.eq_ignore_ascii_case("builtin") => {
+                        ModelSource::File(file)
+                    }
+                    _ => ModelSource::BuiltIn,
+                },
+                provider: Provider::from_ini_value(&self.provider),
+            },
+        }
+    }
+}
+
 /// The process-lifetime subset of active-YR `OptionsClass` owned by
 /// `VERA.INI` `[Options]`, `[Video]`, and `[Audio]`.
 ///
@@ -416,6 +495,9 @@ pub struct RetailOptionsProfile {
     /// (Page Up) set it. Client presentation only: the frame reads it live,
     /// and the simulation never sees it.
     hd_art_on: bool,
+    /// `[VERA] AiFilter*=`: the experimental battlefield AI filter
+    /// (`render::ai_filter`), off by default. Client presentation only.
+    ai_filter: AiFilterProfile,
     // [VERA] Font, used only by client presentation.
     font: crate::ui::main_menu_dialogs::options::ClientFont,
     /// `[VERA] TranslateChat=` and `TranslateMatches=`: the language other
@@ -651,6 +733,7 @@ impl Default for RetailOptionsProfile {
             phobos: crate::util::phobos_launch::PhobosSetting::Auto,
             color_vision: crate::ui::main_menu_dialogs::options::ColorVisionMode::Off,
             hd_art_on: false,
+            ai_filter: AiFilterProfile::default(),
             font: Default::default(),
             chat_translation: Default::default(),
             language: None,
@@ -693,7 +776,7 @@ pub struct FormattedProfileSections {
     pub network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
     /// Android also stores the gesture choice and the two targeting offsets.
-    pub vera: [(&'static str, String); 77 + 3 * cfg!(target_os = "android") as usize],
+    pub vera: [(&'static str, String); 79 + 3 * cfg!(target_os = "android") as usize],
 }
 
 impl RetailOptionsLoad {
@@ -1082,6 +1165,7 @@ impl RetailOptionsProfile {
                 );
             // Absent keeps the current value.
             self.hd_art_on = vera.read_bool("HdArt", self.hd_art_on);
+            self.ai_filter.read(vera);
             if let Some(font) = vera.read_name("Font", 24) {
                 self.font = crate::ui::main_menu_dialogs::options::ClientFont::from_ini_value(font);
             }
@@ -1412,6 +1496,13 @@ impl RetailOptionsProfile {
                 ),
                 ("ColorVisionMode", self.color_vision.ini_value().to_string()),
                 ("HdArt", format_bool(self.hd_art_on).to_string()),
+                // The library, model, provider and pixel ceiling are only
+                // read: hand-edited paths are never rewritten by the game.
+                ("AiFilter", format_bool(self.ai_filter.on).to_string()),
+                (
+                    "AiFilterStrength",
+                    self.ai_filter.strength_percent.to_string(),
+                ),
                 ("Font", self.font.ini_value().to_owned()),
             ],
         }
@@ -1848,6 +1939,19 @@ impl RetailOptionsProfile {
 
     pub fn hd_art_on(&self) -> bool {
         self.hd_art_on
+    }
+
+    /// The battlefield AI filter's settings as the renderer takes them.
+    pub fn ai_filter_settings(&self) -> crate::render::ai_filter::AiFilterSettings {
+        self.ai_filter.settings()
+    }
+
+    pub fn ai_filter_on(&self) -> bool {
+        self.ai_filter.on
+    }
+
+    pub fn set_ai_filter_on(&mut self, on: bool) {
+        self.ai_filter.on = on;
     }
     pub fn chat_translation(&self) -> ChatTranslation {
         self.chat_translation
@@ -3356,6 +3460,48 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         );
         let off = b"[VERA]\nHdArt=no\n";
         assert!(!load_snapshot(&startup, off).retained_profile.hd_art_on);
+    }
+
+    /// The battlefield AI filter starts off with the built-in model. Its
+    /// switch and strength round-trip; the hand-edited library and model
+    /// paths are read but never rewritten.
+    #[test]
+    fn ai_filter_is_off_by_default_and_reads_its_keys() {
+        use crate::render::ai_filter::{ModelSource, Provider};
+        let startup = RetailStartupOptions::default();
+        let default = load_snapshot(&startup, b"")
+            .retained_profile
+            .ai_filter_settings();
+        assert!(!default.enabled);
+        assert_eq!(default.backend.model, ModelSource::BuiltIn);
+        assert_eq!(default.backend.runtime_library, None);
+
+        let input = b"[VERA]\nAiFilter=yes\nAiFilterStrength=150\n\
+            AiFilterRuntime=\"C:\\ort\\onnxruntime.dll\"\nAiFilterModel=builtin\n\
+            AiFilterProvider=DirectML\nAiFilterMaxPixels=10\n";
+        let profile = load_snapshot(&startup, input).retained_profile;
+        let settings = profile.ai_filter_settings();
+        assert!(settings.enabled);
+        assert_eq!(settings.strength, 1.0);
+        assert_eq!(settings.max_pixels, 64 * 64);
+        assert_eq!(settings.backend.model, ModelSource::BuiltIn);
+        assert_eq!(settings.backend.provider, Provider::DirectMl);
+        assert_eq!(
+            settings.backend.runtime_library,
+            Some(std::path::PathBuf::from("C:\\ort\\onnxruntime.dll"))
+        );
+
+        let mut off = profile.clone();
+        off.set_ai_filter_on(false);
+        let written = String::from_utf8(off.transform_settings(input)).unwrap();
+        assert!(written.contains("AiFilter=no"), "{written}");
+        assert!(written.contains("AiFilterStrength=100"), "{written}");
+        assert!(
+            written.contains("AiFilterRuntime=\"C:\\ort\\onnxruntime.dll\""),
+            "{written}"
+        );
+        let reread = load_snapshot(&startup, written.as_bytes()).retained_profile;
+        assert!(!reread.ai_filter_settings().enabled);
     }
 
     /// The three `CustomEndGame*=` switches start off and are independent:
