@@ -403,6 +403,7 @@ fn answer(state: &mut AppState, request: WolServiceRequest) {
             auto_ready_option: false,
             room_policy: None,
             chat_box: false,
+            start_prompt: false,
         })),
         WolServiceRequest::ListChannels { kind, .. } => WolServiceEvent::Channels {
             kind,

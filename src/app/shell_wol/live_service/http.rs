@@ -375,6 +375,8 @@ pub enum Response {
         room_policy: Option<crate::app::match_protocol::room_policy::RoomPolicyLimits>,
         /// The lobby offers `chat_box`.
         chat_box: bool,
+        /// The lobby offers `start_prompt`.
+        start_prompt: bool,
     },
     LoginFailed {
         attempt: u64,
@@ -1453,6 +1455,7 @@ macro_rules! serial_driver {
                                 lobby_visits: session.features.iter().any(|feature| feature == "visit_lobby"),
                                 official_rulesets: session.features.iter().any(|feature| feature == "official_rulesets"),
                                 auto_ready_option: session.features.iter().any(|feature| feature == "auto_ready_option"),
+                                start_prompt: session.features.iter().any(|feature| feature == "start_prompt"),
                                 campaign_rooms: session.features.iter().any(|feature| feature == "campaign_rooms"),
                                 room_policy: crate::app::match_protocol::room_policy::RoomPolicyLimits::from_sign_in(
                                     &session.features,

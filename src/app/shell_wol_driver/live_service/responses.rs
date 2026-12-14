@@ -100,6 +100,7 @@ pub(super) fn apply_response(
             auto_ready_option,
             room_policy,
             chat_box,
+            start_prompt,
         } if attempt == service.auth_attempt()
             && state
                 .frontend
@@ -142,6 +143,7 @@ pub(super) fn apply_response(
                     auto_ready_option,
                     room_policy,
                     chat_box,
+                    start_prompt,
                 })),
             );
         }

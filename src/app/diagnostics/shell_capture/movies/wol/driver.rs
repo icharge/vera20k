@@ -271,6 +271,7 @@ impl WolCapture {
                                     auto_ready_option: false,
                                     room_policy: None,
                                     chat_box: false,
+                                    start_prompt: false,
                                 })),
                             );
                             self.event(frame, "controlled login accepted");
@@ -563,6 +564,7 @@ impl WolCapture {
                             auto_ready_option: false,
                             room_policy: None,
                             chat_box: false,
+                            start_prompt: false,
                         })),
                     );
                     self.event(frame, "controlled login accepted");

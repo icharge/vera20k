@@ -42,6 +42,9 @@ pub(super) struct ReadyState {
     /// ([`NetworkSetupProtocol::start_sent_as_auto_ready`]). If the room
     /// outlives that start, its options go out again with the switch off.
     reask: bool,
+    /// Whether the room waited for this guest's own Accept at the last poll
+    /// ([`accept_awaited`]).
+    awaited: bool,
 }
 
 impl Default for ReadyState {
@@ -55,6 +58,7 @@ impl Default for ReadyState {
             told: None,
             auto_start_at: None,
             reask: false,
+            awaited: false,
         }
     }
 }
@@ -164,6 +168,25 @@ impl ReadyState {
             }
             at => (false, at),
         }
+    }
+
+    /// Whether to call a player in another window for their Accept now:
+    /// true once each time the wait begins while the window is in the
+    /// background. A wait that begins in front (the player just joined) is
+    /// kept until the player switches away, so it is not used up unseen.
+    pub(super) fn await_accept(&mut self, awaited: bool, window_active: bool) -> bool {
+        if window_active {
+            self.awaited = false;
+            return false;
+        }
+        let was = std::mem::replace(&mut self.awaited, awaited);
+        awaited && !was
+    }
+
+    /// The host changed the settings: a guest still waited on is called
+    /// again, whether or not they had accepted before.
+    pub(super) fn rearm_accept_call(&mut self) {
+        self.awaited = false;
     }
 }
 
@@ -310,9 +333,32 @@ pub(super) fn start_resolution_only(
     !super::service::settings_materially_changed(old, &unresolved)
 }
 
+/// VERA: whether to call this guest, in another window, for their own
+/// Accept: the host's room has Auto-ready off and the player has not
+/// accepted these settings (after joining and after each host change; a
+/// Start's final settings are accepted by themselves). True once each time the
+/// wait begins or the host changes the settings, and for a wait that began
+/// in front, once when the player switches away
+/// ([`ReadyState::await_accept`]).
+pub(super) fn accept_awaited(
+    wol: Option<&WolVisit>,
+    protocol: &mut Option<NetworkSetupProtocol>,
+    session: &MatchSession,
+    dialog: SetupDialog,
+    window_active: bool,
+) -> bool {
+    let awaited = ready_toggle(wol, protocol.as_ref(), dialog)
+        && protocol.as_ref().is_some_and(|protocol| !protocol.locked)
+        && super::view::accept_enabled(wol, protocol.as_ref(), session);
+    protocol
+        .as_mut()
+        .is_some_and(|protocol| protocol.ready.await_accept(awaited, window_active))
+}
+
 /// The host's Auto-ready switch: online it asks the lobby for the room's
-/// new `ready_mode`, which comes back as `room_policy`; a LAN room carries it
-/// in its next options. The host's choice is remembered for its next room.
+/// new `ready_mode`, which comes back as `room_policy`; a LAN room and a
+/// lobby that takes `auto_ready_option` carry it in the next options. The
+/// host's choice is remembered for its next room.
 pub(super) fn switch_auto_ready(
     wol: Option<&WolVisit>,
     protocol: &mut Option<NetworkSetupProtocol>,
@@ -504,5 +550,35 @@ mod tests {
         assert_eq!(published(&host, true), Some(false));
         assert!(host.take_ready_reask());
         assert!(!host.take_ready_reask(), "asked once");
+    }
+
+    #[test]
+    fn an_awaited_accept_calls_once_each_time_it_begins() {
+        let mut state = ReadyState::default();
+        assert!(!state.await_accept(false, false));
+        assert!(state.await_accept(true, false));
+        assert!(!state.await_accept(true, false));
+        assert!(!state.await_accept(false, false));
+        assert!(state.await_accept(true, false));
+    }
+
+    #[test]
+    fn a_wait_begun_in_front_calls_once_the_player_switches_away() {
+        let mut state = ReadyState::default();
+        // Joined in front: the room waits, but nobody needs calling yet.
+        assert!(!state.await_accept(true, true));
+        assert!(!state.await_accept(true, true));
+        // Never accepted, switched away: called once.
+        assert!(state.await_accept(true, false));
+        assert!(!state.await_accept(true, false));
+    }
+
+    #[test]
+    fn each_host_change_calls_a_guest_still_waited_on() {
+        let mut state = ReadyState::default();
+        assert!(state.await_accept(true, false));
+        state.rearm_accept_call();
+        assert!(state.await_accept(true, false));
+        assert!(!state.await_accept(true, false));
     }
 }
