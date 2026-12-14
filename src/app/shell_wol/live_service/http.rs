@@ -373,6 +373,8 @@ pub enum Response {
         auto_ready_option: bool,
         /// The lobby offers `room_policy`, with these limits.
         room_policy: Option<crate::app::match_protocol::room_policy::RoomPolicyLimits>,
+        /// The lobby offers `chat_box`.
+        chat_box: bool,
     },
     LoginFailed {
         attempt: u64,
@@ -1456,6 +1458,7 @@ macro_rules! serial_driver {
                                     &session.features,
                                     session.room_policy_limits.as_ref(),
                                 ),
+                                chat_box: session.features.iter().any(|feature| feature == "chat_box"),
                                 sign_in_token: session
                                     .sign_in_token
                                     .filter(|_| matches!(credential, Credential::Password { remember: true, .. })),

@@ -270,6 +270,7 @@ impl WolVisit {
                 self.room_policy = None;
                 self.lobby_official_rulesets = accepted.official_rulesets;
                 self.lobby_auto_ready_option = accepted.auto_ready_option;
+                self.lobby_chat_box = accepted.chat_box;
                 self.authenticated = true;
                 // The connect clears [0xB77DC0] (0x007867E6) and the login
                 // sink [0xB77DC2] (0x007A559D).
@@ -1660,11 +1661,17 @@ mod tests {
                 official_rulesets: false,
                 auto_ready_option: false,
                 room_policy: None,
+                chat_box: true,
             }))),
             WolStep::Accepted
         );
         assert!(visit.authenticated);
         assert!(visit.lobby_campaign_rooms);
+        assert!(visit.lobby_chat_box);
+        assert!(!visit.chat_box_in_match(), "only in one of the lobby's matches");
+        visit.in_game = true;
+        assert!(visit.chat_box_in_match());
+        visit.in_game = false;
         assert_eq!(visit.motd(), Some("Welcome"));
         // Nothing waits any more.
         assert_eq!(

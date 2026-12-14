@@ -75,6 +75,9 @@ pub struct WolLoginAccepted {
     /// VERA: the lobby offers `room_policy`, with these limits
     /// (docs/en/lobby-protocol.md "Room policy").
     pub room_policy: Option<super::room_policy::RoomPolicyLimits>,
+    /// VERA: the lobby turns the in-match chat box on in its matches
+    /// (`chat_box`, docs/en/lobby-protocol.md "Chat box").
+    pub chat_box: bool,
 }
 
 /// One ladder record (`0x6C` bytes) of the ladder sink

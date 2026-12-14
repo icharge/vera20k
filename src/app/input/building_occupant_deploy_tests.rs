@@ -241,6 +241,8 @@ fn queue_garrison_click(runtime: SimRuntime, house: u64) -> SimRuntime {
                 typing: false,
             },
             detailed_eva_text: false,
+            chat_box: None,
+            chat_box_top_left: Default::default(),
         },
     };
     let click = try_queue_context_order(

@@ -83,6 +83,9 @@ pub enum WolSlide {
 pub struct WolEffects {
     pub sounds: UiSounds,
     pub in_match_rows: Vec<String>,
+    /// Pages received in a match, `(pager, text)`: VERA's chat box takes
+    /// them as PMs; without it each is a Grey row `(pager) text`.
+    pub in_match_pages: Vec<(String, String)>,
     pub in_match_connection_lost: bool,
     pub return_from_wol: bool,
     slide: Option<WolSlide>,
@@ -422,6 +425,9 @@ pub struct WolVisit {
     /// or `room_reopened` and each `room_policy` since; `None` from a lobby
     /// without the feature.
     room_policy: Option<crate::app::match_protocol::room_policy::RoomPolicy>,
+    /// VERA: the lobby turns the in-match chat box on in its matches, as
+    /// its sign-in answered (docs/en/lobby-protocol.md "Chat box").
+    lobby_chat_box: bool,
     /// `![0xB77DC0]`: connected to a server. A WOLAPI creation
     /// (`0x00786485`) and a failed login clear it, a connect sets it, and a
     /// lost connection outside a match clears it.
@@ -489,6 +495,18 @@ impl WolVisit {
         self.locales.get(&name.to_ascii_lowercase()).copied()
     }
 
+    /// In a match with a WOLAPI object: the service can page players
+    /// outside the match, as VERA's chat box does with its PMs.
+    pub fn pages_in_match(&self) -> bool {
+        self.api && self.in_game
+    }
+
+    /// In a match of a lobby that offers `chat_box`: the in-match chat box
+    /// is on whatever the player's own setting.
+    pub fn chat_box_in_match(&self) -> bool {
+        self.lobby_chat_box && self.in_game
+    }
+
     fn open(saved_shuffle: bool) -> Self {
         Self {
             saved_shuffle,
@@ -522,6 +540,7 @@ impl WolVisit {
             lobby_auto_ready_option: false,
             room_policy_limits: None,
             room_policy: None,
+            lobby_chat_box: false,
             connected: false,
             disconnected: false,
             relogin: None,
