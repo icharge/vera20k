@@ -844,6 +844,13 @@ pub fn service_event(
             rt.platform.window.request_redraw();
             return;
         }
+        WolServiceEvent::RoomMemberStates { states, replace } => {
+            if let Some(visit) = owners.wol.as_mut() {
+                visit.set_room_member_states(states, replace);
+            }
+            rt.platform.window.request_redraw();
+            return;
+        }
         WolServiceEvent::LocaleCount(count) => {
             if super::my_info::page_open(owners.wol.as_ref()) {
                 super::my_info::locale_count(

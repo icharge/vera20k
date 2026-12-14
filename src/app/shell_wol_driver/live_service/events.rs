@@ -155,6 +155,11 @@ pub(super) fn apply_event(
                     .map(|m| (m.name.to_ascii_lowercase(), m.player_id.clone()))
                     .collect(),
             );
+            let states = joined
+                .members
+                .iter()
+                .map(|member| member.room_state(false))
+                .collect();
             let members = joined
                 .members
                 .into_iter()
@@ -170,6 +175,13 @@ pub(super) fn apply_event(
                 _ => WolServiceEvent::Joined(Ok(joined)),
             };
             service_event(state, event);
+            service_event(
+                state,
+                WolServiceEvent::RoomMemberStates {
+                    states,
+                    replace: true,
+                },
+            );
         }
         "channel_left" => {
             if service.room_closed() {
@@ -190,6 +202,13 @@ pub(super) fn apply_event(
                 state.match_state.session.take_network_room_return();
             }
             service_event(state, WolServiceEvent::ChannelLeft);
+            service_event(
+                state,
+                WolServiceEvent::RoomMemberStates {
+                    states: Vec::new(),
+                    replace: true,
+                },
+            );
         }
         "member_joined" => {
             #[derive(Deserialize)]
@@ -207,9 +226,35 @@ pub(super) fn apply_event(
                 return Ok(());
             }
             service.insert_member_id(p.member.name.to_ascii_lowercase(), p.member.player_id.clone());
+            let states = vec![p.member.room_state(false)];
             service_event(
                 state,
                 WolServiceEvent::UserJoined(p.member.into_member(&local)),
+            );
+            service_event(
+                state,
+                WolServiceEvent::RoomMemberStates {
+                    states,
+                    replace: false,
+                },
+            );
+        }
+        // A room member's ping or busy state changed (docs/en/lobby-protocol.md
+        // "Member fields and live updates"). Only the roster's icons change.
+        "member_updated" => {
+            #[derive(Deserialize)]
+            struct Payload {
+                member: wire::Member,
+                #[serde(default)]
+                ping_only: bool,
+            }
+            let p: Payload = decode(payload)?;
+            service_event(
+                state,
+                WolServiceEvent::RoomMemberStates {
+                    states: vec![p.member.room_state(p.ping_only)],
+                    replace: false,
+                },
             );
         }
         // The room's host left and the lobby made another player its host

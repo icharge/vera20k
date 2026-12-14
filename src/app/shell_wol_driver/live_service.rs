@@ -386,6 +386,14 @@ pub(crate) fn poll(state: &mut AppState) -> Option<Instant> {
             &state.renderer,
             &mut service,
         );
+        // The other room members' hourglass (docs/en/lobby-protocol.md
+        // "Member fields and live updates").
+        let loading = service.match_id().is_some()
+            && crate::app::loading::pump::network_loading_active(
+                state.frontend.chrome.screen(),
+                &state.loading,
+            );
+        service.sync_member_state(loading);
         if let Err(error) = poll_watch(state, &mut service) {
             log::warn!("Could not watch the match: {error:#}");
             fail_watch(

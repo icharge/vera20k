@@ -9,6 +9,7 @@ pub mod http;
 pub mod launcher_sign_in;
 pub mod maps;
 pub mod match_start;
+mod member_state;
 mod operations;
 pub mod requests;
 pub mod responses;
@@ -353,6 +354,11 @@ pub struct LiveService {
     locally_refused_start: bool,
     player_id: String,
     member_ids: BTreeMap<String, String>,
+    /// The lobby offers `room_member_fields`: the game reports its own
+    /// `member_state` (member_state.rs).
+    room_member_fields: bool,
+    /// The `member_state` last sent, so only changes go out.
+    reported_member_state: Option<&'static str>,
     pending: Option<PendingStart>,
     /// The started match this player is in, until its `finish` is
     /// acknowledged or the session ends; only [`Self::hold_match`] writes it.

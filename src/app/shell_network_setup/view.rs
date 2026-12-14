@@ -1041,12 +1041,20 @@ pub fn view(
                 badge: human
                     .filter(|_| dialog.modern && dialog.wol())
                     .and_then(|(_, human)| player_badge(ctx.wol_lobby_globals, &human.name)),
-                // The server sends these with the member list; until it
-                // does, the room shows no hourglass, grey ping bars and no
-                // country flag.
-                busy: None,
+                // From a lobby that sends them with the member list
+                // (docs/en/lobby-protocol.md "Member fields and live
+                // updates"); otherwise no hourglass and grey ping bars.
+                busy: human.and_then(|(_, human)| {
+                    ctx.wol
+                        .as_ref()
+                        .and_then(|wol| wol.roster_busy(&human.name))
+                }),
                 ai: ai.is_some(),
-                ping_ms: None,
+                ping_ms: human.and_then(|(_, human)| {
+                    ctx.wol
+                        .as_ref()
+                        .and_then(|wol| wol.roster_ping(&human.name))
+                }),
                 locale: human.and_then(|(_, human)| {
                     ctx.wol
                         .as_ref()

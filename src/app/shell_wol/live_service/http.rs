@@ -369,6 +369,8 @@ pub enum Response {
         /// The lobby offers `campaign_rooms`.
         campaign_rooms: bool,
         official_rulesets: bool,
+        /// The lobby offers `room_member_fields`.
+        room_member_fields: bool,
     },
     LoginFailed {
         attempt: u64,
@@ -1438,6 +1440,7 @@ macro_rules! serial_driver {
                                 lobby_visits: session.features.iter().any(|feature| feature == "visit_lobby"),
                                 official_rulesets: session.features.iter().any(|feature| feature == "official_rulesets"),
                                 campaign_rooms: session.features.iter().any(|feature| feature == "campaign_rooms"),
+                                room_member_fields: session.features.iter().any(|feature| feature == "room_member_fields"),
                                 sign_in_token: session
                                     .sign_in_token
                                     .filter(|_| matches!(credential, Credential::Password { remember: true, .. })),
