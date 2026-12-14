@@ -17,8 +17,9 @@ text the game prints in the chat lobby, one line per `\n`. Without it the game p
 `features` lists what the lobby offers beyond protocol 4, and a game offers only what it
 lists: `visit_lobby` ([Visiting the lobby](#visiting-the-lobby)), `official_rulesets`
 ([Official online rulesets](#official-online-rulesets)), `relay_probes`
-([Relay probes](#relay-probes)), and `campaign_rooms`
-(HostOptions `campaign` below).
+([Relay probes](#relay-probes)), `campaign_rooms`
+(HostOptions `campaign` below), and `room_member_fields`
+([Member fields and live updates](#member-fields-and-live-updates)).
 A game says what it is and what it can do in [sign-in headers](#sign-in-headers).
 Each entry receives a fresh random player
 UUID and bearer token. `expires_at` is a Unix timestamp in seconds by the lobby's clock,
@@ -121,6 +122,20 @@ with 403 `room_kept_out`, which clients show with the join ban's text while stay
 existing shell. Member: `{player_id,name,flags,squad,clan_name,clan_tag}`. Flags bit 0
 is the channel owner, bit 1 voice; the client adds its own local bit 32768. Servers
 set identity and flags from the authenticated membership, never from user payloads.
+
+Member fields that may also appear, each optional and each absent when unknown:
+
+- `status`: `"MapDownload"` during map setup, `"Joining"` while loading into a match,
+  `"InMatch"` during the game, or `"ScoreScreen"` after returning while others still play.
+  `"Joining"` can appear after match admission and clears back to `"InMatch"` once
+  loading completes. Absent when no status applies.
+- `ping_ms`: the server's own WebSocket round trip to the player, in milliseconds. Sent with
+  the roster and refreshed about every 10 seconds. Absent until measured.
+- `locale`: the player's WOL locale id, the country flag. Sent only while country flags are on.
+
+Clients ignore member fields they do not know, and event kinds they do not know. A client
+written before these fields existed shows the same room as before.
+
 The only public chat channel is `name:"Lob_41_2"` (`id:"public"`), which the modern UI
 shows as VERA20K Online and the legacy UI by its retail name, German Bunker.
 Other chat channels, apart from Quick Match's below, are neither listed nor
@@ -139,6 +154,7 @@ Commands and their payloads:
 | `choices` | `{row,slot:<SkirmishLocalSlot>,observer}` |
 | `ready` | `{ready,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
 | `map_status` | `{status,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
+| `member_state` | `{state:"Joining" \| "MapDownload" \| null}` ([Member fields](#member-fields-and-live-updates)) |
 | `advertise` | `{channel:<Channel>}` |
 | `start` | `{users:[name],revision,version,rules_digest,effective_map_digest,staging_digest}` |
 | `finish` | `{match_id,back_to_room?,result?,winners?,ended_ago?,network_quality?}` |
@@ -289,6 +305,7 @@ Event kinds and payloads:
 | `choices` | `{from,row,slot,observer}` |
 | `ready` | `{from,ready,revision}` |
 | `map_status` | `{from,status,revision}` |
+| `member_updated` | `{member:<Member>,ping_only?:true}` ([Member fields](#member-fields-and-live-updates)) |
 | `chat` | `{from:<Member>,text,private,action,sent_at,ansi?,quick_match?,phrases?,visit?}` |
 | `game_started` | `{match_id,revision,version,rules_digest,seed,users:[{player_id,name,flags,source_index}],relay:<RelayGrant>}` |
 | `start_confirmed` | `{match_id}` |
@@ -758,6 +775,28 @@ a match, for sessions that play Quick Match searching on their version, and else
 (between screens, watching a match, or in Quick Match out of the session's sight). It
 also counts the game rooms the list leaves out for another
 version and, when the list holds none for the session, says how to start a game.
+
+## Member fields and live updates
+
+A lobby whose sign-in `features` lists `room_member_fields` sends the optional member
+fields and `member_updated`, and takes `member_state`. Other lobbies omit all three fields and
+never send `member_updated`, and the game never sends them `member_state`.
+
+- **`member_state` (client to server).** Send `{state:"MapDownload"}` when a map transfer
+  starts and `{state:"Joining"}` when loading into an admitted match. Send `{state:null}`
+  when neither applies, including when loading or a transfer is cancelled. Report changes
+  only. `map_status` reports map verification, so it does not tell the room when a download
+  is in progress. The server clears the last reported state when a player changes rooms
+  or at match start and finish. A supported server rejects other values with 400
+  `invalid_request`. The game treats a failed `member_state` as a no-op.
+- **`member_updated` (server to room).** The server sends `{member:<Member>}` when a
+  member's displayed status, ping or locale changes. At match start and end it sends
+  one update per member. A live country-flags switch updates the roster by the next
+  probe, even for members without a measured ping. Replace the member by `player_id`
+  so an omitted field clears its previous value. The best-effort
+  `{member:<Member>,ping_only:true}` form refreshes only `ping_ms`.
+- **Older clients and servers.** Ignore unknown member fields and unknown event kinds.
+  With the optional fields absent, show no busy icon, grey ping bars and no country flag.
 
 ## Sign-in headers
 
