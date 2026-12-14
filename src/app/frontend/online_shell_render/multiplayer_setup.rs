@@ -1222,6 +1222,17 @@ fn room_frame(
     })
 }
 
+/// VERA's guest Accept once the guest accepted: its face reads Ready, in
+/// place of the page's CSF caption
+/// ([`crate::ui::multiplayer_setup::accept_button`]).
+fn accept_face(view: &SetupView, id: u16) -> Option<String> {
+    if id != ACCEPT {
+        return None;
+    }
+    crate::ui::multiplayer_setup::accept_button(view)
+        .and_then(|(label, pressed)| pressed.then_some(label))
+}
+
 /// The room's pictures by node: the emote button's, a player's badge, its
 /// side picture ([`SetupRowIcon::country`]), the busy hourglass and ping of
 /// VERA's roster, and a row's host or accepted icon.
@@ -1277,11 +1288,6 @@ fn roster_random_marker(column: SetupColumn, choice: &SetupChoice) -> bool {
     }
 }
 
-/// The room's own texts for its widgets: the lists' faces, the page
-/// buttons' captions and the trackbars' values the room words itself, and
-/// its statics' words: the column labels, the roster's page line, its
-/// headers' captions and Joins, the team bar's captions, a cooperative
-/// map's description.
 /// VERA's Start button while the host's countdown runs: its face reads Abort,
 /// in place of the page's CSF caption. Out of a countdown the label is that
 /// caption's key, which the page's own caption words.
@@ -1294,6 +1300,11 @@ fn start_face(view: &SetupView, id: u16) -> Option<String> {
     (caption_key != Some(label.as_str())).then(|| label.clone())
 }
 
+/// The room's own texts for its widgets: the lists' faces, the page
+/// buttons' captions and the trackbars' values the room words itself, and
+/// its statics' words: the column labels, the roster's page line, its
+/// headers' captions and Joins, the team bar's captions, a cooperative
+/// map's description.
 fn widget_text(
     skirmish_shell_state: &SkirmishShellState,
     strings: &Strings,
@@ -1349,6 +1360,9 @@ fn widget_text(
     if let Some(spec) = view.page().button(id) {
         let key = spec.csf_key;
         let label = view.dialog.button_label(id);
+        if let Some(ready) = accept_face(view, id) {
+            return Some(ready);
+        }
         return Some(label.map_or_else(|| strings.label(key, key), crate::i18n::tr));
     }
     let bar = view.trackbars.iter().find(|bar| bar.id == id)?;
@@ -1503,6 +1517,7 @@ mod tests {
             places: Vec::new(),
             page_len: 8,
             country_flags: true,
+            vera_pathfinding: true,
             roster_scroll: (0, 0),
             dialog: SetupDialog {
                 host: true,
@@ -1516,7 +1531,6 @@ mod tests {
             start_rules_ready: true,
             players_ready: true,
             start_label: None,
-            vera_pathfinding: true,
             start_requested: false,
             auto_ready: Default::default(),
             ready_star: None,
@@ -1551,6 +1565,16 @@ mod tests {
             cooperative_description: None,
         };
         let known = view(Some(2));
+        // VERA's guest Accept reads Ready once accepted; until then, and
+        // for the host, the page's own caption stands.
+        let mut guest = known.clone();
+        guest.dialog.host = false;
+        guest.ready_label = Some("Ready".into());
+        assert_eq!(accept_face(&guest, ACCEPT), None);
+        guest.local_ready = true;
+        assert_eq!(accept_face(&guest, ACCEPT).as_deref(), Some("Ready"));
+        assert_eq!(accept_face(&guest, START), None);
+        assert_eq!(accept_face(&known, ACCEPT), None);
         assert!(matches!(
             room_picture(&known, i32::from(ROW_STATUS)),
             Some(Picture::Hourglass(_))

@@ -191,6 +191,9 @@ pub use threat_range::PhobosTargetType;
 /// is chosen by the mission handlers in `sim/world/`, not inside `combat/`.
 pub use threat_range::ScanMission;
 pub use threat_range::ThreatOrder;
+/// The guard scan range a techno of a type reaches in a given scan mode, for
+/// callers outside the crate that plan round it (the commander's spy watch).
+pub use threat_range::threat_range_leptons;
 pub(crate) use world_fire::estimated_damage_on;
 
 // Shared between combat's children, which reach them through `super::`.
@@ -456,12 +459,12 @@ pub(crate) fn affected_veterancy_allows(
 /// `AffectsBelowPercent=` pair, and an unset pair leaves every target in.
 pub(crate) fn warhead_health_in_threshold(
     warhead: &crate::rules::warhead_type::WarheadType,
-    target: &crate::sim::game_entity::GameEntity,
+    health: Health,
     object: &crate::rules::object_type::ObjectType,
 ) -> bool {
     !warhead.health_check()
         || health_in_threshold(
-            target.health.current(),
+            health.current(),
             object.strength,
             warhead.affects_above_percent,
             warhead.affects_below_percent,
@@ -510,6 +513,7 @@ pub(crate) fn warhead_invoker_allows(
 pub(crate) fn warhead_triggers_allow(
     warhead: &crate::rules::warhead_type::WarheadType,
     target: &crate::sim::game_entity::GameEntity,
+    target_health: Health,
     object: Option<&crate::rules::object_type::ObjectType>,
     invoker: Option<u64>,
     global_ignore_invoker_state: bool,
@@ -518,7 +522,7 @@ pub(crate) fn warhead_triggers_allow(
         let Some(object) = object else {
             return false;
         };
-        if !warhead_health_in_threshold(warhead, target, object) {
+        if !warhead_health_in_threshold(warhead, target_health, object) {
             return false;
         }
     }

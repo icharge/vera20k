@@ -1233,6 +1233,12 @@ where
         let miner_count = sim.substrate.miners.records().len();
         log::info!("Miner components attached: {}", miner_count);
     }
+    // A map without objects skips their pass, and with it the Phobos limbo
+    // hooks' settling: without Phobos they stay off here too.
+    crate::sim::house_tracking::settle_phobos_limbo_control(
+        &mut sim.substrate.phobos_limbo_control,
+        rules.phobos(),
+    );
     if authored_overlay_registry.is_none() && !resolved_terrain.tile_animations().is_empty() {
         let spawned = spawn_terrain_tile_animations(sim, rules, resolved_terrain.tile_animations());
         log::info!(
@@ -1535,18 +1541,22 @@ where
 /// [`object_get_coords`]: crate::sim::movement::ground_pose::object_get_coords
 pub fn map_wall_owner_candidate_from_building(
     entity: &crate::sim::game_entity::GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     resolved_terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
     house_wall_owner: bool,
 ) -> crate::sim::overlay_grid::MapWallOwnerCandidate {
-    let coords =
-        crate::sim::movement::ground_pose::object_get_coords(entity, Some(resolved_terrain));
+    let coords = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.on_bridge(),
+        Some(resolved_terrain),
+    );
     crate::sim::overlay_grid::MapWallOwnerCandidate {
         owner: entity.owner(),
         world_x: coords.x,
         world_y: coords.y,
         world_z: coords.z,
-        object_alive: entity.lifecycle.object_alive(),
-        cell_marked: entity.lifecycle.cell_marked(),
+        object_alive: status.is_object_alive(),
+        cell_marked: status.cell_marked(),
         house_wall_owner,
     }
 }
@@ -1618,9 +1628,11 @@ pub fn finalize_constructed_scenario(
         let buildings: Vec<crate::sim::overlay_grid::MapWallOwnerCandidate> = sim
             .substrate
             .entities
-            .values()
-            .filter(|entity| entity.category() == crate::map::entities::EntityCategory::Structure)
-            .map(|entity| {
+            .values_with_status()
+            .filter(|(entity, _)| {
+                entity.category() == crate::map::entities::EntityCategory::Structure
+            })
+            .map(|(entity, status)| {
                 let country = sim
                     .houses
                     .get(&entity.owner())
@@ -1628,6 +1640,7 @@ pub fn finalize_constructed_scenario(
                     .map(|country| sim.interner.resolve(country));
                 map_wall_owner_candidate_from_building(
                     entity,
+                    status,
                     rt,
                     crate::sim::house_state::resolve_wall_owner(rules, country),
                 )

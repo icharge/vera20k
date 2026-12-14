@@ -60,10 +60,11 @@ fn mcv_conversion_uses_the_editions_positional_sound_only_on_success() {
             .process_with_fixed_art_and_sounds(&IniFile::empty(), &sounds)
             .unwrap();
         rules.bind_type_sound_references(&processed, &sounds);
-        let unit = sim.entities().get(id).unwrap();
+        let (unit, unit_status) = sim.entities().get_with_status(id).unwrap();
         let owner = unit.owner();
         let location = crate::sim::movement::ground_pose::object_location(
             unit,
+            unit_status.on_bridge(),
             sim.map.resolved_terrain.as_ref(),
         );
         assert!(sim.deploy_mcv(id, &rules, None, &mut FrameEffects::default()));
@@ -129,8 +130,8 @@ fn tick(sim: &mut Simulation, rules: &RuleSet, command: Option<Command>) -> Tick
 fn yards(sim: &Simulation) -> usize {
     sim.substrate
         .entities
-        .values()
-        .filter(|e| !e.death.is_dying() && sim.interner.resolve(e.type_ref()) == "YARD")
+        .values_with_status()
+        .filter(|(e, status)| !status.is_dying() && sim.interner.resolve(e.type_ref()) == "YARD")
         .count()
 }
 
@@ -141,9 +142,7 @@ fn yards(sim: &Simulation) -> usize {
 
 /// Phobos `IronCurtain.KeptOnDeploy` / `ForceShield.KeptOnDeploy`: a
 /// converting MCV carries an active curtain when the type's key (else the
-/// `[CombatDamage]` global) allows it. Force Shield's global default is
-/// false and Iron Curtain's is true.
-#[cfg(feature = "phobos")]
+/// `[CombatDamage]` global) allows it. Both globals default to yes.
 #[test]
 fn deploy_carries_the_curtain_only_when_kept_on_deploy_allows_it() {
     use crate::sim::superweapon::invulnerability::{
@@ -158,11 +157,12 @@ fn deploy_carries_the_curtain_only_when_kept_on_deploy_allows_it() {
              [YARD]\nStrength=1000\nConstructionYard=yes\nDeployFacing=0\n\
              [Unload]\nRate=0.016\n[Clear]\nBuildable=yes\n{extra}"
         );
-        let rules = RuleSet::from_ini_with_fixed_art_for_test(
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
             &IniFile::from_str(&text),
             &IniFile::from_str("[YARD]\nFoundation=4x3\n"),
         )
         .unwrap();
+        rules.set_phobos_for_test(true);
         let mut sim = Simulation::new();
         crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
         let id = sim
@@ -185,7 +185,13 @@ fn deploy_carries_the_curtain_only_when_kept_on_deploy_allows_it() {
             "[CombatDamage]\nIronCurtain.KeptOnDeploy=no\n",
             true,
         ),
-        ("ForceShield", "", "", false),
+        ("ForceShield", "", "", true),
+        (
+            "ForceShield",
+            "",
+            "[CombatDamage]\nForceShield.KeptOnDeploy=no\n",
+            false,
+        ),
         ("ForceShield", "ForceShield.KeptOnDeploy=yes\n", "", true),
     ] {
         let (mut sim, rules, id) = fixture(vehicle_extra, combat_extra);
@@ -216,9 +222,9 @@ fn deploy_carries_the_curtain_only_when_kept_on_deploy_allows_it() {
             yard = sim
                 .substrate
                 .entities
-                .values()
-                .find(|e| !e.death.is_dying() && e.category() == EntityCategory::Structure)
-                .map(|e| e.stable_id());
+                .values_with_status()
+                .find(|(e, status)| !status.is_dying() && e.category() == EntityCategory::Structure)
+                .map(|(e, _)| e.stable_id());
             if yard.is_some() {
                 break;
             }
@@ -242,6 +248,110 @@ fn deploy_carries_the_curtain_only_when_kept_on_deploy_allows_it() {
     }
 }
 
+/// The reverse conversion, a Building with `UndeploysInto`, asks the same
+/// question of the Building it leaves behind: Phobos `SyncInvulnerability`
+/// reads `pFrom`'s type, so the yard's own key decides, not the MCV's.
+#[test]
+fn undeploy_carries_the_curtain_only_when_kept_on_deploy_allows_it() {
+    use crate::sim::superweapon::invulnerability::{
+        InvulnKind, apply_invulnerability, is_invulnerable,
+    };
+
+    let fixture = |building_extra: &str, extra: &str| {
+        let text = format!(
+            "[InfantryTypes]\n[AircraftTypes]\n[VehicleTypes]\n0=MCV\n[BuildingTypes]\n0=YARD\n\
+             [MCV]\nStrength=1000\nSpeed=5\nROT=5\n\
+             Locomotor={{4A582741-9839-11d1-B709-00A024DDAFD1}}\nDeploysInto=YARD\n\
+             [YARD]\nStrength=1000\nDeployFacing=0\nUndeploysInto=MCV\n{building_extra}\
+             [Unload]\nRate=0.016\n[Clear]\nBuildable=yes\n{extra}"
+        );
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
+            &IniFile::from_str(&text),
+            &IniFile::from_str("[YARD]\nFoundation=4x3\n"),
+        )
+        .unwrap();
+        rules.set_phobos_for_test(true);
+        // A building without a Buildup control cannot be sold or undeployed.
+        rules.set_buildup_control_for_test("YARD", [0, 31, 1]);
+        let mut sim = Simulation::new();
+        crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
+        let id = sim
+            .spawn_object_at_height("YARD", "Americans", 20, 22, 0, 0, &rules)
+            .unwrap();
+        (sim, rules, id)
+    };
+
+    for (kind, building_extra, combat_extra, carried) in [
+        ("IronCurtain", "", "", true),
+        (
+            "IronCurtain",
+            "IronCurtain.KeptOnDeploy=yes\n",
+            "[CombatDamage]\nIronCurtain.KeptOnDeploy=no\n",
+            true,
+        ),
+        (
+            "ForceShield",
+            "",
+            "[CombatDamage]\nForceShield.KeptOnDeploy=no\n",
+            false,
+        ),
+    ] {
+        let (mut sim, rules, yard) = fixture(building_extra, combat_extra);
+        let kind = match kind {
+            "IronCurtain" => InvulnKind::IronCurtain,
+            _ => InvulnKind::ForceShield,
+        };
+        let frame = sim.session.binary_frame();
+        apply_invulnerability(
+            sim.substrate.entities.get_mut(yard).unwrap(),
+            frame,
+            1000,
+            kind,
+        );
+        assert!(is_invulnerable(
+            sim.substrate
+                .entities
+                .get(yard)
+                .unwrap()
+                .invulnerability
+                .as_ref(),
+            frame
+        ));
+        assert!(sim.undeploy_building(
+            yard,
+            false,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default()
+        ));
+        let (entity, mission) = sim.substrate.entities.get_mut_with_mission(yard).unwrap();
+        entity.finish_pack_up_for_test(mission);
+        sim.advance_tick(&[], Some(&rules), None, None, 22);
+        let mcv = sim
+            .substrate
+            .entities
+            .values()
+            .find(|e| sim.interner.resolve(e.type_ref()) == "MCV")
+            .expect("the yard undeploys")
+            .stable_id();
+        let carried_state = sim
+            .substrate
+            .entities
+            .get(mcv)
+            .unwrap()
+            .invulnerability
+            .clone();
+        assert_eq!(
+            carried_state.is_some(),
+            carried,
+            "{kind:?} {building_extra:?} {combat_extra:?}"
+        );
+        if let Some(state) = carried_state {
+            assert_eq!(state.kind(), kind);
+        }
+    }
+}
+
 /// Original construction route rows pin the subsequent 29x1 completion.
 #[test]
 fn a_deployed_yard_completes_its_buildup_after_the_conversion_frame() {
@@ -256,11 +366,12 @@ fn a_deployed_yard_completes_its_buildup_after_the_conversion_frame() {
         let yard = sim
             .substrate
             .entities
-            .values()
-            .find(|e| !e.death.is_dying() && e.category() == EntityCategory::Structure);
-        if let Some(yard) = yard {
+            .iter_with_hot()
+            .find(|(_, e, hot)| !hot.status().is_dying() && e.category() == EntityCategory::Structure)
+            .map(|(_, e, hot)| (e, hot.mission()));
+        if let Some((yard, yard_mission)) = yard {
             converted.get_or_insert(frame);
-            if !yard.building_up() {
+            if !yard.building_up(yard_mission) {
                 completed = Some(frame);
                 break;
             }
@@ -353,8 +464,13 @@ fn continuation_result_and_rotation_edge_match_original_blocks() {
             continue;
         } // state0 includes the separate path reset/radio handoff
         let (mut sim, _rules, id) = fixture("AMCV", 64, 5, 4);
-        let e = sim.substrate.entities.get_mut(id).unwrap();
-        e.death
+        let (e, mut hot) = sim
+            .substrate
+            .entities
+            .hot_slot_mut_for_test(id)
+            .unwrap();
+        hot.status_mut()
+            .death_mut_for_test()
             .set_dying_for_test(row["alive"].as_u64().unwrap() == 0);
         e.seldom
             .mcv_deploy_pending
@@ -363,7 +479,7 @@ fn continuation_result_and_rotation_edge_match_original_blocks() {
             (row["nav"].as_u64().unwrap() != 0)
                 .then_some(crate::sim::components::NavTargetRef::cell(30, 30)),
         );
-        e.mission
+        hot.mission_mut()
             .set_handler_state(if kind == "initial" { 1 } else { 2 });
         if kind == "initial" {
             finish_initial_attempt(
@@ -381,9 +497,9 @@ fn continuation_result_and_rotation_edge_match_original_blocks() {
         } else {
             finish_retry(&mut sim.substrate, id, row["result"].as_u64().unwrap() != 0);
         }
-        let e = sim.substrate.entities.get(id).unwrap();
+        let (e, hot) = sim.substrate.entities.get_with_hot(id).unwrap();
         assert_eq!(
-            e.mission.handler_state(),
+            hot.mission().handler_state(),
             row["out_state"].as_u64().unwrap() as u32,
             "{row}"
         );
@@ -420,7 +536,7 @@ fn cell_building_query_deploy_ignores_a_stored_unmarked_factory() {
         &mut crate::sim::world::FrameEffects::default()
     ));
     assert_eq!(
-        sim.entities().get(mcv).unwrap().mission.queued().known(),
+        sim.entities().mission(mcv).unwrap().queued().known(),
         Some(MissionType::Unload)
     );
 }

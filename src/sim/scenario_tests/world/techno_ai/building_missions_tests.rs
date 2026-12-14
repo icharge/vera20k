@@ -60,14 +60,34 @@ fn rules(guard_aa_rate: &str, rof: u32) -> RuleSet {
 }
 
 fn rules_with_turret(guard_aa_rate: &str, rof: u32, has_turret: bool) -> RuleSet {
+    rules_with_turret_phobos(guard_aa_rate, rof, has_turret, false)
+}
+
+fn deploy_fire_rules() -> RuleSet {
+    rules_with_turret_phobos(".016", 20, false, true)
+}
+
+fn rules_with_turret_phobos(
+    guard_aa_rate: &str,
+    rof: u32,
+    has_turret: bool,
+    phobos: bool,
+) -> RuleSet {
     RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(&format!(
-        "[Guard]\nRate=.030\nAARate={guard_aa_rate}\n\
+        "[General]\nPhobos={}\n\
+         [Guard]\nRate=.030\nAARate={guard_aa_rate}\n\
          [Sticky]\nRate=.016\nAARate=.016\n\
          [Attack]\nRate=.016\nAARate=.016\n\
          [BuildingTypes]\n0=DEF\n1=TDEF\n2=EMPDEF\n3=AADEF\n4=PDEF\n5=HUT\n6=DEPOT\n\
-         7=FACTORY\n8=SHED\n\
+         7=FACTORY\n8=SHED\n9=DFIRE\n10=DFIRE_ONCE\n11=DFIRE_ILL\n\
          [DEF]\nStrength=1000\nArmor=concrete\nFoundation=1x1\nPrimary=Gun\n\
          CanPassiveAquire=no\nTurret={has_turret}\n\
+         [DFIRE]\nStrength=1000\nArmor=concrete\nFoundation=1x1\nPrimary=SlowGun\n\
+         CanPassiveAquire=no\nDeployFire=yes\nDeployFireWeapon=0\nDeployFireDelay=3\n\
+         [DFIRE_ONCE]\nStrength=1000\nArmor=concrete\nFoundation=1x1\nPrimary=OnceGun\n\
+         CanPassiveAquire=no\nDeployFire=yes\nDeployFireWeapon=0\nDeployFireDelay=3\n\
+         [DFIRE_ILL]\nStrength=1000\nArmor=concrete\nFoundation=1x1\nPrimary=SlowGun\n\
+         CanPassiveAquire=no\nCanBeOccupied=yes\nDeployFire=yes\nDeployFireWeapon=0\nDeployFireDelay=3\n\
          [TDEF]\nImage=TDEFART\nStrength=1000\nArmor=concrete\nFoundation=1x1\nPrimary=Gun\n\
          Turret=yes\nROT=5\n\
          [EMPDEF]\nStrength=1000\nArmor=concrete\nFoundation=1x1\nPrimary=Gun\nEMPulseCannon=yes\n\
@@ -80,11 +100,14 @@ fn rules_with_turret(guard_aa_rate: &str, rof: u32, has_turret: bool) -> RuleSet
          [FACTORY]\nStrength=1000\nArmor=wood\nFoundation=2x2\nWeaponsFactory=yes\n\
          HasStupidGuardMode=no\n\
          [SHED]\nStrength=1000\nArmor=wood\nFoundation=1x1\n\
+         [SlowGun]\nDamage=10\nROF=200\nRange=6\nProjectile=Shell\nWarhead=AP\n\
+         [OnceGun]\nDamage=10\nROF=200\nRange=6\nProjectile=Shell\nWarhead=AP\nFireOnce=yes\n\
          [Gun]\nDamage=10\nROF={rof}\nRange=6\nProjectile=Shell\nWarhead=AP\n\
          [Flak]\nDamage=10\nROF={rof}\nRange=6\nProjectile=FlakShell\nWarhead=AP\n\
          [Shell]\nAG=yes\n\
          [FlakShell]\nAA=yes\nAG=no\n\
-         [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n"
+         [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        phobos
     )))
     .unwrap()
 }
@@ -125,8 +148,13 @@ pub(super) fn mission_of(name: &str) -> MissionId {
 /// The row's mission (+0xAC) and status (+0xBC), with the oracle's start
 /// frame, timer and a clear `+0x6DD`.
 fn set_mission(sim: &mut Simulation, id: u64, mission: MissionId, status: u32) {
-    let entity = sim.test_parts_mut().substrate.entities.get_mut(id).unwrap();
-    entity.mission.apply_test_fixture(MissionTestFixture {
+    let (entity, mut hot) = sim
+        .test_parts_mut()
+        .substrate
+        .entities
+        .hot_slot_mut_for_test(id)
+        .unwrap();
+    hot.mission_mut().apply_test_fixture(MissionTestFixture {
         current: mission,
         suspended: MissionId::NONE,
         queued: MissionId::NONE,
@@ -140,11 +168,11 @@ fn set_mission(sim: &mut Simulation, id: u64, mission: MissionId, status: u32) {
 }
 
 pub(super) fn aim_at(sim: &mut Simulation, id: u64, target: u64) {
-    sim.test_parts_mut().substrate
+    sim.test_parts_mut()
+        .substrate
         .entities
-        .get_mut(id)
+        .attack_target_mut_for_test(id)
         .unwrap()
-        .attack_target
         .set_for_test(Some(TargetKind::Entity(target)));
 }
 
@@ -210,12 +238,7 @@ fn set_target_matches_the_original() {
         )
         .unwrap();
         assert_eq!(
-            sim.test_parts().substrate
-                .entities
-                .get(building)
-                .unwrap()
-                .attack_target
-                .target(),
+            sim.test_parts().substrate.entities.attack_target_of(building),
             row["target"].as_str().map(|_| TargetKind::Entity(target)),
             "{name}"
         );
@@ -265,13 +288,7 @@ fn enter_idle_mode_matches_the_unlimbo_rows() {
         let (mut sim, _, _) = fixture(&rules, "DEF", (15, 5));
         let building = sim.spawn_object_limbo_at_height("DEF", "Americans", 7, 7, 0, 0, &rules)
         .unwrap();
-        let before = sim
-            .test_parts().substrate
-            .entities
-            .get(building)
-            .unwrap()
-            .mission
-            .clone();
+        let before = sim.test_parts().substrate.entities.mission(building).unwrap();
         assert_eq!(before.current(), MissionId::NONE, "{name}");
         assert_eq!(before.queued(), MissionId::NONE, "{name}");
         let initial = input["args"][0] != 0;
@@ -320,7 +337,8 @@ fn enter_idle_mode_matches_the_unlimbo_rows() {
         };
         assert!(!returned, "{name}");
         let int = |key: &str| i32::try_from(row[key].as_i64().unwrap()).unwrap();
-        let entity = sim.test_parts().substrate.entities.get(building).unwrap();
+        let (entity, hot) = sim.test_parts().substrate.entities.get_with_hot(building).unwrap();
+        let mission = hot.mission();
         assert_eq!(entity.building_body_state(), Some(int("bstate")), "{name}");
         assert_eq!(
             entity.queued_building_body_state(),
@@ -328,46 +346,149 @@ fn enter_idle_mode_matches_the_unlimbo_rows() {
             "{name}"
         );
         assert_eq!(
-            entity.mission.current(),
+            mission.current(),
             mission_of(row["mission"].as_str().unwrap()),
             "{name}"
         );
         let queued = row["queued"]
             .as_str()
             .map_or_else(|| MissionId::from_raw(int("queued")), mission_of);
-        assert_eq!(entity.mission.queued(), queued, "{name}");
+        assert_eq!(mission.queued(), queued, "{name}");
         assert_eq!(
             i32::from(ready_latch(&sim, building)),
             int("ready"),
             "{name}"
         );
         assert_eq!(
-            entity.mission.handler_state(),
+            mission.handler_state(),
             before.handler_state(),
             "{name}"
         );
         assert_eq!(
-            entity.mission.dispatch_timer(),
+            mission.dispatch_timer(),
             before.dispatch_timer(),
             "{name}"
         );
     }
 
     let (mut sim, building, _) = fixture(&rules, "DEF", (15, 5));
-    let entity = sim.test_parts().substrate.entities.get(building).unwrap();
-    assert_eq!(entity.mission.current(), MissionId::NONE);
-    assert_eq!(entity.mission.queued(), mission_of("guard"));
+    let (entity, hot) = sim.test_parts().substrate.entities.get_with_hot(building).unwrap();
+    assert_eq!(hot.mission().current(), MissionId::NONE);
+    assert_eq!(hot.mission().queued(), mission_of("guard"));
     assert_eq!(entity.building_body_state(), Some(1));
     assert_eq!(ready_latch(&sim, building), 1);
     let session = &mut sim.test_parts_mut().session;
     session.set_binary_frame_for_test(session.binary_frame() + 1);
     object_ai_visit(&mut sim, building, &rules);
-    let entity = sim.test_parts().substrate.entities.get(building).unwrap();
-    assert_eq!(entity.mission.current(), mission_of("guard"));
-    assert_eq!(entity.mission.queued(), MissionId::NONE);
-    let timer = entity.mission.dispatch_timer();
+    let mission = sim.test_parts().substrate.entities.mission(building).unwrap();
+    assert_eq!(mission.current(), mission_of("guard"));
+    assert_eq!(mission.queued(), MissionId::NONE);
+    let timer = mission.dispatch_timer();
     assert_eq!(timer.start_frame(), sim.test_parts().session.binary_frame() as i32);
     assert!((14..=16).contains(&timer.delay()), "Guard's AARate delay");
+}
+
+/// Phobos `BuildingTypeExt::GuardRetryDelay` (`Ext/BuildingType/Body.cpp:258`)
+/// through the hooked armed Guard return (`Ext/Building/Hooks.cpp:1284..1293`,
+/// hook `0x4496FB`): a set type key answers the retry frames directly, a range
+/// drawing its own jitter and a single value drawing nothing;
+/// `[General] BuildingGuardRetryDelay` answers for a type that leaves the key
+/// unset. Both replace the stock `AARate` delay and its `Random(0, 2)` draw.
+/// A `Phobos=no` game leaves the keys dormant and keeps the stock path.
+#[test]
+fn guard_retry_delay_replaces_the_aarate_delay() {
+    let retry_rules = |type_key: &str, general_key: &str| {
+        RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(&format!(
+            "[General]\n{general_key}\
+             [Guard]\nRate=.030\nAARate=.016\n\
+             [BuildingTypes]\n0=DEF\n1=SHED\n\
+             [DEF]\nStrength=1000\nArmor=concrete\nFoundation=1x1\nPrimary=Gun\n\
+             CanPassiveAquire=no\n{type_key}\
+             [SHED]\nStrength=1000\nArmor=wood\nFoundation=1x1\n\
+             [Gun]\nDamage=10\nROF=20\nRange=6\nProjectile=Shell\nWarhead=AP\n\
+             [Shell]\nAG=yes\n\
+             [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n"
+        )))
+        .unwrap()
+    };
+    let run = |rules: &RuleSet| {
+        let (mut sim, building, _) = fixture(rules, "DEF", (15, 5));
+        set_mission(&mut sim, building, mission_of("guard"), 0);
+        *sim.test_parts_mut().scenario_rng = SimRng::new(4);
+        let mut ctx = crate::sim::world::ObjectAiCtx::default();
+        let (visit, draws) = crate::sim::rng::trace_draws(|| {
+            let __tp = sim.test_parts_owners_mut();
+            mission_guard(
+                __tp.substrate,
+                &*__tp.interner,
+                &*__tp.terrain_objects,
+                &*__tp.session,
+                __tp.scenario_rng,
+                __tp.main_rng,
+                &*__tp.fog,
+                &*__tp.house_alliances,
+                __tp.lifecycle_test_events,
+                __tp.sound_events,
+                &*__tp.houses,
+                &*__tp.map,
+                &*__tp.super_weapons,
+                &*__tp.ares_tunnels,
+                building,
+                rules,
+                &mut ctx,
+            )
+        });
+        sim.apply_call_follow_ups(rules, &mut ctx.effects);
+        let delay = match visit {
+            GuardVisit::Done(delay) => delay,
+            GuardVisit::RateTail => panic!("armed Guard must return its retry delay"),
+        };
+        (delay, draws.len())
+    };
+
+    let ranged_rules = retry_rules("GuardRetryDelay=10,12\n", "");
+    assert!(ranged_rules.phobos(), "the type key opens Phobos");
+    assert_eq!(
+        ranged_rules
+            .object("DEF")
+            .unwrap()
+            .guard_retry_delay()
+            .map(|delay| (delay.low, delay.high, delay.values)),
+        Some((10, 12, 2))
+    );
+    let (ranged, drew) = run(&ranged_rules);
+    assert!(
+        (10..=12).contains(&ranged),
+        "a ranged type key draws its own frames: {ranged}"
+    );
+    assert!(
+        drew > 0,
+        "a ranged type key draws the Scenario RNG (delay {ranged})"
+    );
+    let (single, no_draw) = run(&retry_rules("GuardRetryDelay=7\n", ""));
+    assert_eq!(single, 7, "a single type value answers directly");
+    assert_eq!(no_draw, 0, "the stock `Random(0, 2)` draw is skipped");
+    let (fallback, no_draw) = run(&retry_rules("", "BuildingGuardRetryDelay=5\n"));
+    assert_eq!(
+        fallback, 5,
+        "[General] answers for a type that leaves the key unset"
+    );
+    assert_eq!(no_draw, 0, "the fallback also skips the stock draw");
+    let (type_wins, _) = run(&retry_rules(
+        "GuardRetryDelay=7\n",
+        "BuildingGuardRetryDelay=5\n",
+    ));
+    assert_eq!(type_wins, 7, "the BuildingType key wins over [General]");
+
+    let (stock, drew) = run(&retry_rules(
+        "GuardRetryDelay=7\n",
+        "Phobos=no\nBuildingGuardRetryDelay=5\n",
+    ));
+    assert!(
+        (14..=16).contains(&stock),
+        "Phobos=no keeps the AARate delay: {stock}"
+    );
+    assert!(drew > 0, "Phobos=no keeps the stock Scenario draw");
 }
 
 fn object_ai_visit(sim: &mut Simulation, id: u64, rules: &RuleSet) {
@@ -402,12 +523,10 @@ fn the_update_tail_drops_a_target_out_of_range() {
     ) };
     sim.apply_call_follow_ups_for_test(&rules);
     assert!(
-        sim.test_parts().substrate
+        sim.test_parts()
+            .substrate
             .entities
-            .get(building)
-            .unwrap()
-            .attack_target
-            .target()
+            .attack_target_of(building)
             .is_none()
     );
 
@@ -434,12 +553,10 @@ fn the_update_tail_drops_a_target_out_of_range() {
     ) };
     sim.apply_call_follow_ups_for_test(&rules);
     assert!(
-        sim.test_parts().substrate
+        sim.test_parts()
+            .substrate
             .entities
-            .get(building)
-            .unwrap()
-            .attack_target
-            .target()
+            .attack_target_of(building)
             .is_some()
     );
 }
@@ -564,18 +681,19 @@ fn building_dispatch_cadence_matches_the_original() {
             assert_eq!(u64::from(sim.test_parts().session.binary_frame() - start), k, "{name}");
 
             let at = format!("{name} frame {k}");
-            let entity = sim.test_parts().substrate.entities.get(building).unwrap();
+            let (_, hot) = sim.test_parts().substrate.entities.get_with_hot(building).unwrap();
+            let mission = hot.mission();
             assert_eq!(
-                entity.mission.current(),
+                mission.current(),
                 mission_of(frame["mission"].as_str().unwrap()),
                 "{at} mission"
             );
             // An order the frame's tail executed is the next frame's start in
             // the oracle, which records this frame before it.
             if !matches!(events.get(&(k + 1)), Some(Event::Order)) {
-                assert_eq!(entity.mission.queued(), MissionId::NONE, "{at} queue");
+                assert_eq!(mission.queued(), MissionId::NONE, "{at} queue");
                 assert_eq!(
-                    entity.attack_target.target().is_some(),
+                    hot.attack_target().target().is_some(),
                     frame["target"].is_string(),
                     "{at} target"
                 );
@@ -585,7 +703,7 @@ fn building_dispatch_cadence_matches_the_original() {
                 frame["ready"].as_u64().unwrap(),
                 "{at} +0x6DD"
             );
-            let timer = entity.mission.dispatch_timer();
+            let timer = mission.dispatch_timer();
             let rust_timer = (
                 i64::from(timer.start_frame()) - base,
                 i64::from(timer.delay()),
@@ -608,12 +726,11 @@ fn building_dispatch_cadence_matches_the_original() {
                 .any(|event| event.attacker_id == building);
             if shot {
                 let rof = input["rof"].as_i64().unwrap() as i32;
-                sim.test_parts_mut().substrate
+                sim.test_parts_mut()
+                    .substrate
                     .entities
-                    .get_mut(building)
+                    .rearm_timer_mut_for_test(building)
                     .unwrap()
-                    .seldom
-                    .rearm_timer
                     .start((base + k as i64) as i32, rof);
             }
             let native_shot = events.iter().any(|event| event[0] == "fire_at");
@@ -1045,11 +1162,11 @@ fn turret_building_opens_slot_9_and_holds_the_frame_of_its_heading() {
     // North is bucket 0, east bucket 8: table entries 28 and 20.
     assert_eq!(held(&sim), (28, 0));
     let frame = sim.test_parts().session.binary_frame();
-    sim.test_parts_mut().substrate
+    sim.test_parts_mut()
+        .substrate
         .entities
-        .get_mut(id)
+        .body_facing_mut_for_test(id)
         .unwrap()
-        .body_facing
         .snap(0x4000, frame);
     { let __h_0_object_placement_scope_depth = sim.object_placement_scope_depth(); let __tp = sim.test_parts_owners_mut(); update_animation(
         __h_0_object_placement_scope_depth,
@@ -1078,4 +1195,207 @@ fn turret_building_opens_slot_9_and_holds_the_frame_of_its_heading() {
         &rules,
     ) };
     assert_eq!(held(&sim), (20, 0));
+}
+
+/// Building `DeployFire` through the production frame: Mission_Unload picks
+/// the building's own cell, fires `DeployFireWeapon`, and stays in Unload with
+/// the explicit `DeployFireDelay` (3 here) as the next dispatch delay, instead
+/// of stock's Queue_Mission(Guard).
+#[test]
+fn building_deploy_fire_shoots_its_cell_and_stays_in_unload() {
+    let rules = deploy_fire_rules();
+    assert!(
+        rules.object("DFIRE").unwrap().deploy_fire,
+        "DFIRE DeployFire read"
+    );
+    let (mut sim, building, _target) = fixture(&rules, "DFIRE", (8, 5));
+    set_mission(
+        &mut sim,
+        building,
+        MissionId::from_known(MissionType::Unload),
+        0,
+    );
+    sim.test_parts_mut().fire_events.clear_for_test();
+    sim.advance_tick(&[], Some(&rules), None, None, 67);
+    assert!(
+        sim.test_parts()
+            .fire_events
+            .iter()
+            .any(|event| event.attacker_id == building),
+        "DeployFire fires its weapon"
+    );
+    let (_, hot) = sim
+        .test_parts()
+        .substrate
+        .entities
+        .get_with_hot(building)
+        .unwrap();
+    let mission = hot.mission();
+    assert_eq!(
+        mission.current(),
+        MissionId::from_known(MissionType::Unload),
+        "a normal shot stays in Unload and retries"
+    );
+    assert_eq!(
+        mission.queued(),
+        MissionId::NONE,
+        "the hook skips stock's Guard queue"
+    );
+    assert_eq!(
+        mission.dispatch_timer().delay(),
+        3,
+        "DeployFireDelay is used"
+    );
+}
+
+#[test]
+fn building_deploy_fire_retries_after_the_delay() {
+    let rules = deploy_fire_rules();
+    let (mut sim, building, _target) = fixture(&rules, "DFIRE", (8, 5));
+    set_mission(
+        &mut sim,
+        building,
+        MissionId::from_known(MissionType::Unload),
+        0,
+    );
+    sim.advance_tick(&[], Some(&rules), None, None, 67);
+
+    // The returned 3 schedules the next dispatch; a cooling weapon fires
+    // nothing and returns the same delay, still in Unload.
+    sim.test_parts_mut().fire_events.clear_for_test();
+    sim.advance_tick(&[], Some(&rules), None, None, 68);
+    sim.advance_tick(&[], Some(&rules), None, None, 69);
+    sim.advance_tick(&[], Some(&rules), None, None, 70);
+    assert!(
+        sim.test_parts()
+            .fire_events
+            .iter()
+            .all(|event| event.attacker_id != building),
+        "a cooling weapon does not fire again"
+    );
+    let (_, hot) = sim
+        .test_parts()
+        .substrate
+        .entities
+        .get_with_hot(building)
+        .unwrap();
+    let mission = hot.mission();
+    assert_eq!(
+        mission.current(),
+        MissionId::from_known(MissionType::Unload),
+        "a retry stays in Unload"
+    );
+    assert_eq!(
+        mission.queued(),
+        MissionId::NONE,
+        "the retry does not queue Guard"
+    );
+    assert_eq!(
+        mission.dispatch_timer().delay(),
+        3,
+        "DeployFireDelay is used"
+    );
+}
+
+#[test]
+fn building_deploy_fire_command_enters_unload() {
+    let rules = deploy_fire_rules();
+    let (mut sim, building, _target) = fixture(&rules, "DFIRE", (8, 5));
+    sim.test_parts_mut()
+        .substrate
+        .entities
+        .get_mut(building)
+        .unwrap()
+        .set_building_online_for_test(true);
+    let owner = sim.entities().get(building).unwrap().owner();
+    let command = CommandEnvelope::new(
+        owner,
+        sim.test_parts().session.tick() + 1,
+        Command::DeployMcv {
+            entity_id: building,
+        },
+    );
+    sim.advance_tick(&[command], Some(&rules), None, None, 66);
+    sim.advance_tick(&[], Some(&rules), None, None, 67);
+    let mission = sim
+        .test_parts()
+        .substrate
+        .entities
+        .mission(building)
+        .unwrap();
+    assert_eq!(
+        mission.current(),
+        MissionId::from_known(MissionType::Unload),
+        "the Deploy command enters Unload"
+    );
+}
+
+#[test]
+fn building_deploy_fire_once_forces_guard() {
+    let rules = deploy_fire_rules();
+    let (mut sim, building, _target) = fixture(&rules, "DFIRE_ONCE", (8, 5));
+    set_mission(
+        &mut sim,
+        building,
+        MissionId::from_known(MissionType::Unload),
+        0,
+    );
+    sim.advance_tick(&[], Some(&rules), None, None, 67);
+    let mission = sim
+        .test_parts()
+        .substrate
+        .entities
+        .mission(building)
+        .unwrap();
+    assert_eq!(
+        mission.current(),
+        MissionId::from_known(MissionType::Guard),
+        "a successful FireOnce shot forces Guard"
+    );
+}
+
+#[test]
+fn building_deploy_fire_illegal_forces_guard() {
+    let rules = deploy_fire_rules();
+    let (mut sim, building, _target) = fixture(&rules, "DFIRE_ILL", (8, 5));
+    set_mission(
+        &mut sim,
+        building,
+        MissionId::from_known(MissionType::Unload),
+        0,
+    );
+    sim.advance_tick(&[], Some(&rules), None, None, 67);
+    let mission = sim
+        .test_parts()
+        .substrate
+        .entities
+        .mission(building)
+        .unwrap();
+    assert_eq!(
+        mission.current(),
+        MissionId::from_known(MissionType::Guard),
+        "an ILLEGAL weapon index forces Guard"
+    );
+}
+
+#[test]
+fn building_deploy_fire_stays_off_without_phobos() {
+    let rules = rules_with_turret_phobos(".016", 20, false, false);
+    assert!(!rules.phobos(), "explicit Phobos=no");
+    let (mut sim, building, _target) = fixture(&rules, "DFIRE", (8, 5));
+    set_mission(
+        &mut sim,
+        building,
+        MissionId::from_known(MissionType::Unload),
+        0,
+    );
+    sim.test_parts_mut().fire_events.clear_for_test();
+    sim.advance_tick(&[], Some(&rules), None, None, 67);
+    assert!(
+        !sim.test_parts()
+            .fire_events
+            .iter()
+            .any(|event| event.attacker_id == building),
+        "the stock unload arm leaves the weapon silent"
+    );
 }

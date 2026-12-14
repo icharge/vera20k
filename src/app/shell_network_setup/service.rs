@@ -1830,7 +1830,7 @@ fn auto_accept(
 }
 
 /// VERA's room tells a guest once, and again each time the host switches
-/// it, that the room waits for the guest's own ready star
+/// it, that the room waits for the guest's own Accept
 /// (`VERA:RoomManualReady`): its guests do not accept by themselves.
 fn tell_ready_mode(
     renderer: &RendererState,

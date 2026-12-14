@@ -11,6 +11,9 @@
 //! - Part of sim/ — depends on sim/movement/locomotor (MovementLayer).
 //! - sim/ NEVER depends on render/, ui/, audio/, net/.
 
+#[path = "occupancy_scan.rs"]
+mod scan;
+
 use std::collections::BTreeSet;
 
 use crate::map::entities::EntityCategory;
@@ -179,11 +182,12 @@ pub(crate) fn air_spatial_query_bucket_order(
 /// [`entity_layer`]: crate::sim::world::entity_layer
 pub(crate) fn cell_list_layer_for_entity(
     entity: &GameEntity,
+    status: crate::sim::entity_store::HotStatus,
     terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
 ) -> Option<MovementLayer> {
-    (crate::sim::world::entity_layer(entity, terrain, None)
+    (crate::sim::world::entity_layer(entity, status, terrain, None)
         == crate::sim::world::display_layers::DisplayLayer::GROUND)
-        .then_some(if entity.on_bridge() {
+        .then_some(if status.on_bridge() {
             MovementLayer::Bridge
         } else {
             MovementLayer::Ground
@@ -208,7 +212,7 @@ pub(crate) fn infantry_raw_occupation_mask(sub_x: SimFixed, sub_y: SimFixed) -> 
 /// These bytes and infantry owner identities are authoritative state. Bit
 /// producers still use native destructive OR/clear semantics; owner identity is
 /// the separate `InfantryOwnerIndex`/`AltInfantryOwnerIndex` projection.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RawCellOccupation {
     ground: u8,
     deck: u8,
@@ -216,14 +220,71 @@ pub(crate) struct RawCellOccupation {
     ground_infantry_owner: Option<InternedId>,
     #[serde(default)]
     deck_infantry_owner: Option<InternedId>,
+    /// VERA (Fix Original Gameplay Bugs, Phobos's `CellExt::InfantryCount`):
+    /// the ground plane's infantry Marks less its infantry Clears, which only
+    /// a grid that resets on it reads
+    /// ([`RawCellOccupationGrid::follow_owner_reset_rule`]). Never saved,
+    /// compared, printed or hashed: a load rebuilds it from the infantry
+    /// standing on the map ([`RawCellOccupationGrid::rebuild_infantry_counts`]).
+    #[serde(skip)]
+    ground_infantry_count: i32,
 }
+
+/// The saved fields, without the infantry count.
+impl std::fmt::Debug for RawCellOccupation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawCellOccupation")
+            .field("ground", &self.ground)
+            .field("deck", &self.deck)
+            .field("ground_infantry_owner", &self.ground_infantry_owner)
+            .field("deck_infantry_owner", &self.deck_infantry_owner)
+            .finish()
+    }
+}
+
+/// The saved fields, without the infantry count.
+impl PartialEq for RawCellOccupation {
+    fn eq(&self, other: &Self) -> bool {
+        (
+            self.ground,
+            self.deck,
+            self.ground_infantry_owner,
+            self.deck_infantry_owner,
+        ) == (
+            other.ground,
+            other.deck,
+            other.ground_infantry_owner,
+            other.deck_infantry_owner,
+        )
+    }
+}
+
+impl Eq for RawCellOccupation {}
 
 impl RawCellOccupation {
     /// One plane of an object's Mark (`put`) or Clear: Mark ORs `mask` into
     /// the byte and stores the object's owner index beside it; Clear removes
     /// `mask` and resets the owner once functional sub-cells 2..4 (`0x1C`) are
     /// clear. Bits 0/1 do not retain it.
-    fn write(&mut self, layer: MovementLayer, mask: u8, owner: Option<InternedId>, put: bool) {
+    ///
+    /// An infantryman's write (`infantry`) keeps the ground plane's count,
+    /// as Phobos's hooks `0x52182A` (Mark) and `0x5218C2` (Clear) do. With
+    /// `reset_on_count` a Clear that takes it to 0 resets the owner too: a
+    /// tree's bits (`0x04|0x08|0x10`) no longer keep it after the last man
+    /// left.
+    fn write(
+        &mut self,
+        layer: MovementLayer,
+        mask: u8,
+        owner: Option<InternedId>,
+        put: bool,
+        infantry: bool,
+        reset_on_count: bool,
+    ) {
+        // As in Phobos, only the ground plane counts. A Clear on another
+        // plane than its Mark (the deck needs the bridge bit only on Mark)
+        // leaves the count one high, at the same hooks as Phobos's.
+        let count = infantry && layer == MovementLayer::Ground;
         let (bits, retained_owner) = match layer {
             MovementLayer::Ground => (&mut self.ground, &mut self.ground_infantry_owner),
             MovementLayer::Bridge => (&mut self.deck, &mut self.deck_infantry_owner),
@@ -232,9 +293,16 @@ impl RawCellOccupation {
         if put {
             *bits |= mask;
             *retained_owner = owner;
+            if count {
+                self.ground_infantry_count = self.ground_infantry_count.wrapping_add(1);
+            }
         } else {
             *bits &= !mask;
-            if *bits & 0x1C == 0 {
+            let last_man_left = count && {
+                self.ground_infantry_count = self.ground_infantry_count.wrapping_sub(1);
+                reset_on_count && self.ground_infantry_count == 0
+            };
+            if *bits & 0x1C == 0 || last_man_left {
                 *retained_owner = None;
             }
         }
@@ -355,6 +423,13 @@ pub struct RawCellOccupationGrid {
     writes: u64,
     #[serde(skip)]
     entry_dirty: EntryCellTouchLog,
+    /// VERA: whether an infantryman's Clear resets his cell's owner on its
+    /// ground infantry count
+    /// ([`crate::rules::ruleset::RuleSet::counts_cell_infantry_for_owner_reset`],
+    /// set with the rules by `Simulation::resolve_type_handles`). Never saved,
+    /// compared or printed.
+    #[serde(skip)]
+    counts_infantry: bool,
 }
 
 impl std::fmt::Debug for RawCellOccupationGrid {
@@ -465,6 +540,9 @@ impl RawCellOccupationGrid {
         owner: Option<InternedId>,
         put: bool,
     ) {
+        // Only an infantryman's writes name an owner (an anim's are -1).
+        let infantry = owner.is_some();
+        let reset = self.counts_infantry;
         match key {
             RawCellKey::Real(x, y) if put => {
                 if mask != 0 && matches!(layer, MovementLayer::Ground | MovementLayer::Bridge) {
@@ -472,16 +550,83 @@ impl RawCellOccupationGrid {
                     self.entry_dirty.note(x, y);
                     self.cells
                         .get_or_insert_with((x, y), Default::default)
-                        .write(layer, mask, owner, true);
+                        .write(layer, mask, owner, true, infantry, reset);
                 }
             }
             RawCellKey::Real(x, y) => {
                 self.writes = self.writes.wrapping_add(1);
                 self.entry_dirty.note(x, y);
-                self.update_and_prune(x, y, |cell| cell.write(layer, mask, None, false));
+                self.update_and_prune(x, y, |cell| {
+                    cell.write(layer, mask, None, false, infantry, reset)
+                });
             }
-            RawCellKey::Dummy => self.dummy_mut().write(layer, mask, owner, put),
+            RawCellKey::Dummy => self
+                .dummy_mut()
+                .write(layer, mask, owner, put, infantry, reset),
         }
+    }
+
+    /// Whether an infantryman's Clear that leaves his cell's ground plane
+    /// without infantry resets its owner ([`RawCellOccupation`]'s count).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts_infantry(&self) -> bool {
+        self.counts_infantry
+    }
+
+    /// Reset (or not) a cell's owner on its count, as the game's rules ask
+    /// ([`crate::rules::ruleset::RuleSet::counts_cell_infantry_for_owner_reset`]).
+    pub(crate) fn follow_owner_reset_rule(&mut self, rules: &crate::rules::ruleset::RuleSet) {
+        self.counts_infantry = rules.counts_cell_infantry_for_owner_reset();
+    }
+
+    /// Rebuild every cell's ground infantry count after a load, which does
+    /// not save it: one for each ground-plane Mark an infantryman on the map
+    /// holds, as `marks` lists them (cells with no entry count none). A cell
+    /// a Mark names but the save has no entry for is left out: its Mark
+    /// would have kept an entry.
+    pub fn rebuild_infantry_counts(&mut self, marks: impl IntoIterator<Item = RawCellKey>) {
+        self.cells
+            .for_each_value_mut_transient(|cell| cell.ground_infantry_count = 0);
+        self.dummy.ground_infantry_count = 0;
+        for key in marks {
+            let cell = match key {
+                RawCellKey::Real(x, y) => self.cells.get_mut(&(x, y)),
+                RawCellKey::Dummy => Some(&mut self.dummy),
+            };
+            if let Some(cell) = cell {
+                cell.ground_infantry_count = cell.ground_infantry_count.wrapping_add(1);
+            }
+        }
+    }
+
+    /// Cells whose ground infantry count differs from `marks`, the Marks
+    /// [`Self::rebuild_infantry_counts`] would count: `(cell, count, marks)`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn infantry_count_mismatches(
+        &self,
+        marks: impl IntoIterator<Item = RawCellKey>,
+    ) -> Vec<((u16, u16), i32, i32)> {
+        let mut rebuilt = self.clone();
+        rebuilt.rebuild_infantry_counts(marks);
+        self.cells
+            .iter()
+            .filter_map(|((x, y), cell)| {
+                let expected = rebuilt.cells.get(&(x, y))?.ground_infantry_count;
+                (cell.ground_infantry_count != expected).then_some((
+                    (x, y),
+                    cell.ground_infantry_count,
+                    expected,
+                ))
+            })
+            .collect()
+    }
+
+    /// A cell's ground infantry count, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ground_infantry_count(&self, rx: u16, ry: u16) -> Option<i32> {
+        self.cells
+            .get(&(rx, ry))
+            .map(|cell| cell.ground_infantry_count)
     }
 
     pub(crate) fn retain_process_dummy_from(&mut self, live: &Self) {
@@ -591,7 +736,8 @@ impl RawCellOccupationGrid {
     /// Native: `InfantryClass::UnmarkCellOccupancy` @ `0x00521850` (vtable
     /// `+0xF4`, `0x007EB14C`) resets the selected owner to `0xFFFFFFFF` only
     /// once `byte & 0x1C == 0`, i.e. after functional sub-cells 2..4 are all
-    /// clear. Bits 0/1 do not retain it.
+    /// clear. Bits 0/1 do not retain it. Named without an owner, this Clear
+    /// leaves the infantry count of Fix Original Gameplay Bugs alone.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn clear_ground_infantry(&mut self, rx: u16, ry: u16, mask: u8) {
         let key = RawCellKey::Real(rx, ry);
@@ -699,7 +845,9 @@ impl HiddenOccupationGrid {
         }
     }
 
-    /// Apply the post-object-list enter contribution for one building.
+    /// Apply the building's contribution. Return every cell we visited,
+    /// including any explicit additions or removals, so the caller can
+    /// invalidate the sleep decisions that read those cells.
     /// `ares` is the caller's `rules.ares_form()`, for the guarded decrement.
     pub(crate) fn enter_building(
         &mut self,
@@ -708,27 +856,31 @@ impl HiddenOccupationGrid {
         profile: crate::rules::object_type::BuildingHiddenOccupancyProfile,
         map_size: Option<(u16, u16)>,
         ares: bool,
-    ) -> bool {
+    ) -> Option<BTreeSet<(u16, u16)>> {
         if !profile.can_hide_things {
-            return false;
+            return None;
         }
 
-        for cell in hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size) {
+        let mut affected =
+            hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size);
+        for &cell in &affected {
             self.increment(cell);
         }
         for slot in 0..crate::rules::object_type::HIDDEN_OCCUPY_SLOT_COUNT {
             if let Some(offset) = profile.add_occupy[slot]
                 && let Some(cell) = hidden_offset_cell(origin, offset, map_size)
             {
+                affected.insert(cell);
                 self.increment(cell);
             }
             if let Some(offset) = profile.remove_occupy[slot]
                 && let Some(cell) = hidden_offset_cell(origin, offset, map_size)
             {
+                affected.insert(cell);
                 self.decrement_guarded(cell, ares);
             }
         }
-        true
+        Some(affected)
     }
 
     /// Reverse the post-object-list contribution for one building. RemoveOccupy
@@ -741,20 +893,23 @@ impl HiddenOccupationGrid {
         profile: crate::rules::object_type::BuildingHiddenOccupancyProfile,
         map_size: Option<(u16, u16)>,
         ares: bool,
-    ) -> bool {
+    ) -> Option<BTreeSet<(u16, u16)>> {
         if !profile.can_hide_things {
-            return false;
+            return None;
         }
 
-        for cell in hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size) {
+        let mut affected =
+            hidden_diagonal_cells(origin, foundation, profile.occupy_height, map_size);
+        for &cell in &affected {
             self.decrement_guarded(cell, ares);
         }
         for offset in profile.add_occupy.into_iter().flatten() {
             if let Some(cell) = hidden_offset_cell(origin, offset, map_size) {
+                affected.insert(cell);
                 self.decrement_guarded(cell, ares);
             }
         }
-        true
+        Some(affected)
     }
 
     fn increment(&mut self, cell: (u16, u16)) {
@@ -1212,6 +1367,8 @@ impl CellOccupancy {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct OccupancyGrid {
     cells: CellMap<CellOccupancy>,
+    #[serde(skip)]
+    targets: scan::TargetGrid,
     /// VERA-only: the emptied list of a cell an object last left, kept for
     /// the next vacant cell an object enters, so a cell crossing and a
     /// blocked mover's lift and put-back free and allocate nothing. Always
@@ -1345,6 +1502,7 @@ impl OccupancyGrid {
             }
         }
         self.entry_dirty.mark_all();
+        self.targets = scan::TargetGrid::default();
         self.synced_layout = Some(entities.slot_layout_version());
         self.has_unresolved_slots = false;
         Ok(())
@@ -1392,20 +1550,21 @@ impl OccupancyGrid {
     #[cfg(test)]
     pub fn rebuild(entities: &crate::sim::entity_store::EntityStore) -> Self {
         let mut grid = Self::new();
-        let mut ordered: Vec<&GameEntity> = entities.values().collect();
-        ordered.sort_by_key(|entity| entity.stable_id());
-        for entity in ordered {
+        let mut ordered: Vec<(&GameEntity, crate::sim::entity_store::HotStatus)> =
+            entities.values_with_status().collect();
+        ordered.sort_by_key(|(entity, _)| entity.stable_id());
+        for (entity, status) in ordered {
             // Global storage, native-alive, limbo, and cell-list membership are
             // independent facts. Only an object whose Mark transaction succeeded
             // participates in this rebuilt cache.
-            if !entity.lifecycle.cell_marked() {
+            if !status.cell_marked() {
                 continue;
             }
             // Entities inside transports don't occupy cells.
             if entity.passenger_role().is_inside_transport() {
                 continue;
             }
-            let Some(layer) = cell_list_layer_for_entity(entity, None) else {
+            let Some(layer) = cell_list_layer_for_entity(entity, status, None) else {
                 continue;
             };
             let sid = entity.stable_id();
@@ -1461,6 +1620,7 @@ impl OccupancyGrid {
     pub fn new() -> Self {
         Self {
             cells: CellMap::new(),
+            targets: scan::TargetGrid::default(),
             spare_list: Vec::new(),
             building_entries: 0,
             building_changes: 0,
@@ -1567,6 +1727,7 @@ impl OccupancyGrid {
     ) {
         self.bump_generation();
         self.entry_dirty.note(rx, ry);
+        self.targets.note(rx, ry);
         let is_building = insertion == CellListInsertion::AppendBuilding;
         if is_building {
             self.building_entries = self.building_entries.wrapping_add(1);
@@ -1595,6 +1756,7 @@ impl OccupancyGrid {
     pub fn remove(&mut self, rx: u16, ry: u16, entity_id: u64) {
         self.bump_generation();
         self.entry_dirty.note(rx, ry);
+        self.targets.note(rx, ry);
         let spare = &mut self.spare_list;
         let mut removed_building = false;
         if let Some(occ) = self.cells.get_mut(&(rx, ry)) {
@@ -1632,6 +1794,7 @@ impl OccupancyGrid {
     pub fn remove_on_layer(&mut self, rx: u16, ry: u16, entity_id: u64, layer: MovementLayer) {
         self.bump_generation();
         self.entry_dirty.note(rx, ry);
+        self.targets.note(rx, ry);
         let spare = &mut self.spare_list;
         let mut removed_building = false;
         if let Some(occ) = self.cells.get_mut(&(rx, ry)) {
@@ -1837,12 +2000,14 @@ impl OccupancyGrid {
             building_entries: _,
             building_changes: _,
             generation,
+            targets: _,
             entry_dirty: _,
             synced_layout: _,
             has_unresolved_slots: _,
         } = self;
         cells.sync_into(&mut mirror.cells);
         mirror.generation = *generation;
+        mirror.targets = scan::TargetGrid::default();
         mirror.entry_dirty.mark_all();
         mirror.synced_layout = None;
         mirror.has_unresolved_slots = true;
@@ -1857,10 +2022,12 @@ impl RawCellOccupationGrid {
             dummy,
             writes: _,
             entry_dirty: _,
+            counts_infantry,
         } = self;
         cells.sync_into(&mut mirror.cells);
         mirror.dummy = dummy.clone();
         mirror.entry_dirty.mark_all();
+        mirror.counts_infantry = *counts_infantry;
     }
 }
 
@@ -1912,6 +2079,131 @@ mod tests {
             grid.deck_infantry_owner(7, 9),
             Some(InternedId::from_index(99))
         );
+    }
+
+    /// Rules with Fix Original Gameplay Bugs on or off.
+    fn fix_rules(fix: bool) -> crate::rules::ruleset::RuleSet {
+        crate::rules::ruleset::RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+            if fix {
+                "[General]\nFixOriginalBugs=yes\n"
+            } else {
+                "[General]\nFixOriginalBugs=no\n"
+            },
+        ))
+        .unwrap()
+    }
+
+    /// Fix Original Gameplay Bugs: a tree marks some of sub-cells 2..4 (`0x1C`; a retail temperate
+    /// tree's `TemperateOccupationBits=4` is sub-cell 4, `0x10`), so natively
+    /// an infantryman's Clear (`0x005218C8`) never resets a tree cell's owner
+    /// and no other House's infantry may enter it again. Under Fix Original
+    /// Gameplay Bugs the cell's infantry count resets it once the last man
+    /// left (Phobos's `0x5218C2`); while one is still there, or for an
+    /// anim's Clear, it stays. Off, the count is kept but never read.
+    #[test]
+    fn fix_original_bugs_resets_a_tree_cells_owner_when_its_last_man_leaves() {
+        let tree = crate::sim::terrain_object::terrain_raw_occupation_mask(4);
+        assert_eq!(tree, 0x10);
+        let house = Some(InternedId::from_index(41));
+        let key = RawCellKey::Real(5, 6);
+        let ground = MovementLayer::Ground;
+        for fix in [false, true] {
+            let mut grid = RawCellOccupationGrid::new();
+            grid.follow_owner_reset_rule(&fix_rules(fix));
+            grid.mark_ground(5, 6, tree);
+            // Two men, and between them a MakeInfantry anim's Mark and Clear
+            // (owner -1), which do not count.
+            grid.write_occupant(key, ground, 0x01, house, true);
+            grid.write_occupant(key, ground, 0x01, None, true);
+            grid.write_occupant(key, ground, 0x01, None, false);
+            grid.write_occupant(key, ground, 0x01, house, true);
+            assert_eq!(grid.ground_infantry_count(5, 6), Some(2));
+            grid.write_occupant(key, ground, 0x01, house, false);
+            assert_eq!(
+                grid.ground_infantry_owner(5, 6),
+                house,
+                "fix {fix}: one man left"
+            );
+            grid.write_occupant(key, ground, 0x01, house, false);
+            assert_eq!(grid.ground_bits(5, 6), tree);
+            assert_eq!(
+                grid.ground_infantry_owner(5, 6),
+                if fix { None } else { house },
+                "fix {fix}: the last man left"
+            );
+            // A deck Mark does not count.
+            grid.write_occupant(key, MovementLayer::Bridge, 0x04, house, true);
+            assert_eq!(grid.ground_infantry_count(5, 6), Some(0));
+            // A cell without a tree resets as before either way.
+            grid.write_occupant(RawCellKey::Real(9, 9), ground, 0x04, house, true);
+            grid.write_occupant(RawCellKey::Real(9, 9), ground, 0x04, house, false);
+            assert_eq!(grid.ground_infantry_owner(9, 9), None);
+            assert_eq!(grid.entry_count(), 1);
+            // The count is neither compared, printed nor saved.
+            let mut counted = grid.clone();
+            counted.write_occupant(key, ground, 0x01, house, true);
+            counted.write_occupant(key, ground, 0x01, house, true);
+            let mut fresh = grid.clone();
+            fresh.write_occupant(key, ground, 0x01, house, true);
+            assert_eq!(counted, fresh);
+            assert_eq!(format!("{counted:?}"), format!("{fresh:?}"));
+            assert_eq!(
+                crate::util::save_codec::serialize(&counted).unwrap(),
+                crate::util::save_codec::serialize(&fresh).unwrap()
+            );
+        }
+    }
+
+    /// After a load: the save holds no count and no switch, so a loaded
+    /// grid counts none and resets on none until the rules and the infantry
+    /// on the map rebuild them. A man still in the tree's cell keeps its
+    /// owner; once he leaves, it is free.
+    #[test]
+    fn a_loaded_grid_rebuilds_its_infantry_counts_from_the_marks_held() {
+        let tree = crate::sim::terrain_object::terrain_raw_occupation_mask(4);
+        let house = Some(InternedId::from_index(41));
+        let key = RawCellKey::Real(5, 6);
+        let ground = MovementLayer::Ground;
+        let mut live = RawCellOccupationGrid::new();
+        live.follow_owner_reset_rule(&fix_rules(true));
+        live.mark_ground(5, 6, tree);
+        live.write_occupant(key, ground, 0x01, house, true);
+        live.write_occupant(key, ground, 0x01, house, true);
+        live.write_occupant(RawCellKey::Real(7, 7), ground, 0x08, house, true);
+        assert!(
+            live.infantry_count_mismatches([key, key, RawCellKey::Real(7, 7)])
+                .is_empty()
+        );
+        assert_eq!(
+            live.infantry_count_mismatches([key]),
+            [((5, 6), 2, 1), ((7, 7), 1, 0)]
+        );
+        let saved = crate::util::save_codec::serialize(&live).unwrap();
+        let mut loaded: RawCellOccupationGrid =
+            crate::util::save_codec::deserialize(&saved).unwrap();
+        assert!(!loaded.counts_infantry());
+        assert_eq!(loaded.ground_infantry_count(5, 6), Some(0));
+        loaded.follow_owner_reset_rule(&fix_rules(true));
+        // A Mark the save has no cell for counts nowhere.
+        loaded.rebuild_infantry_counts([key, key, RawCellKey::Real(7, 7), RawCellKey::Real(1, 1)]);
+        assert_eq!(loaded.entry_count(), 2);
+        assert_eq!(loaded.ground_infantry_count(5, 6), Some(2));
+        assert_eq!(loaded.ground_infantry_count(7, 7), Some(1));
+        loaded.write_occupant(key, ground, 0x01, house, false);
+        assert_eq!(
+            loaded.ground_infantry_owner(5, 6),
+            house,
+            "the second man is still there"
+        );
+        loaded.write_occupant(key, ground, 0x01, house, false);
+        assert_eq!(
+            loaded.ground_infantry_owner(5, 6),
+            None,
+            "the last man left"
+        );
+        // A rebuild starts from zero.
+        loaded.rebuild_infantry_counts([]);
+        assert_eq!(loaded.ground_infantry_count(7, 7), Some(0));
     }
 
     #[test]

@@ -1526,8 +1526,8 @@ impl Simulation {
             Command::Scatter { entity_id } => self
                 .substrate
                 .entities
-                .get(entity_id)
-                .map(|entity| (entity_id, entity.on_bridge())),
+                .status(entity_id)
+                .map(|status| (entity_id, status.on_bridge())),
             _ => None,
         };
         // PLACE resolves the completed Factory head before dispatch and may
@@ -1554,7 +1554,7 @@ impl Simulation {
         let placed_building_owner = placed_building_owner.filter(|_| applied);
         let synchronous_deploy = applied
             && matches!(cmd.payload, Command::DeployMcv { entity_id }
-            if self.substrate.entities.get(entity_id).is_none_or(|e| e.death.is_dying()));
+            if self.substrate.entities.status(entity_id).is_none_or(|status| status.is_dying()));
         let spawned_entity = synchronous_deploy
             || placed_building_owner.is_some()
             || applied && matches!(cmd.payload, Command::PlaceProducedMobile { .. })
@@ -1573,8 +1573,8 @@ impl Simulation {
             || scatter_bridge_before.is_some_and(|(id, before)| {
                 self.substrate
                     .entities
-                    .get(id)
-                    .is_some_and(|entity| entity.on_bridge() != before)
+                    .status(id)
+                    .is_some_and(|status| status.on_bridge() != before)
             });
         self.raise_module_command_outcome(rules, frame_effects, cmd, outcome);
         (applied, spawned_entity)
@@ -1952,7 +1952,7 @@ pub(super) fn adjust_staged_megamission_destinations(
                 else {
                     continue;
                 };
-                let Some(entity) = entities.get(entity_id) else {
+                let Some((entity, status)) = entities.get_with_status(entity_id) else {
                     continue;
                 };
                 // The receiver refuses an attached slave in every game mode.
@@ -1996,8 +1996,11 @@ pub(super) fn adjust_staged_megamission_destinations(
                 {
                     continue;
                 }
-                let location =
-                    crate::sim::movement::ground_pose::object_location(entity, Some(terrain));
+                let location = crate::sim::movement::ground_pose::object_location(
+                    entity,
+                    status.on_bridge(),
+                    Some(terrain),
+                );
                 //64D27A reads the probe ray's origin through vt+0x4C. An
                 // error names a state native has no outcome for (a Tube
                 // member is filtered above, a Foot always has a
@@ -2359,6 +2362,21 @@ impl Simulation {
                 None,
             );
             self.ext_modules.begin_command_group();
+            match self.house_connect_group(&order) {
+                Some(Ok(widened)) => order = widened,
+                Some(Err(())) => {
+                    for command in &order {
+                        self.raise_module_command_outcome(
+                            rules,
+                            frame_effects,
+                            command,
+                            Err(crate::sim::command::CommandRefusal::Other),
+                        );
+                    }
+                    continue;
+                }
+                None => {}
+            }
             for command in &order {
                 spawned |= self
                     .apply_one_due_command(
@@ -2608,6 +2626,22 @@ impl DoListHost<QueuedCommand> for WorldCommandHost<'_, '_, '_> {
                 .is_some_and(|state| state.event_dispatch_eligible())
     }
 
+    fn may_admit_ineligible(&self, house: CommandDispatchHouse) -> bool {
+        !self.sim.ext_modules.is_empty()
+            && self.sim.dispatch_reserved_slots.for_house(house.house_id) > 0
+    }
+
+    /// The plan dispatches (planning flag 2) of a computer House's paths,
+    /// which only a Wasm module's house orders give it (RFC 0001 6g).
+    /// They are generated on every machine, never received
+    /// (`admit_received`), so no peer can send one for a computer House.
+    fn admits_ineligible(&self, _house: CommandDispatchHouse, entry: &QueuedCommand) -> bool {
+        !self.sim.ext_modules.is_empty()
+            && entry
+                .record()
+                .is_some_and(super::planning::planning_dispatch_record)
+    }
+
     fn late_entry(&mut self, _house: CommandDispatchHouse, _entry: &QueuedCommand) {}
 
     fn frame_info(
@@ -2673,6 +2707,33 @@ impl DoListHost<QueuedCommand> for WorldCommandHost<'_, '_, '_> {
                 .command_applied(self.sim, record, applied);
             return;
         }
+        if let Some(record) = entry.record()
+            && record.opcode() == crate::sim::command::planning_batch::OPCODE
+        {
+            // Keep a large click ahead of a same-frame commit, including the
+            // last packet of a split click. Its members use the usual live
+            // sender/actor checks. Generated missions still get the normal
+            // formation spread together when their leg starts.
+            if let Some(orders) = crate::sim::command::planning_batch::unpack(record) {
+                // Unit types cannot change between members of one Connect.
+                // Discard negative capability checks before the next record.
+                self.sim.planning.unarmed_in_batch = Some(Default::default());
+                for order in orders {
+                    self.execute_order(&QueuedCommand::Native {
+                        record: order,
+                        diagnostic_issue_tick: self.execute_tick,
+                    });
+                }
+                self.sim.planning.unarmed_in_batch = None;
+            }
+            return;
+        }
+        self.execute_order(entry);
+    }
+}
+
+impl WorldCommandHost<'_, '_, '_> {
+    fn execute_order(&mut self, entry: &QueuedCommand) {
         let command = match entry {
             QueuedCommand::Native { record, .. } => decode_native_command_record(
                 &self.sim.substrate.entities,

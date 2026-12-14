@@ -19,6 +19,14 @@ pub struct PhobosLimboControl {
     deletion_depth: u32,
 }
 
+impl PhobosLimboControl {
+    /// Whether the Limbo and Unlimbo hooks count.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn counts_limbo_for_test(&self) -> bool {
+        self.enabled
+    }
+}
+
 impl Default for PhobosLimboControl {
     fn default() -> Self {
         Self {
@@ -112,9 +120,9 @@ pub(crate) fn finish_phobos_map_objects(
         phobos_limbo_control.enabled = false;
         return;
     }
-    for entity in entities.values_sorted() {
+    for (id, entity) in entities.iter_sorted() {
         if entity.category().is_foot()
-            && entity.lifecycle.in_limbo()
+            && entities.in_limbo(id)
             && let Some(house) = houses.get_mut(&entity.owner())
         {
             house
@@ -123,6 +131,21 @@ pub(crate) fn finish_phobos_map_objects(
         }
     }
     phobos_limbo_control.enabled = true;
+}
+
+/// The controls between frames: on exactly when the game plays Phobos, whose
+/// StartTracking hook (`0x00687B18`) turns them on once the scenario is read.
+/// A new game settles them after its map objects, which a map without any
+/// skips; a load settles them again, as they are not saved and decode on.
+/// Neither runs inside an UnInit, so no deletion is under way.
+pub(crate) fn settle_phobos_limbo_control(
+    phobos_limbo_control: &mut crate::sim::world::gated::PhobosLimboControl,
+    phobos: bool,
+) {
+    *phobos_limbo_control = PhobosLimboControl {
+        enabled: phobos,
+        deletion_depth: 0,
+    };
 }
 
 /// TechnoClass_Unlimbo_RemoveTracking @ 0x006F6D85 precedes Added_To_Game.
@@ -185,8 +208,8 @@ pub(crate) fn phobos_tracking_begin_uninit(
     id: u64,
 ) {
     if phobos_limbo_control.enabled
-        && let Some(entity) = entities.get(id)
-        && entity.lifecycle.in_limbo()
+        && let Some((entity, status)) = entities.get_with_status(id)
+        && status.in_limbo()
         && let Some(house) = houses.get_mut(&entity.owner())
     {
         house
@@ -218,8 +241,8 @@ pub(crate) fn phobos_tracking_change_owner(
     phobos: bool,
 ) {
     if phobos_limbo_control.enabled
-        && let Some(entity) = entities.get(id)
-        && entity.lifecycle.in_limbo()
+        && let Some((entity, status)) = entities.get_with_status(id)
+        && status.in_limbo()
     {
         if let Some(house) = houses.get_mut(&entity.owner()) {
             house

@@ -29,10 +29,12 @@ password or delete it ([Accounts](lobby-protocol.md#accounts)). Players then cre
 or join a game. A host can select Easy, Normal or Hard AI from an open player slot in
 Battle or Free For All.
 
-In a desktop online room, **Choose Map → Online Maps** lets the host browse the
-same categories as the website. A map may appear in several categories, including
-after the host downloads it. A public, optional [category feed](lobby-protocol.md#map-library)
-only filters the host's picker. Mixed rooms, releases without category support and
+In Skirmish or as host of an online room, **Choose Map → Online Maps** shows
+the website's categories on native builds. Skirmish fetches the library only
+when you select Online Maps. Choose **Use Map**, then **Download** to save
+a map without signing in. A standard installation lists saved maps for offline
+play. Imported clients use their own map lists on restart.
+The optional [category feed](lobby-protocol.md#map-library) only filters the picker. Mixed rooms, releases without category support and
 rollbacks use the existing room map selection and transfer messages.
 
 The HTTPS service supplies match-specific relay credentials before the same loading
@@ -1004,6 +1006,12 @@ still needs every player's `ready`, so a mixed room starts the same way. A game 
 without the feature, or after a rollback to one, sees no `room_policy` among the sign-in's
 `features`, sends no policy and keeps accepting by itself. A LAN host's Auto-ready rides in
 its options as `auto_ready` (missing is on); LAN rooms only admit games of the same build.
+
+A host's Auto-ready (docs/en/lobby-protocol.md "Auto-ready") rides in its options as
+`auto_ready`, sent only while it is off and only to a lobby that lists
+`auto_ready_option`; LAN rooms carry it the same way. Missing is on: a released game ignores
+the field and accepts by itself, and the lobby's start still needs every player's `ready`,
+so a mixed room starts the same way.
 
 In a VERA room before its start, the host and every guest can press Lobby to look round
 the public lobby while staying in the room, and Back to Room shows the room again

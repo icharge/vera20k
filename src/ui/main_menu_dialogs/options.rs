@@ -1176,6 +1176,9 @@ pub enum LauncherCheckboxId {
     /// `render::skirmish_shell_chrome`), whatever the box says. Widening it
     /// needs the user's explicit request.
     YrOriginalStyle,
+    /// The music plays both editions' songs, Red Alert 2's and Yuri's
+    /// Revenge's; off, each edition plays only its own. Takes effect at once.
+    MixEditionPlaylists,
     /// Shift + left click on a mobile build cameo queues several copies.
     ShiftQueue,
     /// The player's damaged buildings are sent the Repair order by themselves.
@@ -1504,6 +1507,7 @@ pub const ROWS: &[Row] = {
             "GUI:VoiceVolume",
             "STT:MainOptSliderVoice"
         ),
+        row!(Audio, Checkbox(MixEditionPlaylists), "MixEditionPlaylists"),
         row!(
             Controls,
             Slider(Scroll),
@@ -1734,6 +1738,8 @@ pub enum LauncherParentResult {
     /// profile is written before it opens, since Use This Mod leaves the game
     /// from there.
     Mods,
+    /// VERA's own: the Play Profiles page, a child of the dialog as Mods is.
+    Profiles,
     Terminal,
 }
 

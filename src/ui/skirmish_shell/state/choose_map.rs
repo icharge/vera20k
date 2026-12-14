@@ -249,8 +249,7 @@ pub struct ChooseMapModalState {
     pub selected_mode: SkirmishModeSelection,
     /// `0x583`'s enable, set when the map list is built (`0x005E6CB3`).
     random_maps_allowed: bool,
-    /// [`ChooseMapContext::official_only`].
-    official_only: bool,
+    context: ChooseMapContext,
     pub filtered_record_indices: Vec<usize>,
     /// A saved seed becomes a playable scenario only after generation.
     saved_seeds: Vec<SavedSeed>,
@@ -278,6 +277,9 @@ pub struct ChooseMapModalState {
     /// The lists' first rows; their scrollbars move them.
     pub mode_top_index: usize,
     pub map_top_index: usize,
+    /// Partial wheel notches belong to the list under the pointer.
+    pub(crate) mode_wheel: f32,
+    pub(crate) map_wheel: f32,
     /// Heading `0x694` and status line `0x695`, alive while `0x105` hides
     /// the chooser. A child writes the status help from its own mouse moves;
     /// `0x6B` has no dialog hit test that clears it, so it keeps the last
@@ -380,7 +382,7 @@ impl ChooseMapModalState {
             selected_mode: selected_mode_id.into(),
             online_folders: OnlineMapFolders::default(),
             random_maps_allowed: false,
-            official_only: context.official_only(),
+            context,
             filtered_record_indices: Vec::new(),
             saved_seeds: Vec::new(),
             filtered_seed_indices: Vec::new(),
@@ -395,6 +397,8 @@ impl ChooseMapModalState {
             highlighted_filtered_index: None,
             mode_top_index: 0,
             map_top_index: 0,
+            mode_wheel: 0.0,
+            map_wheel: 0.0,
             statics: DialogStatics::default(),
             message_box: None,
             use_selection: None,
@@ -440,6 +444,13 @@ impl ChooseMapModalState {
         {
             return;
         }
+        // A remembered view must not start a network request on opening
+        // Skirmish. Local collections can still restore their selection.
+        let previous = previous.filter(|&id| {
+            self.context != ChooseMapContext::Skirmish
+                || (id != ONLINE_MAPS_ROW
+                    && SkirmishModeSelection::from(id).online_category().is_none())
+        });
         // A saved online category belongs to the expandable Online Maps row.
         // Only expand it when this room admits the library.
         let mut fallback = CHOICE;
@@ -456,7 +467,7 @@ impl ChooseMapModalState {
         self.select_mode(target, modes, records, layout);
         if target == CHOICE
             && self.map_row_count() == 0
-            && (!self.mode_rows.contains(&ONLINE_MAPS_ROW.into())
+            && (!self.preloads_online_maps()
                 || records.iter().any(SkirmishScenarioRecord::is_online))
         {
             self.select_mode(ALL, modes, records, layout);
@@ -603,7 +614,7 @@ impl ChooseMapModalState {
     /// VERA: list the Online Maps row last. A room that takes only official
     /// maps has none.
     pub fn add_online_maps_row(&mut self) {
-        if self.official_only {
+        if self.context.official_only() {
             return;
         }
         if !self.mode_rows.contains(&ONLINE_MAPS_ROW.into()) {
@@ -658,6 +669,13 @@ impl ChooseMapModalState {
         if self.row_labels.is_none() {
             self.rebuild_keeping_highlight(modes, records, layout);
         }
+    }
+
+    /// Only an online room can wait for library entries before the
+    /// player chooses Online Maps. Skirmish starts with the local catalog.
+    pub fn preloads_online_maps(&self) -> bool {
+        self.context != ChooseMapContext::Skirmish
+            && self.mode_rows.contains(&ONLINE_MAPS_ROW.into())
     }
 
     /// Whether Online Maps or one of its categories is selected.
@@ -769,7 +787,7 @@ impl ChooseMapModalState {
                 })
                 .filter_map(|index| {
                     let (row, _) = listed.iter().find(|(_, mode)| {
-                        is_valid_map(&records[index], mode, self.official_only)
+                        is_valid_map(&records[index], mode, self.context.official_only())
                     })?;
                     Some((index, *row))
                 })
@@ -792,7 +810,7 @@ impl ChooseMapModalState {
         let mode = self.selected_mode.resolve(modes);
         // A specific mode lists its installed scenarios.
         self.filtered_record_indices = mode
-            .map(|mode| filter_records_for_mode(records, mode, self.official_only))
+            .map(|mode| filter_records_for_mode(records, mode, self.context.official_only()))
             .unwrap_or_default()
             .into_iter()
             .filter(|index| {
@@ -1230,14 +1248,20 @@ mod tests {
 
     #[test]
     fn size_and_capacity_dropdowns_accept_pointer_selections() {
+        for (width, height) in [(640, 480), (800, 600)] {
+            check_filter_selection(compute_choose_map_modal_layout(width, height));
+        }
+    }
+
+    fn check_filter_selection(layout: ChooseMapModalLayout) {
         use crate::ui::skirmish_shell::{choose_map_page, page::Pointer};
-        let layout = compute_choose_map_modal_layout(800, 600);
         let modes = stock_skirmish_modes();
         let mut controller = crate::ui::shell::controller::DialogController::default();
         let mut modal =
             ChooseMapModalState::open(ChooseMapContext::Skirmish, 1, None, &modes, &[], &layout);
         let mut last = None;
-        for face in layout.map_filters {
+        let measure = |text: &str| text.chars().count() as u32 * 8;
+        for (index, face) in layout.map_filters.into_iter().enumerate() {
             for at in [Pointer::Down, Pointer::Up] {
                 choose_map_page::pointer(
                     &mut controller,
@@ -1248,11 +1272,24 @@ mod tests {
                     at,
                     face.x + 5,
                     face.y + 5,
+                    &measure,
                 );
             }
             let gui = controller.gui();
             let popup = gui.combo_drop_down(gui.popup().unwrap()).unwrap().popup;
-            let row = popup.row_rect(1).unwrap();
+            assert!(
+                popup.rect.y >= 0 && popup.rect.y + popup.rect.h <= layout.status_help.y,
+                "filter {index} popup {:?} must stay above the status bar",
+                popup.rect
+            );
+            assert!(popup.scrollbar().is_none());
+            let option = if index == 1 {
+                // Even two-player maps must be reachable without scrolling.
+                map_browser::CAPACITIES.len() - 1
+            } else {
+                1
+            };
+            let row = popup.row_rect(option).unwrap();
             for at in [Pointer::Move, Pointer::Down, Pointer::Up] {
                 choose_map_page::pointer(
                     &mut controller,
@@ -1263,10 +1300,12 @@ mod tests {
                     at,
                     row.x + 4,
                     row.y + 4,
+                    &measure,
                 );
             }
         }
-        assert_eq!((modal.filters.size, modal.filters.players), (1, 1));
+        assert_eq!(modal.filters.size, 1);
+        assert_eq!(map_browser::CAPACITIES[modal.filters.players], 2);
     }
 
     /// The wheel over Choose Map's map list scrolls it three rows a notch, up
@@ -1289,7 +1328,8 @@ mod tests {
             &records,
             &layout,
         );
-        modal.select_mode(ALL, &modes, &records, &layout);
+        modal.open_collections(Some(ALL), &modes, &records, &layout);
+        assert_eq!(modal.selected_mode.id, ALL);
         let over = (layout.map_list.x + 5, layout.map_list.y + 5);
         assert_eq!(
             modal.filtered_record_indices.len(),
@@ -1320,6 +1360,76 @@ mod tests {
             1.0,
             over
         ));
+
+        let mode = (layout.mode_list.x + 5, layout.mode_list.y + 5);
+        let mut scroll = |point, lines| {
+            choose_map_page::wheel(&mut controller, &mut modal, &layout, lines, point)
+        };
+        assert!(!scroll(over, -0.5));
+        assert!(!scroll(mode, -0.5));
+        assert!(scroll(over, -0.5));
+        assert_eq!(modal.map_top_index, 3);
+
+        modal.hide();
+        assert!(!choose_map_page::wheel(
+            &mut controller,
+            &mut modal,
+            &layout,
+            -1.0,
+            over
+        ));
+        modal.show();
+        let face = layout.map_filters[0];
+        let measure = |text: &str| text.chars().count() as u32 * 8;
+        use crate::ui::skirmish_shell::page::Pointer;
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                face.x + 5,
+                face.y + 5,
+                &measure,
+            );
+        }
+        assert!(controller.gui().popup().is_some());
+        assert!(!choose_map_page::wheel(
+            &mut controller,
+            &mut modal,
+            &layout,
+            -1.0,
+            over
+        ));
+        assert_eq!(modal.map_top_index, 3);
+    }
+
+    #[test]
+    fn skirmish_opens_local_maps_even_after_browsing_an_online_category() {
+        let modes = stock_skirmish_modes();
+        let layout = compute_choose_map_modal_layout(800, 600);
+        let records = [record_for("Local Custom", &["standard"])];
+        for previous in [None, Some(ONLINE_MAPS_ROW), Some(FIRST_ONLINE_CATEGORY)] {
+            let mut modal = ChooseMapModalState::open(
+                ChooseMapContext::Skirmish,
+                1,
+                None,
+                &modes,
+                &records,
+                &layout,
+            );
+            modal.add_online_maps_row();
+            modal.open_collections(previous, &modes, &records, &layout);
+            assert!(!modal.preloads_online_maps());
+            assert_eq!(modal.selected_mode.id, ALL);
+            assert_eq!(modal.filtered_record_indices, [0]);
+            assert!(modal.select_mode(CHOICE, &modes, &records, &layout));
+            assert_eq!(modal.map_row_count(), 0);
+            assert!(modal.select_mode(ONLINE_MAPS_ROW, &modes, &records, &layout));
+            assert!(modal.online_maps_selected());
+        }
     }
 
     #[test]
@@ -1551,17 +1661,16 @@ mod tests {
             &[],
             &layout,
         );
-        // VERA: both lists are 20 px wider, the game types to the left and
-        // the maps to the right.
-        assert_eq!(
-            modal.mode_geometry(&layout).row(0),
-            RectPx::new(97, 155, 215, 19)
-        );
+        // VERA: compact Game Type column and wider Game Map column, both on
+        // the same 19-row height and y origin.
+        let mode_geom = modal.mode_geometry(&layout);
+        assert_eq!(mode_geom.visible_rows, 19);
+        assert_eq!(mode_geom.row(0), RectPx::new(57, 105, 187, 19));
         modal.filtered_record_indices = (0..60).collect();
         let maps = modal.map_geometry(&layout);
-        // VERA: the map rows start 20 px lower, under the search box.
-        assert_eq!(maps.row(0), RectPx::new(339, 148, 195, 19));
-        assert_eq!(maps.scrollbar.map(|bar| bar.x), Some(534));
+        assert_eq!(maps.visible_rows, 19);
+        assert_eq!(maps.row(0), RectPx::new(263, 105, 293, 19));
+        assert_eq!(maps.scrollbar.map(|bar| bar.x), Some(556));
         let lines = vera20k_gui::shell::list::list_frame_lines(layout.mode_list);
         let left = lines.iter().map(|(r, _)| r.x).min();
         let right = lines.iter().map(|(r, _)| r.x + r.w - 1).max();
@@ -1569,7 +1678,7 @@ mod tests {
         let bottom = lines.iter().map(|(r, _)| r.y + r.h - 1).max();
         assert_eq!(
             (left, right, top, bottom),
-            (Some(95), Some(313), Some(153), Some(472))
+            (Some(55), Some(245), Some(103), Some(467))
         );
     }
 
@@ -1605,5 +1714,527 @@ mod tests {
         );
         assert_eq!(modal.selected_mode.id, 3);
         assert_eq!(modal.selected_mode_row(), None);
+    }
+
+    #[test]
+    fn search_box_supports_clicking_to_focus_caret_placement_and_direct_typing() {
+        use crate::ui::skirmish_shell::{choose_map_page, page::Pointer};
+        use vera20k_gui::{InputEvent, Key, Prop, Value};
+
+        let layout = compute_choose_map_modal_layout(800, 600);
+        let modes = stock_skirmish_modes();
+        let records = [
+            record_for("Bay of Pigs", &["standard"]),
+            record_for("Heck Freezes Over", &["standard"]),
+            record_for("Arctic Circle", &["standard"]),
+        ];
+        let mut controller = crate::ui::shell::controller::DialogController::default();
+        let mut modal = ChooseMapModalState::open(
+            ChooseMapContext::Skirmish,
+            1,
+            None,
+            &modes,
+            &records,
+            &layout,
+        );
+        let measure = |text: &str| text.chars().count() as u32 * 8;
+        let search_center = (
+            layout.map_search.x + layout.map_search.w / 2,
+            layout.map_search.y + layout.map_search.h / 2,
+        );
+
+        // Starts unfocused until the player clicks the box or starts typing.
+        choose_map_page::sync_page(&mut controller, &modal, &layout).unwrap();
+        let search_node = controller
+            .control(choose_map_page::DIALOG, choose_map_page::MAP_SEARCH)
+            .unwrap();
+        assert!(!choose_map_page::search_focused(&controller));
+        assert!(!controller.caret_visible(search_node));
+
+        // Hovering hits the search widget so the renderer can show hover feedback.
+        choose_map_page::pointer(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            &mut None,
+            Pointer::Move,
+            search_center.0,
+            search_center.1,
+            &measure,
+        );
+        assert_eq!(controller.gui().hovered(), Some(search_node));
+
+        // Clicking inside the empty search box focuses it and shows the caret immediately.
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                search_center.0,
+                search_center.1,
+                &measure,
+            );
+        }
+        assert!(choose_map_page::search_focused(&controller));
+        assert!(controller.gui().pressed_edit());
+        assert!(controller.caret_visible(search_node));
+
+        // Typing filters maps while focused.
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text("heck".into()),
+            &measure,
+        );
+        assert_eq!(modal.search, "heck");
+        assert_eq!(modal.filtered_record_indices, [1]);
+
+        // Clicking between 'e' and 'c' (2 chars = 16 px after inset) places the caret there.
+        let click_mid_x = layout.map_search.x + choose_map_page::MAP_SEARCH_INSET.x + 16;
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                click_mid_x,
+                search_center.1,
+                &measure,
+            );
+        }
+        assert_eq!(
+            controller.prop(
+                choose_map_page::DIALOG,
+                choose_map_page::MAP_SEARCH,
+                Prop::Caret
+            ),
+            Some(&Value::Int(2))
+        );
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text("X".into()),
+            &measure,
+        );
+        assert_eq!(modal.search, "heXck");
+
+        // Left + Delete edits in place at the caret.
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Key(Key::Left),
+            &measure,
+        );
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Key(Key::Delete),
+            &measure,
+        );
+        assert_eq!(modal.search, "heck");
+
+        // Select-all followed by typing replaces the whole query.
+        choose_map_page::select_all_search(&mut controller, &modal, &layout, &measure);
+        assert_eq!(
+            controller.prop(
+                choose_map_page::DIALOG,
+                choose_map_page::MAP_SEARCH,
+                Prop::AllSelected
+            ),
+            Some(&Value::Bool(true))
+        );
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text("bay".into()),
+            &measure,
+        );
+        assert_eq!(modal.search, "bay");
+        assert_eq!(modal.filtered_record_indices, [0]);
+
+        // Clicking a map row blurs the search box while keeping the query and selecting the row.
+        let row0 = modal.map_geometry(&layout).row(0);
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                row0.x + 8,
+                row0.y + 8,
+                &measure,
+            );
+        }
+        assert!(!choose_map_page::search_focused(&controller));
+        assert_eq!(modal.search, "bay");
+        assert_eq!(modal.highlighted_filtered_index, Some(0));
+
+        // Direct typing or Backspace without clicking still focuses and edits from the end.
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Key(Key::Backspace),
+            &measure,
+        );
+        assert!(choose_map_page::search_focused(&controller));
+        assert_eq!(modal.search, "ba");
+        assert_eq!(modal.filtered_record_indices, [0]);
+
+        // Selecting all, then clicking away, drops the invisible selection so a
+        // later unfocused Delete does not unexpectedly wipe the query.
+        choose_map_page::select_all_search(&mut controller, &modal, &layout, &measure);
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                row0.x + 8,
+                row0.y + 8,
+                &measure,
+            );
+        }
+        assert!(!choose_map_page::search_focused(&controller));
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Key(Key::Delete),
+            &measure,
+        );
+        assert_eq!(modal.search, "ba");
+    }
+
+    #[test]
+    fn search_box_starts_unfocused_for_direct_typing_and_closes_open_filter_popups() {
+        use crate::ui::skirmish_shell::{choose_map_page, page::Pointer};
+        use vera20k_gui::InputEvent;
+
+        let layout = compute_choose_map_modal_layout(800, 600);
+        let modes = stock_skirmish_modes();
+        let records = [
+            record_for("Bay of Pigs", &["standard"]),
+            record_for("Arctic Circle", &["standard"]),
+        ];
+        let mut controller = crate::ui::shell::controller::DialogController::default();
+        let mut modal = ChooseMapModalState::open(
+            ChooseMapContext::Skirmish,
+            1,
+            None,
+            &modes,
+            &records,
+            &layout,
+        );
+        let measure = |text: &str| text.chars().count() as u32 * 8;
+
+        // Opening a filter dropdown, then clicking the search box once closes the popup
+        // without stealing focus; clicking a second time focuses the search box.
+        let filter = layout.map_filters[0];
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                filter.x + 5,
+                filter.y + 5,
+                &measure,
+            );
+        }
+        assert!(controller.gui().popup().is_some());
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                layout.map_search.x + 10,
+                layout.map_search.y + 10,
+                &measure,
+            );
+        }
+        assert!(controller.gui().popup().is_none());
+        assert!(!choose_map_page::search_focused(&controller));
+
+        // Typing directly while a dropdown is open closes it, focuses search, and filters.
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                filter.x + 5,
+                filter.y + 5,
+                &measure,
+            );
+        }
+        assert!(controller.gui().popup().is_some());
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text("arctic".into()),
+            &measure,
+        );
+        assert!(controller.gui().popup().is_none());
+        assert!(choose_map_page::search_focused(&controller));
+        assert_eq!(modal.search, "arctic");
+        assert_eq!(modal.filtered_record_indices, [1]);
+    }
+
+    #[test]
+    fn search_box_resets_caret_on_blur_preserves_tail_at_max_chars_and_scales_clicks() {
+        use crate::ui::skirmish_shell::{
+            choose_map_page, compute_wide_choose_map_layout, page::Pointer,
+        };
+        use vera20k_gui::{InputEvent, Key, Prop, Value};
+
+        // 1. Mid-string click followed by blur resets caret to end so unfocused
+        // Delete or IME preedit never acts on a stale hidden position.
+        let layout = compute_choose_map_modal_layout(800, 600);
+        let modes = stock_skirmish_modes();
+        let records = [record_for("Bay of Pigs", &["standard"])];
+        let mut controller = crate::ui::shell::controller::DialogController::default();
+        let mut modal = ChooseMapModalState::open(
+            ChooseMapContext::Skirmish,
+            1,
+            None,
+            &modes,
+            &records,
+            &layout,
+        );
+        let measure = |text: &str| text.chars().count() as u32 * 8;
+        let search_y = layout.map_search.y + layout.map_search.h / 2;
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text("bay".into()),
+            &measure,
+        );
+        let click_after_b = layout.map_search.x + choose_map_page::MAP_SEARCH_INSET.x + 8;
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                click_after_b,
+                search_y,
+                &measure,
+            );
+        }
+        assert_eq!(
+            controller.prop(
+                choose_map_page::DIALOG,
+                choose_map_page::MAP_SEARCH,
+                Prop::Caret
+            ),
+            Some(&Value::Int(1))
+        );
+        let row0 = modal.map_geometry(&layout).row(0);
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut controller,
+                &mut modal,
+                &layout,
+                (&modes, &records),
+                &mut None,
+                at,
+                row0.x + 8,
+                row0.y + 8,
+                &measure,
+            );
+        }
+        assert!(!choose_map_page::search_focused(&controller));
+        assert_eq!(
+            controller.prop(
+                choose_map_page::DIALOG,
+                choose_map_page::MAP_SEARCH,
+                Prop::Caret
+            ),
+            Some(&Value::Int(3)),
+            "blurring returns the caret to the end"
+        );
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Key(Key::Delete),
+            &measure,
+        );
+        assert_eq!(modal.search, "bay", "unfocused Delete must not eat mid-string");
+
+        // 2. Typing or pasting mid-string near SEARCH_MAX_CHARS clips the
+        // inserted text to the remaining budget rather than dropping tail chars.
+        let thirty_chars: String = (0..30).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        choose_map_page::select_all_search(&mut controller, &modal, &layout, &measure);
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text(thirty_chars.clone()),
+            &measure,
+        );
+        assert_eq!(modal.search.chars().count(), 30);
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Key(Key::Home),
+            &measure,
+        );
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text("WXYZ".into()),
+            &measure,
+        );
+        assert_eq!(modal.search, format!("WX{thirty_chars}"));
+        assert_eq!(modal.search.chars().count(), SEARCH_MAX_CHARS);
+        // At full capacity, typing mid-string leaves all 32 chars intact.
+        choose_map_page::search_input(
+            &mut controller,
+            &mut modal,
+            &layout,
+            (&modes, &records),
+            InputEvent::Text("Q".into()),
+            &measure,
+        );
+        assert_eq!(modal.search, format!("WX{thirty_chars}"));
+
+        // 3. Scaled wide layout (factor != 1.0), scrolled text, and surrogate
+        // pairs place the caret accurately and step whole characters.
+        let wide = compute_wide_choose_map_layout(1920, 1080).unwrap();
+        assert!(wide.scale.factor() > 1.0);
+        let wide_measure = |text: &str| text.chars().count() as u32 * 20;
+        let mut wide_controller = crate::ui::shell::controller::DialogController::default();
+        let mut wide_modal = ChooseMapModalState::open(
+            ChooseMapContext::Skirmish,
+            1,
+            None,
+            &modes,
+            &records,
+            &wide,
+        );
+        // 20 chars * 20 px = 400 px > 254 px field width -> horizontal scroll (Top > 0).
+        let long = "abcdefghijklmnopqrst";
+        choose_map_page::search_input(
+            &mut wide_controller,
+            &mut wide_modal,
+            &wide,
+            (&modes, &records),
+            InputEvent::Text(long.into()),
+            &wide_measure,
+        );
+        let search_node = wide_controller
+            .control(choose_map_page::DIALOG, choose_map_page::MAP_SEARCH)
+            .unwrap();
+        let scrolled_top = wide_controller
+            .gui()
+            .edit_state(search_node)
+            .unwrap()
+            .first_visible_unit;
+        assert!(scrolled_top > 0, "long search must scroll horizontally");
+        // Clicking 2 characters (40 base px) into the scrolled visible range.
+        let click_scrolled_x = wide.map_search.x
+            + ((choose_map_page::MAP_SEARCH_INSET.x + 40) as f32 * wide.scale.factor()).round()
+                as i32;
+        let wide_y = wide.map_search.y + wide.map_search.h / 2;
+        for at in [Pointer::Down, Pointer::Up] {
+            choose_map_page::pointer(
+                &mut wide_controller,
+                &mut wide_modal,
+                &wide,
+                (&modes, &records),
+                &mut None,
+                at,
+                click_scrolled_x,
+                wide_y,
+                &wide_measure,
+            );
+        }
+        assert_eq!(
+            wide_controller.prop(
+                choose_map_page::DIALOG,
+                choose_map_page::MAP_SEARCH,
+                Prop::Caret
+            ),
+            Some(&Value::Int((scrolled_top + 2) as i32))
+        );
+
+        // Non-BMP UTF-16 surrogate pair: click, ArrowLeft, and Delete work whole.
+        choose_map_page::select_all_search(&mut wide_controller, &wide_modal, &wide, &wide_measure);
+        choose_map_page::search_input(
+            &mut wide_controller,
+            &mut wide_modal,
+            &wide,
+            (&modes, &records),
+            InputEvent::Text("a\u{1F600}b".into()),
+            &wide_measure,
+        );
+        choose_map_page::search_input(
+            &mut wide_controller,
+            &mut wide_modal,
+            &wide,
+            (&modes, &records),
+            InputEvent::Key(Key::Left),
+            &wide_measure,
+        );
+        choose_map_page::search_input(
+            &mut wide_controller,
+            &mut wide_modal,
+            &wide,
+            (&modes, &records),
+            InputEvent::Key(Key::Left),
+            &wide_measure,
+        );
+        choose_map_page::search_input(
+            &mut wide_controller,
+            &mut wide_modal,
+            &wide,
+            (&modes, &records),
+            InputEvent::Key(Key::Delete),
+            &wide_measure,
+        );
+        assert_eq!(wide_modal.search, "ab");
     }
 }

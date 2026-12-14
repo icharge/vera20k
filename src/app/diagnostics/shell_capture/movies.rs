@@ -188,7 +188,7 @@ pub(super) enum CampaignStartTarget {
     LoadingFirst,
     FirstLive,
     InitialSaved,
-    /// Explicit-map CnCNet admission, without playing preceding missions.
+    /// Explicit-map external spawn admission, without playing preceding missions.
     ExplicitFirstLive(&'static str),
     AbortReturn,
     Opening(OpeningTarget),
@@ -1332,7 +1332,7 @@ impl MoviesCapture {
                             crate::ui::campaign_shell::CampaignSide::Soviet
                             | crate::ui::campaign_shell::CampaignSide::BootCamp => 1,
                         };
-                        let request = crate::app::frontend::cncnet_spawn::SpawnRequest::parse(
+                        let request = crate::app::frontend::spawn_ini::SpawnRequest::parse(
                             &format!(
                                 "[Settings]\nIsSinglePlayer=Yes\nScenario={scenario}\nSide={side}\nDifficultyModeHuman=1\nDifficultyModeComputer=1\nGameSpeed=2\nSeed=1\n"
                             ),
@@ -3200,25 +3200,18 @@ fn installed_campaign_runtime_receipt(
         })
     };
     let rules = &runtime.resources.rules;
-    let player_buildings: Vec<_> = sim
-        .entities()
-        .iter_sorted()
-        .filter(|(_, entity)| {
-            entity.owner() == current
-                && entity.category() == crate::map::entities::EntityCategory::Structure
-        })
-        .map(|(id, entity)| {
-            json!({
+    let player_buildings: Vec<_> = sim.entities().iter_with_hot().filter_map(|(id, entity, hot)| {
+        (entity.owner() == current && entity.category() == crate::map::entities::EntityCategory::Structure)
+            .then(|| json!({
                 "id": id, "type": sim.interner().resolve(entity.type_ref()),
                 "cell": [entity.position.rx(), entity.position.ry()],
-                "in_playfield": entity.in_playfield(),
+                "in_playfield": hot.status().in_playfield(),
                 "discovered": entity.seldom.discovery.discovered_by_current_house(),
                 "opened": entity.building_art.actually_placed(),
                 "ready": entity.building_ready_latch(),
-                "mission": entity.mission.current().raw(), "queued": entity.mission.queued().raw(),
-            })
-        })
-        .collect();
+                "mission": hot.mission().current().raw(), "queued": hot.mission().queued().raw(),
+            }))
+    }).collect();
     Ok(json!({
         "tick": sim.session().tick(), "binary_frame": sim.session().binary_frame(),
         "scenario_started": sim.session().started(),

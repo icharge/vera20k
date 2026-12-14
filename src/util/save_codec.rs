@@ -77,6 +77,7 @@ pub fn serialize<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
         output: Vec::new(),
         absent_fields: &[],
         common_absent_fields: &[],
+        always_absent_fields: &[],
         structs: Vec::new(),
     };
     value.serialize(&mut serializer)?;
@@ -96,6 +97,7 @@ pub fn serialize_previous<T: Serialize + ?Sized>(
         output: Vec::new(),
         absent_fields: layout.absent_fields,
         common_absent_fields: layout.common_absent_fields,
+        always_absent_fields: layout.always_absent_fields,
         structs: Vec::new(),
     };
     value.serialize(&mut serializer)?;
@@ -136,6 +138,10 @@ pub struct PreviousLayout {
     /// produced the save. Kept apart from each writer's own list so a field
     /// added to the current writer need not be repeated in every matchup arm.
     pub common_absent_fields: &'static [(&'static str, &'static [&'static str])],
+    /// Fields absent from every converted layout independently of the
+    /// source's rule-specific lists. A field every released writer lacked
+    /// belongs here; the source lists stay about their own changes.
+    pub always_absent_fields: &'static [(&'static str, &'static [&'static str])],
     /// Absent fields whose zero bytes would not read as the value an older
     /// world needs, each with the bytes it reads as instead: struct, field,
     /// encoding. An entry for a field the source stored has no effect.
@@ -241,6 +247,9 @@ struct Serializer {
     absent_fields: &'static [(&'static str, &'static [&'static str])],
     /// Fields absent from every converted layout, on top of `absent_fields`.
     common_absent_fields: &'static [(&'static str, &'static [&'static str])],
+    /// Fields absent from every converted layout, whatever the source's own
+    /// list says.
+    always_absent_fields: &'static [(&'static str, &'static [&'static str])],
     /// The structs being written, innermost last, kept only while
     /// `absent_fields` names any.
     structs: Vec<&'static str>,
@@ -258,7 +267,10 @@ impl Serializer {
     }
 
     fn enter_struct(&mut self, name: &'static str) {
-        if !self.absent_fields.is_empty() || !self.common_absent_fields.is_empty() {
+        if !self.absent_fields.is_empty()
+            || !self.common_absent_fields.is_empty()
+            || !self.always_absent_fields.is_empty()
+        {
             self.structs.push(name);
         }
     }
@@ -270,7 +282,9 @@ impl Serializer {
     /// Whether the innermost struct's `field` is one the old writer lacked.
     fn absent(&self, field: &'static str) -> bool {
         self.structs.last().is_some_and(|name| {
-            lacks(self.absent_fields, name, field) || lacks(self.common_absent_fields, name, field)
+            lacks(self.absent_fields, name, field)
+                || lacks(self.common_absent_fields, name, field)
+                || lacks(self.always_absent_fields, name, field)
         })
     }
 }
@@ -292,6 +306,7 @@ impl SortedMap<'_> {
             output: Vec::new(),
             absent_fields: self.serializer.absent_fields,
             common_absent_fields: self.serializer.common_absent_fields,
+            always_absent_fields: self.serializer.always_absent_fields,
             structs: Vec::new(),
         };
         value.serialize(&mut serializer)?;
@@ -761,6 +776,11 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de, '_> {
                     .common_absent_fields
                     .iter()
                     .any(|p| p.0 == name)
+                || previous
+                    .layout
+                    .always_absent_fields
+                    .iter()
+                    .any(|p| p.0 == name)
                 || previous.layout.removed_fields.iter().any(|p| p.0 == name))
         {
             let mut missing = previous
@@ -768,6 +788,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de, '_> {
                 .absent_fields
                 .iter()
                 .chain(previous.layout.common_absent_fields)
+                .chain(previous.layout.always_absent_fields)
                 .filter(|p| p.0 == name);
             if let Some(field) =
                 missing.find_map(|p| p.1.iter().find(|field| !fields.contains(field)))
@@ -789,14 +810,26 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de, '_> {
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        if let Some(&(_, absent)) = self.previous.as_ref().and_then(|old| {
+        // The variants an enum gained since the saved layout, in declaration
+        // order: they must be its last ones, and no saved tag can name one.
+        let mut absent = self.previous.iter().flat_map(|old| {
             old.layout
                 .absent_variants
                 .iter()
-                .find(|&&(old_enum, _)| old_enum == name)
-        }) {
+                .filter(move |&&(old_enum, _)| old_enum == name)
+                .map(|&(_, variant)| variant)
+        });
+        if let Some(first) = absent.next() {
             let tag = u32::from_le_bytes(*self.input.first_chunk().ok_or(Error::UnexpectedEnd)?);
-            if variants.last() != Some(&absent) || variants.get(tag as usize) == Some(&absent) {
+            let start = variants.iter().position(|&variant| variant == first);
+            let appended = start.is_some_and(|start| {
+                variants
+                    .iter()
+                    .skip(start)
+                    .copied()
+                    .eq(std::iter::once(first).chain(absent))
+            });
+            if !appended || start.is_some_and(|start| tag as usize >= start) {
                 return Err(Error::Custom(format!(
                     "invalid {name} tag {tag} for the saved layout"
                 )));
@@ -854,7 +887,8 @@ impl<'de> de::SeqAccess<'de> for HistoricalFields<'_, 'de, '_> {
         }
         if let Some(previous) = &mut self.de.previous
             && (lacks(previous.layout.absent_fields, self.name, field)
-                || lacks(previous.layout.common_absent_fields, self.name, field))
+                || lacks(previous.layout.common_absent_fields, self.name, field)
+                || lacks(previous.layout.always_absent_fields, self.name, field))
         {
             // The widest absent field is the Wasm modules' saved state
             // (`SavedExtModules`, 162 bytes of empty lengths, a None tag and a false).
@@ -973,7 +1007,7 @@ mod tests {
 
     use serde::{Deserialize, Serialize};
 
-    use super::{Error, deserialize, serialize};
+    use super::{Error, PreviousLayout, deserialize, deserialize_previous, serialize};
 
     #[derive(Serialize, Deserialize, PartialEq, Debug)]
     enum Shape {
@@ -1126,5 +1160,42 @@ mod tests {
             deserialize::<Shape>(&[9, 0, 0, 0]),
             Err(Error::Custom(_))
         ));
+    }
+
+    /// An older layout that lacked the last two `Shape` variants reads the
+    /// first two as saved and refuses either newer tag.
+    #[test]
+    fn a_previous_layout_refuses_every_appended_variant() {
+        fn layout(absent_variants: &'static [(&'static str, &'static str)]) -> PreviousLayout {
+            PreviousLayout {
+                absent_fields: &[],
+                common_absent_fields: &[],
+                always_absent_fields: &[],
+                absent_fills: &[],
+                removed_fields: &[],
+                absent_variants,
+            }
+        }
+        let read = |layout, shape: &Shape| {
+            deserialize_previous::<Shape>(&serialize(shape).unwrap(), layout, &mut Vec::new())
+                .map(|(shape, _)| shape)
+        };
+        let older = layout(&[("Shape", "Tuple"), ("Shape", "Struct")]);
+        for shape in [Shape::Unit, Shape::Newtype(3)] {
+            assert_eq!(read(older, &shape).unwrap(), shape);
+        }
+        for shape in [Shape::Tuple(1, true), Shape::Struct { corner: 'B' }] {
+            assert!(matches!(read(older, &shape), Err(Error::Custom(_))));
+        }
+        // Absent variants must be the enum's last ones, in order.
+        for misplaced in [
+            layout(&[("Shape", "Newtype"), ("Shape", "Tuple")]),
+            layout(&[("Shape", "Struct"), ("Shape", "Tuple")]),
+        ] {
+            assert!(matches!(
+                read(misplaced, &Shape::Unit),
+                Err(Error::Custom(_))
+            ));
+        }
     }
 }

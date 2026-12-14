@@ -25,6 +25,8 @@ pub(crate) mod abduction; // Ares Abductor= weapons (conductAbduction 10054A80)
 pub(crate) mod ai_base_building;
 pub(crate) mod ai_base_defense;
 pub(crate) mod ai_base_site;
+pub(crate) mod ai_ore_sites; // VERA AI RefineryAtOre= refinery sites
+pub(crate) mod ai_tech_sites; // VERA AI TechSiting=/TechWalls= tech building sites
 pub mod ammo;
 pub mod anim_class;
 #[cfg(any(test, feature = "test-support"))]
@@ -82,6 +84,7 @@ pub(crate) mod crew_survival; // building SpawnSurvivors and vehicle crew escape
 pub mod debug_event_log;
 pub mod economy; // per-house wallet/storage/statistics value-type (production+economy substrate)
 pub mod entity_store;
+pub mod paged_index;
 pub(crate) mod factory_owners;
 pub(crate) mod flashing;
 pub mod frame_profile;

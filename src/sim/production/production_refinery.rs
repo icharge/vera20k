@@ -66,14 +66,16 @@ pub(crate) fn building_free_unit_site(
     stable_id: u64,
     rules: &RuleSet,
 ) -> Option<FreeUnitSite> {
-    entities.get(stable_id).and_then(|entity| {
-        if entity.category() != EntityCategory::Structure || entity.death.is_dying() {
-            return None;
-        }
+    entities
+        .get_with_status(stable_id)
+        .and_then(|(entity, status)| {
+            if entity.category() != EntityCategory::Structure || status.is_dying() {
+                return None;
+            }
         let object = interner.object_type(entity.type_ref(), rules)?;
         let human = houses
             .get(&entity.owner())
-            .is_some_and(|house| house.uses_player_rules(session.rule_policy()));
+            .is_some_and(|house| house.uses_player_economy_or_combat_rules(session.rule_policy()));
         if human
             && entity.production_start_price() != 0
             && entity.production_start_price() <= rules.type_cost(object)

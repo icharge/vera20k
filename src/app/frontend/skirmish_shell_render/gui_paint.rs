@@ -499,9 +499,12 @@ pub struct GuiStyle<'a> {
     pub edit_frame_right_px: i32,
     /// An edit's hint by its `Id` while it shows nothing (the host's word),
     /// with its left inset in base pixels: drawn in the edit's rect less
-    /// that inset, vertically centred in the style's colour, after the
-    /// edit's own paint (VERA's search boxes).
+    /// that inset, vertically centred in the style's colour (or `hint_rgb`),
+    /// after the edit's own paint (VERA's search boxes).
     pub hint_of: Option<&'a dyn Fn(i32) -> Option<(String, i32)>>,
+    /// Optional colour for an edit's empty hint (`hint_of`), when distinct
+    /// from active text (`rgb`).
+    pub hint_rgb: Option<[f32; 3]>,
     /// An edit's face by its `Id`, in place of the NewEdit's ([`EditFace`]).
     pub edit_face_of: Option<&'a dyn Fn(i32) -> Option<EditFace>>,
     /// A list's message by its `Id` while it holds no rows (why it is
@@ -576,6 +579,7 @@ impl Default for GuiStyle<'_> {
             edit_inset: None,
             edit_frame_right_px: 0,
             hint_of: None,
+            hint_rgb: None,
             edit_face_of: None,
             empty_of: None,
             solid_lists: false,
@@ -1676,9 +1680,18 @@ pub fn paint_gui_into(
                     .hint_of
                     .zip(id(node))
                     .and_then(|(hint_of, id)| hint_of(id));
+                let hint_rgb = style.hint_rgb.unwrap_or(rgb);
                 let hint = hint.filter(|_| !covered).map(|(hint, x)| {
                     let at = scale.derive_rect(rect, |r| RectPx::new(r.x + x, r.y, r.w - x, r.h));
-                    text(bit_font, &hint, at, ShellAlign::V_CENTER, glyph, rgb, depth)
+                    text(
+                        bit_font,
+                        &hint,
+                        at,
+                        ShellAlign::V_CENTER,
+                        glyph,
+                        hint_rgb,
+                        depth,
+                    )
                 });
                 let face = style
                     .edit_face_of
@@ -1765,7 +1778,8 @@ pub fn paint_gui_into(
                         super::chrome::push_solid_rect(out, atlas, rect, fill, depth);
                     }
                     if selected {
-                        let width = font.text_width(&edit.painted_text()) as i32;
+                        let width = (font.text_width(&edit.painted_text()) as i32)
+                            .min(scale.base_rect(field).w.max(0));
                         let at =
                             scale.derive_rect(field, |f| RectPx::new(f.x, f.y + 2, width, f.h - 4));
                         super::chrome::push_solid_rect(
@@ -2426,7 +2440,7 @@ fn push_search_line(
     if let Some(fill) = fill {
         super::chrome::push_solid_rect(out, atlas, rect, fill, depth);
     }
-    super::list::paint_list_frame(out, atlas, rect);
+    super::chrome::push_ownerdraw_two_pixel_bevel_frame(out, atlas, rect, depth);
     let Some(shown) = shown.filter(|shown| !shown.is_empty()) else {
         return;
     };

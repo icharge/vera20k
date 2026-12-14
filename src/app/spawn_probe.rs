@@ -18,7 +18,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use crate::app::frontend::cncnet_spawn::{max_spawn_color_index, max_spawn_country_index};
+use crate::app::frontend::spawn_ini::max_spawn_country_index;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::rules_parts::RulesParts;
 use crate::app::shell_network_setup::agreement;
@@ -100,6 +100,15 @@ pub(crate) struct ProbeReport {
     /// The bots in this installation's Bots folder, with the digests a
     /// launch writes in `[HouseBotDigests]`.
     pub bots: Vec<ProbeBot>,
+    /// This build reports what a launch file's match start would certify
+    /// (`--probe --start`, the browser's `probe_start`; docs/en/spawn.md,
+    /// "Start probe"). An older build's report lacks the field.
+    pub start_probe: bool,
+    /// This build names the game-folder art files that change what a
+    /// match start certifies (`--probe --art-check`, the browser's
+    /// `probe_art`; docs/en/spawn.md, "Art check"). An older build's report
+    /// lacks the field.
+    pub art_check: bool,
     /// `--room`'s agreement (docs/en/spawn.md, "Online rooms"); absent
     /// without it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,7 +187,6 @@ pub(crate) struct BuildIdentity {
     /// `network_build` covers.
     pub phobos: bool,
     pub npatch: bool,
-    pub verax: bool,
     /// Informational: the build's platform.
     pub target: &'static str,
     /// Informational: the commit this build was made from, as its builder
@@ -295,7 +303,6 @@ pub(crate) fn build_identity() -> BuildIdentity {
         phobos: crate::rules::PHOBOS_ENABLED,
         // Every build carries NPatch; the game's data decides whether it plays.
         npatch: true,
-        verax: crate::rules::VERAX_ENABLED,
         target: if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
             "wasm32"
         } else {
@@ -518,6 +525,8 @@ pub(crate) fn probe(
         spectators_alone: true,
         house_bots: true,
         bots,
+        start_probe: true,
+        art_check: true,
         room,
     })
 }
@@ -533,7 +542,7 @@ fn probe_mode_rules(
         .chain(modes.iter().map(|mode| mode.override_file.as_str()))
         .collect();
     let network =
-        super::cncnet::unhosted_network_rules(process.personal_rules()).personal_rules()?;
+        super::spawn_launch::unhosted_network_rules(process.personal_rules()).personal_rules()?;
     let offline = (&network != process.personal_rules())
         .then(|| process.multiplayer_rules_digests(&files[1..]))
         .transpose()?;
@@ -846,20 +855,14 @@ fn probe_color_schemes(
 }
 
 /// Each `Color=` priority this build admits and the `[Colors]` entry it
-/// selects (`Game_GetLinkedColor`). Vanilla offers the lobby's priorities:
-/// YR's eight, then VERA's extra colours the rules list; Phobos
-/// `SkirmishUnlimitedColors` addresses every entry.
+/// selects (`Game_GetLinkedColor`): YR's eight, then VERA's extra colours the
+/// rules list.
 fn color_names(
     schemes: &[crate::rules::color_scheme::ColorSchemeEntry],
     mode: crate::rules::skirmish_colors::SkirmishColorMode,
 ) -> Vec<IndexedName> {
-    let priorities: Vec<i32> = if mode.unlimited() {
-        (0..=(schemes.len() as i32 - 1).min(max_spawn_color_index())).collect()
-    } else {
-        mode.lobby_priorities().map(i32::from).collect()
-    };
-    priorities
-        .into_iter()
+    mode.lobby_priorities()
+        .map(i32::from)
         .filter_map(|priority| {
             let entry = mode.entry_for_priority(priority);
             schemes.get(entry).map(|scheme| IndexedName {
@@ -889,27 +892,13 @@ pub(crate) fn run_desktop(
         .map(crate::app::spawn_room::SpawnRoom::read)
         .transpose()?;
     let service_url = service_url
-        .map(crate::app::frontend::cncnet_spawn::service_origin)
+        .map(crate::app::frontend::spawn_ini::service_origin)
         .transpose()?;
-    let config = crate::util::config::GameConfig::load()?;
-    let mut config = match ra2_dir {
-        Some(directory) => config.with_retail_directory(
-            directory
-                .canonicalize()
-                .with_context(|| format!("retail directory {}", directory.display()))?,
-        )?,
-        None => config,
-    };
-    // RA2 mode and interface language as startup takes them (`initialize.rs`):
-    // before mod checks and CSF loading so `load_csf` layers the chosen
-    // language file over retail strings.
-    let profile = existing_profile(config.paths.settings_dir());
-    init_probe_language(config.paths.settings_dir(), &profile, lang);
-    if let Some(room) = room.as_ref() {
-        config.force_ra2_mode(room.official_ruleset.is_ra2());
-    } else {
-        config.use_ra2_mode(profile.ra2_mode());
-    }
+    let (config, profile) = desktop_config(
+        ra2_dir,
+        lang,
+        room.as_ref().map(|room| room.official_ruleset.is_ra2()),
+    )?;
     let ares = ares.unwrap_or(profile.ares());
     let map = map.map(resolve_probe_map_arg).transpose()?;
     probe(
@@ -925,6 +914,121 @@ pub(crate) fn run_desktop(
             service_url: service_url.as_deref(),
         }),
     )
+}
+
+/// `vera20k --probe --start <spawn.ini>` (docs/en/spawn.md, "Start probe"):
+/// what the launch file's match start would certify on this installation.
+/// The launch file is read as its launch reads it, before the game opens, so
+/// its `[Settings] Ares=` wins over `ares` as it does at start.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) fn run_desktop_start(
+    ra2_dir: Option<&Path>,
+    spawn: &Path,
+    mod_switch: Option<&crate::app::mods::ModSwitch>,
+    ares: Option<crate::util::ares_launch::AresSetting>,
+) -> Result<crate::app::start_probe::StartReport> {
+    let request = crate::app::frontend::spawn_ini::SpawnRequest::read_preview(spawn)?;
+    let (config, profile) = desktop_config(ra2_dir, None, request.room_ra2_mode())?;
+    let active_mod =
+        crate::app::mods::launch_mod(&config.paths, mod_switch).map_err(anyhow::Error::msg)?;
+    start_probe(&config, &profile, active_mod, ares, request)
+}
+
+/// `vera20k --probe --art-check` (docs/en/spawn.md, "Art check").
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) fn run_desktop_art_check(
+    ra2_dir: Option<&Path>,
+    mod_switch: Option<&crate::app::mods::ModSwitch>,
+    ares: Option<crate::util::ares_launch::AresSetting>,
+) -> Result<crate::app::start_probe::ArtReport> {
+    let (config, profile) = desktop_config(ra2_dir, None, None)?;
+    let active_mod =
+        crate::app::mods::launch_mod(&config.paths, mod_switch).map_err(anyhow::Error::msg)?;
+    art_probe(&config, &profile, active_mod, ares)
+}
+
+/// The configuration a desktop probe reads: VERA.INI's, or with `ra2_dir`
+/// as its game folder, with RA2 mode and the interface language as startup takes them
+/// (`initialize.rs`), before mod checks and CSF loading so `load_csf` layers
+/// the chosen language file over retail strings. `room_ra2` is an online
+/// room's pin, which overrides the profile's RA2 mode.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn desktop_config(
+    ra2_dir: Option<&Path>,
+    lang: Option<&str>,
+    room_ra2: Option<bool>,
+) -> Result<(
+    crate::util::config::GameConfig,
+    crate::app::persistence::options_profile::RetailOptionsProfile,
+)> {
+    let ra2_dir = ra2_dir
+        .map(|directory| {
+            directory
+                .canonicalize()
+                .with_context(|| format!("retail directory {}", directory.display()))
+        })
+        .transpose()?;
+    let mut config = crate::util::config::GameConfig::load_with_game(ra2_dir.as_deref())?;
+    let profile = existing_profile(config.paths.settings_dir());
+    init_probe_language(config.paths.settings_dir(), &profile, lang);
+    match room_ra2 {
+        Some(ra2) => config.force_ra2_mode(ra2),
+        None => config.use_ra2_mode(profile.ra2_mode()),
+    }
+    Ok((config, profile))
+}
+
+/// The process a start probe or an art check reads: the sources startup
+/// loads ([`load_process_sources`]) for `active_mod` and `ares`, opened for
+/// play as [`probe`] opens them.
+fn play_process(
+    config: &crate::util::config::GameConfig,
+    profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
+    active_mod: Option<crate::app::mods::ActiveMod>,
+    ares: crate::util::ares_launch::AresSetting,
+) -> Result<ProcessAssets> {
+    crate::bot_files::set_bots_dir(Some(config.paths.bots_dir()));
+    let (process, _, _) = load_process_sources(
+        config,
+        profile.personal_rules(),
+        crate::app::frontend::startup_options::RetailStartupOptions::default().media_archive_mode,
+        active_mod,
+        ares,
+        profile.kratos(),
+        true,
+    )?;
+    process
+        .manager()
+        .context("retail sources missing")?
+        .open_for_play();
+    Ok(process)
+}
+
+/// The start probe of `request` on the desktop and in the browser
+/// (`app::start_probe::start_report`): the launch's `[Settings] Ares=`, else
+/// `ares`, else the profile's.
+pub(crate) fn start_probe(
+    config: &crate::util::config::GameConfig,
+    profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
+    active_mod: Option<crate::app::mods::ActiveMod>,
+    ares: Option<crate::util::ares_launch::AresSetting>,
+    request: crate::app::frontend::spawn_ini::SpawnRequest,
+) -> Result<crate::app::start_probe::StartReport> {
+    let ares = request.ares_setting.or(ares).unwrap_or(profile.ares());
+    let mut process = play_process(config, profile, active_mod, ares)?;
+    crate::app::start_probe::start_report(config, &mut process, request)
+}
+
+/// The art check on the desktop and in the browser
+/// (`app::start_probe::art_check`).
+pub(crate) fn art_probe(
+    config: &crate::util::config::GameConfig,
+    profile: &crate::app::persistence::options_profile::RetailOptionsProfile,
+    active_mod: Option<crate::app::mods::ActiveMod>,
+    ares: Option<crate::util::ares_launch::AresSetting>,
+) -> Result<crate::app::start_probe::ArtReport> {
+    let mut process = play_process(config, profile, active_mod, ares.unwrap_or(profile.ares()))?;
+    crate::app::start_probe::art_check(&mut process)
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1222,6 +1326,8 @@ mod tests {
                 file: "alpha.wasm".into(),
                 sha256: "0".repeat(64),
             }],
+            start_probe: true,
+            art_check: true,
             room: None,
         };
         let value = serde_json::to_value(&report).unwrap();
@@ -1230,6 +1336,7 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "art_check",
                 "bots",
                 "build_identity",
                 "campaigns",
@@ -1248,6 +1355,7 @@ mod tests {
                 "rules_parts",
                 "shared_starts",
                 "spectators_alone",
+                "start_probe",
                 "version"
             ]
         );
@@ -1341,8 +1449,7 @@ mod tests {
                 "npatch",
                 "package_version",
                 "phobos",
-                "target",
-                "verax"
+                "target"
             ]
         );
     }

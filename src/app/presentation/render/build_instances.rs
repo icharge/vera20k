@@ -76,7 +76,12 @@ pub(super) struct WorldInstances {
     /// performance panel's Most CPU row (`RenderPhases::terrain`,
     /// `RenderPhases::objects`).
     pub spans: WorldSpans,
-    /// Per-frame particle presentation build counters (populated in `perf` builds).
+    /// Number of parents added by the visible object pass.
+    #[cfg(feature = "perf")]
+    pub object_plans: usize,
+    #[cfg(feature = "perf")]
+    pub display_effects: Duration,
+    /// Particle preparation is included in display_effects.
     #[cfg(feature = "perf")]
     pub particle_build: instances::ParticleBuildStats,
 }
@@ -160,6 +165,7 @@ pub(super) struct SidebarInstances {
     /// screen-fixed lanes (`presentation::per_factory_bar`).
     pub per_factory: crate::app::presentation::per_factory_bar::PerFactoryBarInstances,
     pub left_sw_bar: crate::app::presentation::left_sw_bar::LeftSwBarInstances,
+    pub watcher_offer: crate::app::presentation::watcher_offer::WatcherOfferInstances,
     pub minimap: Vec<SpriteInstance>,
     pub viewport_rect: Vec<SpriteInstance>,
     pub content_boundary: Vec<SpriteInstance>,
@@ -268,7 +274,7 @@ pub(super) fn build_world_instances(
     } else {
         None
     };
-    let terrain = if let Some(grid) = match_state.match_presentation.map_view().terrain_grid() {
+    let terrain = if let Some(grid) = match_state.match_presentation.map_view().terrain_draw_grid() {
         // Terrain draws regardless of shroud — the native tile walk has no
         // explored gate (`CellOverlay_TileDraw @ 0x00480350`); the flat shroud
         // curtain blacks out unexplored ground in the multiply pass.
@@ -287,10 +293,7 @@ pub(super) fn build_world_instances(
             terrain_buffer,
         )
     } else {
-        crate::render::terrain_instances::TerrainInstances {
-            normal: terrain_buffer,
-            walk: Vec::new(),
-        }
+        Default::default()
     };
     let terrain_span = terrain_started.elapsed();
 
@@ -371,6 +374,8 @@ pub(super) fn build_world_instances(
     let smudge_cuts = smudges.cuts(&terrain.walk);
     let smudge = smudges.instances;
 
+    #[cfg(feature = "perf")]
+    let before_objects = planned_objects.iter().len();
     let objects_started = Instant::now();
     {
         let images = match_state.match_presentation.voxel_images();
@@ -510,6 +515,8 @@ pub(super) fn build_world_instances(
             }
         }
     }
+    #[cfg(feature = "perf")]
+    let object_plans = planned_objects.iter().len().saturating_sub(before_objects);
     let objects_span = objects_started.elapsed();
     let mut particle_draws = crate::app::diagnostics::state::diagnostic_presentation_ms(
         diag,
@@ -562,6 +569,8 @@ pub(super) fn build_world_instances(
             }
         });
     #[cfg(feature = "perf")]
+    let display_started = Instant::now();
+    #[cfg(feature = "perf")]
     let mut particle_build = instances::ParticleBuildStats::default();
     if let Some(input) = display_inputs.as_ref() {
         // Prepare slot binding/light pieces without querying the shared FPS
@@ -599,6 +608,9 @@ pub(super) fn build_world_instances(
             stats,
         );
     }
+
+    #[cfg(feature = "perf")]
+    let display_effects = display_started.elapsed();
 
     // Every dynamic pose consumer, including Bullet46B0C0, has now populated
     // the shared pages; the draw passes encode them before the main pass.
@@ -650,6 +662,38 @@ pub(super) fn build_world_instances(
         sw,
         sh,
     );
+    // The upgrade symbols' pop-ups: the gains since the last simulation
+    // frame, for the units whose symbols show (a gain out of sight never
+    // pops). Before the draw borrows the presentation's atlases.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    if settings.upgrade_symbols()
+        && let (Some(sim), Some(frame)) = (
+            match_state
+                .sim_runtime
+                .presentation()
+                .map(|rt| &rt.simulation),
+            cached_frame.as_deref(),
+        )
+    {
+        let full_visibility = match_state.sandbox_full_visibility();
+        let shows = |object: &crate::app::presentation::frame::ObjectRecord| {
+            object.category() != crate::map::entities::EntityCategory::Structure
+                && object.upgrades != [0; crate::sim::crates::UPGRADE_KINDS]
+                && crate::app::presentation::ui_overlays::upgrade_symbols_admitted(
+                    sim,
+                    object,
+                    local_owner.as_deref(),
+                    full_visibility,
+                )
+        };
+        match_state.match_presentation.upgrade_gains_mut().note(
+            sim.session().binary_frame(),
+            frame
+                .objects()
+                .map(|object| (object.stable_id(), object.upgrades, shows(object))),
+            crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+        );
+    }
     if let (Some(sim), Some(frame), Some(overlay)) = (
         match_state
             .sim_runtime
@@ -659,6 +703,24 @@ pub(super) fn build_world_instances(
         match_state.match_presentation.atlases().selection_overlay(),
     ) {
         let speech_wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+        // The tactical view in world pixels, for the upgrade symbols' clip.
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        let upgrade_clip = {
+            let (x, y, w, h) = crate::app::input::camera::tactical_viewport_px(
+                platform,
+                renderer,
+                screen,
+                match_state.match_presentation.sidebar_layout_spec(),
+                settings,
+            );
+            let zoom = match_state.input.zoom_level();
+            [
+                (x as f32 / zoom).round() as i32,
+                (y as f32 / zoom).round() as i32,
+                (w as f32 / zoom).round() as i32,
+                (h as f32 / zoom).round() as i32,
+            ]
+        };
         // The original's families the mod's or map's status templates hide
         // (`ui_modules::status`).
         let hidden_native = match_state
@@ -695,6 +757,41 @@ pub(super) fn build_world_instances(
                     settings.health_bars(),
                 );
                 status.group = group_labels.remove(&parent.parent.id).unwrap_or_default();
+                // Upgrade symbols under the unit and the pop-up of a fresh
+                // gain over it (`[VERA] UpgradeSymbols=`).
+                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                if settings.upgrade_symbols()
+                    && entity.category() != crate::map::entities::EntityCategory::Structure
+                    && entity.upgrades != [0; crate::sim::crates::UPGRADE_KINDS]
+                    && crate::app::presentation::ui_overlays::upgrade_symbols_admitted(
+                        sim,
+                        entity,
+                        local_owner.as_deref(),
+                        match_state.sandbox_full_visibility(),
+                    )
+                {
+                    let coord = entity.hud.get_coords;
+                    let (x, y) =
+                        crate::util::lepton::absolute_leptons_to_screen(coord.x, coord.y, coord.z);
+                    let camera = [match_state.input.camera_x(), match_state.input.camera_y()];
+                    status.group.rectangles.extend(
+                        crate::app::presentation::upgrade_icons::object_instances(
+                            entity.upgrades,
+                            match_state
+                                .match_presentation
+                                .upgrade_gains()
+                                .popup(entity.stable_id(), speech_wall_ms),
+                            [x, y],
+                            [
+                                upgrade_clip[0] as f32 + camera[0],
+                                upgrade_clip[1] as f32 + camera[1],
+                                upgrade_clip[2] as f32,
+                                upgrade_clip[3] as f32,
+                            ],
+                            speech_wall_ms,
+                        ),
+                    );
+                }
                 // VERA convenience status rows (reload / unit repair): built
                 // here because the GAME.FNT atlas lives on the renderer. The
                 // texts are formatted here from facts captured with the frame,
@@ -1065,6 +1162,10 @@ pub(super) fn build_world_instances(
             terrain: terrain_span,
             objects: objects_span,
         },
+        #[cfg(feature = "perf")]
+        object_plans,
+        #[cfg(feature = "perf")]
+        display_effects,
         #[cfg(feature = "perf")]
         particle_build,
     }
@@ -2372,6 +2473,34 @@ pub(super) fn build_sidebar_instances(
             },
         )
     };
+    let watcher_offer = {
+        let frame = crate::app::presentation::sidebar_surface::sidebar_frame(
+            platform,
+            settings,
+            renderer,
+            screen,
+            match_state.match_presentation.sidebar_layout_spec(),
+        );
+        let (tx, ty, tw, _th) = frame.tactical_rect();
+        crate::app::presentation::watcher_offer::build_instances(
+            match_state.match_presentation.sidebar_mut().watcher_offer_mut(),
+            crate::app::presentation::watcher_offer::WatcherOfferBuildParams {
+                active: !platform.capture.map_picture() && !platform.capture.running(),
+                viewport_w: renderer.render_width(screen) as f32,
+                viewport_h: renderer.render_height(screen) as f32,
+                sidebar_left_x: (tx + tw) as f32,
+                tactical_top_y: ty as f32,
+                ui_scale: frame.scale(),
+                now_ms: crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+                cursor: (match_state.input.cursor_x(), match_state.input.cursor_y()),
+                camera: [
+                    match_state.input.camera_x().round(),
+                    match_state.input.camera_y().round(),
+                ],
+                font: &renderer.bit_font,
+            },
+        )
+    };
     let smooth_chrome = crate::app::presentation::sidebar_render::current_sidebar_chrome(
         match_state.as_view(),
         crate::app::shell_rules::active_rules(rules_source, shell_rules, match_state.sim_runtime.rules()),
@@ -2448,6 +2577,7 @@ pub(super) fn build_sidebar_instances(
         sw_sidebar_text: sw_sidebar.text,
         per_factory,
         left_sw_bar,
+        watcher_offer,
         minimap,
         viewport_rect,
         content_boundary,

@@ -66,14 +66,11 @@ pub struct QueueItemView {
     pub source: QueueItemSource,
     /// Factory progress in steps (`0..=PRODUCTION_STEPS`, Factory `+0x24`, read by
     /// the sidebar through `0x004CA120`); `0` for a queued item.
-    #[cfg(any(test, feature = "test-support"))]
     pub progress: u16,
 }
 
 impl QueueItemView {
-    /// One queued item. `progress` is kept only where `progress` exists, in
-    /// test builds: the field's gate is this crate's, so the simulation above
-    /// builds the view here instead of naming the field under its own gate.
+    /// One queued item.
     pub fn new(
         type_id: InternedId,
         display_name: String,
@@ -82,15 +79,12 @@ impl QueueItemView {
         source: QueueItemSource,
         progress: u16,
     ) -> Self {
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = progress;
         Self {
             type_id,
             display_name,
             queue_category,
             state,
             source,
-            #[cfg(any(test, feature = "test-support"))]
             progress,
         }
     }
@@ -312,6 +306,26 @@ impl ProductionCategory {
     }
 }
 
+/// The same section name can be registered independently in several
+/// object arrays. Retain the array across the whole sidebar transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct BuildTypeId {
+    pub id: InternedId,
+    pub category: ObjectCategory,
+}
+
+impl BuildTypeId {
+    pub const fn new(id: InternedId, category: ObjectCategory) -> Self {
+        Self { id, category }
+    }
+}
+
+impl ProductionCategory {
+    pub fn build_type(self, id: InternedId) -> BuildTypeId {
+        BuildTypeId::new(id, self.object_category())
+    }
+}
+
 /// One build option exposed to UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildOption {
@@ -328,6 +342,10 @@ pub struct BuildOption {
 }
 
 impl BuildOption {
+    pub fn build_type(&self) -> BuildTypeId {
+        BuildTypeId::new(self.type_id, self.object_category)
+    }
+
     /// Whether a membership pass keeps this option through
     /// `production_tech::strip_keeps`. The app's retained strip owns actual
     /// membership between House rechecks. Building4456D0 supplies separate

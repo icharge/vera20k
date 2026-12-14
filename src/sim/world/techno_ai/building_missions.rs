@@ -129,6 +129,7 @@ use crate::sim::anim_class::anim_owner_coords;
 use crate::sim::ares_transports::ares_kick_out_hospital_armory;
 use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::building_art::aim_building_turret_anim;
+use crate::sim::building_art::begin_building_turret_anim_firing;
 use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::set_building_anim_slot;
 use crate::sim::building_art::update_super_weapon_anims;
@@ -319,27 +320,35 @@ pub fn update_animation(
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((slot, entity)) = substrate.entities.get_in_hot_slot(id) else {
         return;
     };
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return;
     };
+    let mission = substrate.entities.mission_at(slot);
     // UpdateAnimation451149 calls the same Building HasTurret query as firing.
     let has_turret = entity
         .building_upgrades()
         .has_turret(object, rules, &*interner);
-    let archive_less_sale =
-        crate::sim::production::archive_less_sale(rules.into(), &object.id, entity);
+    let archive_less_sale_length =
+        crate::sim::production::archive_less_sale_length(rules.into(), &object.id, entity, mission);
     let now = session.binary_frame() as i32;
     let options = session.game_options();
     if let Some((entity, stage)) = substrate
         .entities
         .get_mut_if_with_stage(id, |entity, stage| {
-            entity.building_body_advances(stage, now, has_turret)
+            entity.building_body_advances(stage, mission, now, has_turret)
         })
     {
-        entity.advance_building_body(stage, now, archive_less_sale, has_turret, options);
+        entity.advance_building_body(
+            stage,
+            mission,
+            now,
+            archive_less_sale_length,
+            has_turret,
+            options,
+        );
     }
     // 450F9E..451145, between the step and the ready admission, which it
     // does not touch.
@@ -371,12 +380,21 @@ pub fn update_animation(
     );
     // 451234..45128C, the tail before the ready admission: the turret
     // animation in slot 9 takes its frame from the heading.
+    // Phobos `BuildingExt::GetTurretFrame` reads the power/stuff state when
+    // the hook runs, after the building body step above.
+    let low_power = substrate
+        .entities
+        .get(id)
+        .is_some_and(|entity| !entity.building_art.stuff_enabled() || !entity.building_online());
     aim_building_turret_anim(
-        &substrate.entities,
+        &mut substrate.entities,
         &mut substrate.anims,
         session.binary_frame(),
         id,
         has_turret,
+        object,
+        low_power,
+        rules.phobos(),
     );
 }
 
@@ -403,12 +421,16 @@ pub(super) fn apply_queued_body(
     substrate: &mut ObjectSubstrate,
     id: u64,
 ) {
+    let Some(mission) = substrate.entities.mission(id) else {
+        return;
+    };
     if let Some((entity, stage)) = substrate
         .entities
         .get_mut_if_with_stage(id, |entity, _| entity.building_body_queued())
     {
         entity.apply_queued_building_body(
             stage,
+            mission,
             session.binary_frame() as i32,
             session.game_options(),
         );
@@ -423,12 +445,30 @@ pub(super) fn dispatch(
     ctx: &mut ObjectAiCtx<'_>,
     bridge_state_changed: &mut bool,
 ) {
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some(mut slot) = sim.substrate.entities.slot_of(id) else {
         return;
     };
-    let current = entity.mission.current().known();
+    let current = sim.substrate.entities.mission_at(slot).current().known();
     let now = sim.session.binary_frame();
-    if !entity.mission_handler_due(now) {
+    if rules.phobos()
+        && current == Some(MissionType::Repair)
+        && {
+            let core = sim.substrate.entities.core_at(slot);
+            core.status().is_active() && core.is_alive()
+        }
+        && crate::sim::docking::airfield_reload::periodic_repairs_for_dock(
+            sim,
+            rules,
+            id,
+            &mut ctx.effects,
+        )
+    {
+        let Some(refreshed) = sim.substrate.entities.slot_of(id) else {
+            return;
+        };
+        slot = refreshed;
+    }
+    if !sim.substrate.entities.mission_handler_due_at(slot, now) {
         return;
     }
     if current == Some(MissionType::Selling) {
@@ -519,8 +559,8 @@ pub(super) fn dispatch(
         // and Harvest slots jump to them (`0x0044B760`, `0x0044B770`).
         _ => MISSION_STUB_FRAMES,
     };
-    if let Some(entity) = sim.substrate.entities.get_mut(id) {
-        entity.mission.write_dispatch_epilogue(now as i32, delay);
+    if let Some(mission) = sim.substrate.entities.mission_mut(id) {
+        mission.write_dispatch_epilogue(now as i32, delay);
     }
 }
 
@@ -534,10 +574,10 @@ fn mission_construction(
 ) -> i32 {
     use crate::sim::building_construction::BuildingBodyMode;
     use crate::sim::radio::{RadioMessage, transmit_to_contact};
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some((entity, hot)) = sim.substrate.entities.get_with_hot(id) else {
         return 1;
     };
-    let status = entity.mission.handler_state();
+    let status = hot.mission().handler_state();
     let now = sim.session.binary_frame();
     if status == 0 {
         sim.substrate
@@ -567,8 +607,8 @@ fn mission_construction(
                     });
             }
         }
-        if let Some(entity) = sim.substrate.entities.get_mut(id) {
-            entity.mission.set_handler_state(1);
+        if let Some(mission) = sim.substrate.entities.mission_mut(id) {
+            mission.set_handler_state(1);
         }
     } else if status == 1 && entity.building_ready_latch() != 0 {
         transmit_to_contact(sim, id, RadioMessage::DockArrived, rules, &mut ctx.effects);
@@ -595,19 +635,23 @@ fn mission_construction(
             // body facing; the three hooks keep it through the missions.
             Some(
                 if structure_start_facing_applies(object, entity.category(), rules) {
-                    entity.body_facing_dir(now)
+                    sim.substrate
+                        .entities
+                        .body_facing_dir(id, now)
+                        .unwrap_or(crate::rules::object_type::ObjectType::BUILDING_FACING)
                 } else {
                     crate::rules::object_type::ObjectType::BUILDING_FACING
                 },
             )
         });
-        if let Some(entity) = sim.substrate.entities.get_mut(id) {
+        if let Some((entity, mut hot)) = sim.substrate.entities.hot_slot_mut(id) {
             crate::sim::mission::authority::queue_entity_mission_deferred(
                 entity,
+                hot.mission_mut(),
                 MissionId::from_known(MissionType::Guard),
             );
             if let Some(facing) = facing {
-                entity.body_facing.snap(u16::from(facing) << 8, now);
+                hot.body_facing_mut().snap(u16::from(facing) << 8, now);
             }
         }
         //465AF0 clears the shared type's loaded Buildup cache in native; VERA
@@ -712,6 +756,7 @@ fn mission_unload(
     if object.weapons_factory {
         return Some(mission_factory_unload(sim, id, rules, ctx));
     }
+    let deploy_fire = rules.phobos() && object.building_deploy_fire_admitted() && !holds_passengers;
     toggle_gap_supercharge(
         &mut sim.substrate,
         &sim.interner,
@@ -725,6 +770,9 @@ fn mission_unload(
         id,
         rules,
     );
+    if deploy_fire {
+        return Some(mission_building_deploy_fire(sim, id, rules, ctx));
+    }
     let now = sim.session.binary_frame();
     let readiness = LiveReadyInputProvider { rules };
     let _ = mission_queue_exact(
@@ -744,6 +792,128 @@ fn mission_unload(
     Some(1)
 }
 
+/// Phobos `BuildingClass_Mission_Unload_DeployFire` (hook `0x0044E371`): after
+/// the factory, passenger and GapGenerator arms, a `DeployFire` building fires
+/// its `DeployFireWeapon` (or `SelectWeapon` when the type leaves it at -1) at
+/// its own cell. `ILLEGAL` and a successful `FireOnce` shot force Guard;
+/// every other fire error retries after `DeployFireDelay` or the native
+/// `RandomRanged(0, 2) + 14`. The hook's `SkipGameCode` (`0x44E37F`) is the
+/// function epilogue, so it skips stock's Queue_Mission(Guard); the mission
+/// stays Unload and this returns the delay to the dispatch epilogue.
+fn mission_building_deploy_fire(
+    sim: &mut Simulation,
+    id: u64,
+    rules: &RuleSet,
+    ctx: &mut ObjectAiCtx<'_>,
+) -> i32 {
+    let Some((deploy_fire_weapon, deploy_fire_delay)) = sim
+        .substrate
+        .entities
+        .get(id)
+        .and_then(|entity| sim.object_type(entity.type_ref(), rules))
+        .map(|object| (object.deploy_fire_weapon, object.deploy_fire_delay()))
+    else {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    };
+    let Some((rx, ry)) = sim.substrate.entities.get(id).and_then(|entity| {
+        let [x, y] = crate::sim::movement::ground_pose::position_world_xy(&entity.position);
+        crate::sim::deploy::packed_map_cell(sim.map.resolved_terrain.as_ref(), x, y)
+    }) else {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    };
+    let target = TargetKind::Cell(rx, ry);
+    if sim.substrate.entities.attack_target_of(id) != Some(target) {
+        let _ = sim.assign_target_represented(id, Some(target), rules, &mut ctx.effects);
+    }
+    let weapon_index = if deploy_fire_weapon >= 0 {
+        deploy_fire_weapon
+    } else {
+        select_weapon(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.house_alliances,
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
+            sim.session.binary_frame(),
+            rules,
+            id,
+            Some(target),
+        )
+    };
+    let code = fire_error_at(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &sim.bombs,
+        &sim.substrate.voxel_anims,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.fog,
+        &sim.house_alliances,
+        &sim.active_wave_links,
+        &sim.houses,
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        &sim.power_states,
+        rules,
+        id,
+        Some(target),
+        weapon_index,
+        true,
+    );
+    if code == FireError::Illegal {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    }
+    let fire_once = code == FireError::Ok
+        && weapon_at_index(
+            &sim.substrate.entities,
+            &sim.interner,
+            rules,
+            id,
+            weapon_index,
+        )
+        .is_some_and(|weapon| weapon.fire_once);
+    let fired = if code == FireError::Ok {
+        let before = sim.fire_events.len();
+        let _ = sim.commit_fire_visit(
+            crate::sim::combat::world_fire::FireVisit::Direct {
+                id,
+                target,
+                weapon_index,
+            },
+            rules,
+            ctx.overlay_registry,
+            &mut ctx.effects,
+        );
+        sim.fire_events.len() > before
+    } else {
+        false
+    };
+    if fire_once && fired {
+        force_building_guard(&mut sim.substrate, &sim.session, id);
+        return 1;
+    }
+    // Phobos returns the delay to the caller, which schedules the next
+    // dispatch, instead of stock's epilogue that queues Guard.
+    let delay = deploy_fire_delay
+        .unwrap_or_else(|| sim.scenario_rng.next_range_u32_inclusive(0, 2) as i32 + 14);
+    delay
+}
+
+/// `ForceMission(Mission::Guard)` for the ILLEGAL and FireOnce exits: unlike
+/// Queue it replaces the current mission without asking Ready_To_Commence.
+fn force_building_guard(substrate: &mut ObjectSubstrate, session: &ScenarioSession, id: u64) {
+    let _ = substrate.mission_assign_exact(
+        id,
+        MissionId::from_known(MissionType::Guard),
+        session.binary_frame(),
+    );
+}
+
 ///WeaponsFactory arm44DCB9..44E293 of the sole Building44D880 receiver.
 ///The common Drive product crosses the actual foundation on ForceTrack66;
 ///Unit PerCell owns clearance8/Scatter, and the producer's tether controls
@@ -755,13 +925,13 @@ fn mission_factory_unload(
     ctx: &mut ObjectAiCtx<'_>,
 ) -> i32 {
     use crate::sim::door::DoorPhase;
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some((entity, hot)) = sim.substrate.entities.get_with_hot(id) else {
         return 0;
     };
     let Some(object) = sim.object_type(entity.type_ref(), rules) else {
         return 0;
     };
-    let status = entity.mission.handler_state();
+    let status = hot.mission().handler_state();
     let now = sim.session.binary_frame();
     let ticks = object.deploy_time_ticks;
     let naval = object.naval;
@@ -771,7 +941,7 @@ fn mission_factory_unload(
     let location = crate::sim::movement::ground_pose::position_world_coord(&entity.position);
     let track = crate::sim::movement::factory_exit_track_coordinate(location, object);
     let damaged = requested_damage_state(
-        entity.health,
+        hot.health(),
         object.strength,
         rules.general.condition_yellow,
     );
@@ -798,10 +968,10 @@ fn mission_factory_unload(
                 .and_then(|product| sim.substrate.entities.get(product))
                 .and_then(|product| sim.object_type(product.type_ref(), rules))
                 .is_some_and(|product| product.jumpjet || product.balloon_hover);
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
+            let (entity, mission) = sim.substrate.entities.get_mut_with_mission(id).unwrap();
             entity.building_art.set_factory_unload_roof(roof);
             entity.open_door(ticks, now);
-            entity.mission.set_handler_state(if naval { 4 } else { 1 });
+            mission.set_handler_state(if naval { 4 } else { 1 });
             //44DDBF/44DE16: use the existing animation lifetime owner. The
             //original ART readers leave both names empty for stock GAWEAP.
             clear_building_anim_slot(
@@ -866,9 +1036,8 @@ fn mission_factory_unload(
                 //44DE3C: no synchronous early fallthrough into state2.
                 sim.substrate
                     .entities
-                    .get_mut(id)
+                    .mission_mut(id)
                     .unwrap()
-                    .mission
                     .set_handler_state(2);
             }
         }
@@ -961,20 +1130,19 @@ fn mission_factory_unload(
                 }
                 sim.substrate
                     .entities
-                    .get_mut(id)
+                    .mission_mut(id)
                     .unwrap()
-                    .mission
                     .set_handler_state(3);
             } else {
-                let entity = sim.substrate.entities.get_mut(id).unwrap();
+                let (entity, mission) = sim.substrate.entities.get_mut_with_mission(id).unwrap();
                 entity.close_door(ticks, now);
-                entity.mission.set_handler_state(4);
+                mission.set_handler_state(4);
             }
         }
         3 if !tethered => {
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
+            let (entity, mission) = sim.substrate.entities.get_mut_with_mission(id).unwrap();
             entity.close_door(ticks, now);
-            entity.mission.set_handler_state(4);
+            mission.set_handler_state(4);
         }
         4 if phase == DoorPhase::ClosedStable || naval => {
             if let Some(entity) = sim.substrate.entities.get_mut(id) {
@@ -1203,21 +1371,21 @@ pub fn mission_guard(
         StageCall::Update,
         &mut ctx.effects,
     );
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, hot)) = substrate.entities.get_with_hot(id) else {
         return GuardVisit::Done(0);
     };
     let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
         return GuardVisit::Done(0);
     };
-    let current = entity
-        .mission
+    let current = hot
+        .mission()
         .current()
         .known()
         .unwrap_or(MissionType::Guard);
     // vt+0x2AC, `BuildingClass::Is_Armed 0x00458DB0`.
     if combat_weapon::is_armed(entity, obj, &substrate.entities, rules, interner) {
         let empty_garrison = obj.can_be_occupied && entity.passenger_role().occupants().is_empty();
-        let has_target = entity.attack_target.target().is_some();
+        let has_target = substrate.entities.attack_target_of(id).is_some();
         if let Some(entity) = substrate.entities.get_mut(id) {
             // `0x00449701`.
             entity.mission_leaf.set_building_ready_latch(1);
@@ -1235,6 +1403,25 @@ pub fn mission_guard(
             );
             return GuardVisit::Done(1);
         }
+        // Phobos hook 0x4496FB (`Ext/Building/Hooks.cpp:1278..1312`): the
+        // armed return reads the type's `GuardRetryDelay=` (a
+        // `Nullable<PartialVector2D<int>>`), falls back to
+        // `[General] BuildingGuardRetryDelay=`, and only when neither is set
+        // runs the stock `AARate * 900 + Random(0, 2)`. A single value draws
+        // nothing; a range draws the Scenario RNG.
+        let custom_retry = if rules.phobos() {
+            obj.guard_retry_delay()
+                .or(rules.phobos_globals.building_guard_retry_delay)
+        } else {
+            None
+        };
+        if let Some(range) = custom_retry {
+            return GuardVisit::Done(if range.is_single() {
+                range.low
+            } else {
+                rng.next_range_i32_inclusive(range.low, range.high)
+            });
+        }
         // `0x004497AF..0x004497DA`: the AARate delay.
         let frames = rules.mission_control.aa_rate_frames(current);
         return GuardVisit::Done(rate_delay(&mut *rng, frames, 1));
@@ -1242,17 +1429,19 @@ pub fn mission_guard(
     if obj.has_stupid_guard_mode {
         return GuardVisit::Done(STUPID_GUARD_DELAY);
     }
-    let status = entity.mission.handler_state();
+    let status = hot.mission().handler_state();
     if status == 0
-        && let Some((entity, stage)) = substrate.entities.get_mut_with_stage(id)
+        && let Some((entity, mut hot)) = substrate.entities.hot_slot_mut(id)
     {
         // `0x0044995D..0x00449966`: the idle body, then status 1.
+        let (stage, mission) = hot.stage_and_mission_mut();
         entity.begin_building_body(
             stage,
+            *mission,
             crate::sim::building_construction::BuildingBodyMode::Idle,
             session.binary_frame() as i32,
         );
-        entity.mission.set_handler_state(1);
+        mission.set_handler_state(1);
     }
     // `0x00449817..0x00449833`: UnitRepair, UnitReload or Bunker
     // (`+0x16A9/+0x16AA/+0x16AB`) takes the contact arm.
@@ -1267,21 +1456,24 @@ pub fn mission_guard(
         //contacts as they stood when it began.
         let contacts: Vec<_> = depot.seldom.radio_contacts.iter_live().collect();
         for contact in contacts {
-            let Some(unit) = substrate.entities.get(contact) else {
+            let Some((unit, unit_hot)) = substrate.entities.get_with_hot(contact) else {
                 continue;
             };
-            if unit.mission.effective() != MissionId::from_known(MissionType::Enter) {
+            let unit_status = unit_hot.status();
+            if unit_hot.mission().effective() != MissionId::from_known(MissionType::Enter) {
                 continue;
             }
-            let Some(depot) = substrate.entities.get(id) else {
+            let Some((depot, depot_status)) = substrate.entities.get_with_status(id) else {
                 break;
             };
             let center = crate::sim::movement::ground_pose::object_get_coords(
                 depot,
+                depot_status.on_bridge(),
                 map.resolved_terrain.as_ref(),
             );
             let position = crate::sim::movement::ground_pose::object_get_coords(
                 unit,
+                unit_status.on_bridge(),
                 map.resolved_terrain.as_ref(),
             );
             if crate::util::native_x87::distance_3d_leptons(
@@ -1368,14 +1560,14 @@ pub fn mission_guard_rate_tail(
     id: u64,
     rules: &RuleSet,
 ) -> i32 {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, hot)) = substrate.entities.get_with_hot(id) else {
         return 0;
     };
     let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
         return 0;
     };
-    let current = entity
-        .mission
+    let current = hot
+        .mission()
         .current()
         .known()
         .unwrap_or(MissionType::Guard);
@@ -1540,8 +1732,8 @@ pub fn attack_prelude(
     id: u64,
     rules: &RuleSet,
 ) -> Option<(TargetKind, i32)> {
-    let entity = substrate.entities.get(id)?;
-    let Some(target) = entity.attack_target.target() else {
+    let _ = substrate.entities.get(id)?;
+    let Some(target) = substrate.entities.attack_target_of(id) else {
         let _ = crate::sim::mission::authority::leave_target_represented(
             &substrate.entities,
             &mut substrate.call_follow_ups,
@@ -1618,6 +1810,11 @@ pub fn attack_arm(
 ) -> i32 {
     match code {
         FireError::Ok => {
+            // Phobos `BuildingClass_Mission_Attack_TurretAnim` (`0x44B6C7`):
+            // start the firing block before the native FireAt call at
+            // `0x44B6D0`, which `fire_arm` makes. A delayed-fire weapon that
+            // skips FireAt still shows its pre-fire frames.
+            begin_building_turret_anim_firing(&mut sim.substrate, &sim.interner, rules, id);
             fire_arm(
                 &mut sim.substrate,
                 &mut sim.interner,
@@ -1838,8 +2035,8 @@ pub fn attack_arm(
 /// `Get_Mission() == Wait` (vt+0x184, `0x0044AFBA`/`0x0044B108`): the current
 /// mission, else the queued one.
 fn waits(entities: &EntityStore, id: u64) -> bool {
-    entities.get(id).is_some_and(|entity| {
-        entity.mission.effective() == MissionId::from_known(MissionType::Deliberate)
+    entities.mission(id).is_some_and(|mission| {
+        mission.effective() == MissionId::from_known(MissionType::Deliberate)
     })
 }
 
@@ -1889,8 +2086,8 @@ fn clear_support_count(substrate: &mut ObjectSubstrate, id: u64) {
 /// `0x0044B1CB`, `0x0044B222`, `0x0044B271`, `0x0044B2B1`, `0x0044B6F4`) and
 /// Mission_Guard's (`0x004496DF`).
 fn clear_ai_counter(substrate: &mut ObjectSubstrate, id: u64) {
-    if let Some(entity) = substrate.entities.get_mut(id) {
-        entity.mission.clear_ai_counter();
+    if let Some(mission) = substrate.entities.mission_mut(id) {
+        mission.clear_ai_counter();
     }
 }
 
@@ -2023,6 +2220,7 @@ pub fn gattling_idle(
     } else {
         -1
     };
+    let effective_mission = substrate.entities.mission(id).map(|m| m.effective());
     let mut advance_anim_steps = 0u8;
     // Only a Gattling type, or an empty count it refills, changes anything.
     // Ares reloads by its own clock, so there every refilling type is taken.
@@ -2048,7 +2246,7 @@ pub fn gattling_idle(
             ammo.refill_empty_from_type(obj.ammo);
         }
     }
-    if obj.is_gattling && entity.mission.effective() != MissionId::from_known(MissionType::Attack) {
+    if obj.is_gattling && effective_mission != Some(MissionId::from_known(MissionType::Attack)) {
         let since = now.wrapping_sub(last_fire_frame as i32);
         if since > rules.general.guard_area_targeting_delay.wrapping_add(5) {
             let elite = is_elite(entity);
@@ -2293,12 +2491,11 @@ fn arm_delayed_fire(
     delay: i32,
     fire: DelayedFire,
 ) {
-    let Some(entity) = substrate.entities.get_mut(id) else {
+    let Some((entity, health)) = substrate.entities.get_mut_with_health(id) else {
         return;
     };
     entity.building.pending_building_fire.arm(delay, fire);
-    let damaged =
-        requested_damage_state(entity.health, obj.strength, rules.general.condition_yellow);
+    let damaged = requested_damage_state(*health, obj.strength, rules.general.condition_yellow);
     clear_building_anim_slot(
         &mut *substrate,
         &mut *terrain_objects,
@@ -2442,9 +2639,10 @@ fn prism_arm(
         master.building.prism_support_count.recruit();
     }
     // `vt+0xB0(out, 0, {0, 0, 0})` (`0x0044B4F6`): the master's weapon-0 FLH.
-    let Some(master) = substrate.entities.get(id) else {
+    let Some((slot, master)) = substrate.entities.get_in_hot_slot(id) else {
         return;
     };
+    let master_hot = substrate.entities.hot_at(slot);
     let to = fire_coord::fire_coordinate(
         &substrate.entities,
         &*interner,
@@ -2452,7 +2650,11 @@ fn prism_arm(
         resolved_terrain.as_ref(),
         session.binary_frame(),
         rules,
-        &fire_coord::FireSource::of_entity(master),
+        &fire_coord::FireSource::of_entity(
+            master,
+            master_hot.body_facing(),
+            master_hot.attack_target().target(),
+        ),
         obj,
         0,
         master.seldom.weapon_burst.index(),
@@ -2527,19 +2729,19 @@ fn prism_supporter(
     let attack = MissionId::from_known(MissionType::Attack);
     let mut best: Option<(u64, i32)> = None;
     for &candidate_id in house.base_projection().buildings() {
-        let Some(candidate) = entities.get(candidate_id) else {
+        let Some((candidate, candidate_hot)) = entities.get_with_hot(candidate_id) else {
             continue;
         };
         // NPatch (NPExt bug-fix changelog item 18, issue #2978): a tower
         // still under construction (Building+534 == 0) supplies no support
         // beam. Native's walk asked alive/same-type/rearm/idle-ish but never
         // the build state.
-        let admitted = candidate.lifecycle.object_alive()
+        let admitted = candidate_hot.status().is_object_alive()
             && candidate.type_ref() == master.type_ref()
-            && candidate.seldom.rearm_timer.remaining(now) == 0
+            && candidate_hot.rearm_timer().remaining(now) == 0
             && candidate.building.pending_building_fire.remaining_ticks() == 0
             && candidate.drain.draining_me().is_none()
-            && candidate.mission.effective() != attack
+            && candidate_hot.mission().effective() != attack
             && candidate_id != id
             && !(rules.prism_support_skips_unfinished_tower()
                 && candidate.in_construction_bstate());
@@ -2582,11 +2784,11 @@ pub(super) fn process_delayed_fire(
     ctx: &mut ObjectAiCtx<'_>,
     bridge_state_changed: &mut bool,
 ) {
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some(core) = sim.substrate.entities.core_of(id) else {
         return;
     };
     // Health 0 returned before the call (`0x00440072`).
-    if entity.death.is_dying() || entity.health.current() == 0 {
+    if core.status().is_dying() || core.health().current() == 0 {
         return;
     }
     if rules.ares() {
@@ -2636,17 +2838,19 @@ fn stock_delayed_fire(
     rules: &RuleSet,
 ) -> Option<crate::sim::combat::world_fire::FireVisit> {
     let now = session.binary_frame() as i32;
+    let core = entities.core_of(id)?;
     // Health 0 returned before the call (`0x00440072`), and an unarmed slot
     // counts nothing.
+    if core.status().is_dying() || core.health().current() == 0 {
+        return None;
+    }
     let entity = entities.get_mut_if(id, |entity| {
-        !entity.death.is_dying()
-            && entity.health.current() != 0
-            && entity.building.pending_building_fire.pending().is_some()
+        entity.building.pending_building_fire.pending().is_some()
     })?;
     let fire = entity.building.pending_building_fire.count_down()?;
     match fire {
         DelayedFire::Weapon(slot) => {
-            let target = entity.attack_target.target()?;
+            let target = entities.attack_target_of(id)?;
             let weapon = slot.index();
             let fires = fire_error_at(
                 occupancy,
@@ -2686,12 +2890,11 @@ fn stock_delayed_fire(
                 id,
                 to,
             );
-            let entity = entities.get_mut(id).expect("live support source");
+            let (entity, rearm_timer) = entities
+                .get_mut_with_rearm_timer(id)
+                .expect("live support source");
             entity.building.prism_support_count.reset();
-            entity
-                .seldom
-                .rearm_timer
-                .start(now, rules.general.prism_support.delay);
+            rearm_timer.start(now, rules.general.prism_support.delay);
             None
         }
     }
@@ -2760,13 +2963,18 @@ fn voxel_turret_snaps(
     ) else {
         return false;
     };
-    let delta = i32::from(entity.body_facing_current(now).wrapping_sub(direction) as i16);
+    let delta = i32::from(
+        entities
+            .body_facing_current(id, now)
+            .unwrap_or(0)
+            .wrapping_sub(direction) as i16,
+    );
     let rot_step = i32::from(((obj.turret_rot as u8 as u16) << 8) as i16).abs();
     if obj.turret_rot != 0 && delta.abs() > rot_step {
         return false;
     }
-    if let Some(entity) = entities.get_mut(id) {
-        entity.body_facing.snap(direction, now);
+    if let Some(body_facing) = entities.body_facing_mut(id) {
+        body_facing.snap(direction, now);
     }
     true
 }
@@ -2800,8 +3008,8 @@ fn aim_turret(
     ) else {
         return;
     };
-    if let Some(entity) = entities.get_mut(id) {
-        entity.body_facing.set(desired, now);
+    if let Some(body_facing) = entities.body_facing_mut(id) {
+        body_facing.set(desired, now);
     }
 }
 
@@ -2829,14 +3037,14 @@ pub fn range_drop(
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = entities.get(id) else {
+    let Some(core) = entities.core_of(id) else {
         return;
     };
     // Health 0 returned before it (`0x00440072`).
-    if entity.death.is_dying() || entity.health.current() == 0 {
+    if core.status().is_dying() || core.health().current() == 0 {
         return;
     }
-    let Some(target) = entity.attack_target.target() else {
+    let Some(target) = core.attack_target().target() else {
         return;
     };
     let weapon = select_weapon(
@@ -2874,14 +3082,17 @@ pub fn range_drop(
         return;
     }
     if let TargetKind::Entity(target_id) = target
-        && entities.get(target_id).is_some_and(|target| {
-            target.category() == EntityCategory::Aircraft
-                && !crate::sim::movement::air_movement::is_low_flying(
-                    target,
-                    terrain,
-                    Some((rules, interner)),
-                )
-        })
+        && entities
+            .get_with_status(target_id)
+            .is_some_and(|(target, target_status)| {
+                target.category() == EntityCategory::Aircraft
+                    && !crate::sim::movement::air_movement::is_low_flying(
+                        target,
+                        target_status,
+                        terrain,
+                        Some((rules, interner)),
+                    )
+            })
     {
         return;
     }
@@ -2936,7 +3147,9 @@ pub fn building_admits_target(
     if entity.category() != EntityCategory::Structure {
         return true;
     }
-    if entity.mission.current().known() == Some(MissionType::Selling)
+    if entities
+        .mission(id)
+        .is_some_and(|mission| mission.current().known() == Some(MissionType::Selling))
         || building_operational_state(
             entities,
             interner,
@@ -3004,12 +3217,7 @@ impl Simulation {
             overlay_registry,
             ..Default::default()
         };
-        if self
-            .substrate
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.attack_target.target().is_some())
-        {
+        if self.substrate.entities.attack_target_of(id).is_some() {
             let _ = mission_attack(self, id, rules, &mut ctx);
         }
         process_delayed_fire(self, id, rules, &mut ctx, &mut false);

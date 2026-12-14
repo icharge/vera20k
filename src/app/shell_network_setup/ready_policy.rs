@@ -18,9 +18,10 @@ use crate::util::time::{Duration, Instant};
 /// ([`NetworkSetupProtocol::ready`]).
 #[derive(Debug, Clone)]
 pub(super) struct ReadyState {
-    /// A LAN room's Auto-ready: the host's own switch, or what the host's
+    /// The room's Auto-ready as its options carry it (LAN, and a lobby that
+    /// takes `auto_ready_option`): the host's own switch, or what the host's
     /// options last said (missing is on).
-    pub lan_auto_ready: bool,
+    pub auto_ready: bool,
     /// The player pressed Not ready since the last revision: `auto_delay`
     /// does not accept for them.
     declined: bool,
@@ -37,18 +38,23 @@ pub(super) struct ReadyState {
     told: Option<ReadyMode>,
     /// The host's start after `start_due`, in a room with no countdown.
     auto_start_at: Option<Instant>,
+    /// The host's Start sent its final settings without the switch
+    /// ([`NetworkSetupProtocol::start_sent_as_auto_ready`]). If the room
+    /// outlives that start, its options go out again with the switch off.
+    reask: bool,
 }
 
 impl Default for ReadyState {
     fn default() -> Self {
         Self {
-            lan_auto_ready: true,
+            auto_ready: true,
             declined: false,
             delay_until: None,
             kept: false,
             ready_before: false,
             told: None,
             auto_start_at: None,
+            reask: false,
         }
     }
 }
@@ -161,6 +167,25 @@ impl ReadyState {
     }
 }
 
+impl NetworkSetupProtocol {
+    /// The host's Start published its final settings without `auto_ready`,
+    /// though the switch is off: a new revision retires every ready, and
+    /// these settings only resolve what the room already agreed to, so each
+    /// guest's game accepts them by itself, as in any room. Guests that
+    /// accept by hand would be asked for a second click, unprompted, while
+    /// the host's start ran into its deadline.
+    pub fn start_sent_as_auto_ready(&mut self) {
+        self.ready.reask = true;
+    }
+
+    /// Once: that start ended and the room is still open (aborted, refused
+    /// or timed out), so the host publishes its options again, with the
+    /// switch off, and the guests accept by hand as before.
+    pub fn take_ready_reask(&mut self) -> bool {
+        !self.start_phase.in_progress() && std::mem::take(&mut self.ready.reask)
+    }
+}
+
 /// The room's policy as this player's game follows it: the online lobby's
 /// room policy; else the host's Auto-ready its options carry, on LAN and on
 /// a lobby that lists `auto_ready_option` (docs/en/lobby-protocol.md
@@ -173,7 +198,7 @@ pub(crate) fn room_policy(
     if dialog.wol() && !options_auto_ready(wol) {
         crate::app::shell_wol::room_policy(wol)
     } else {
-        RoomPolicy::lan(protocol.is_none_or(|protocol| protocol.ready.lan_auto_ready))
+        RoomPolicy::lan(protocol.is_none_or(|protocol| protocol.ready.auto_ready))
     }
 }
 
@@ -184,15 +209,33 @@ pub(super) fn options_auto_ready(wol: Option<&WolVisit>) -> bool {
         && crate::app::shell_wol::lobby_auto_ready_option(wol)
 }
 
+/// An online room whose guests accept by hand, as its host's game has it:
+/// the switch is off and the lobby takes it in the options
+/// (`lobby_takes_it`). Quick Match never has one.
+fn by_hand(protocol: &NetworkSetupProtocol, lobby_takes_it: bool) -> bool {
+    !protocol.quick_match && lobby_takes_it && !protocol.ready.auto_ready
+}
+
+/// [`published_auto_ready`] for a lobby that takes the field or does not.
+fn published(protocol: &NetworkSetupProtocol, lobby_takes_it: bool) -> Option<bool> {
+    (by_hand(protocol, lobby_takes_it) && !protocol.start_phase.in_progress()).then_some(false)
+}
+
+/// Whether the host's online room has its guests accept by hand through the
+/// options' switch ([`published_auto_ready`] outside a start).
+pub fn hand_ready_room(wol: Option<&WolVisit>, protocol: Option<&NetworkSetupProtocol>) -> bool {
+    protocol.is_some_and(|protocol| by_hand(protocol, options_auto_ready(wol)))
+}
+
 /// The host's online options' `auto_ready`: sent only while off, and only
-/// to a lobby that takes the flag and has no room policy.
+/// to a lobby that takes the flag and has no room policy. A start under way
+/// sends none either, from its final settings on: they are an Auto-ready
+/// revision ([`NetworkSetupProtocol::start_sent_as_auto_ready`]).
 pub fn published_auto_ready(
     wol: Option<&WolVisit>,
     protocol: Option<&NetworkSetupProtocol>,
 ) -> Option<bool> {
-    let protocol = protocol?;
-    (!protocol.quick_match && options_auto_ready(wol) && !protocol.ready.lan_auto_ready)
-        .then_some(false)
+    published(protocol?, options_auto_ready(wol))
 }
 
 /// VERA's room: the local guest's ready star toggles Accept, in a room whose
@@ -215,7 +258,10 @@ pub(super) fn auto_ready_switchable(
     protocol: Option<&NetworkSetupProtocol>,
     dialog: SetupDialog,
 ) -> bool {
-    if !dialog.host || !dialog.modern || protocol.is_none_or(|protocol| protocol.quick_match) {
+    if !dialog.host
+        || !dialog.modern
+        || protocol.is_none_or(|protocol| protocol.quick_match || protocol.external)
+    {
         return false;
     }
     if !dialog.wol() || options_auto_ready(wol) {
@@ -291,7 +337,7 @@ pub(super) fn switch_auto_ready(
             super::NetworkSetupRequest::RoomPolicy { ready_mode },
         );
     } else if let Some(protocol) = protocol.as_mut() {
-        protocol.ready.lan_auto_ready = on;
+        protocol.ready.auto_ready = on;
         protocol
             .requests
             .push(super::NetworkSetupRequest::PublishOptions);
@@ -426,5 +472,37 @@ mod tests {
         assert!(!start_resolution_only(&before, &other));
         // A chosen start the host moved is no resolution.
         assert!(!start_resolution_only(&resolved, &before));
+    }
+
+    /// Start's final settings carry no switch, and neither does anything
+    /// else the host publishes while that start is under way. A start that
+    /// ends in the room publishes the switch again, once.
+    #[test]
+    fn a_start_sends_no_switch_and_publishes_it_again_if_it_ends_in_the_room() {
+        use crate::ui::multiplayer_setup::SetupFlavor;
+        let mut host = NetworkSetupProtocol::new(
+            SetupDialog {
+                host: true,
+                flavor: SetupFlavor::Wol,
+                modern: true,
+            },
+            false,
+        );
+        assert_eq!(published(&host, true), None, "Auto-ready is on");
+        assert!(!host.take_ready_reask(), "no start sent anything");
+        host.set_auto_ready(false);
+        assert_eq!(published(&host, true), Some(false));
+        assert_eq!(published(&host, false), None, "a lobby without the field");
+
+        // Start is submitted before its final settings are read.
+        assert!(host.submit_start(Vec::new()));
+        assert!(by_hand(&host, true));
+        assert_eq!(published(&host, true), None);
+        host.start_sent_as_auto_ready();
+        assert!(!host.take_ready_reask(), "the start is still under way");
+        host.abort_start();
+        assert_eq!(published(&host, true), Some(false));
+        assert!(host.take_ready_reask());
+        assert!(!host.take_ready_reask(), "asked once");
     }
 }
