@@ -50,9 +50,10 @@ pub const SEAT_MENU: u16 = 0x7F0F;
 /// room holds, spectators too.
 pub const ROOM_SIZE: u16 = 0x7F10;
 /// VERA-only, the host's, in the team bar: Auto-ready, whether the room's
-/// guests accept by themselves (docs/en/lobby-protocol.md "Room policy").
-/// Greyed while the online lobby fixes it, or offers no room policy: then
-/// every guest accepts by itself, as before.
+/// guests accept by themselves (docs/en/lobby-protocol.md "Room policy" and
+/// "Auto-ready"). Greyed while the online lobby fixes it, or offers neither
+/// room policy nor `auto_ready_option`: then every guest accepts by itself,
+/// as before.
 pub const AUTO_READY: u16 = 0x7F1E;
 /// VERA-only: over the local guest's own ready star, in a room whose guests
 /// do not accept by themselves; a click accepts or takes the ready back.
@@ -1655,17 +1656,9 @@ impl MultiplayerSetupState {
         if self.game_options || self.map_offer.is_some() || lines == 0.0 {
             return false;
         }
-        // Three places a notch of fractional lines, at least one, at most 30.
+        // A notch's rows, at least one, at most 30.
         let step = crate::ui::shell::page::wheel_rows(lines);
         if crate::ui::shell::page::wheel_popup(gui, lines, x, y, now) {
-            return true;
-        }
-        // The expanded chat overlays the roster, so it must take wheel input
-        // before the roster area can claim the same point.
-        if layout.chat_log.contains(x, y) {
-            if let Some(log) = chat_log {
-                gui.wheel_list(log, step, now);
-            }
             return true;
         }
         // The expanded chat overlays the roster, so it must take wheel input

@@ -1005,6 +1005,7 @@ its options the same way (`auto_ready`, missing is on).
 
 A lobby that lists `room_policy` ("Room policy" above) gets no `auto_ready`: its room
 policy wins.
+
 ## Start prompt
 
 A lobby that lists `start_prompt` in the sign-in's `features` carries the host's call for

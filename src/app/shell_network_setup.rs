@@ -1142,10 +1142,6 @@ fn install_setup(
             true
         });
     }
-    // A host's room starts with its host's last Auto-ready.
-    if dialog.host && dialog.modern && !quick_match {
-        protocol.ready.auto_ready = room_prefs.auto_ready().unwrap_or(true);
-    }
     // A LAN host's room keeps its host's last Auto-ready, as does an online
     // one whose options carry it; otherwise the lobby holds the room's policy.
     if dialog.host

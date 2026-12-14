@@ -347,7 +347,10 @@ pub(super) fn accept_awaited(
     dialog: SetupDialog,
     window_active: bool,
 ) -> bool {
+    // An `auto_delay` room accepts for the player by itself: only a room
+    // that waits for the player's own click calls them.
     let awaited = ready_toggle(wol, protocol.as_ref(), dialog)
+        && room_policy(wol, protocol.as_ref(), dialog).ready_mode == ReadyMode::Manual
         && protocol.as_ref().is_some_and(|protocol| !protocol.locked)
         && super::view::accept_enabled(wol, protocol.as_ref(), session);
     protocol
