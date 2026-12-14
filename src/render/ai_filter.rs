@@ -518,23 +518,49 @@ mod engine {
                 return Err(format!("model file not found: {model}"));
             }
             let env = environment(runtime)?;
-            // The GPU providers first; ONNX Runtime falls back to the CPU for
-            // any the library was not built with or the machine cannot run.
+            // The GPU providers one at a time, then the CPU, so the log can
+            // say which one runs the model: a provider the library was not
+            // built with, or the machine cannot run, fails its own attempt.
             // DirectML wants neither memory patterns nor parallel execution.
-            let providers = [
-                ort::ep::CUDA::default().build(),
-                #[cfg(windows)]
-                ort::ep::DirectML::default().build(),
-            ];
-            let session = Session::builder(env)
-                .map_err(|e| format!("session: {e}"))?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .and_then(|b| b.with_memory_pattern(false))
-                .and_then(|b| b.with_parallel_execution(false))
-                .and_then(|b| b.with_execution_providers(providers))
-                .map_err(|e| format!("session options: {e}"))?
-                .commit_from_file(model)
-                .map_err(|e| format!("cannot load model {model}: {e}"))?;
+            let mut candidates = vec![("CUDA", Some(ort::ep::CUDA::default().build()))];
+            #[cfg(windows)]
+            candidates.push(("DirectML", Some(ort::ep::DirectML::default().build())));
+            candidates.push(("CPU", None));
+            let mut skipped = Vec::new();
+            let mut chosen = None;
+            for (name, provider) in candidates {
+                let builder = Session::builder(env)
+                    .map_err(|e| format!("session: {e}"))?
+                    .with_optimization_level(GraphOptimizationLevel::Level3)
+                    .and_then(|b| b.with_memory_pattern(false))
+                    .and_then(|b| b.with_parallel_execution(false));
+                let builder = match provider {
+                    Some(provider) => builder
+                        .and_then(|b| b.with_execution_providers([provider.error_on_failure()])),
+                    None => builder,
+                };
+                let attempt = builder
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut b| b.commit_from_file(model).map_err(|e| e.to_string()));
+                match attempt {
+                    Ok(session) => {
+                        chosen = Some((name, session));
+                        break;
+                    }
+                    Err(error) if name == "CPU" => {
+                        return Err(format!("cannot load model {model}: {error}"));
+                    }
+                    Err(error) => skipped.push(format!("{name}: {error}")),
+                }
+            }
+            let Some((name, session)) = chosen else {
+                return Err(format!("cannot load model {model}"));
+            };
+            let providers = if skipped.is_empty() {
+                format!("running on {name}")
+            } else {
+                format!("running on {name}; skipped {}", skipped.join("; "))
+            };
             if session.inputs().len() != 1 || session.outputs().len() != 1 {
                 return Err(format!(
                     "the model must have one input and one output, not {} and {}",
@@ -548,7 +574,7 @@ mod engine {
             let mut engine = Self {
                 session,
                 scale: 1,
-                providers: "providers: CUDA, DirectML or CPU, whichever loaded first".into(),
+                providers,
             };
             // Probe the scale with a small picture: dynamic shapes give no
             // static ratio to read.
