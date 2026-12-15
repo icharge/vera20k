@@ -9,7 +9,7 @@
 use vera20k_gui::{Gui, NodeId, NodeKind, NodeSpec, Prop, Rgba, Value};
 
 use super::layout::{
-    PROFILE_MENU, RectPx, SEAT_MENU, SKIRMISH_LONG_ROW_COUNT, SKIRMISH_ROW_COUNT,
+    COPILOT_MENU, PROFILE_MENU, RectPx, SEAT_MENU, SKIRMISH_LONG_ROW_COUNT, SKIRMISH_ROW_COUNT,
     SkirmishCheckboxId, SkirmishShellLayout, SkirmishTrackbarId, TEAM_MENU, combo_face_rect,
 };
 use super::state::{
@@ -125,13 +125,14 @@ fn combo_id(state: &SkirmishShellState, kind: u16, slot: usize) -> Option<Skirmi
     })
 }
 
-/// VERA's Quick Team Setup, Bulk Seat Actions, and Play Profile switcher under
-/// the options, combos of their own ids ([`TEAM_MENU`], [`SEAT_MENU`],
-/// [`PROFILE_MENU`]).
-const MENUS: [(u16, SkirmishComboId); 3] = [
+/// VERA's Quick Team Setup, Bulk Seat Actions, Play Profile switcher, and
+/// Co-pilot switcher under the options, combos of their own ids ([`TEAM_MENU`],
+/// [`SEAT_MENU`], [`PROFILE_MENU`], [`COPILOT_MENU`]).
+const MENUS: [(u16, SkirmishComboId); 4] = [
     (TEAM_MENU, SkirmishComboId::TeamMenu),
     (SEAT_MENU, SkirmishComboId::SeatMenu),
     (PROFILE_MENU, SkirmishComboId::ProfileMenu),
+    (COPILOT_MENU, SkirmishComboId::CopilotMenu),
 ];
 
 /// The width VERA's menus open at, in 800x600 pixels: room for Fill with
@@ -183,7 +184,7 @@ use super::layout::HEADINGS;
 pub struct SkirmishLabels {
     pub items: Vec<(SkirmishComboItem, String)>,
     pub random_country: String,
-    pub menus: [String; 3],
+    pub menus: [String; 4],
     pub checkboxes: [String; 5],
     pub buttons: [String; 6],
     pub headings: [String; 8],
@@ -300,6 +301,41 @@ pub fn show_flags<'a>(gui: &mut Gui, root: NodeId, flag: impl Fn(usize) -> Optio
     }
 }
 
+/// Pack visible optional right-panel buttons (`Game Options`, `Setups`, wide
+/// `Switch Layout`) contiguously into their 3 authored tile slots so hiding one
+/// never leaves a blank tile gap in the column.
+fn optional_rail_button_rect(
+    state: &SkirmishShellState,
+    layout: &SkirmishShellLayout,
+    id: u16,
+) -> Option<RectPx> {
+    use crate::util::play_profiles::LobbyElement;
+    const SLOTS: [u16; 3] = [0x7101, 0x7102, super::layout::LAYOUT_SWITCH];
+    let plan = state.menu_plan();
+    let visible = [
+        (0x7101, state.shows_game_options_button()),
+        (0x7102, plan.shows_lobby(LobbyElement::Setups)),
+        (
+            super::layout::LAYOUT_SWITCH,
+            layout.statics.get(super::layout::LAYOUT_SWITCH).is_some()
+                && plan.shows_lobby(LobbyElement::LayoutSwitch),
+        ),
+    ];
+    let mut slot = 0usize;
+    for (button_id, shown) in visible {
+        if !shown {
+            continue;
+        }
+        if button_id == id {
+            return SLOTS
+                .get(slot)
+                .and_then(|&slot_id| layout.statics.get(slot_id));
+        }
+        slot += 1;
+    }
+    None
+}
+
 /// Control `id`'s rect on `layout`; none while it does not show.
 fn rect(
     state: &SkirmishShellState,
@@ -320,14 +356,18 @@ fn rect(
         return layout.flags.get(slot).copied().filter(|_| slot_shows(slot));
     }
     if let Some(slot) = row_number_slot(id) {
+        let scrolling = super::state::opponent_scroll_geometry(layout, state, maps).is_some();
         return layout
             .row_numbers
             .get(slot)
             .copied()
-            .filter(|_| slot_shows(slot));
+            .filter(|_| scrolling && slot_shows(slot));
     }
     if id == OPPONENT_SCROLL {
         return super::state::opponent_scroll_geometry(layout, state, maps).map(|g| g.outer);
+    }
+    if matches!(id, 0x7101 | 0x7102 | super::layout::LAYOUT_SWITCH) {
+        return optional_rail_button_rect(state, layout, id);
     }
     // The fixed controls and the headings stand in the layout's table.
     layout.statics.get(id)
@@ -436,14 +476,25 @@ pub fn sync_page(
             }
             popup.rect
         });
-        let selected = if combo == SkirmishComboId::ProfileMenu {
-            state
+        let selected = match combo {
+            SkirmishComboId::ProfileMenu => state
                 .profile_choices()
                 .iter()
                 .position(|choice| choice.active)
-                .map_or(-1, |idx| idx as i32)
-        } else {
-            -1
+                .map_or(-1, |idx| idx as i32),
+            SkirmishComboId::CopilotMenu => {
+                let current = state.selected_copilot();
+                if current.is_empty() {
+                    0
+                } else {
+                    state
+                        .copilot_files()
+                        .iter()
+                        .position(|file| file.eq_ignore_ascii_case(current))
+                        .map_or(0, |idx| (idx + 1) as i32)
+                }
+            }
+            _ => -1,
         };
         for (prop, value) in [
             (Prop::HitRect, Value::Rect(face.unwrap_or_default())),
@@ -975,7 +1026,15 @@ mod tests {
             );
             assert_eq!(is_start_or_team(id), start_or_team, "kind {kind} slot {slot}");
         }
-        for id in [TEAM_MENU, SEAT_MENU, PROFILE_MENU, PLAYER_NAME, ROW_NUMBER, OPPONENT_SCROLL] {
+        for id in [
+            TEAM_MENU,
+            SEAT_MENU,
+            PROFILE_MENU,
+            COPILOT_MENU,
+            PLAYER_NAME,
+            ROW_NUMBER,
+            OPPONENT_SCROLL,
+        ] {
             assert!(!is_start_or_team(i32::from(id)), "{id:#x}");
         }
     }
@@ -1033,6 +1092,8 @@ mod tests {
             .map(|i| crate::ui::skirmish_shell::SkirmishProfileChoice {
                 id: format!("custom-{i}"),
                 label: format!("Custom {i}"),
+                description: format!("Description for custom {i}"),
+                description_key: None,
                 active: i == 0,
             })
             .collect();
@@ -1041,7 +1102,12 @@ mod tests {
         let layout = crate::ui::skirmish_shell::layout::compute_layout(800, 600);
         let mut controller = DialogController::default();
         let mut labels = SkirmishLabels::default();
-        labels.menus = ["Teams".into(), "Seats".into(), "Profile: Custom 0".into()];
+        labels.menus = [
+            "Teams".into(),
+            "Seats".into(),
+            "Profile: Custom 0".into(),
+            "Co-pilot: Off".into(),
+        ];
         let items = combo_items(&state, &[], SkirmishComboId::ProfileMenu);
         assert_eq!(items.len(), 13);
         labels.items = items
@@ -1082,6 +1148,21 @@ mod tests {
             .unwrap()
             .popup
             .rect;
+        let root = controller.root_in(DIALOG);
+        assert_eq!(
+            hover_target(
+                controller.gui(),
+                root,
+                &state,
+                &[],
+                popup_rect.x + 10,
+                popup_rect.y + 5,
+            ),
+            Some(Target::ComboItem {
+                id: SkirmishComboId::ProfileMenu,
+                item: SkirmishComboItem::ProfileChoice(0),
+            })
+        );
         assert!(page::wheel_popup(
             controller.gui_mut(),
             -5.0,
@@ -1091,6 +1172,18 @@ mod tests {
         ));
         let pick_x = popup_rect.x + 10;
         let pick_y = popup_rect.y + popup_rect.h - 5;
+        let customize_hover = hover_target(controller.gui(), root, &state, &[], pick_x, pick_y);
+        assert_eq!(
+            customize_hover,
+            Some(Target::ComboItem {
+                id: SkirmishComboId::ProfileMenu,
+                item: SkirmishComboItem::CustomizeProfiles,
+            })
+        );
+        assert_eq!(
+            status_help_key_for_hover(customize_hover.unwrap()),
+            Some("VERA:ProfilesHelp")
+        );
         let _ = pointer(
             &mut controller,
             &mut state,
@@ -1173,6 +1266,240 @@ mod tests {
                 .row_numbers
                 .iter()
                 .all(|number| number.x + number.w <= layout.player_name.x)
+        );
+    }
+
+    #[test]
+    fn simple_menu_plan_hides_extra_skirmish_widgets_and_packs_optional_slots() {
+        use crate::util::play_profiles::{LobbyElement, MenuPlan, UiElement};
+
+        let mut state = SkirmishShellState::default();
+        state.set_menu_plan(MenuPlan::simple());
+        let layout = crate::ui::skirmish_shell::layout::compute_layout(800, 600);
+        let wide = crate::ui::skirmish_shell::layout::compute_wide_layout(1920, 1080).unwrap();
+
+        // Simple hides Game Options, Setups, Switch Layout, the 3 bottom dropdowns,
+        // and row numbers when the map does not scroll past 8 rows.
+        for id in [
+            0x7101,
+            0x7102,
+            super::super::layout::LAYOUT_SWITCH,
+            TEAM_MENU,
+            SEAT_MENU,
+            PROFILE_MENU,
+            COPILOT_MENU,
+            ROW_NUMBER,
+        ] {
+            assert_eq!(rect(&state, &layout, &[], id), None, "4:3 id {id:#x}");
+            assert_eq!(rect(&state, &wide, &[], id), None, "wide id {id:#x}");
+        }
+        assert_eq!(state.visible_top_button_count(false), 2);
+        assert_eq!(state.visible_top_button_count(true), 2);
+        // Retail Start Game, Choose Map, and Back always stay visible.
+        assert!(rect(&state, &layout, &[], 0x617).is_some());
+        assert!(rect(&state, &layout, &[], 0x5AA).is_some());
+        assert!(rect(&state, &layout, &[], 0x5C0).is_some());
+
+        // Pinning only Setups packs it into slot 0 (Game Options' rect) with no blank gap.
+        state.set_menu_plan(MenuPlan::simple().with_element(UiElement::Lobby(LobbyElement::Setups)));
+        assert_eq!(rect(&state, &layout, &[], 0x7101), None);
+        assert_eq!(
+            rect(&state, &layout, &[], 0x7102),
+            layout.statics.get(0x7101)
+        );
+        assert_eq!(state.visible_top_button_count(false), 3);
+
+        // Pinning only ProfileMenu tucks it into TEAM_MENU's upper-left slot.
+        state.set_menu_plan(
+            MenuPlan::simple().with_element(UiElement::Lobby(LobbyElement::ProfileMenu)),
+        );
+        assert_eq!(rect(&state, &layout, &[], TEAM_MENU), None);
+        assert_eq!(
+            rect(&state, &layout, &[], PROFILE_MENU),
+            layout.statics.get(TEAM_MENU)
+        );
+
+        // Scrolling map (>8 starts) reveals row numbers even on Simple.
+        let big_map = MapMenuEntry {
+            file_name: "big16.yrm".to_owned(),
+            display_name: "Big 16".to_owned(),
+            author: None,
+            preview: crate::map::preview::PreviewSection::default(),
+            multiplayer_start_waypoints: (0..16)
+                .map(|idx| crate::map::waypoints::Waypoint {
+                    index: idx,
+                    rx: idx as u16,
+                    ry: idx as u16,
+                })
+                .collect(),
+            player_capacity: 16,
+            preview_source_bounds: None,
+        };
+        let big_maps = [big_map];
+        let long_layout = crate::ui::skirmish_shell::layout::compute_layout_for_rows(800, 600, 13);
+        assert!(rect(&state, &long_layout, &big_maps, ROW_NUMBER).is_some());
+    }
+
+    #[test]
+    fn copilot_menu_fits_shows_in_simple_and_full_when_installed_and_emits_picks() {
+        use crate::util::play_profiles::{LobbyElement, MenuPlan, UiElement};
+
+        const LOWER_STRIP_TOP_800X600: i32 = 600 - 32;
+        for rows in [8usize, 13usize] {
+            let layout = crate::ui::skirmish_shell::layout::compute_layout_for_rows(800, 600, rows);
+            let seat = layout.statics.get(SEAT_MENU).unwrap();
+            let profile = layout.statics.get(PROFILE_MENU).unwrap();
+            let copilot = layout.statics.get(COPILOT_MENU).unwrap();
+            assert_eq!(copilot.x, seat.x, "rows={rows}");
+            assert_eq!(copilot.y, profile.y, "rows={rows}");
+            assert!(copilot.y >= seat.y + seat.h, "rows={rows}");
+            assert!(copilot.y + copilot.h <= LOWER_STRIP_TOP_800X600, "rows={rows}");
+        }
+        let small = crate::ui::skirmish_shell::layout::compute_layout(640, 480);
+        let small_copilot = small.statics.get(COPILOT_MENU).unwrap();
+        assert!(small_copilot.y + small_copilot.h <= 480 - 32);
+
+        let panel_map =
+            crate::ui::skirmish_shell::layout::compute_wide_panel_map_layout(1920, 1080, 13)
+                .unwrap();
+        let pm_copilot = panel_map.statics.get(COPILOT_MENU).unwrap();
+        let pm_strip_top = panel_map
+            .scale
+            .scale_rect(RectPx::new(0, LOWER_STRIP_TOP_800X600, 0, 0))
+            .y;
+        assert!(pm_copilot.y + pm_copilot.h <= pm_strip_top);
+
+        let wide = crate::ui::skirmish_shell::layout::compute_wide_layout(1920, 1080).unwrap();
+        let wide_profile = wide.statics.get(PROFILE_MENU).unwrap();
+        let wide_copilot = wide.statics.get(COPILOT_MENU).unwrap();
+        assert_eq!(wide_copilot.x, wide_profile.x);
+        assert!(wide_copilot.y >= wide_profile.y + wide_profile.h);
+        assert!(wide_copilot.y + wide_copilot.h <= wide.status_help.y);
+
+        let mut state = SkirmishShellState::default();
+        let layout = crate::ui::skirmish_shell::layout::compute_layout(800, 600);
+        // Empty Copilots folder hides the menu in both Full and Simple modes.
+        assert_eq!(rect(&state, &layout, &[], COPILOT_MENU), None);
+        assert_eq!(rect(&state, &wide, &[], COPILOT_MENU), None);
+
+        // Installing a co-pilot shows it in Full mode at COPILOT_MENU.
+        state.set_copilots(vec!["autoplay_copilot.wasm".into()], String::new());
+        assert_eq!(
+            rect(&state, &layout, &[], COPILOT_MENU),
+            layout.statics.get(COPILOT_MENU)
+        );
+        assert_eq!(
+            rect(&state, &wide, &[], COPILOT_MENU),
+            wide.statics.get(COPILOT_MENU)
+        );
+
+        // In Simple mode with no other menus visible, it packs cleanly into TEAM_MENU.
+        state.set_menu_plan(MenuPlan::simple());
+        assert_eq!(
+            rect(&state, &layout, &[], COPILOT_MENU),
+            layout.statics.get(TEAM_MENU)
+        );
+        assert_eq!(
+            rect(&state, &wide, &[], COPILOT_MENU),
+            wide.statics.get(TEAM_MENU)
+        );
+
+        // With ProfileMenu pinned in Simple mode, Profile takes TEAM_MENU and Co-pilot takes SEAT_MENU.
+        state.set_menu_plan(
+            MenuPlan::simple().with_element(UiElement::Lobby(LobbyElement::ProfileMenu)),
+        );
+        assert_eq!(
+            rect(&state, &layout, &[], PROFILE_MENU),
+            layout.statics.get(TEAM_MENU)
+        );
+        assert_eq!(
+            rect(&state, &layout, &[], COPILOT_MENU),
+            layout.statics.get(SEAT_MENU)
+        );
+        assert_eq!(
+            rect(&state, &wide, &[], PROFILE_MENU),
+            wide.statics.get(TEAM_MENU)
+        );
+        assert_eq!(
+            rect(&state, &wide, &[], COPILOT_MENU),
+            wide.statics.get(SEAT_MENU)
+        );
+
+        // Picking an entry from the dropdown emits MenuPick::Copilot(0).
+        state.set_menu_plan(MenuPlan::full());
+        let mut controller = DialogController::default();
+        let mut labels = SkirmishLabels::default();
+        labels.menus = [
+            "Teams".into(),
+            "Seats".into(),
+            "Profile".into(),
+            "Co-pilot: Off".into(),
+        ];
+        let items = combo_items(&state, &[], SkirmishComboId::CopilotMenu);
+        assert_eq!(
+            items,
+            vec![
+                SkirmishComboItem::CopilotOff,
+                SkirmishComboItem::CopilotChoice(0),
+            ]
+        );
+        labels.items = items
+            .iter()
+            .map(|&item| (item, format!("{item:?}")))
+            .collect();
+        sync_page(&mut controller, &state, &layout, &[], &labels).unwrap();
+        let face = layout.statics.get(COPILOT_MENU).unwrap();
+        let _ = pointer(
+            &mut controller,
+            &mut state,
+            &layout,
+            &[],
+            &labels,
+            Pointer::Down,
+            face.x + face.w - 5,
+            face.y + 5,
+        );
+        let _ = pointer(
+            &mut controller,
+            &mut state,
+            &layout,
+            &[],
+            &labels,
+            Pointer::Up,
+            face.x + face.w - 5,
+            face.y + 5,
+        );
+        let popup_rect = controller
+            .gui()
+            .combo_drop_down(controller.gui().popup().unwrap())
+            .unwrap()
+            .popup
+            .rect;
+        let pick_x = popup_rect.x + 10;
+        let pick_y = popup_rect.y + popup_rect.h - 5;
+        let _ = pointer(
+            &mut controller,
+            &mut state,
+            &layout,
+            &[],
+            &labels,
+            Pointer::Down,
+            pick_x,
+            pick_y,
+        );
+        let _ = pointer(
+            &mut controller,
+            &mut state,
+            &layout,
+            &[],
+            &labels,
+            Pointer::Up,
+            pick_x,
+            pick_y,
+        );
+        assert_eq!(
+            state.take_menu_pick(),
+            Some(crate::ui::skirmish_shell::MenuPick::Copilot(0))
         );
     }
 }

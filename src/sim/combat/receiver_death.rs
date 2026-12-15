@@ -267,6 +267,13 @@ pub(crate) fn handle_death(
                         let [x, y] = crate::sim::movement::ground_pose::object_center_xy(entity);
                         (x, y)
                     });
+                // Phobos `0x702299` returns early for a techno whose
+                // `Transporter` is set; the passenger relation is that field in
+                // VERA, transports and garrisons alike.
+                let transported =
+                    world.substrate.entities.get(dead_id).is_some_and(|entity| {
+                        entity.passenger_role().inside_transport_id().is_some()
+                    });
                 // Techno702232..70227B jumps to 0x702672 for a low dropped
                 // bomb over water, past the debris, KillPassengers and the
                 // death weapon; ordinary water deaths still run them. The
@@ -301,6 +308,7 @@ pub(crate) fn handle_death(
                         glam::IVec3::new(center.0, center.1, location.z),
                         &mut voxel_debris,
                         &mut explosion_effects,
+                        transported,
                     );
                 }
                 // An exploding object's passengers die with it
@@ -821,7 +829,7 @@ fn finish_concrete_death(
             .substrate
             .entities
             .get(dead_id)
-            .is_some_and(|entity| entity.sinking.is_active())
+            .is_some_and(|entity| entity.sinking().is_active())
     {
         // Non-Infantry SHP lifetime remains on its existing, VERA-only path.
         // Natively only InfantryClass::ReceiveDamage reads InfDeath; this
@@ -916,7 +924,7 @@ fn finish_concrete_death(
             .substrate
             .entities
             .get(dead_id)
-            .is_some_and(|entity| entity.sinking.is_active())
+            .is_some_and(|entity| entity.sinking().is_active())
     {
         // Unit738493 checks +3CD after Mark(UP), passenger/crew handling and
         // Crashable; a Crashable type its Crash refused is UnInit even when

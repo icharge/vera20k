@@ -78,6 +78,15 @@ pub struct PersonalRules {
     /// recorded without it reads in a build from before the switch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fix_original_bugs: bool,
+    /// VERA optional gameplay balance: the Unit Rebalance box (`[VERA]
+    /// UnitRebalance=` in VERA.INI, Skirmish and Multiplayer Game Options).
+    /// Applies [`unit_rebalance`] overrides to retail unit, weapon, warhead,
+    /// and projectile sections in the scenario root while leaving custom mod
+    /// or map overrides intact.
+    /// A network room plays its host's ([`HostRules`](crate::skirmish_launch::HostRules)).
+    /// Left out while off, so stock replays and digests stay unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unit_rebalance: bool,
     /// A room records both choices, including an explicit VERA20K default.
     /// Old recordings and ordinary offline play retain authored map rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +171,14 @@ impl PersonalRules {
         self.fix_original_bugs
     }
 
+    pub fn set_unit_rebalance(&mut self, on: bool) {
+        self.unit_rebalance = on;
+    }
+
+    pub fn unit_rebalance(&self) -> bool {
+        self.unit_rebalance
+    }
+
     pub fn set_retail_pathfinding(&mut self, on: bool) {
         self.retail_pathfinding = on.then_some(true);
     }
@@ -204,6 +221,7 @@ impl PersonalRules {
             || self.building_production_queue
             || self.original_ai
             || self.fix_original_bugs
+            || self.unit_rebalance
             || self.retail_pathfinding()
             || self.per_factory_queues
     }
@@ -246,6 +264,9 @@ impl PersonalRules {
         }
         if self.fix_original_bugs {
             options.push_str(&original_data_fixes(root));
+        }
+        if self.unit_rebalance {
+            options.push_str(&unit_rebalance(root));
         }
         let mut general = String::new();
         if self.building_production_queue {
@@ -308,6 +329,9 @@ impl PersonalRules {
         }
         if self.fix_original_bugs {
             header.push_str("FixOriginalBugs=yes\n");
+        }
+        if self.unit_rebalance {
+            header.push_str("UnitRebalance=yes\n");
         }
         if self.retail_pathfinding() {
             header.push_str("RetailPathfinding=yes\n");
@@ -407,6 +431,133 @@ fn original_data_fixes(root: &IniFile) -> String {
         fix("SquidPunchE", "Projectile", "InvisibleLow");
     }
     fixes
+        .into_iter()
+        .map(|(section, keys)| {
+            let keys: String = keys
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}\n"))
+                .collect();
+            format!("[{section}]\n{keys}")
+        })
+        .collect()
+}
+
+/// Optional Unit Rebalance rules overlay: adjusts underperforming retail units
+/// and missile tracking only where `root` still holds the retail value (or
+/// leaves a flag unset), so a mod's own balance edits stay intact and map
+/// rules can still override them:
+/// - Apocalypse Tank (`[APOC]`): `Strength` 800 -> 950, `OpportunityFire=yes`
+///   (fires while moving), `[120mmx]` and `[120mmxE]` `Damage` 100 -> 115.
+/// - Tesla Tank (`[TTNK]`): `Strength` 300 -> 350, `OpportunityFire=yes`
+///   (fires while moving), `[TankBolt]` `Range` 4 -> 5.
+/// - V3 Launcher (`[V3Launcher]`): `Range` 18 -> 19 (+1 cell).
+/// - Tank Destroyer (`[TNKD]`): `Strength` 400 -> 420, `[SABOT]` `Range`
+///   5 -> 6.5, `[UltraAP]` (and `[UltraAPE]` if still 2%) `Verses` vs
+///   `special_1` (Terror Drones) 2% -> 100%.
+/// - Homing missiles (`[AirToGroundMissile]`, `[AAHeatSeeker]`,
+///   `[AAHeatSeeker2]`): `Arm` 2 -> 150 so guided missiles track moving
+///   ground and non-`Aircraft` air targets (e.g. vehicles, Rocketeers, Kirovs,
+///   Siege Choppers, Nighthawks, Floating Discs) without detonating early on
+///   the stale launch position; fixed-wing `Aircraft` targets retain retail's
+///   zero-arm launch behavior.
+fn unit_rebalance(root: &IniFile) -> String {
+    let mut changes: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
+    let mut push = |section: &'static str, key: &'static str, value: &'static str| match changes
+        .iter_mut()
+        .find(|(name, _)| *name == section)
+    {
+        Some((_, keys)) => keys.push((key, value)),
+        None => changes.push((section, vec![(key, value)])),
+    };
+    let int_matches = |section: &str, key: &str, retail: i32| {
+        root.section(section)
+            .is_some_and(|sec| sec.read_int_value(key) == Some(retail))
+    };
+    let double_matches = |section: &str, key: &str, retail: f64| {
+        root.section(section)
+            .is_some_and(|sec| sec.is_present(key) && sec.read_double(key, f64::NAN) == retail)
+    };
+    let absent = |section: &str, key: &str| {
+        root.section(section)
+            .is_some_and(|sec| !sec.is_present(key))
+    };
+    let verses_matches = |section: &str, retail: &[&str; 11]| {
+        root.section(section)
+            .and_then(|sec| sec.read_list("Verses", 0x80))
+            .is_some_and(|tokens| {
+                tokens.len() == retail.len()
+                    && tokens
+                        .iter()
+                        .zip(retail)
+                        .all(|(token, expected)| token.trim() == *expected)
+            })
+    };
+
+    if int_matches("APOC", "Strength", 800) {
+        push("APOC", "Strength", "950");
+        if absent("APOC", "OpportunityFire") {
+            push("APOC", "OpportunityFire", "yes");
+        }
+    }
+    if int_matches("120mmx", "Damage", 100) {
+        push("120mmx", "Damage", "115");
+    }
+    if int_matches("120mmxE", "Damage", 100) {
+        push("120mmxE", "Damage", "115");
+    }
+
+    if int_matches("TTNK", "Strength", 300) {
+        push("TTNK", "Strength", "350");
+        if absent("TTNK", "OpportunityFire") {
+            push("TTNK", "OpportunityFire", "yes");
+        }
+    }
+    if double_matches("TankBolt", "Range", 4.0) {
+        push("TankBolt", "Range", "5");
+    }
+
+    if double_matches("V3Launcher", "Range", 18.0) {
+        push("V3Launcher", "Range", "19");
+    }
+
+    if int_matches("TNKD", "Strength", 400) {
+        push("TNKD", "Strength", "420");
+    }
+    if double_matches("SABOT", "Range", 5.0) {
+        push("SABOT", "Range", "6.5");
+    }
+    if verses_matches(
+        "UltraAP",
+        &[
+            "2%", "2%", "2%", "100%", "40%", "100%", "2%", "2%", "2%", "2%", "100%",
+        ],
+    ) {
+        push(
+            "UltraAP",
+            "Verses",
+            "2%,2%,2%,100%,40%,100%,2%,2%,2%,100%,100%",
+        );
+    }
+    if verses_matches(
+        "UltraAPE",
+        &[
+            "2%", "2%", "2%", "100%", "50%", "100%", "2%", "2%", "2%", "2%", "100%",
+        ],
+    ) {
+        push(
+            "UltraAPE",
+            "Verses",
+            "2%,2%,2%,100%,50%,100%,2%,2%,2%,100%,100%",
+        );
+    }
+
+    for projectile in ["AirToGroundMissile", "AAHeatSeeker", "AAHeatSeeker2"] {
+        if int_matches(projectile, "Arm", 2) {
+            push(projectile, "Arm", "150");
+        }
+    }
+
+    changes
         .into_iter()
         .map(|(section, keys)| {
             let keys: String = keys
@@ -876,6 +1027,152 @@ mod tests {
         let on = scenario(modded.as_bytes(), true);
         assert_eq!(on.0, [(35, 12, 2), (20, 9, 2), (11, 8, 2)]);
         assert_eq!(on.1.as_deref(), Some("InvisibleHigh"));
+    }
+
+    const RETAIL_REBALANCE_UNITS: &str = "[VehicleTypes]\n0=APOC\n1=TTNK\n2=V3\n3=TNKD\n4=FV\n\
+        [AircraftTypes]\n0=BEAG\n\
+        [BuildingTypes]\n0=NASAM\n\
+        [Warheads]\n0=UltraAP\n1=UltraAPE\n\
+        [APOC]\nPrimary=120mmx\nElitePrimary=120mmxE\nStrength=800\n\
+        [120mmx]\nDamage=100\nROF=80\nRange=5.75\nBurst=2\n\
+        [120mmxE]\nDamage=100\nROF=80\nRange=5.75\nBurst=4\n\
+        [TTNK]\nPrimary=TankBolt\nElitePrimary=TankBoltE\nStrength=300\n\
+        [TankBolt]\nDamage=135\nROF=75\nRange=4\n\
+        [TankBoltE]\nDamage=150\nROF=60\nRange=6\n\
+        [V3]\nPrimary=V3Launcher\nStrength=150\n\
+        [V3Launcher]\nDamage=1\nROF=150\nRange=18\n\
+        [TNKD]\nPrimary=SABOT\nElitePrimary=SABOTE\nStrength=400\nSpeed=5\nROT=5\n\
+        [SABOT]\nDamage=150\nROF=70\nRange=5\nWarhead=UltraAP\n\
+        [SABOTE]\nDamage=175\nROF=60\nRange=6.75\nWarhead=UltraAPE\n\
+        [UltraAP]\nVerses=2%,2%,2%,100%,40%,100%,2%,2%,2%,2%,100% ; can only be used on armor\n\
+        [UltraAPE]\nVerses=2%,2%,2%,100%,50%,100%,2%,2%,2%,100%,100% ; can only be used on armor\n\
+        [BEAG]\nPrimary=Maverick2\nStrength=200\n\
+        [Maverick2]\nDamage=200\nROF=10\nRange=6\nProjectile=AirToGroundMissile\nSpeed=70\n\
+        [AirToGroundMissile]\nArm=2\nROT=100\nAG=yes\n\
+        [NASAM]\nPrimary=RedEye2\nStrength=900\n\
+        [RedEye2]\nDamage=75\nROF=55\nRange=12\nProjectile=AAHeatSeeker\nSpeed=100\n\
+        [AAHeatSeeker]\nArm=2\nROT=80\nAA=yes\n\
+        [FV]\nPrimary=HoverMissile\nStrength=200\n\
+        [HoverMissile]\nDamage=25\nROF=50\nRange=6\nProjectile=AAHeatSeeker2\nSpeed=40\n\
+        [AAHeatSeeker2]\nArm=2\nROT=60\nAA=yes\nAG=yes\n";
+
+    #[test]
+    fn unit_rebalance_applies_to_retail_units_and_leaves_mod_and_map_overrides_intact() {
+        let scenario = |root: &[u8], map: &IniFile, on: bool| {
+            let mut owner = sources(root)
+                .into_owner(Default::default(), Default::default())
+                .unwrap();
+            let digests = owner.multiplayer_source_digests();
+            owner.set_unit_rebalance(on);
+            let (rules, _, _, _) = owner
+                .load_scenario(NativeScenarioRulesPrefix::NonCampaign(None), map)
+                .unwrap()
+                .into_parts();
+            let apoc = rules.object("APOC").unwrap();
+            let ttnk = rules.object("TTNK").unwrap();
+            let tnkd = rules.object("TNKD").unwrap();
+            let ultra_ap = rules.warhead("UltraAP").unwrap();
+            (
+                (
+                    apoc.strength,
+                    apoc.opportunity_fire,
+                    rules.weapon("120mmx").unwrap().damage,
+                    rules.weapon("120mmxE").unwrap().damage,
+                ),
+                (
+                    ttnk.strength,
+                    ttnk.opportunity_fire,
+                    rules.weapon("TankBolt").unwrap().range_leptons / 256,
+                    rules.weapon("TankBoltE").unwrap().range_leptons / 256,
+                ),
+                rules.weapon("V3Launcher").unwrap().range_leptons / 256,
+                (
+                    tnkd.strength,
+                    tnkd.speed,
+                    rules.weapon("SABOT").unwrap().range_leptons,
+                    rules.weapon("SABOTE").unwrap().range_leptons,
+                    (ultra_ap.verses_f64[4] * 100.0).round() as i32,
+                    (ultra_ap.verses_f64[9] * 100.0).round() as i32,
+                ),
+                (
+                    rules.projectile("AirToGroundMissile").unwrap().arm,
+                    rules.projectile("AAHeatSeeker").unwrap().arm,
+                    rules.projectile("AAHeatSeeker2").unwrap().arm,
+                ),
+                digests != owner.multiplayer_source_digests(),
+                owner.personal_rules_compatibility_crc().is_some(),
+            )
+        };
+
+        let off = scenario(RETAIL_REBALANCE_UNITS.as_bytes(), &IniFile::empty(), false);
+        assert_eq!(off.0, (800, false, 100, 100));
+        assert_eq!(off.1, (300, false, 4, 6));
+        assert_eq!(off.2, 18);
+        assert_eq!(off.3, (400, 5, 5 * 256, 1728, 40, 2));
+        assert_eq!(off.4, (2, 2, 2));
+        assert_eq!((off.5, off.6), (false, false));
+
+        let on = scenario(RETAIL_REBALANCE_UNITS.as_bytes(), &IniFile::empty(), true);
+        assert_eq!(on.0, (950, true, 115, 115));
+        assert_eq!(on.1, (350, true, 5, 6));
+        assert_eq!(on.2, 19);
+        assert_eq!(on.3, (420, 5, 1664, 1728, 40, 100));
+        assert_eq!(on.4, (150, 150, 150));
+        assert_eq!((on.5, on.6), (true, true));
+
+        // A mod's custom values stay untouched when they differ from retail
+        // (including omitting OpportunityFire on a re-stat'd unit).
+        let modded = RETAIL_REBALANCE_UNITS
+            .replace("Strength=800", "Strength=1200")
+            .replace("Strength=300", "Strength=420")
+            .replace("Range=18", "Range=22")
+            .replace("Strength=400", "Strength=550")
+            .replace("Range=5\nWarhead=UltraAP", "Range=7\nWarhead=UltraAP")
+            .replace(
+                "Verses=2%,2%,2%,100%,40%,100%,2%,2%,2%,2%,100%",
+                "Verses=2%,2%,2%,100%,50%,100%,2%,2%,2%,2%,100%",
+            )
+            .replace("[AirToGroundMissile]\nArm=2", "[AirToGroundMissile]\nArm=10");
+        let on_mod = scenario(modded.as_bytes(), &IniFile::empty(), true);
+        assert_eq!(on_mod.0, (1200, false, 115, 115));
+        assert_eq!(on_mod.1, (420, false, 5, 6));
+        assert_eq!(on_mod.2, 22);
+        assert_eq!(on_mod.3, (550, 5, 7 * 256, 1728, 50, 2));
+        assert_eq!(on_mod.4, (10, 150, 150));
+
+        // Map rules still override the scenario root.
+        let map = IniFile::from_str(
+            "[APOC]\nStrength=700\n[V3Launcher]\nRange=16\n\
+             [TNKD]\nStrength=380\n[SABOT]\nRange=5.5\n\
+             [AirToGroundMissile]\nArm=4\n",
+        );
+        let on_map = scenario(RETAIL_REBALANCE_UNITS.as_bytes(), &map, true);
+        assert_eq!(on_map.0.0, 700);
+        assert_eq!(on_map.2, 16);
+        assert_eq!(on_map.3.0, 380);
+        assert_eq!(on_map.3.2, 1408);
+        assert_eq!(on_map.4.0, 4);
+
+        // If an edition carries 2% for `special_1` on `[UltraAPE]`, it is
+        // lifted to 100% too while preserving the 50% medium-armor entry.
+        let legacy_elite = RETAIL_REBALANCE_UNITS.replace(
+            "Verses=2%,2%,2%,100%,50%,100%,2%,2%,2%,100%,100%",
+            "Verses=2%,2%,2%,100%,50%,100%,2%,2%,2%,2%,100%",
+        );
+        let mut owner = sources(legacy_elite.as_bytes())
+            .into_owner(Default::default(), Default::default())
+            .unwrap();
+        owner.set_unit_rebalance(true);
+        let (rules, _, _, _) = owner
+            .load_scenario(
+                NativeScenarioRulesPrefix::NonCampaign(None),
+                &IniFile::empty(),
+            )
+            .unwrap()
+            .into_parts();
+        let ultra_ape = rules.warhead("UltraAPE").unwrap();
+        assert_eq!((ultra_ape.verses_f64[4] * 100.0).round() as i32, 50);
+        assert_eq!((ultra_ape.verses_f64[9] * 100.0).round() as i32, 100);
     }
 
     /// The experimental per-factory queues reach the simulation as the

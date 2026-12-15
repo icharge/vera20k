@@ -212,7 +212,7 @@ impl StagedPlayerSave {
         let expected = rules.simulation_config_hash();
         if snapshot.rules_hash != expected
             && snapshot.rules_hash != CONVERTED_RULES_HASH
-            && !rules.matches_previous_pathfinder_save(
+            && !rules.matches_previous_simulation_save(
                 saved.processed_rules().ini(),
                 snapshot.rules_hash,
             )
@@ -384,6 +384,7 @@ pub fn commit_restored_simulation(
     live_dummy: SharedCellDummy,
     process_main: &MainRng,
 ) -> Simulation {
+    let _canonical = live_dummy.attach_canonical();
     live_dummy.adopt_prepared_load_state(&simulation.effective_shared_cell_dummy());
     simulation.bind_shared_cell_dummy(live_dummy);
     simulation.install_fresh_process_main(process_main);

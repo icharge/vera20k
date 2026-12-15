@@ -1090,6 +1090,11 @@ pub struct ObjectType {
     pub forbid_parallel_ai_queues: bool,
     /// Phobos `TargetZoneScanType=` ([`TargetZoneScanType`]).
     pub target_zone_scan_type: TargetZoneScanType,
+    /// Phobos per-type targeting cadence: the six `AI*`/`Player*` delay keys
+    /// and `DistributeTargetingFrame=`
+    /// ([`TargetingDelayOverrides`](crate::rules::targeting_delay::TargetingDelayOverrides)).
+    /// A set delay wins over the global one; an unset key inherits it.
+    pub targeting_delays: crate::rules::targeting_delay::TargetingDelayOverrides,
     /// `[BuildingTypes] AIPlanningCount=` — the NPSE count of plan nodes a
     /// computer house's base plan gives this building. The techno reader
     /// extension chain reads it with the current field as its default and
@@ -1618,6 +1623,11 @@ pub struct ObjectType {
     /// BuildingTypeExt's rubble and repair keys, projected from the retained
     /// rules reader (`rules::ares_building_type`).
     building_type_ext: crate::rules::ares_building_type::BuildingTypeExtRules,
+    /// Phobos `BuildingTypeExt::Cloning_Powered` (`Cloning.Powered=`, Building
+    /// only, default true): a `Cloning=yes` building needs power and to be
+    /// operational before `BuildingExt::KickOutClone` produces a copy. False
+    /// keeps only the source's alive/limbo/warped-out checks.
+    pub cloning_powered: bool,
     /// TechnoTypeExt Experience.* and Promote.* (TypeExt+17B..+1B0,
     /// +503..+540), projected from the retained rules reader
     /// (`rules::ares_veterancy`).
@@ -3276,6 +3286,17 @@ pub struct ObjectType {
     /// `DebrisMaximums=` CSV, positionally paired with `debris_types`: the cap
     /// on how many of each type may be thrown. 36 stock sections.
     pub debris_maximums: Vec<i32>,
+    /// Phobos `TechnoTypeExt::DebrisMinimums` (`DebrisMinimums=` CSV,
+    /// positionally paired with `debris_maximums`): the floor on how many of
+    /// each type a limited pass throws. Missing entries repeat the last
+    /// minimum, or zero when no minimum was supplied.
+    pub debris_minimums: Vec<i32>,
+    /// Phobos `TechnoTypeExt::DebrisTypes_Limit` (`DebrisTypes.Limit=`, nullable):
+    /// one pass over `debris_types` instead of the stock restart, so a type can
+    /// never throw more than its pair allows. Unset defaults to
+    /// `min(DebrisTypes.Count, DebrisMaximums.Count) > 1`, evaluated where the
+    /// block runs because the two lists are read separately.
+    pub debris_types_limit: Option<bool>,
     /// `DebrisAnims=` CSV of `[Animations]` ids — the SHP half of the debris a
     /// death throws, as distinct from the VXL half above. 166 stock sections,
     /// all of them `[BuildingTypes]`.
@@ -3429,6 +3450,21 @@ pub struct ObjectType {
     /// health-scaling factor for a power plant's output, default 1.0 (the
     /// stock curve).
     power_plant_damage_factor: f64,
+    /// Phobos `ExcludeFromMultipleFactoryBonus=` (`Valueable<bool>`, default
+    /// false): a `Factory=` building with this set stays in the House's raw
+    /// factory counters but is removed from `GetFactoryCount` (Phobos hook
+    /// `0x00500910`), so it does not grant a `MultipleFactory=` speed bonus.
+    exclude_from_multiple_factory_bonus: bool,
+    /// Phobos `FactoryPlant.AllowTypes=`: TechnoType IDs this plant applies
+    /// to. An empty list allows every type not named by
+    /// `FactoryPlant.DisallowTypes=`.
+    factory_plant_allow_types: Vec<String>,
+    /// Phobos `FactoryPlant.DisallowTypes=`: TechnoType IDs this plant does
+    /// not apply to.
+    factory_plant_disallow_types: Vec<String>,
+    /// Phobos `FactoryPlant.MaxCount=`: how many buildings of this type may
+    /// contribute, `-1` (the default) for no limit.
+    factory_plant_max_count: i32,
 }
 
 /// One entry of the native ability table.

@@ -7,9 +7,16 @@ supports and any limitations.
 ## The Phobos switch
 
 Choose **Options → Game Options → Extensions → Phobos** (`[VERA] Phobos=` in VERA.INI).
-**On** enables the features controlled by this switch, including their defaults.
+**On** enables the features controlled by this switch, including their defaults and the Phobos
+engine bugfixes listed in [Fix Original Gameplay Bugs](original-bug-fixes.md).
 **Off** disables those features. Other settings work independently, including
 `CenterPauseMenuBackground` and `BuildingProductionQueue`.
+
+A mod can also declare `[Extensions] Phobos=yes` in its `mod.ini`. That makes the launch play
+Phobos when the player's setting is **Auto**; with the player's setting **Off**, VERA20K refuses
+the mod and explains how to turn Phobos back on without changing saved options. A `-SPAWN`
+launch file's `[Settings] Phobos=Auto|On|Off` replaces the launch setting for that launch, and
+`vera20k --probe --phobos <setting>` reports the digest such a launch checks against.
 
 **Auto** is the default. It checks the game data in this order.
 
@@ -37,10 +44,12 @@ Online players agree on it through `settings.phobos` and the agreed INI
 - [Armed building guard retry delay](phobos-guard-retry-delay.md) (`[General] BuildingGuardRetryDelay` and a BuildingType's `GuardRetryDelay`)
 - [Team-member considered-as types](phobos-team-member-considered-as.md)
 - [Harvester controls](phobos-harvester.md) (`Harvester.CanGuardArea`, `HarvesterDumpAmount`, `HarvesterDumpRate`, `HarvesterLoadRate` and `HarvesterScanAfterUnload`)
+- [Stored tiberium type](phobos-harvester.md#stored-tiberium-type) (`Storage.TiberiumIndex`)
 - [Global default values](phobos-global-defaults.md) (`[CombatDamage] Warhead.PreventScatter`, `[AudioVisual] LeptonMindControlOffset` and `MindControlRingOffset`)
 - [Subterranean travel height and speed](phobos-subterranean.md) (`[General]` and per-type `SubterraneanHeight` / `SubterraneanSpeed`)
 - [Power plant enhancers](phobos-power-plant-enhancer.md)
 - [Building damage sound gate](phobos-disable-damage-sound.md) (`DisableDamageSound` on a BuildingType mutes its own and the global struck cue)
+- [Wall chain damage](phobos-adjacent-wall-damage.md) (`[CombatDamage] AdjacentWallDamage=` replaces the native 200 a wall passes to its linked neighbours)
 - [Airstrike flare](phobos-airstrike-flare.md)
 - [Airstrike target eligibility](phobos-airstrike-targets.md)
 - [Alternate fire FLH](phobos-alternate-flh.md)
@@ -62,6 +71,7 @@ Online players agree on it through `settings.phobos` and the agreed INI
 - [Per-aircraft CurleyShuffle](phobos-aircraft-curley-shuffle.md) (an AircraftType's nullable `CurleyShuffle` overrides the global attack-pass shuffle)
 - [Beacon placement](phobos-beacon-placement.md)
 - [Custom water wakes](phobos-custom-wake.md)
+- [Voxel debris limits and VoxelAnim water behaviour](phobos-voxel-debris.md)
 - [Ground units scattering under air attack](phobos-firing-force-scatter.md)
 - [Landing animations and crash spin](phobos-fly-landing-and-crash-spin.md)
 - [Jumpjet climb and turning](phobos-jumpjet-climb.md)
@@ -72,6 +82,7 @@ Online players agree on it through `settings.phobos` and the agreed INI
 - [Custom ore spawners](phobos-ore-spawners.md)
 - [Animated terrain and destruction effects](phobos-terrain-animation.md) (`IsAnimated` for non-spawners, `AnimationLength`, `DestroyAnim` and `DestroySound`)
 - [Terrain damaged frames, crumbling and passability](phobos-terrain-objects.md)
+- [Terrain radar color and art palette](phobos-terrain-radar-palette.md) (`MinimapColor` and an ART `Palette`)
 - [Custom gather animations](phobos-harvester-gather-animations.md)
 - [Custom paradrop missions](phobos-paradrop-missions.md) (`ParadropMission` and `AIParadropMission` for Infantry and Units)
 - [Paradrop drop delays](phobos-paradrop-delays.md) (`ParadropDelay` and `ParadropEndDelay` between a paradrop plane's drops)
@@ -82,6 +93,7 @@ Online players agree on it through `settings.phobos` and the agreed INI
 - [Building DeployFire](phobos-building-deploy-fire.md) (`DeployFire`, `DeployFireWeapon` and `DeployFireDelay` fire a building's weapon at its own cell from `Unload`)
 - [No AlphaImage during buildup](phobos-building-no-alpha-image-on-buildup.md) (global and per-building `NoAlphaImageOnBuildup` hide the AlphaImage while the buildup plays)
 - [Custom sell buildup length](phobos-sell-buildup-length.md) (`SellBuildupLength` changes how many buildup frames a sold `UndeploysInto=` building plays)
+- [Factory restrictions and MultipleFactory](phobos-factory-plant-restrictions.md) (`ExcludeFromMultipleFactoryBonus` and `FactoryPlant.AllowTypes`/`DisallowTypes`/`MaxCount`)
 - [Veinholes and weeds](phobos-veins-weeds.md) (`Weeder=` harvesting and storage, the sidebar weed total, `UseWeeds` Supers, and TS veinhole growth, shrink, mouth states, gas puffs and attack animations)
 - [RevealToAll radius](phobos-reveal-to-all-radius.md) (`RevealToAll.Radius` sets the radius its reveal shows)
 - [Carryall pickup voice](phobos-voice-pickup.md) (`VoicePickup` replaces VoiceMove when a carryall lifts a vehicle)
@@ -99,6 +111,7 @@ Online players agree on it through `settings.phobos` and the agreed INI
 - [DestroyAnim pick](phobos-destroy-anim-random.md) (`DestroyAnim.Random` chooses a destroyed vehicle's death animation by facing or by one Scenario draw)
 - [Repair step cost](phobos-fix-repair-step-cost.md) (`FixRepairStepCost` shares a repair step's cost over the fractional `Strength / RepairStep` count)
 - [Ready-to-next-mission moving check](phobos-ready-to-next-mission-moving-check.md) (`ReadyToNextMission.MovingCheck` lets a moving unit take its next mission)
+- [Building burst, waypoints and cloning power](phobos-building-firing-waypoints.md) (`IsAnimDelayedBurst`, `BuildingWaypoints` and `Cloning.Powered`)
 - [Centred pause-menu background](phobos-center-pause-menu.md) (`uimd.ini [Sidebar] CenterPauseMenuBackground`)
 - [Building production queue](phobos-building-queue.md) (queue buildings and start the next after placement)
 - [Skirmish AI dehardcoding](phobos-ai-dehardcode.md) (last-legs sale/hunt switches and MCV deploy regroup)
@@ -107,9 +120,12 @@ Online players agree on it through `settings.phobos` and the agreed INI
 - [Unit power](phobos-unit-power.md) (`UnitPowerDrain` lets present infantry, vehicles and aircraft contribute their `Power=` to house power)
 - [Target zone scan](phobos-target-zone.md) (`TargetZoneScanType` lets hunting units and Phobos' attack script actions pick targets outside their movement zone)
 - [Target scan and guard ranges](phobos-guard-range.md) (`AreaGuardRange` replaces `GuardRange` on Area Guard, and `MaxGuardRange` caps the doubled scan range)
+- [Targeting delays and first-scan distribution](phobos-targeting-delay.md) (`[General]` and per-type `...TargetingDelay` by side, and `DistributeTargetingFrame` spreading a spawn's first scans)
+- [Fire particle aim and gas drift](phobos-particle-rotation-gas.md) (`AdjustTargetCoordsOnRotation` on a particle system, and `Gas.MaxDriftSpeed` on the gas ParticleType)
 - [Armed building guard retry delay](phobos-guard-retry-delay.md) (`BuildingGuardRetryDelay` globally and `GuardRetryDelay` per building type replace the armed `Mission_Guard` AARate wait)
 - [Team-member considered-as types](phobos-team-member-considered-as.md) (`TeamMember.ConsideredAs` lets an existing unit fill a listed type's TaskForce slot in AI and `Create Team` recruitment)
 - [Harvester controls](phobos-harvester.md) (`Harvester.CanGuardArea`, `HarvesterDumpAmount`, `HarvesterDumpRate`, `HarvesterLoadRate` and `HarvesterScanAfterUnload` for harvesters)
+- [Stored tiberium type](phobos-harvester.md#stored-tiberium-type) (`Storage.TiberiumIndex` fills a chosen slot at a `Refinery.UseStorage` building)
 - [Deploy direction and animation](phobos-deploy-direction.md) (`DeployDir`, `DeployingAnims`, `DeployingAnim.*` and `IsSimpleDeployer.*` for vehicles)
 - [Custom landing direction](phobos-landing-direction.md) (`LandingDir` per aircraft, `AircraftDockingDirN` per dock, and `AircraftDockingDir.DefaultToPoseDir` for the building-facing fallback)
 - [Chronosphere teleport and movement](phobos-chrono-teleport.md) (`ChronoSparkleDisplayDelay`, building sparkle positions, pre/post delays, per-type warp animation lists and Teleport delay keys)
@@ -152,8 +168,10 @@ Online players agree on it through `settings.phobos` and the agreed INI
 - [Building start facing](phobos-building-start-facing.md) (`BuildingStartFacing`/`BuildingStartFacing.Random` globally and `StartFacing`/`StartFacing.Random` per building type)
 - [Aircraft production and field-landing facing](phobos-pose-dir-split.md) (`[AudioVisual] PoseDir.Production` and `PoseDir.Field` split the produced-aircraft and field-landing defaults)
 - [Crate improvements](phobos-crate-improvements.md) (`CrateOnlyOnLand`, `UnitCrateVehicleCap`, `FreeMCV.CreditsThreshold` and a vehicle type's `CrateGoodie.RerollChance`)
+- [Controlled MCV deploy and radial indicator visibility](phobos-controlled-mcv-radial-visibility.md) (`[General] AllowDeployControlledMCV`, `[AudioVisual] RadialIndicatorVisibility`)
 - [Targeting over-optimization switch](phobos-disable-targeting-overoptimization.md) (`DisableOveroptimizationInTargeting` makes a ring scan visit every ring instead of stopping at `radius/4` or `radius/2`)
 - [Pursuing the target during ApproachTarget](phobos-approach-target-pursuit.md) (`ApproachTarget.PursuitTarget` makes the Target itself the destination and `ApproachTarget.StopWhenInRange` stops in range, with their legacy aliases)
+- [Wall chain damage](phobos-adjacent-wall-damage.md) (`[CombatDamage] AdjacentWallDamage=` sets the damage a wall in its penultimate stage passes to its four linked neighbours)
 
 ## Reference only
 
@@ -223,7 +241,10 @@ The features ported here originate with:
 - Target scan and guard range customization (`AreaGuardRange`, `MaxGuardRange`) -
   **Starkku**.
 - Team-member considered-as types (`TeamMember.ConsideredAs`) - **NetsuNegi**.
-- Harvester controls (`Harvester.CanGuardArea`, `HarvesterDumpAmount`, `HarvesterDumpRate`, `HarvesterLoadRate`, `HarvesterScanAfterUnload`) - **Noble Fish**.
+- Harvester controls (`Harvester.CanGuardArea`, `HarvesterDumpAmount`,
+  `HarvesterDumpRate`, `HarvesterLoadRate`, `HarvesterScanAfterUnload`) -
+  **Noble Fish**.
+- Custom storage tiberium type (`Storage.TiberiumIndex`) - **FS-21**.
 - Global default values for `PreventScatter`, `LeptonMindControlOffset` and
   `MindControlRingOffset` - **Noble_Fish**.
 - Superweapon sidebar - **NetsuNegi**, **CrimRecya**.

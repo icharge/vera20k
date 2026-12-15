@@ -143,7 +143,7 @@ const OVERLOAD_FIRST_CHECK_FRAMES: i32 = 30;
 /// `AnimClass(type, coord, 0, 1, 0x600, 0, 0)` at `0x00471F1D`.
 const RING_ANIM_DRAW_FLAGS: u32 = 0x600;
 /// A building victim's ring ZAdjust (`anim+0x100 = -1024`, `0x00471F66`).
-const BUILDING_RING_Z_ADJUST: i32 = -1024;
+pub(crate) const BUILDING_RING_Z_ADJUST: i32 = -1024;
 
 /// One `ControlNode` (`operator new(0x14)`): the victim and the house it had
 /// before the capture.
@@ -405,6 +405,47 @@ impl CaptureManagerState {
                 node.original_owner = house;
             }
         }
+    }
+
+    /// Phobos `TransferMindControlOnDeploy` (`Hooks.DeploysInto.cpp:21..100`)
+    /// moves the controller's link from the deploying Techno to the object it
+    /// becomes. Keep the node's position, original owner and line timer: the
+    /// deploy replacement is one continuous control, not a fresh capture.
+    /// `saved` restores a node that Limbo's pointer-expiry sweep already
+    /// dropped before the new object existed.
+    pub(crate) fn retarget_victim(
+        &mut self,
+        from: u64,
+        to: u64,
+        saved: Option<(InternedId, crate::sim::timer::CdTimer)>,
+    ) -> bool {
+        let mut found = false;
+        for node in self.nodes.iter_mut() {
+            if node.victim == from {
+                node.victim = to;
+                found = true;
+            }
+        }
+        if !found && let Some((original_owner, line_timer)) = saved {
+            self.nodes.push(ControlNode {
+                victim: to,
+                original_owner,
+                line_timer,
+            });
+            found = true;
+        }
+        found
+    }
+
+    /// The node `victim` holds, for a conversion that crosses Limbo.
+    pub(crate) fn victim_node(
+        &self,
+        victim: u64,
+    ) -> Option<(InternedId, crate::sim::timer::CdTimer)> {
+        self.nodes
+            .iter()
+            .find(|node| node.victim == victim)
+            .map(|node| (node.original_owner, node.line_timer))
     }
 
     /// `RemoveNode @ 0x00471F90`, the pointer-expiry listener: a dead
@@ -761,6 +802,16 @@ impl MindControlLink {
         self.ring_anim.is_some()
     }
 
+    /// The ring animation (`+0x2C8`) that follows a deploy or repack.
+    pub(crate) fn ring_anim(&self) -> Option<AnimId> {
+        self.ring_anim
+    }
+
+    /// Drops the ring animation when it cannot follow its victim.
+    pub(crate) fn clear_ring_anim(&mut self) {
+        self.ring_anim = None;
+    }
+
     /// Tests: hold `anim` as the ring anim (`+0x2C8`) without spawning it.
     #[cfg(test)]
     pub(crate) fn set_ring_anim_for_test(&mut self, anim: Option<AnimId>) {
@@ -849,7 +900,7 @@ impl CaptureVictimFacts {
             || target.seldom.mind_control.is_mind_controlled()
             || target.seldom.mind_control.house_controller.is_some()
             || crate::sim::superweapon::invulnerability::is_invulnerable(
-                target.invulnerability.as_ref(),
+                target.invulnerability(),
                 frame,
             )
             // CanCapture471D1E..471D2C reads raw current +AC for every
@@ -1280,7 +1331,7 @@ fn ra2_can_capture_victim(
         && !target.module_immune(MindControl, target_obj.immune_to_psionics)
         && !target.seldom.mind_control.is_mind_controlled()
         && !crate::sim::superweapon::invulnerability::is_invulnerable(
-            target.invulnerability.as_ref(),
+            target.invulnerability(),
             binary_frame,
         )
 }
@@ -1649,7 +1700,7 @@ pub(crate) fn can_be_perma_mind_controlled(
     };
     !object.module_immune(MindControl, object_type.immune_to_psionics)
         && !crate::sim::superweapon::invulnerability::is_invulnerable(
-            object.invulnerability.as_ref(),
+            object.invulnerability(),
             binary_frame,
         )
         && !object_type.balloon_hover

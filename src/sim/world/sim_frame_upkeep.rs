@@ -580,6 +580,9 @@ pub(crate) fn spawn_wakes_for_frame(
     let Some(terrain) = resolved_terrain.as_ref() else {
         return;
     };
+    if !terrain.has_water() {
+        return;
+    }
     let binary_frame = session.binary_frame();
     let rules_context = crate::sim::movement::SpeedRules::new(rules, &*interner, houses);
     let water_land = crate::rules::terrain_rules::LandType::Water.as_index();
@@ -596,7 +599,7 @@ pub(crate) fn spawn_wakes_for_frame(
             let entity = slot.entity()?;
             // Check cell water and bridge before loading ObjectType or
             // evaluating locomotor speed: 99%+ of ground units are on land.
-            if entity.sinking.is_active()
+            if entity.sinking().is_active()
                 || terrain
                     .cell(entity.position.rx(), entity.position.ry())
                     .is_none_or(|cell| cell.land_type != water_land)
@@ -702,6 +705,13 @@ impl Simulation {
     /// fixed frame count, so the same commands always hash the same frames.
     pub fn hash_state_every(&mut self, frames: std::num::NonZeroU64) {
         hash_state_every(&mut self.state_hash_interval, frames)
+    }
+
+    /// Skip periodic full-world replay hashing until [`Self::hash_state_every`]
+    /// is called again, while keeping terminal-frame hashes and multiplayer
+    /// checksums intact (used while a live watcher fast-forwards through history).
+    pub fn skip_periodic_state_hashing(&mut self) {
+        self.state_hash_interval = None;
     }
 }
 

@@ -659,7 +659,7 @@ pub fn click_order_receivers(entities: &EntityStore, selection: &[u64], ares: bo
         .copied()
         .filter(|&id| {
             !entities.get_with_status(id).is_some_and(|(entity, status)| {
-                entity.berserk.is_active() || (ares && status.is_offline())
+                entity.berserk().is_active() || (ares && status.is_offline())
             })
         })
         .collect()
@@ -1969,6 +1969,7 @@ pub fn unit_self_deploy_site_refused(
     else {
         return false;
     };
+    let cells = resolved_terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
     if let Some(yard) = crate::sim::mcv_deploy::deploys_into(interner, entity, rules) {
         let origin = super::world_spawn::deploy_origin_from_unit_cell(
             entity.position.rx(),
@@ -1993,7 +1994,7 @@ pub fn unit_self_deploy_site_refused(
             yard,
             origin,
             None,
-            None,
+            cells.as_ref(),
             Some(&crate::sim::build_site::LiftedUnit::read(
                 substrate,
                 path_grid,
@@ -2020,11 +2021,10 @@ pub fn unit_self_deploy_site_refused(
     else {
         return false;
     };
-    let terrain = resolved_terrain;
-    let stranded = terrain
+    let stranded = cells
+        .as_ref()
         .zip(interner.object_type(first.type_ref(), rules))
-        .is_some_and(|(terrain, passenger)| {
-            let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
+        .is_some_and(|(cells, passenger)| {
             let coord = crate::sim::movement::ground_pose::position_world_coord(&entity.position);
             let land = cells.land_type(cells.lookup_world(coord.x, coord.y));
             land != i32::from(crate::rules::terrain_rules::LandType::Water.as_index())
@@ -2046,10 +2046,10 @@ pub fn unit_self_deploy_site_refused(
         });
     stranded
         || (object.speed_type != SpeedType::Hover
-            && crate::sim::movement::air_movement::current_fly_height(
+            && crate::sim::movement::air_movement::queried_flight_height(
                 entity,
                 status.on_bridge(),
-                terrain,
+                cells.as_ref(),
             ) != 0)
 }
 
@@ -2168,8 +2168,9 @@ impl Simulation {
         &self,
         yard: &GameEntity,
         control: Option<&ControlProjection<'_>>,
+        rules: &RuleSet,
     ) -> bool {
-        can_redeploy_construction_yard_from_input(&self.session, &self.houses, yard, control)
+        can_redeploy_construction_yard_from_input(&self.session, &self.houses, yard, control, rules)
     }
 }
 
@@ -2181,6 +2182,7 @@ pub fn can_redeploy_construction_yard_from_input(
     houses: &Houses,
     yard: &GameEntity,
     control: Option<&ControlProjection<'_>>,
+    rules: &RuleSet,
 ) -> bool {
     session.rule_policy().allows_construction_yard_redeploy()
         && construction_yard_redeploy_core_gate(
@@ -2188,6 +2190,7 @@ pub fn can_redeploy_construction_yard_from_input(
             yard,
             owner_is_human(session, houses, yard.owner())
                 || control.is_some_and(|view| view.has_delegated_full_control(yard.owner())),
+            rules,
         )
 }
 
@@ -2339,7 +2342,7 @@ fn techno_controllable_for(
             return true;
         }
         if object.construction_yard
-            && !can_redeploy_construction_yard_from_input(session, houses, actor, control)
+            && !can_redeploy_construction_yard_from_input(session, houses, actor, control, rules)
         {
             return false;
         }
@@ -2350,7 +2353,7 @@ fn techno_controllable_for(
     }
     let status = entities.status_at(slot);
     if object.spawned
-        || actor.parasite.is_paralyzed(session.binary_frame())
+        || actor.parasite().is_paralyzed(session.binary_frame())
         || status.is_warped_out()
         || actor.is_warping_in()
         || actor.seldom.slave.owner().is_some()
@@ -2870,6 +2873,86 @@ impl Simulation {
             building_id,
             rules,
         )
+    }
+
+    /// Whether `actor_id` may legally capture or infiltrate non-allied
+    /// `target_id` through `Command::CaptureBuilding` (matching the native
+    /// engineer-capture and infiltrator gates without the local player-control
+    /// check, so computer houses and engine-side micro routines share the same
+    /// eligibility rule).
+    pub fn can_capture_or_infiltrate_building(
+        &self,
+        actor_id: u64,
+        target_id: u64,
+        rules: &RuleSet,
+    ) -> bool {
+        let Some((actor, actor_status)) = self.substrate.entities.get_with_status(actor_id) else {
+            return false;
+        };
+        let Some((target, target_status)) = self.substrate.entities.get_with_status(target_id)
+        else {
+            return false;
+        };
+        if !actor_status.is_object_alive()
+            || actor_status.in_limbo()
+            || !target_status.is_object_alive()
+            || target_status.in_limbo()
+            || actor.category() != EntityCategory::Infantry
+            || target.category() != EntityCategory::Structure
+        {
+            return false;
+        }
+        if actor.owner() == target.owner()
+            || self
+                .house_alliances
+                .is_allied(&self.interner, actor.owner(), target.owner())
+        {
+            return false;
+        }
+        let (Some(infantry), Some(building)) = (
+            self.object_type(actor.type_ref(), rules),
+            self.object_type(target.type_ref(), rules),
+        ) else {
+            return false;
+        };
+        let can_infiltrate = if rules.ares() {
+            infantry.infiltrate
+                && self.infiltrate_action(actor_id, target_id, rules) != InfiltrateAction::None
+        } else {
+            infiltrator_admits(infantry, building)
+        };
+        if can_infiltrate {
+            return true;
+        }
+        if infantry.engineer {
+            let repairable = if rules.ares() {
+                building
+                    .building_type_ext()
+                    .engineer_repairable(building.repairable)
+            } else {
+                building.repairable
+            };
+            let passive_occupation = self
+                .houses
+                .get(&target.owner())
+                .is_some_and(|house| house.multiplay_passive())
+                && building.can_be_occupied
+                && !target_status.is_warped_out();
+            let selling = self
+                .substrate
+                .entities
+                .mission(target_id)
+                .and_then(|mission| mission.current().known())
+                == Some(MissionType::Selling);
+            return !building.is_1x1_with_undeploy()
+                && repairable
+                && !building.bridge_repair_hut
+                && !passive_occupation
+                && building.capturable
+                && !target_status.is_warped_out()
+                && !selling;
+        }
+        false
     }
 }
 

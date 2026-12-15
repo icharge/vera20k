@@ -350,7 +350,7 @@ fn vera_ai_puts_its_battle_lab_on_the_far_side_of_its_base_from_the_enemy() {
 fn vera_ai_puts_its_battle_lab_by_its_defences_and_away_from_raiders() {
     let rules = tech_rules();
     // Nothing known of the enemy: the lab goes by its pillbox in the south-east.
-    let (mut sim, owner) = tech_arena(&rules, AiProfile::Adaptive, 0);
+    let (mut sim, _) = tech_arena(&rules, AiProfile::Adaptive, 0);
     sim.spawn_object("PILL", "Russians", 38, 38, 0, &rules)
         .unwrap();
     let at = build(&mut sim, &rules, "LAB", None).expect("the lab stands");
@@ -1404,6 +1404,7 @@ fn destroyed_tech_building_abandons_orphaned_walls_without_scattering_them() {
     assert_eq!(
         crate::sim::ai_base_building::find_node(
             &sim.substrate,
+            &sim.interner,
             &sim.session,
             &mut sim.houses,
             sim.map.overlay_grid.as_ref(),
@@ -1469,6 +1470,7 @@ fn broken_filled_tech_wall_rebuilds_on_its_ring_cell_not_elsewhere() {
         }]);
     let found = crate::sim::ai_base_building::find_node(
         &sim.substrate,
+        &sim.interner,
         &sim.session,
         &mut sim.houses,
         sim.map.overlay_grid.as_ref(),

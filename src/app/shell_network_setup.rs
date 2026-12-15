@@ -129,10 +129,9 @@ pub struct NetworkSetupProtocol {
     /// guest first hears from everyone already there, and an online host's
     /// room seats the players back from a match again as joiners.
     quiet_joins_until: Option<Instant>,
-    /// VERA's online room: whether spectators may watch live, driven by the
-    /// single Allow spectators setting (`Some(true)` -> `"live"`,
-    /// `Some(false)` -> `"off"`). `None` in Quick Match, LAN, guest rooms, or
-    /// once a legacy lobby without `/v1/matches` refuses it.
+    /// VERA's online room: live watching is always enabled (`Some(true)` ->
+    /// `"live"`), `None` in Quick Match, LAN, guest rooms, or once a legacy
+    /// lobby without `/v1/matches` refuses it.
     watching: Option<bool>,
     /// VERA's rooms: what the room policy keeps for the local player
     /// (`ready_policy`).
@@ -880,8 +879,12 @@ pub fn open_host_setup(
     // change in the room's Game Options. Each room starts on VERA20K
     // pathfinding. Quick Match skips all personal overrides.
     if !(dialog.wol() && crate::app::shell_wol::lobby::quick_match_runner(wol)) {
-        launch.options.host_rules =
+        let mut host_rules =
             crate::skirmish_launch::HostRules::from_own(process_assets.personal_rules());
+        // Offline Skirmish automation never carries silently into hosted rooms;
+        // a host opts in explicitly through the room's Game Options.
+        host_rules.automation_allowed = false;
+        launch.options.host_rules = host_rules;
     }
     if let Err(error) = install_setup(
         platform,
@@ -1097,13 +1100,12 @@ fn install_setup(
                 session.set_network_vacancy(row as u8, vacancy)?;
             }
         }
-        // A VERA room holds the people its host allowed at Create Game and
-        // opens its spectator row if spectators may join, but for Quick
-        // Match's matchbot game.
+        // A VERA room holds the people its host chose at Create Game and always
+        // opens its spectator row, except for Quick Match's matchbot game.
         if dialog.modern && !quick_match {
             let limits = room_prefs.room_limits();
             session.set_network_people_limit(limits.players)?;
-            session.set_network_spectators(limits.spectators)?;
+            session.set_network_spectators(true)?;
         }
         if let Some(file) = session
             .network_setup()
@@ -1132,15 +1134,11 @@ fn install_setup(
     {
         protocol.campaign_catalog = campaign_room::discover(config.game_config(), process_assets);
     }
-    // VERA's online room publishes live watching whenever Allow spectators is
-    // on (and defaults to on for legacy online rooms too); Quick Match leaves
-    // watching omitted so the lobby makes it live-watchable.
+    // VERA's online room always publishes live watching; Quick Match leaves
+    // watching omitted so the lobby makes it live-watchable (passworded rooms
+    // require the room password to watch).
     if dialog.host && dialog.wol() && !quick_match {
-        protocol.watching = Some(if dialog.modern {
-            room_prefs.room_limits().spectators
-        } else {
-            true
-        });
+        protocol.watching = Some(true);
     }
     // A LAN host's room keeps its host's last Auto-ready, as does an online
     // one whose options carry it; otherwise the lobby holds the room's policy.

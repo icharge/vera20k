@@ -958,7 +958,6 @@ impl Simulation {
                 .is_some_and(|object| object.can_be_occupied)
         {
             Self::bomb_defuse(
-                &mut self.substrate,
                 &mut self.bombs,
                 &mut self.sound_events,
                 stable_id,
@@ -2067,10 +2066,10 @@ fn relink_docked_after_owner_change(
         );
         if tethered {
             if let Some(entity) = substrate.entities.get_mut(building) {
-                entity.seldom.tether.attach(contact);
+                entity.attach_tether(contact);
             }
             if let Some(entity) = substrate.entities.get_mut(contact) {
-                entity.seldom.tether.attach(building);
+                entity.attach_tether(building);
             }
         }
     }

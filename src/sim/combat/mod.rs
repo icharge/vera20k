@@ -59,7 +59,7 @@ pub mod laser;
 pub mod line_of_fire;
 mod object_health;
 pub(crate) mod parallel_bullets;
-pub(crate) mod parallel_fire;
+pub mod parallel_fire;
 pub(crate) mod parasite;
 mod phobos_airburst;
 mod projectile_delivery;
@@ -201,11 +201,13 @@ use attack_target::{attack_world_z_leptons, cell_center_coords, target_coords};
 use projectile_delivery::{
     ProjectileDelivery, bullet_type, classify_projectile_delivery, projectile_arm_delay,
 };
+#[cfg(test)]
+use receiver_call::resolve_receive_damage;
 use receiver_call::resolve_receive_damage_with_input;
 use receiver_call::{
     BuildingReceivePrelude, ResolvedReceiveDamage, apply_building_receive_prelude,
     area_near_center_ic_isolation_armed, near_center_ic_isolation_armed,
-    postmortem_duration_for_event, receiver_anger_delta, resolve_receive_damage,
+    postmortem_duration_for_event, receiver_anger_delta,
 };
 use shrapnel::emit_projectile_shrapnel;
 use techno_death::{ConcreteDeathSmudgePlan, throw_debris_for_death};
@@ -243,7 +245,7 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::animation_sequence::SequenceSet;
 use crate::rules::object_type::ObjectType;
 use crate::rules::overlay_types::OverlayTypeRegistry;
-use crate::rules::ruleset::{HouseCostFactors, RuleSet};
+use crate::rules::ruleset::RuleSet;
 use crate::rules::warhead_type::WarheadType;
 use crate::rules::weapon_type::WeaponType;
 use crate::sim::bridge_state::BridgeDamageEvent;
@@ -251,7 +253,6 @@ use crate::sim::bridge_state::BridgeDamageEvent;
 use crate::sim::bridge_state::BridgeRuntimeState;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
-use crate::sim::house_state::HouseState;
 use crate::sim::house_strategy::update_anger_nodes;
 use crate::sim::infantry;
 use crate::sim::intern::{InternedId, StringInterner};

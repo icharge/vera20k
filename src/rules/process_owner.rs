@@ -835,6 +835,12 @@ impl NativeRulesProcessOwner {
         self.sources.personal_rules.set_fix_original_bugs(on);
     }
 
+    /// The skirmish/multiplayer Game Options' Unit Rebalance box, read by the
+    /// next scenario.
+    pub fn set_unit_rebalance(&mut self, on: bool) {
+        self.sources.personal_rules.set_unit_rebalance(on);
+    }
+
     pub fn set_retail_pathfinding(&mut self, on: bool) {
         self.sources.personal_rules.set_retail_pathfinding(on);
     }
@@ -842,6 +848,12 @@ impl NativeRulesProcessOwner {
     /// Experimental per-factory independent queues, read by the next scenario.
     pub fn set_per_factory_queues(&mut self, on: bool) {
         self.sources.personal_rules.set_per_factory_queues(on);
+    }
+
+    /// The Allow Automation switch (`AutomationAllowed`, RFC 0001 6i), read by
+    /// the next scenario.
+    pub fn set_automation_allowed(&mut self, on: bool) {
+        self.sources.personal_rules.set_automation_allowed(on);
     }
 
     /// The root every scenario's Rules start from: the selected root with the

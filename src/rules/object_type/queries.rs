@@ -17,6 +17,24 @@ use super::{BuildCategory, DOCK_CONTACT_LIMIT, FactoryType, HouseMasks, Infantry
 use super::{InfantryInfiltration, InfantryPips, ObjectCategory, ObjectType, PipScale};
 
 impl ObjectType {
+    /// Phobos per-type targeting cadence for `kind` and the owner's side, or
+    /// `None` when the type leaves the key unset and inherits `[General]`.
+    #[inline]
+    pub fn targeting_delay(
+        &self,
+        kind: crate::rules::targeting_delay::TargetingDelayKind,
+        human: bool,
+    ) -> Option<i32> {
+        self.targeting_delays.delays.delay(kind, human)
+    }
+
+    /// Phobos `TechnoTypeExt::DistributeTargetingFrame`; `None` inherits
+    /// `[General] DistributeTargetingFrame=`.
+    #[inline]
+    pub fn distribute_targeting_frame(&self) -> Option<bool> {
+        self.targeting_delays.distribute_targeting_frame
+    }
+
     /// Phobos `TechnoTypeExt::SelfHealGainType`, resolved to the stock arm it
     /// replaces. An absent key keeps the original class default: Infantry and
     /// organic Units use the infantry arm; other Units use the unit arm;
@@ -1555,6 +1573,27 @@ impl ObjectType {
         self.power_plant_damage_factor
     }
 
+    /// Phobos `ExcludeFromMultipleFactoryBonus=`.
+    pub const fn exclude_from_multiple_factory_bonus(&self) -> bool {
+        self.exclude_from_multiple_factory_bonus
+    }
+
+    /// Phobos `FactoryPlant.AllowTypes=`, in authored order.
+    pub fn factory_plant_allow_types(&self) -> &[String] {
+        &self.factory_plant_allow_types
+    }
+
+    /// Phobos `FactoryPlant.DisallowTypes=`, in authored order.
+    pub fn factory_plant_disallow_types(&self) -> &[String] {
+        &self.factory_plant_disallow_types
+    }
+
+    /// Phobos `FactoryPlant.MaxCount=`; a negative value means no per-type
+    /// limit.
+    pub const fn factory_plant_max_count(&self) -> i32 {
+        self.factory_plant_max_count
+    }
+
     /// Building GetSensorRange4566B0. The caller supplies retained+268 and
     /// GetCurrentWeapon70E1A0's resolved range; Option already represents the
     /// null WeaponStruct/WeaponType test70E240. No General.GapRadius fallback.
@@ -2272,11 +2311,13 @@ impl ObjectType {
     /// Phobos `AircraftTypeClass_CanUseWaypoint` (`0x0041CB50` vtable
     /// `0x7E2908`): an Aircraft accepts planning waypoints only with
     /// extended missions; Infantry and Vehicle types keep the stock true.
-    pub fn can_use_waypoint(&self, extended: bool) -> bool {
+    /// A Building follows Phobos `[General] BuildingWaypoints=` (the
+    /// `BuildingTypeClass_CanUseWaypoint` vtable `0x7E4610`), default false.
+    pub fn can_use_waypoint(&self, extended: bool, buildings: bool) -> bool {
         match self.category {
             ObjectCategory::Aircraft => extended,
             ObjectCategory::Infantry | ObjectCategory::Vehicle => true,
-            _ => false,
+            ObjectCategory::Building => buildings,
         }
     }
 

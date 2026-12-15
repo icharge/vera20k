@@ -135,6 +135,7 @@ pub mod npatch_switch;
 pub mod invulnerability_rules;
 pub mod phobos_parallel_ai_queues;
 pub mod phobos_switch;
+pub mod targeting_delay;
 #[cfg(all(test, tests_rules_o_z))]
 #[path = "phobos_ai_base_building_tests.rs"]
 mod phobos_ai_base_building_tests;
@@ -150,6 +151,9 @@ mod phobos_explodes_tests;
 #[cfg(all(test, tests_rules_o_z))]
 #[path = "phobos_sell_buildup_tests.rs"]
 mod phobos_sell_buildup_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_voxel_debris_tests.rs"]
+mod phobos_voxel_debris_tests;
 #[cfg(all(test, tests_rules_o_z))]
 #[path = "phobos_parasite_water_exit_tests.rs"]
 mod phobos_parasite_water_exit_tests;
@@ -178,8 +182,17 @@ mod phobos_prone_speed_tests;
 #[path = "phobos_extended_aircraft_tests.rs"]
 mod phobos_extended_aircraft_tests;
 #[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_targeting_delay_tests.rs"]
+mod phobos_targeting_delay_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_building_keys_tests.rs"]
+mod phobos_building_keys_tests;
+#[cfg(all(test, tests_rules_o_z))]
 #[path = "phobos_wet_secondary_fire_tests.rs"]
 mod phobos_wet_secondary_fire_tests;
+#[cfg(all(test, tests_rules_o_z))]
+#[path = "phobos_particle_tests.rs"]
+mod phobos_particle_tests;
 pub mod phobos_airburst;
 pub mod phobos_damaged_speed;
 pub mod phobos_aircraft_curley_shuffle;

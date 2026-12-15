@@ -568,7 +568,7 @@ pub(super) fn apply_response(
             "renew_watch" if failure != http::CommandFailure::Retryable => {
                 service.set_relay_renewal_due(None);
             }
-            "renew_watch" | "unwatch" | "kick_watcher" | "unban_watcher" => {}
+            "renew_watch" | "unwatch" | "kick_watcher" | "unban_watcher" | "watch_chat" => {}
             // Only the other members' hourglass depends on it
             // (docs/en/lobby-protocol.md "Member fields and live updates").
             "member_state" => {}

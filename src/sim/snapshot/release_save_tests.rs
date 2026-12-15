@@ -122,6 +122,11 @@ released_saves! {
     phobos_chrono_teleport: "phobos-chrono-teleport", 0xCC17_05D7, Skirmish;
     module_plan_orders: "module-plan-orders", 0xDFF4_DA15, Skirmish;
     phobos_terrain_objects: "phobos-terrain-objects", 0xA82C_EA1A, Skirmish;
+phobos_factory_restrictions: "phobos-factory-restrictions", 0x954F_3458, Skirmish;
+    wide_overlay_ids: "wide-overlay-ids", 0x8552_7908, Skirmish;
+module_attach_routines: "module-attach-routines", 0xA335_AD26, Skirmish;
+    phobos_terrain_radar_color: "phobos-terrain-radar-color", 0x83E4_6828, Skirmish;
+    vera_team_command: "vera-team-command", 0xE3FE_9F4A, Skirmish;
 }
 
 const TUNNEL_FIXTURE: &str = "v0.3.9-tunnel";
@@ -428,13 +433,13 @@ fn resume_and_save_again(release: &str, layout: u32, mode: ScenarioGameMode) {
                 .iter_sorted()
                 .find(|(_, entity)| sim.interner().resolve(entity.type_ref()) == "APC")
                 .unwrap();
-            let head = tank.temporal.chain_head().expect("the saved erase head");
+            let head = tank.temporal().chain_head().expect("the saved erase head");
             let firer = sim.entities().get(head).expect("the saved shooter");
             let status = sim.entities().status(tank_id).unwrap();
             assert!(!status.is_warped_out() && !tank.ai_frozen(status));
-            assert_eq!(firer.temporal.warp_target(), Some(tank_id));
+            assert_eq!(firer.temporal().warp_target(), Some(tank_id));
             assert_eq!(
-                firer.temporal.warp_remaining(),
+                firer.temporal().warp_remaining(),
                 Some(if sim.session().tick() == 91 {
                     1000
                 } else {

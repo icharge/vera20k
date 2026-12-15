@@ -107,6 +107,7 @@ pub struct HotRow {
 impl HotRow {
     /// Initial hot component row for a freshly constructed object at
     /// `construction_frame` with admitted `actual_health` and facing 0.
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::sim) fn constructed(construction_frame: u32, actual_health: i32) -> Self {
         Self::constructed_with_facing(construction_frame, actual_health, 0)
     }
@@ -255,6 +256,14 @@ impl HotRow {
     #[inline]
     pub const fn passive_scan(self) -> PassiveScan {
         self.passive_scan
+    }
+
+    /// Re-arm the passive-scan timer a constructor installed, for Phobos'
+    /// `[General]`/TechnoType `DistributeTargetingFrame=` first-scan spread
+    /// (`TechnoClass_Init` `0x006F42F7`).
+    #[inline]
+    pub(in crate::sim) fn arm_passive_scan_timer(&mut self, start: u32, duration: u32) {
+        self.passive_scan.arm_timer(start, duration);
     }
 
     #[inline]
@@ -477,6 +486,16 @@ impl HotCore {
         &mut self.body_facing
     }
 
+    #[inline]
+    pub(super) fn clear_ion_blast_lift(&mut self) {
+        self.ion_blast_lift = 0;
+    }
+
+    #[inline]
+    pub(super) fn turret_rotation_latch_mut(&mut self) -> &mut TurretRotationLatch {
+        &mut self.turret_rotation_latch
+    }
+
     #[cfg(all(test, tests_sim_world_c_o))]
     pub(crate) fn for_entry_test(
         mover_facts: MoverFacts,
@@ -574,6 +593,26 @@ impl HotAux {
     #[inline]
     pub(crate) const fn stage(self) -> StageClass {
         self.stage
+    }
+
+    #[inline]
+    pub(super) fn stage_mut(&mut self) -> &mut StageClass {
+        &mut self.stage
+    }
+
+    #[inline]
+    pub(super) fn body_frame_counter_mut(&mut self) -> &mut BodyFrameCounter {
+        &mut self.body_frame_counter
+    }
+
+    #[inline]
+    pub(super) fn move_sound_mut(&mut self) -> &mut MoveSoundState {
+        &mut self.move_sound
+    }
+
+    #[inline]
+    pub(super) fn turret_anim_frame_mut(&mut self) -> &mut TurretAnimCounter {
+        &mut self.turret_anim_frame
     }
 
     #[inline]
@@ -936,6 +975,17 @@ impl HotComponents {
     #[inline]
     pub(super) fn stage_mut(&mut self, slot: usize) -> &mut StageClass {
         &mut self.aux[slot].stage
+    }
+
+    #[inline]
+    pub(super) fn aux_mut_slice(&mut self) -> &mut [HotAux] {
+        &mut self.aux
+    }
+
+    /// The three cohorts at once, for writers that split them by slot range.
+    #[inline]
+    pub(super) fn cohorts_mut(&mut self) -> (&mut [HotCore], &mut [HotAux], &mut [MissionCom]) {
+        (&mut self.core, &mut self.aux, &mut self.missions)
     }
 
     #[inline]

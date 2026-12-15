@@ -76,11 +76,7 @@ impl Simulation {
 /// The live CellClass level of a cell in the terrain the simulation owns,
 /// or `None` without terrain or off the map. Bridge-body and cliff writes
 /// update it, so readers never see a load-time copy.
-pub fn terrain_cell_level(
-    terrain: Option<&ResolvedTerrainGrid>,
-    rx: u16,
-    ry: u16,
-) -> Option<u8> {
+pub fn terrain_cell_level(terrain: Option<&ResolvedTerrainGrid>, rx: u16, ry: u16) -> Option<u8> {
     Some(terrain?.cell(rx, ry)?.level)
 }
 
@@ -204,7 +200,7 @@ impl Simulation {
                         {
                             entity.crash.is_crashing()
                         } else {
-                            entity.sinking.is_active()
+                            entity.sinking().is_active()
                         }
                     })
                 {
@@ -408,16 +404,32 @@ impl Simulation {
             // The receiver already committed these inline before returning.
             damage_events: _,
             remove_attack: _,
-            spawn_target_updates: _,
-            drain_links: _,
+            spawn_target_updates,
+            drain_links,
         } = emit;
+        let finished_run = run.finish();
+        if !effects.despawned_ids.is_empty()
+            || !effects.immediate_uninit_ids.is_empty()
+            || effects.structure_destroyed
+            || effects.bridge_state_changed
+            || !effects.explosion_effects.is_empty()
+            || !pings.is_empty()
+            || !finished_run.is_empty()
+            || !spawn_target_updates.is_empty()
+            || !drain_links.is_empty()
+        {
+            self.fire_answers.note_visit_cross_write();
+        }
         let receipt = damage_consequences::DamageConsequences::live_fire(
             effects,
             pings,
-            run.finish(),
+            finished_run,
             fire_events,
         )
         .commit(self, rules, frame_effects);
+        if receipt.structure_destroyed || receipt.bridge_state_changed {
+            self.fire_answers.note_visit_cross_write();
+        }
         #[cfg(any(test, feature = "test-support"))]
         if let Some(id) = observed_direct {
             crate::sim::combat::receiver_fixture::observe_fire_visit(self, id, "return");
@@ -459,15 +471,35 @@ impl Simulation {
         detonations: &[crate::sim::projectile::ProjectileDetonation],
         frame_effects: &mut FrameEffects<'_>,
     ) -> bool {
+        self.commit_logic_projectile_detonations_with_areas(
+            rules,
+            overlay_registry,
+            detonations,
+            Vec::new(),
+            frame_effects,
+        )
+    }
+
+    /// [`Self::commit_logic_projectile_detonations`] with area receivers a
+    /// worker gathered ahead: one entry per detonation, in order.
+    pub(crate) fn commit_logic_projectile_detonations_with_areas(
+        &mut self,
+        rules: &RuleSet,
+        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
+        detonations: &[crate::sim::projectile::ProjectileDetonation],
+        prepared_areas: Vec<Option<crate::sim::combat::combat_aoe::PreparedArea>>,
+        frame_effects: &mut FrameEffects<'_>,
+    ) -> bool {
         if detonations.is_empty() {
             return false;
         }
         let mut run =
             crate::sim::combat::world_receiver::ReceiverRun::default().with_effects(frame_effects);
-        let commit = crate::sim::combat::world_receiver::commit_projectiles(
+        let commit = crate::sim::combat::world_receiver::commit_projectiles_with_areas(
             self,
             &mut run,
             detonations,
+            prepared_areas,
             rules,
             overlay_registry,
         );
@@ -583,7 +615,11 @@ pub(super) fn prepare_fired_wave(
                 terrain,
                 shared_cell_dummy,
                 rules,
-                crate::sim::combat::target_projectile_target(event.target, terrain_objects, terrain),
+                crate::sim::combat::target_projectile_target(
+                    event.target,
+                    terrain_objects,
+                    terrain,
+                ),
             )?
         }
         crate::sim::combat::TargetKind::Cell(rx, ry) => {
@@ -960,8 +996,7 @@ impl Simulation {
                         .and_then(|wave| wave.owner_id());
                     let receiver = match receiver_object {
                         CellObject::Entity(id)
-                            if Some(id) != firer
-                                && self.substrate.entities.is_live_on_map(id) =>
+                            if Some(id) != firer && self.substrate.entities.is_live_on_map(id) =>
                         {
                             let event = crate::sim::combat::EntityDamageEvent::direct_receiver(
                                 id,
@@ -1083,6 +1118,7 @@ impl Simulation {
                                 self.map.resolved_terrain.as_mut(),
                                 crate::sim::overlay_grid::WallPointerTarget::Real(rx, ry),
                                 raw_ambient_damage,
+                                rules.adjacent_wall_damage(),
                                 &mut self.scenario_rng,
                                 Some(&mut host),
                                 rules.general.collapse_isolated_fences,
@@ -1764,31 +1800,31 @@ impl Simulation {
                 status.is_object_alive()
                     && !status.in_limbo()
                     && sim.object_type(firer.type_ref(), rules).is_some_and(|obj| {
-                    FireSubject {
-                        occupancy: &sim.substrate.occupancy,
-                        entities: &sim.substrate.entities,
-                        bombs: &sim.bombs,
-                        voxel_anims: &sim.substrate.voxel_anims,
-                        interner: &sim.interner,
-                        terrain_objects: &sim.terrain_objects,
-                        session: &sim.session,
-                        alliances: &sim.house_alliances,
-                        active_wave_links: &sim.active_wave_links,
-                        houses: &sim.houses,
-                        terrain: sim.map.resolved_terrain.as_ref(),
-                        overlays: sim.map.overlay_grid.as_ref(),
-                        power_states: &sim.power_states,
-                        rules,
-                        fog: None,
-                        firer,
-                        obj,
-                        target: Some(target),
-                        weapon_index,
-                    }
-                    .fire_error(true)
-                        == FireError::Ok
-                })
-        });
+                        FireSubject {
+                            occupancy: &sim.substrate.occupancy,
+                            entities: &sim.substrate.entities,
+                            bombs: &sim.bombs,
+                            voxel_anims: &sim.substrate.voxel_anims,
+                            interner: &sim.interner,
+                            terrain_objects: &sim.terrain_objects,
+                            session: &sim.session,
+                            alliances: &sim.house_alliances,
+                            active_wave_links: &sim.active_wave_links,
+                            houses: &sim.houses,
+                            terrain: sim.map.resolved_terrain.as_ref(),
+                            overlays: sim.map.overlay_grid.as_ref(),
+                            power_states: &sim.power_states,
+                            rules,
+                            fog: None,
+                            firer,
+                            obj,
+                            target: Some(target),
+                            weapon_index,
+                        }
+                        .fire_error(true)
+                            == FireError::Ok
+                    })
+            });
         if !ready {
             return false;
         }
