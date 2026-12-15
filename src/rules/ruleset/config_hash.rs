@@ -33,12 +33,24 @@ impl RuleSet {
             .section_or_empty("General")
             .read_bool("AStarCorridor", false);
         self.general.astar_corridor
-            && (self.config_hash_with_pathfinder(Some(b"astar-corridor-v19")) == saved
-                || self.config_hash_with_pathfinder(enabled.then_some(b"astar-corridor-v18"))
+            && (self.config_hash_for_save(Some(b"astar-corridor-v19"), false) == saved
+                || self.config_hash_for_save(enabled.then_some(b"astar-corridor-v18"), false)
                     == saved)
     }
 
+    /// Only player saves may use the digest from before the Phobos debris
+    /// settings were included. All other rules and bound assets must match.
+    pub fn matches_previous_simulation_save(&self, ini: &super::IniFile, saved: u64) -> bool {
+        let pathfinder: Option<&[u8]> = self.general.astar_corridor.then_some(b"astar-corridor-v20");
+        (self.phobos() && self.config_hash_for_save(pathfinder, false) == saved)
+            || self.matches_previous_pathfinder_save(ini, saved)
+    }
+
     fn config_hash_with_pathfinder(&self, pathfinder: Option<&[u8]>) -> u64 {
+        self.config_hash_for_save(pathfinder, true)
+    }
+
+    fn config_hash_for_save(&self, pathfinder: Option<&[u8]>, include_voxel_debris: bool) -> u64 {
         let mut hasher = crate::util::state_hasher::StateHasher::new();
         // v34: Country starting-veterancy; optional extensions add domains below.
         b"rules-simulation-config-v34".hash(&mut hasher);
@@ -98,6 +110,10 @@ impl RuleSet {
                 .phobos_chrono_sphere_pre_delay
                 .hash(&mut hasher);
             self.general.phobos_chrono_sphere_delay.hash(&mut hasher);
+            if self.general.phobos_storage_tiberium_index >= 0 {
+                b"phobos-storage-tiberium-index-v1".hash(&mut hasher);
+                self.general.phobos_storage_tiberium_index.hash(&mut hasher);
+            }
             for object in &self.object_list {
                 if !object.phobos_warp_out.is_empty()
                     || !object.phobos_warp_in.is_empty()
@@ -449,6 +465,11 @@ impl RuleSet {
                 b"phobos-missile-spawn-attack-cell-off-v1".hash(&mut hasher);
                 false.hash(&mut hasher);
             }
+            // AdjacentWallDamage decides how much damage a destroyed wall
+            // passes to its four linked neighbours, so two matches that
+            // differ in it play differently.
+            b"phobos-adjacent-wall-damage-v1".hash(&mut hasher);
+            self.adjacent_wall_damage().hash(&mut hasher);
             // Custom falling damage changes what a bridge or paradrop landing
             // does to a surviving/damaged unit. The ratios are binary64, so
             // hash their bits rather than the platform-formatted float.
@@ -529,6 +550,33 @@ impl RuleSet {
                         (
                             (object.category, object.id.to_ascii_uppercase()),
                             object.phobos_sell_buildup_length,
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>()
+                    .hash(&mut hasher);
+            }
+            // Phobos factory restrictions change production cost, refunds and
+            // the MultipleFactory count. Fold them only when a type authors one,
+            // so an unused game keeps its old hash.
+            let factory_restrictions_changed = self.object_list.iter().any(|object| {
+                object.exclude_from_multiple_factory_bonus()
+                    || !object.factory_plant_allow_types().is_empty()
+                    || !object.factory_plant_disallow_types().is_empty()
+                    || object.factory_plant_max_count() != -1
+            });
+            if factory_restrictions_changed {
+                b"phobos-factory-plant-restrictions-v1".hash(&mut hasher);
+                self.object_list
+                    .iter()
+                    .map(|object| {
+                        (
+                            (object.category, object.id.to_ascii_uppercase()),
+                            (
+                                object.exclude_from_multiple_factory_bonus(),
+                                object.factory_plant_allow_types().to_vec(),
+                                object.factory_plant_disallow_types().to_vec(),
+                                object.factory_plant_max_count(),
+                            ),
                         )
                     })
                     .collect::<BTreeMap<_, _>>()
@@ -910,6 +958,57 @@ impl RuleSet {
             b"phobos-fix-repair-step-cost-v1".hash(&mut hasher);
             true.hash(&mut hasher);
         }
+        // `AllowDeployControlledMCV` admits deploy and repack orders for a
+        // mind-controlled MCV or yard. Only an enabled key changes the match;
+        // the default false leaves a stock game's hash and saves alone.
+        if self.phobos && self.general.allow_deploy_controlled_mcv {
+            b"phobos-allow-deploy-controlled-mcv-v1".hash(&mut hasher);
+            true.hash(&mut hasher);
+        }
+        // Phobos' per-side and per-type targeting delays and its first-scan
+        // distribution change when an object scans. Only authored values add
+        // the tag, so a Phobos game that sets none of the keys keeps its
+        // earlier digest and its saves.
+        let targeting_delays = &self.general.targeting_delays;
+        let typed_targeting_delays: BTreeMap<&str, _> = if self.phobos {
+            self.object_list
+                .iter()
+                .filter(|object| object.targeting_delays.any_set())
+                .map(|object| (object.id.as_str(), object.targeting_delays))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        if self.phobos
+            && (targeting_delays.delays.any_set()
+                || targeting_delays.distribute_targeting_frame
+                || !targeting_delays.distribute_targeting_frame_ai_only
+                || !typed_targeting_delays.is_empty())
+        {
+            b"phobos-targeting-delay-v1".hash(&mut hasher);
+            targeting_delays.hash(&mut hasher);
+            typed_targeting_delays.hash(&mut hasher);
+        }
+        // A BuildingType's ART `IsAnimDelayedBurst=false` changes when its
+        // burst fires while Phobos is on. ART is parsed after the projection,
+        // so `from_passes_with_art` carries its key into the switch; with the
+        // switch off the retained ART answer changes no simulation behaviour.
+        let instant_bursts: BTreeSet<&str> = self
+            .object_list
+            .iter()
+            .filter(|object| {
+                object.category == ObjectCategory::Building
+                    && self
+                        .art()
+                        .resolve_metadata_entry(&object.id, &object.image)
+                        .is_some_and(|art| art.is_anim_delayed_fire && !art.is_anim_delayed_burst)
+            })
+            .map(|object| object.id.as_str())
+            .collect();
+        if self.phobos && !instant_bursts.is_empty() {
+            b"phobos-anim-delayed-burst-off-v1".hash(&mut hasher);
+            instant_bursts.hash(&mut hasher);
+        }
         // With Phobos playing the moving check defaults off, so both values
         // change who takes a mission in motion; tag the domain either way.
         if self.phobos {
@@ -975,6 +1074,29 @@ impl RuleSet {
                     .approach_target_stop_when_in_range
                     .hash(&mut hasher);
                 approach_targets.hash(&mut hasher);
+            }
+            // BuildingWaypoints admits Structures to planning; Cloning.Powered
+            // changes when a Cloning=yes building produces copies. Each
+            // changes a match only when it differs from its stock answer
+            // (respectively false and true), so hash just those types plus
+            // the global switch that names the first.
+            if self.general.building_waypoints {
+                b"phobos-building-waypoints-v1".hash(&mut hasher);
+                self.general.building_waypoints.hash(&mut hasher);
+            }
+            let unpowered_clones: BTreeSet<&str> = self
+                .object_list
+                .iter()
+                .filter(|object| {
+                    object.category == ObjectCategory::Building
+                        && object.cloning
+                        && !object.cloning_powered
+                })
+                .map(|object| object.id.as_str())
+                .collect();
+            if !unpowered_clones.is_empty() {
+                b"phobos-cloning-powered-off-v1".hash(&mut hasher);
+                unpowered_clones.hash(&mut hasher);
             }
             // KeepTargetOnMove changes whether a mover keeps firing at what it
             // already had; hash only types that author it.
@@ -1584,9 +1706,9 @@ impl RuleSet {
             // change movement admission, placement and the collapse lifecycle,
             // so a game without them plays differently. The `[General]` pair
             // each type falls back to is part of the same answer.
-            // `CrumblingSound` and `ConditionYellow.Terrain` are presentation
-            // only, and `AnimationLength` / `HasDamagedFrames` are already
-            // hashed with `phobos_terrain_ext` above.
+            // `CrumblingSound`, `ConditionYellow.Terrain` and `MinimapColor`
+            // are presentation only, and `AnimationLength` / `HasDamagedFrames`
+            // are already hashed with `phobos_terrain_ext` above.
             b"phobos-terrain-object-keys-v1".hash(&mut hasher);
             Self::by_upper_id(self.terrain_object_types.iter().map(|(name, terrain)| {
                 (
@@ -2436,6 +2558,27 @@ impl RuleSet {
         for particle in &self.particle_types {
             (&particle.name, &particle.warhead).hash(&mut hasher);
         }
+        // Phobos particle keys change Fire aim/spawn cadence and Gas drift.
+        // A defaulted or absent key leaves the earlier digest unchanged.
+        if self.phobos {
+            let rotation: BTreeSet<&str> = self
+                .particle_system_types
+                .iter()
+                .filter(|system| !system.adjust_target_coords_on_rotation)
+                .map(|system| system.name.as_str())
+                .collect();
+            let gas: BTreeSet<(&str, i32)> = self
+                .particle_types
+                .iter()
+                .filter(|particle| particle.gas_max_drift_speed != 2)
+                .map(|particle| (particle.name.as_str(), particle.gas_max_drift_speed))
+                .collect();
+            if !rotation.is_empty() || !gas.is_empty() {
+                b"phobos-particle-settings-v1".hash(&mut hasher);
+                rotation.hash(&mut hasher);
+                gas.hash(&mut hasher);
+            }
+        }
         for voxel_anim in &self.voxel_anim_types {
             (
                 &voxel_anim.name,
@@ -2447,6 +2590,35 @@ impl RuleSet {
                 &voxel_anim.attached_system,
             )
                 .hash(&mut hasher);
+        }
+        // Phobos VoxelAnimTypeExt: the trailer cadence, the water landing's
+        // wake/splash lists and the two expiry switches change what a match
+        // plays, so a Phobos game hashes them. Their defaults never depend on
+        // a key, and games without Phobos stay off the digest.
+        if include_voxel_debris && self.phobos() {
+            b"phobos-voxel-anim-behaviour-v1".hash(&mut hasher);
+            Self::by_upper_id(self.object_list.iter().map(|object| {
+                (
+                    &object.id,
+                    (
+                        &object.debris_maximums,
+                        &object.debris_minimums,
+                        object.debris_types_limit,
+                    ),
+                )
+            }))
+            .hash(&mut hasher);
+            for voxel_anim in &self.voxel_anim_types {
+                (
+                    voxel_anim.trailer_spawn_delay,
+                    voxel_anim.explode_on_water,
+                    voxel_anim.warhead_detonate,
+                    &voxel_anim.wake_anims,
+                    &voxel_anim.splash_anims,
+                    voxel_anim.splash_anims_pick_random,
+                )
+                    .hash(&mut hasher);
+            }
         }
         self.anim_type_references.hash(&mut hasher);
         self.combat_damage.ammo_crate_damage.hash(&mut hasher);
@@ -3581,5 +3753,24 @@ mod tests {
         let original = RuleSet::from_ini(&off).unwrap();
         let unused = original.config_hash_with_pathfinder(Some(b"astar-corridor-v19"));
         assert!(!original.matches_previous_pathfinder_save(&off, unused));
+    }
+
+    #[test]
+    fn pre_debris_phobos_saves_match_only_the_full_previous_digest() {
+        for corridor in [true, false] {
+            let ini = IniFile::from_str(&format!(
+                "[General]\nPhobos=yes\nAStarCorridor={corridor}\n"
+            ));
+            let rules = RuleSet::from_ini(&ini).unwrap();
+            assert!(rules.phobos());
+            assert_eq!(rules.general.astar_corridor, corridor);
+            let path: Option<&[u8]> = corridor.then_some(b"astar-corridor-v20");
+            let old = rules.config_hash_for_save(path, false);
+            assert_ne!(old, rules.simulation_config_hash());
+            assert!(rules.matches_previous_simulation_save(&ini, old));
+            assert!(!rules.matches_previous_simulation_save(&ini, old ^ 1));
+            let previous = rules.config_hash_for_save(Some(b"astar-corridor-v19"), false);
+            assert_eq!(rules.matches_previous_simulation_save(&ini, previous), corridor);
+        }
     }
 }

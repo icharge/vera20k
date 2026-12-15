@@ -129,12 +129,6 @@ impl App {
             super::external_launch::ExternalMatchResult::Quit,
         );
         state.match_state.input.planning_mut().reset();
-        state
-            .match_state
-            .match_presentation
-            .sidebar_mut()
-            .watcher_offer_mut()
-            .reset();
         let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
         let rules_source = crate::app::shell_rules::RulesSource::of(
             state.frontend.chrome.shell_route(),
@@ -718,6 +712,7 @@ impl App {
         if next == InGameMenuState::GameControls {
             crate::app::input::pause_menu::open_controls(
                 platform,
+                config,
                 &renderer.performance_overlay,
                 frontend.chrome.shell_route(),
                 &match_state.session,

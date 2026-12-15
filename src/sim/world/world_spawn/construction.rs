@@ -25,6 +25,7 @@ use crate::sim::vision::sight_radius;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
 use crate::sim::world::lifecycle::object_placement_scope_active;
+use crate::sim::world::sim_house_ownership::owner_is_human;
 
 /// Grants the type projection its write to the actor's retained house-count inputs.
 pub(in crate::sim) struct TypeProjectionWrite(());
@@ -220,6 +221,7 @@ pub(super) fn construct_resolved_runtime_techno(
         &mut *interner,
         session,
         houses,
+        &mut *rng,
         &mut ge,
         &mut hot,
         Some(obj),
@@ -253,11 +255,50 @@ pub(super) fn construct_resolved_runtime_techno(
     Ok(Some((ge, hot)))
 }
 
+/// Phobos `TechnoClass_Init` (`0x6F42F7`): whether a new techno's first
+/// passive scan is spread, and by how many frames.
+///
+/// The hook arms the object's targeting timer for `45 + RandomFactor` with
+/// `RandomFactor = Scenario RandomRanged(0, 15)` when the global switch (or
+/// the type's own) applies and the owner is not human, or `DistributeTargeting
+/// Frame.AIOnly=` is off (`src/Ext/Techno/Hooks.cpp`). VERA draws the factor
+/// only for a techno the feature spreads, so a game that leaves it off keeps
+/// the original RNG stream; Phobos draws one for every techno it initializes.
+fn distribute_targeting_frame_extra(
+    ge: &GameEntity,
+    obj: Option<&ObjectType>,
+    session: &ScenarioSession,
+    houses: &Houses,
+    rng: &mut SimRng,
+    rules: &RuleSet,
+) -> Option<u32> {
+    let obj = obj?;
+    if !rules.phobos() {
+        return None;
+    }
+    let enabled = obj
+        .distribute_targeting_frame()
+        .unwrap_or(rules.general.targeting_delays.distribute_targeting_frame);
+    if !enabled {
+        return None;
+    }
+    if rules
+        .general
+        .targeting_delays
+        .distribute_targeting_frame_ai_only
+        && owner_is_human(session, houses, ge.owner())
+    {
+        return None;
+    }
+    Some(rng.next_range_i32_inclusive(0, 15) as u32)
+}
+
 impl Simulation {
     pub(super) fn install_techno_components(
         interner: &mut StringInterner,
         session: &ScenarioSession,
         houses: &Houses,
+        rng: &mut SimRng,
         ge: &mut GameEntity,
         hot: &mut crate::sim::entity_store::HotRow,
         obj: Option<&ObjectType>,
@@ -275,7 +316,7 @@ impl Simulation {
         let mut attached = 0;
         if let Some(obj) = obj {
             let mut initial = crate::sim::attach_effect::AttachEffectList::default();
-            let invulnerability = ge.invulnerability.clone();
+            let invulnerability = ge.invulnerability().copied();
             let frame = session.binary_frame();
             let incoming = crate::sim::attach_effect::AttachEffectDurationFactors {
                 firepower: 1.0,
@@ -491,7 +532,7 @@ impl Simulation {
             category,
             ge.veterancy.rank(),
         ) {
-            ge.parasite.allocate_class(session.binary_frame());
+            ge.parasite_mut().allocate_class(session.binary_frame());
         }
         install_authored_bridge(ge, hot, origin);
 
@@ -506,9 +547,7 @@ impl Simulation {
         if let Some(manager) = crate::sim::capture_manager::init_capture_manager(obj, rules) {
             ge.install_capture_manager(Box::new(manager));
         }
-        ge.temporal = crate::util::sparse::Sparse::from_value(crate::sim::temporal::init_temporal(
-            obj, rules,
-        ));
+        ge.set_temporal(crate::sim::temporal::init_temporal(obj, rules));
         if let Some(manager) = crate::sim::spawn_manager::init_spawn_manager(
             obj,
             rules,
@@ -592,6 +631,17 @@ impl Simulation {
         };
         if veteran {
             ge.veterancy.set_veteran();
+        }
+        // Phobos `TechnoClass_Init` (`0x6F42F7`): a techno the distribution
+        // covers starts its first passive scan 45 + 0..=15 frames from now,
+        // spreading a mass spawn's scans over 15 frames.
+        if let Some(extra) =
+            distribute_targeting_frame_extra(ge, Some(obj), session, houses, rng, rules)
+        {
+            hot.arm_passive_scan_timer(
+                session.binary_frame(),
+                crate::sim::world::techno_ai::PASSIVE_SCAN_CONSTRUCTION_DELAY_FRAMES + extra,
+            );
         }
     }
 }

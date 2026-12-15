@@ -40,7 +40,7 @@ fn departure(
 )]
 pub(super) fn ferry(
     sim: &Simulation,
-    rules: &RuleSet,
+    _rules: &RuleSet,
     view: &View,
     memory: &Memory,
     profiles: &Profiles,
@@ -62,6 +62,9 @@ pub(super) fn ferry(
             .iter()
             .any(|transport| transport.id == trip.transport)
     });
+    if transports.is_empty() && state.landing.is_none() && state.landing_target.is_none() {
+        return Vec::new();
+    }
     for trip in &mut state.trips {
         let transport = trip.transport;
         trip.passengers
@@ -76,22 +79,21 @@ pub(super) fn ferry(
                 .iter()
                 .any(|&reach| reaches(sim, reach, cell, 5))
     };
-    let over_water: Vec<&(u64, (u16, u16), InternedId)> = buildings
-        .iter()
-        .filter(|(_, cell, _)| !over_land(*cell))
-        .collect();
-    // While the land army reaches some of them, it fights those first.
-    let over_water: Vec<&(u64, (u16, u16), InternedId)> = if over_water.len() == buildings.len() {
-        over_water
-    } else {
-        Vec::new()
-    };
+    // While the land army reaches any known building, it fights those first.
+    let over_water: &[(u64, (u16, u16), InternedId)] =
+        if !buildings.is_empty() && !buildings.iter().any(|(_, cell, _)| over_land(*cell)) {
+            buildings
+        } else {
+            &[]
+        };
+    // `RecheckTargets=`: not a building it leaves be a while and does not see.
     let mut targets: Vec<(i64, u64, (u16, u16))> = over_water
         .iter()
-        .map(|&&(id, cell, type_id)| {
+        .filter(|(id, _, _)| !tuning.recheck_targets || !left_be_unseen(view, state, *id))
+        .map(|&(id, cell, type_id)| {
             let defense = enemy_near(memory, profiles, cell, tuning.guard_radius, true);
             let distance = i64::from(isqrt(distance_sq(cell, view.base_center)));
-            let score = building_worth(sim, rules, type_id) * 1000 / (1000 + defense.value) * 100
+            let score = building_worth(profiles, type_id) * 1000 / (1000 + defense.value) * 100
                 / (40 + distance);
             (score, id, cell)
         })
@@ -543,8 +545,8 @@ const LIFT_CHECK_FRAMES: u32 = 300;
 /// `VIRUS`=12) and dogs (`ADOG`=0) while keeping GIs, GGIs, SEALs, Tanya,
 /// Chrono Legionnaires, Flak Troopers, Initiates, and Brutes.
 pub(crate) const DROP_MIN_BUILDING_RATE: i64 = 50;
-const DROP_FAIL_FRAMES: u32 = 5400;
-const DROP_FAIL_CELLS: i32 = 8;
+pub(super) const DROP_FAIL_FRAMES: u32 = 5400;
+pub(super) const DROP_FAIL_CELLS: i32 = 8;
 
 /// Deterministic per-window roll in `0..100` deciding whether the commander
 /// initiates a Nighthawk combat drop in this window.
@@ -820,7 +822,7 @@ pub(super) fn lift_seats_needed(
     if !tuning.air_drops || tuning.turtle {
         return 0;
     }
-    if state.drop_fails.len() >= DROP_FAIL_LIMIT
+    if (tuning.drop_lessons && state.drop_fails.len() >= DROP_FAIL_LIMIT)
         || (state.raid > 0 && view.frame.saturating_sub(state.raid_frame) < 300)
     {
         return 0;
@@ -908,8 +910,8 @@ struct TeamMission {
 /// prefers undefended high-value non-defense base structures further back in
 /// the enemy base, skipping Naval Yards and mobile refineries (`YAREFN`).
 fn ranked_drop_targets(
-    sim: &Simulation,
-    rules: &RuleSet,
+    _sim: &Simulation,
+    _rules: &RuleSet,
     view: &View,
     memory: &Memory,
     profiles: &Profiles,
@@ -936,7 +938,7 @@ fn ranked_drop_targets(
             if has_non_defense && profile.kind == Kind::Defense {
                 return None;
             }
-            let worth = building_worth(sim, rules, type_id);
+            let worth = building_worth(profiles, type_id);
             if worth <= 0 {
                 return None;
             }
@@ -1230,7 +1232,7 @@ pub(super) fn air_drops(
                 .iter()
                 .filter(|&&(_, cell, type_id)| {
                     distance_sq(cell, unit.cell) <= RAID_CELLS * RAID_CELLS
-                        && building_worth(sim, rules, type_id) > 0
+                        && building_worth(profiles, type_id) > 0
                         && profiles.get(type_id).is_some_and(|p| !p.naval)
                         && (sim.zone_grid().is_none() || unit_reaches(sim, profiles, unit, cell, 4))
                 })
@@ -1289,7 +1291,7 @@ pub(super) fn air_drops(
     state
         .drop_fails
         .retain(|&(_, at)| frame.saturating_sub(at) < DROP_FAIL_FRAMES);
-    if !tuning.drop_lessons {
+    if !tuning.drop_lessons && !tuning.air_lessons {
         state.drop_fails.clear();
     }
     let mut shot_down = Vec::new();
@@ -1580,13 +1582,30 @@ pub(super) fn air_drops(
         .iter()
         .any(|drop| matches!(drop.leg, Leg::Boarding | Leg::Ready));
     let money = crate::sim::credit_income::available_money(sim.houses(), view.owner);
-    let fails = state.drop_fails.clone();
+    let fails = if tuning.drop_lessons {
+        state.drop_fails.clone()
+    } else {
+        Vec::new()
+    };
     let lift_type = profiles.lifts().find(|&(type_id, _)| {
         sim.interner()
             .object_type(type_id, rules)
             .is_some_and(|object| buildable(sim, rules, view.owner, object))
     });
 
+    // `RecheckTargets=`: drops go for no building it leaves be a while and
+    // does not see.
+    let kept: Vec<(u64, (u16, u16), InternedId)>;
+    let buildings = if tuning.recheck_targets && !state.avoid.is_empty() {
+        kept = buildings
+            .iter()
+            .filter(|(id, _, _)| !left_be_unseen(view, state, *id))
+            .copied()
+            .collect();
+        &kept[..]
+    } else {
+        buildings
+    };
     // Decide whether we want to build another Nighthawk (up to LIFTS_MOST = 3):
     // - From 0 lifts: wait for a stable mid/late-game economy, scouted enemy
     //   base, competitive ground army, and a deterministic random roll
@@ -1610,7 +1629,7 @@ pub(super) fn air_drops(
         || raided
         || in_flight
         || !scouted_base
-        || state.drop_fails.len() >= DROP_FAIL_LIMIT;
+        || (tuning.drop_lessons && state.drop_fails.len() >= DROP_FAIL_LIMIT);
     if total_lifts >= LIFTS_MOST || (build_blocked && !(search && total_lifts == 0)) {
         state.lift_wanted = false;
     } else if frame % LIFT_CHECK_FRAMES < tuning.think_frames.max(1) as u32 || total_lifts > 0 {
@@ -2127,5 +2146,49 @@ mod departure_tests {
         };
         assert!(departure(&old, 300, true, false, 30));
         assert!(!departure(&old, 6100, false, true, 600));
+    }
+
+    #[test]
+    fn ferry_clears_stale_landing_when_transports_are_gone_and_finish_crossings_is_on() {
+        let rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str("")).unwrap();
+        let mut sim = crate::sim::arena_fixture::rival_arena_with_size(&rules, 5, 32);
+        let owner = sim.interner().get("Russians").unwrap();
+        sim.houses_mut_for_test()
+            .get_mut(&owner)
+            .unwrap()
+            .set_base_center_for_test(Some((10, 10)));
+        let profiles = Profiles::new(sim.interner(), &rules);
+        let view = View::read(&sim, &rules, &profiles, owner, false, false).unwrap();
+        let memory = Memory::default();
+        let tuning = BrainTuning {
+            finish_crossings: true,
+            ..Default::default()
+        };
+        let mut state = ArmyState {
+            landing: Some((20, 20)),
+            landing_target: Some(99),
+            ..Default::default()
+        };
+        let mut orders = Orders::new(owner, 0, 300);
+        let mut log = Vec::new();
+        let reserved = ferry(
+            &sim,
+            &rules,
+            &view,
+            &memory,
+            &profiles,
+            &tuning,
+            &mut state,
+            &mut orders,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &mut log,
+        );
+        assert!(reserved.is_empty());
+        assert_eq!(state.landing, None);
+        assert_eq!(state.landing_target, None);
     }
 }

@@ -121,10 +121,13 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "sim/entity_store.rs",
-        9,
+        11,
         "defines `par_select`, `par_map`, `par_filter_map` and \
          `par_filter_map_of_owners`, whose closures are their callers' (pinned \
-         here); its own debug check reads held Anims only",
+         here), plus `apply_parallel_clocks` (disjoint slot chunks of `sleep` \
+         and `aux` only) and `commit_slot_buckets` (disjoint slot chunks of the \
+         dense columns and records, written only through `SlotCommit`, with no \
+         cell lookup); its own debug check reads held Anims only",
     ),
     (
         "sim/entity_store/ground_motion.rs",
@@ -173,7 +176,11 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
         17,
         "the pool builder configures worker stacks and names; tasks run at their pinned callers",
     ),
-    ("sim/pathfinding/lib.rs", 1, "re-exports `parallel` from vera20k-sim-base"),
+    (
+        "sim/pathfinding/lib.rs",
+        1,
+        "re-exports `parallel` from vera20k-sim-base",
+    ),
     (
         "sim/pathfinding/zone_build.rs",
         2,
@@ -225,9 +232,10 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "sim/team_script_vm/parallel_team/pages.rs",
-        1,
-        "Team center reads and patrol target scans run inside independent detached scopes. \
-         Stamped answers fall back to ordered processing.",
+        2,
+        "Team center reads run inside independent detached scopes on the page workers, \
+         and the due patrol leaders' target scans inside their own on a work list of \
+         their own. Stamped answers fall back to ordered processing.",
     ),
     (
         "sim/commander_bridge.rs",
@@ -237,11 +245,11 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
          its type's Sight and its position",
     ),
     (
-        "sim/vera_commander/view.rs",
+        "sim/vera_commander/mod.rs",
         1,
-        "never looks a cell up: the parallel non-owner visibility scan reads \
-         each entity's owner, position, profile, fog, and alliances without \
-         calling `NativeCellQuery`",
+        "detached: each due house's commander analysis runs inside \
+         `terrain.detach_cell_dummy()` unconditionally on an immutable \
+         `&Simulation` and commits results serially in house order",
     ),
     (
         "sim/vision/planes.rs",
@@ -287,9 +295,11 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "sim/world/world_hash.rs",
-        6,
-        "never looks a cell up: the fog and entity digests and the retained-Dummy \
-         scans, which resolve cells with `native_fixed_cell_index`",
+        4,
+        "never looks a cell up: the part, House, fog and entity digests, the \
+         navigation-history warm-up and the retained-Dummy scans, which resolve \
+         cells with `native_fixed_cell_index`. The shared dummy's own digest is \
+         taken on the calling thread",
     ),
     (
         "util/logging.rs",
@@ -375,6 +385,290 @@ fn the_questions_before_a_lend_hold_the_process_dummy_detached() {
         text[closes..].contains("lend_prepared("),
         "the world is lent after the run"
     );
+}
+
+/// Client presentation, radar, and input code must never construct a canonical
+/// `NativeCellQuery` directly: any missing-cell lookup would stamp the
+/// simulation's shared fallback cell on only the local peer.
+#[test]
+fn app_and_render_never_construct_canonical_cell_queries() {
+    let violations: Vec<&str> = production_files_in(&["app/", "render/"])
+        .into_iter()
+        .filter(|(_, production)| {
+            blank_comments_and_literals(production).contains("NativeCellQuery::canonical")
+        })
+        .map(|(file, _)| file)
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "use NativeCellQuery::isolated in client/render code instead of canonical: {violations:#?}"
+    );
+}
+
+/// Extract a balanced `{ ... }` block from comment-and-literal-blanked source
+/// starting at the byte offset of its opening `{`.
+fn extract_braced_block(clean: &str, open_brace: usize) -> &str {
+    assert_eq!(clean.as_bytes()[open_brace], b'{');
+    let mut depth = 0usize;
+    for (offset, ch) in clean[open_brace..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &clean[open_brace..=open_brace + offset];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced braces starting at offset {open_brace}");
+}
+
+/// First non-empty statement line immediately inside a balanced `{ ... }` block
+/// (from comment-and-literal-blanked source).
+fn first_block_stmt(block: &str) -> &str {
+    block[1..block.len() - 1]
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .expect("non-empty block body")
+}
+
+/// Byte offset of `needle` at the top level (`depth == 1`) of a balanced
+/// `{ ... }` block (never matching inside nested blocks or comments).
+fn top_level_offset(block: &str, needle: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, ch) in block.char_indices() {
+        if depth == 1 && block[offset..].starts_with(needle) {
+            return Some(offset);
+        }
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Live in-game cursor, mouse, gameplay key, post-tick local input policy,
+/// laser tracking, and client UI-module passes read the live world on only the
+/// local peer, so each holds the process's fallback cell detached just as
+/// `render_game` and pre-lend queries do.
+#[test]
+fn in_game_input_and_local_passes_hold_the_process_dummy_detached() {
+    const INPUT_DETACH: &str = "let _input = state.process_assets.shared_cell_dummy.detach();";
+    const LASER_DETACH: &str = "let _laser = state.process_assets.shared_cell_dummy.detach();";
+    const UI_MOD_DETACH: &str =
+        "let _ui_modules = state.process_assets.shared_cell_dummy.detach();";
+
+    let input_files = production_files_in(&["app/input_driver.rs"]);
+    let (_, raw_input) = input_files.first().expect("app/input_driver.rs");
+    let input_clean = blank_comments_and_literals(raw_input);
+
+    let cursor_sig = input_clean
+        .find("pub(crate) fn handle_cursor_moved_in_game(")
+        .expect("cursor fn");
+    let cursor_open = cursor_sig + input_clean[cursor_sig..].find('{').expect("cursor open");
+    let cursor_body = extract_braced_block(&input_clean, cursor_open);
+    assert_eq!(
+        first_block_stmt(cursor_body),
+        INPUT_DETACH,
+        "handle_cursor_moved_in_game must open with shared_cell_dummy.detach()"
+    );
+
+    let mouse_sig = input_clean
+        .find("fn handle_mouse_input_inner(")
+        .expect("mouse fn");
+    let mouse_open = mouse_sig + input_clean[mouse_sig..].find('{').expect("mouse open");
+    let mouse_body = extract_braced_block(&input_clean, mouse_open);
+    let ui_btn_call = mouse_body
+        .find("crate::app::ui_modules::pointer_button(")
+        .expect("ui_modules::pointer_button call");
+    let detached_before_ui_btn = mouse_body[..ui_btn_call]
+        .rfind("state.process_assets.shared_cell_dummy.detached(|| {")
+        .expect("ui_modules::pointer_button must run detached");
+    let ui_btn_block = extract_braced_block(
+        mouse_body,
+        detached_before_ui_btn
+            + mouse_body[detached_before_ui_btn..]
+                .find('{')
+                .expect("detached closure brace"),
+    );
+    assert!(
+        ui_btn_block.contains("crate::app::ui_modules::pointer_button("),
+        "ui_modules::pointer_button must remain inside shared_cell_dummy.detached(...)"
+    );
+    let skirmish_pos = top_level_offset(
+        mouse_body,
+        "if skirmish_spawn_mouse(state, button, pressed)",
+    )
+    .expect("top-level skirmish_spawn_mouse gate");
+    let mouse_detach = top_level_offset(mouse_body, INPUT_DETACH)
+        .expect("top-level detach in handle_mouse_input_inner");
+    let tactical_pos = mouse_body
+        .find("tactical_mouse(")
+        .expect("tactical_mouse dispatch");
+    assert!(
+        skirmish_pos < mouse_detach && mouse_detach < tactical_pos,
+        "handle_mouse_input_inner must detach at top level after skirmish_spawn_mouse and before tactical_mouse"
+    );
+
+    let key_sig = input_clean
+        .find("pub(crate) fn in_game_key_edge(")
+        .expect("key fn");
+    let key_open = key_sig + input_clean[key_sig..].find('{').expect("key open");
+    let key_body = extract_braced_block(&input_clean, key_open);
+    let chat_pos = top_level_offset(key_body, "if chat_key_edge(state, &edge)")
+        .expect("top-level chat_key_edge gate");
+    let key_detach = top_level_offset(key_body, INPUT_DETACH)
+        .expect("top-level detach in in_game_key_edge");
+    let hotkey_pos = key_body
+        .find("handle_hotkey_pressed(")
+        .expect("handle_hotkey_pressed dispatch");
+    assert!(
+        chat_pos < key_detach && key_detach < hotkey_pos,
+        "in_game_key_edge must detach at top level after chat_key_edge and before handle_hotkey_pressed"
+    );
+
+    let tick_files = production_files_in(&["app/match_runtime/sim_tick_driver.rs"]);
+    let (_, raw_tick) = tick_files
+        .first()
+        .expect("app/match_runtime/sim_tick_driver.rs");
+    let tick_clean = blank_comments_and_literals(raw_tick);
+
+    let laser_arm = tick_clean
+        .find("LifecycleOutput::LaserUpdate")
+        .expect("LaserUpdate lifecycle arm");
+    let laser_open = laser_arm + tick_clean[laser_arm..].find("=> {").expect("laser arm body") + 3;
+    let laser_body = extract_braced_block(&tick_clean, laser_open);
+    assert_eq!(
+        first_block_stmt(laser_body),
+        LASER_DETACH,
+        "LifecycleOutput::LaserUpdate must open with shared_cell_dummy.detach()"
+    );
+    assert!(
+        laser_body.contains("laser_tracking_update("),
+        "laser_tracking_update must stay inside the detached LaserUpdate arm"
+    );
+
+    let planning_pass = tick_clean
+        .find("crate::app::input::planning_mode::frame_pass(")
+        .expect("post-tick planning_mode::frame_pass");
+    let post_tick_if = tick_clean[..planning_pass]
+        .rfind("if frame_committed {")
+        .expect("post-tick if frame_committed block");
+    let post_tick_open = post_tick_if + tick_clean[post_tick_if..].find('{').expect("if brace");
+    let post_tick_block = extract_braced_block(&tick_clean, post_tick_open);
+    assert_eq!(
+        first_block_stmt(post_tick_block),
+        INPUT_DETACH,
+        "post-tick local input policy block must open with shared_cell_dummy.detach()"
+    );
+    for pass in [
+        "crate::app::input::planning_mode::frame_pass(",
+        "crate::app::input::ferry::frame_pass(",
+        "crate::app::input::guard_zone::frame_pass(",
+        "crate::app::input::auto_repair::frame_pass(",
+        "crate::app::input::primary_rotation::frame_pass(",
+    ] {
+        assert!(
+            post_tick_block.contains(pass),
+            "{pass} must stay inside the detached post-tick frame_committed block"
+        );
+    }
+
+    let frame_files = production_files_in(&["app/frame.rs"]);
+    let (_, raw_frame) = frame_files.first().expect("app/frame.rs");
+    let frame_clean = blank_comments_and_literals(raw_frame);
+    let ui_detach = frame_clean
+        .find(UI_MOD_DETACH)
+        .expect("ui_modules detach in app/frame.rs");
+    let ui_block_open = frame_clean[..ui_detach]
+        .rfind('{')
+        .expect("ui_modules block opening brace");
+    let ui_block = extract_braced_block(&frame_clean, ui_block_open);
+    assert_eq!(
+        first_block_stmt(ui_block),
+        UI_MOD_DETACH,
+        "ui_modules render/command block must open with shared_cell_dummy.detach()"
+    );
+    assert!(
+        ui_block.contains("crate::app::ui_modules::render_frame("),
+        "ui_modules::render_frame must stay inside the detached ui_modules block"
+    );
+    assert!(
+        ui_block.contains("crate::app::in_game_dispatch::run_button_command("),
+        "module command dispatch must stay inside the detached ui_modules block"
+    );
+}
+
+/// Every client startup path that installs `AppState` onto `App` must store a
+/// live `guard_canonical_writes()` token on `App::canonical_dummy_guard` inside
+/// its `InitializationStep::Ready` arm before installing `AppState`, so any
+/// unattached live fallback-cell write fails in debug builds and is dropped in
+/// release builds.
+#[test]
+fn client_app_arms_the_canonical_dummy_write_guard() {
+    let compact = |source: &str| -> String {
+        source
+            .chars()
+            .filter(|ch| !ch.is_ascii_whitespace())
+            .collect::<String>()
+            .replace(",)", ")")
+    };
+
+    let mut state_install_files: Vec<&str> = production_files_in(&["app/"])
+        .into_iter()
+        .filter(|(_, raw)| {
+            let stripped = compact(&blank_comments_and_literals(raw));
+            stripped.contains(".state=Some(")
+        })
+        .map(|(file, _)| file)
+        .collect();
+    state_install_files.sort_unstable();
+    assert_eq!(
+        state_install_files,
+        vec!["app/handler.rs", "app/headless.rs"],
+        "any new AppState installation path in src/app/ must also arm App::canonical_dummy_guard"
+    );
+
+    for (path, guard_assign, state_assign) in [
+        (
+            "app/handler.rs",
+            "self.canonical_dummy_guard=Some(state.process_assets.shared_cell_dummy.guard_canonical_writes());",
+            "self.state=Some(state);",
+        ),
+        (
+            "app/headless.rs",
+            "app.canonical_dummy_guard=Some(state.process_assets.shared_cell_dummy.guard_canonical_writes());",
+            "app.state=Some(*state);",
+        ),
+    ] {
+        let files = production_files_in(&[path]);
+        let (_, raw) = files.first().expect(path);
+        let clean = blank_comments_and_literals(raw);
+        let ready = clean
+            .find("InitializationStep::Ready(")
+            .unwrap_or_else(|| panic!("{path} missing InitializationStep::Ready arm"));
+        let arm_open = ready
+            + clean[ready..]
+                .find("=> {")
+                .unwrap_or_else(|| panic!("{path} missing InitializationStep::Ready arm block"))
+            + 3;
+        let arm_compact = compact(extract_braced_block(&clean, arm_open));
+        let guard_pos = top_level_offset(&arm_compact, guard_assign).unwrap_or_else(|| {
+            panic!("{path} must store guard_canonical_writes() on canonical_dummy_guard at top level of InitializationStep::Ready")
+        });
+        let state_pos = top_level_offset(&arm_compact, state_assign).unwrap_or_else(|| {
+            panic!("{path} missing top-level {state_assign} in InitializationStep::Ready")
+        });
+        assert!(
+            guard_pos < state_pos,
+            "{path} must arm canonical_dummy_guard before installing AppState"
+        );
+    }
 }
 
 /// `found` (file -> count) against `pins` (file, count, reason).
@@ -473,10 +767,17 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "map/resolved_terrain/native_cell.rs",
-        27,
+        31,
         "`SharedCellDummy`, native's one aliased fallback CellClass: lookups through \
-         `&` stamp it, and pooled stamps go to a thread-local copy (`detached`); \
+         `&` stamp it, pooled/client stamps go to a thread-local copy (`detached`), \
+         and the client thread guards canonical writes behind `attach_canonical`; \
          see its doc",
+    ),
+    (
+        "map/resolved_terrain/recalc_catalog.rs",
+        2,
+        "transient lock-free `RecalcNoopTable` atomic cell memo on `TerrainCells`; \
+         cleared on terrain mutation or clone and never saved or hashed",
     ),
     (
         "map/rmg/build.rs",
@@ -595,6 +896,17 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
          its Main as a plain `SimRng`",
     ),
     (
+        "sim/vera_commander/model.rs",
+        4,
+        "this thread's Lanchester battle scratch: reset before each fight, never hashed",
+    ),
+    (
+        "sim/vera_commander/route.rs",
+        4,
+        "this thread's commander route A* scratch: generation-stamped and reset before \
+         each search, never hashed",
+    ),
+    (
         "sim/world/world_hash.rs",
         2,
         "an invocation-local monotone OR of dummy references across disjoint digest jobs. \
@@ -611,7 +923,7 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
     (
         "sim/world/hash_profile.rs",
         6,
-        "the opt-in `unit-ai-split` benchmark counters for `fold_state`, read only by \
+        "the opt-in `unit-ai-split` benchmark counters for `state_hash`, read only by \
          `sim-bench`; wall time that no simulation state reads",
     ),
     (

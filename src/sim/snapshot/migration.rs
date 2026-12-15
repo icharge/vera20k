@@ -459,6 +459,52 @@ const TERRAIN_READ_KEYS: (&str, &[&str]) = (
 );
 const TERRAIN_OBJECT_CRUMBLING: (&str, &[&str]) =
     ("TerrainObjectState", &["crumbling", "passable"]);
+/// The factory-restriction writer stores `ExcludeFromMultipleFactoryBonus=` on
+/// each structure's tracking facts, the per-slot `Num*_NonMFB` counters that
+/// the MultipleFactory bonus subtracts, and the `FactoryPlant` restriction each
+/// base reservation keeps. Every earlier writer lacked all four fields, so a
+/// converted house excludes no building from the MultipleFactory bonus, reserves
+/// no restricted plant, and its bonus matches the raw counters, as those matches
+/// ran.
+const PHOBOS_FACTORY_RESTRICTIONS: u32 = 0x954F_3458;
+pub(super) const EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD: (&str, &[&str]) =
+    ("TrackingFacts", &["exclude_from_multiple_factory_bonus"]);
+pub(super) const NON_MFB_FACTORIES_FIELD: (&str, &[&str]) =
+    ("HouseTracking", &["non_mfb_factories"]);
+pub(super) const PLANT_RESTRICTIONS_FIELD: (&str, &[&str]) =
+    ("RegisteredBuilding", &["plant_restrictions"]);
+pub(super) const RESTRICTED_PLANTS_FIELD: (&str, &[&str]) =
+    ("HouseBaseState", &["restricted_plants"]);
+/// The overlay-id writer stores `[OverlayTypes]` ids above 254: a cell keeps
+/// the byte every older writer stored as the id's low byte and adds a high
+/// byte beside it. A stored byte is 0..=254 and never needs one, so every
+/// earlier writer converts with a zero high byte and its walls, ore and crates
+/// keep the id they were saved with.
+const OVERLAY_IDS_ABOVE_A_BYTE: u32 = 0x8552_7908;
+pub(super) const OVERLAY_HIGH_FIELD: (&str, &[&str]) = ("OverlayCell", &["overlay_id_high"]);
+// The attach-routines writer stores engine-side micro routines attached by
+// `AttachRoutine` (1043) in `ActionHeld::routines`. Every earlier writer
+// lacked the map, and zero bytes decode as an empty `BTreeMap`.
+const MODULE_ATTACH_ROUTINES: u32 = 0xA335_AD26;
+pub(super) const HELD_ROUTINES: (&str, &[&str]) = ("ActionHeld", &["routines"]);
+
+// The radar/palette writer stores Phobos' per-TerrainType `MinimapColor` on
+// the processed type and its retained read state, plus each live object's copy
+// of it. Every earlier writer lacks the three fields, and zero bytes already
+// read as the constructor answer: no key, so the stock terrain-object color.
+const PHOBOS_TERRAIN_RADAR_COLOR: u32 = 0x83E4_6828;
+const TERRAIN_MINIMAP_COLOR_TYPE: (&str, &[&str]) = ("TerrainObjectType", &["minimap_color"]);
+const TERRAIN_MINIMAP_COLOR_READ: (&str, &[&str]) = ("TerrainTypeReadState", &["minimap_color"]);
+const TERRAIN_MINIMAP_COLOR_OBJECT: (&str, &[&str]) = ("TerrainObjectState", &["minimap_color"]);
+const TERRAIN_MINIMAP_COLOR_CELL: (&str, &[&str]) =
+    ("ResolvedTerrainCell", &["terrain_object_minimap_color"]);
+
+// The VERA AI team-coordination writer stores each commander's alliance report
+// and canonical leader plan in `CommanderState::team`. Every earlier writer
+// lacked the field, and two zero bytes decode as `TeamCoordState::default()`
+// (`report: None, plan: None`).
+const VERA_TEAM_COMMAND: u32 = 0xE3FE_9F4A;
+pub(super) const COMMANDER_TEAM_FIELD: (&str, &[&str]) = ("CommanderState", &["team"]);
 const BEFORE_CLASSIFIED_CAMEOS: &[(&str, &str)] = &[
     CAMEO_CLASS,
     SCOPED_CAMEO,
@@ -580,7 +626,7 @@ pub fn supports(header: &GameSnapshotHeader) -> bool {
         && previous_layout(header.layout).is_some()
         && header.compatibility().matches_build()
         && SNAPSHOT_ENVELOPE_VERSION == MIGRATION_ENVELOPE_VERSION
-        && snapshot_layout() == PHOBOS_TERRAIN_OBJECTS
+        && snapshot_layout() == VERA_TEAM_COMMAND
 }
 
 pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout> {
@@ -2608,7 +2654,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
         | PHOBOS_GRINDING_EXTRAS
         | PHOBOS_TERRAIN_ANIMATION
         | PHOBOS_CHRONO_TELEPORT
-        | PLAN_ORDERS => &[],
+        | PLAN_ORDERS
+        | PHOBOS_TERRAIN_OBJECTS
+        | PHOBOS_FACTORY_RESTRICTIONS
+        | OVERLAY_IDS_ABOVE_A_BYTE
+        | MODULE_ATTACH_ROUTINES
+        | PHOBOS_TERRAIN_RADAR_COLOR => &[],
         _ => return None,
     };
     // The PipScale writer already has the spawner and weed-storage fields;
@@ -2802,6 +2853,11 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             | PHOBOS_GRINDING_EXTRAS
             | PHOBOS_TERRAIN_ANIMATION
             | PHOBOS_CHRONO_TELEPORT
+            | PHOBOS_TERRAIN_OBJECTS
+            | PHOBOS_FACTORY_RESTRICTIONS
+            | OVERLAY_IDS_ABOVE_A_BYTE
+            | MODULE_ATTACH_ROUTINES
+            | PHOBOS_TERRAIN_RADAR_COLOR
             | PLAN_ORDERS
     ) {
         &[]
@@ -2819,30 +2875,110 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
         ]
     };
     let always_absent_fields: &'static [(&'static str, &'static [&'static str])] =
-        if matches!(source, PLAN_ORDERS | PHOBOS_CHRONO_TELEPORT) {
+        if source == PHOBOS_TERRAIN_RADAR_COLOR {
+            &[COMMANDER_TEAM_FIELD]
+        } else if source == MODULE_ATTACH_ROUTINES {
             &[
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        } else if source == OVERLAY_IDS_ABOVE_A_BYTE {
+            &[
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        } else if source == PHOBOS_FACTORY_RESTRICTIONS {
+            &[
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        } else if source == PHOBOS_TERRAIN_OBJECTS {
+            &[
+                EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+                NON_MFB_FACTORIES_FIELD,
+                PLANT_RESTRICTIONS_FIELD,
+                RESTRICTED_PLANTS_FIELD,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        } else if matches!(source, PLAN_ORDERS | PHOBOS_CHRONO_TELEPORT) {
+            &[
+                EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+                NON_MFB_FACTORIES_FIELD,
+                PLANT_RESTRICTIONS_FIELD,
+                RESTRICTED_PLANTS_FIELD,
                 TERRAIN_OBJECT_TYPE_KEYS,
                 TERRAIN_READ_KEYS,
                 TERRAIN_OBJECT_CRUMBLING,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
             ]
         } else if source == PHOBOS_TERRAIN_ANIMATION {
             &[
+                EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+                NON_MFB_FACTORIES_FIELD,
+                PLANT_RESTRICTIONS_FIELD,
+                RESTRICTED_PLANTS_FIELD,
                 WARP_IN_EXTRA_DELAY_FIELD,
                 TERRAIN_OBJECT_TYPE_KEYS,
                 TERRAIN_READ_KEYS,
                 TERRAIN_OBJECT_CRUMBLING,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
             ]
         } else if source == PHOBOS_GRINDING_EXTRAS {
             &[
+                EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+                NON_MFB_FACTORIES_FIELD,
+                PLANT_RESTRICTIONS_FIELD,
+                RESTRICTED_PLANTS_FIELD,
                 WARP_IN_EXTRA_DELAY_FIELD,
                 TERRAIN_EXTENSION_FIELDS,
                 TERRAIN_ANIMATION_STATE_FIELDS,
                 TERRAIN_OBJECT_TYPE_KEYS,
                 TERRAIN_READ_KEYS,
                 TERRAIN_OBJECT_CRUMBLING,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
             ]
         } else if matches!(source, AI_BUILDING_QUEUE | CLASSIFIED_CAMEOS) {
             &[
+                EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+                NON_MFB_FACTORIES_FIELD,
+                PLANT_RESTRICTIONS_FIELD,
+                RESTRICTED_PLANTS_FIELD,
                 WARP_IN_EXTRA_DELAY_FIELD,
                 GRINDING_WEAPON_FIELD,
                 TERRAIN_EXTENSION_FIELDS,
@@ -2850,9 +2986,20 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
                 TERRAIN_OBJECT_TYPE_KEYS,
                 TERRAIN_READ_KEYS,
                 TERRAIN_OBJECT_CRUMBLING,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
             ]
         } else {
             &[
+                EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+                NON_MFB_FACTORIES_FIELD,
+                PLANT_RESTRICTIONS_FIELD,
+                RESTRICTED_PLANTS_FIELD,
                 WARP_IN_EXTRA_DELAY_FIELD,
                 AI_BUILDING_QUEUE_FIELDS,
                 GRINDING_WEAPON_FIELD,
@@ -2861,6 +3008,13 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
                 TERRAIN_OBJECT_TYPE_KEYS,
                 TERRAIN_READ_KEYS,
                 TERRAIN_OBJECT_CRUMBLING,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
             ]
         };
     Some(save_codec::PreviousLayout {
@@ -2869,6 +3023,14 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
         always_absent_fields,
         absent_fills: &[
             ("BuildingPart", "grinding_weapon", GRINDING_WEAPON_ZERO),
+            ("TerrainObjectType", "minimap_color", NONE_OPTION),
+            ("TerrainTypeReadState", "minimap_color", NONE_OPTION),
+            ("TerrainObjectState", "minimap_color", NONE_OPTION),
+            (
+                "ResolvedTerrainCell",
+                "terrain_object_minimap_color",
+                NONE_OPTION,
+            ),
             ("Seldom", "auto_death_timer", UNSTARTED_TIMER),
             ("Seldom", "passenger_deletion_timer", UNSTARTED_TIMER),
             ("Seldom", "phobos_attach_effects", EMPTY_ATTACH_EFFECT_LIST),
@@ -2963,7 +3125,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             | PHOBOS_GRINDING_EXTRAS
             | PHOBOS_TERRAIN_ANIMATION
             | PHOBOS_CHRONO_TELEPORT
-            | PLAN_ORDERS => &[],
+            | PLAN_ORDERS
+            | PHOBOS_TERRAIN_OBJECTS
+            | PHOBOS_FACTORY_RESTRICTIONS
+            | OVERLAY_IDS_ABOVE_A_BYTE
+            | MODULE_ATTACH_ROUTINES
+            | PHOBOS_TERRAIN_RADAR_COLOR => &[],
             _ => &[(
                 "GameEntity",
                 &[
@@ -3037,7 +3204,12 @@ pub(crate) fn previous_layout(source: u32) -> Option<save_codec::PreviousLayout>
             | PHOBOS_GRINDING_EXTRAS
             | PHOBOS_TERRAIN_ANIMATION
             | PHOBOS_CHRONO_TELEPORT => BEFORE_PLAN_ORDERS,
-            PLAN_ORDERS => &[],
+            PLAN_ORDERS
+            | PHOBOS_TERRAIN_OBJECTS
+            | PHOBOS_FACTORY_RESTRICTIONS
+            | OVERLAY_IDS_ABOVE_A_BYTE
+            | MODULE_ATTACH_ROUTINES
+            | PHOBOS_TERRAIN_RADAR_COLOR => &[],
             _ => &[
                 ("WeaponSlot", "BunkerAir"),
                 ADAPTIVE_PROFILE,
@@ -3071,7 +3243,9 @@ pub fn migrate(bytes: &mut Vec<u8>) -> Result<(), MigrationError> {
     crate::sim::game_entity::clear_legacy_miner_decode();
     crate::sim::game_entity::clear_legacy_slave_manager_decode();
     let target = snapshot_layout();
-    if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION || target != PHOBOS_TERRAIN_OBJECTS {
+    if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION
+        || target != VERA_TEAM_COMMAND
+    {
         return Err(MigrationError::UnsupportedTarget(target));
     }
 
@@ -3123,7 +3297,7 @@ pub fn migrate(bytes: &mut Vec<u8>) -> Result<(), MigrationError> {
         let resources = decoded.require_player_resources()?;
         if preamble.layout == V0_3_8_AND_0_3_9 {
             for (id, entity) in decoded.sim.entities().iter_sorted() {
-                if let Some(transit) = entity.low_bridge_tube_state.as_deref()
+                if let Some(transit) = entity.low_bridge_tube_state()
                     && !valid_old_transit(*transit, resources.terrain())
                 {
                     return Err(MigrationError::InvalidTunnelTransit(id));
@@ -3208,7 +3382,7 @@ pub fn migrate_named(mut bytes: Vec<u8>, description: &str) -> Result<Vec<u8>, M
         let preamble = GameSnapshot::read_preamble(&bytes)?;
         GameSnapshot::validate_version(preamble.envelope_version)?;
         if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION
-            || snapshot_layout() != PHOBOS_TERRAIN_OBJECTS
+            || snapshot_layout() != VERA_TEAM_COMMAND
         {
             return Err(MigrationError::UnsupportedTarget(snapshot_layout()));
         }
@@ -3277,8 +3451,45 @@ mod tests {
         &["self_healing_wh_modifier", "respawn_wh_modifier"],
     );
 
-    /// `fields` followed by the key groups the terrain-objects writer added, so
-    /// a test names only the fields the writer under test itself missed.
+    /// `fields` followed by the groups later writers added, so a test names
+    /// only the fields the writer under test itself missed.
+    fn then_team_command(
+        fields: &[(&'static str, &'static [&'static str])],
+    ) -> Vec<(&'static str, &'static [&'static str])> {
+        then_radar_color(fields)
+            .into_iter()
+            .chain([COMMANDER_TEAM_FIELD])
+            .collect()
+    }
+
+    fn then_radar_color(
+        fields: &[(&'static str, &'static [&'static str])],
+    ) -> Vec<(&'static str, &'static [&'static str])> {
+        then_factory_restrictions(fields)
+            .into_iter()
+            .chain([
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+            ])
+            .collect()
+    }
+
+    fn then_factory_restrictions(
+        fields: &[(&'static str, &'static [&'static str])],
+    ) -> Vec<(&'static str, &'static [&'static str])> {
+        [
+            EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+            NON_MFB_FACTORIES_FIELD,
+            PLANT_RESTRICTIONS_FIELD,
+            RESTRICTED_PLANTS_FIELD,
+        ]
+        .into_iter()
+        .chain(then_terrain_objects(fields))
+        .collect()
+    }
+
     fn then_terrain_objects(
         fields: &[(&'static str, &'static [&'static str])],
     ) -> Vec<(&'static str, &'static [&'static str])> {
@@ -3289,6 +3500,8 @@ mod tests {
                 TERRAIN_OBJECT_TYPE_KEYS,
                 TERRAIN_READ_KEYS,
                 TERRAIN_OBJECT_CRUMBLING,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
             ])
             .collect()
     }
@@ -3329,11 +3542,34 @@ mod tests {
 
     #[test]
     fn the_current_writer_layout_is_the_audited_migration_target() {
-        assert_eq!(snapshot_layout(), PHOBOS_TERRAIN_OBJECTS);
+        assert_eq!(snapshot_layout(), VERA_TEAM_COMMAND);
+        let radar_color =
+            previous_layout(PHOBOS_TERRAIN_RADAR_COLOR).expect("the terrain-radar-color writer");
+        assert!(radar_color.absent_fields.is_empty());
+        assert!(radar_color.common_absent_fields.is_empty());
+        assert_eq!(radar_color.always_absent_fields, [COMMANDER_TEAM_FIELD]);
+        assert!(radar_color.removed_fields.is_empty());
+        assert!(radar_color.absent_variants.is_empty());
+        let attach_routines =
+            previous_layout(MODULE_ATTACH_ROUTINES).expect("the attach-routines writer");
+        assert!(attach_routines.absent_fields.is_empty());
+        assert!(attach_routines.common_absent_fields.is_empty());
+        assert_eq!(
+            attach_routines.always_absent_fields,
+            [
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        );
+        assert!(attach_routines.removed_fields.is_empty());
+        assert!(attach_routines.absent_variants.is_empty());
         let previous = previous_layout(PHOBOS_GRINDING_EXTRAS).expect("the grinder-extras writer");
         assert_eq!(
             previous.always_absent_fields,
-            then_terrain_objects(&[
+            then_team_command(&[
                 WARP_IN_EXTRA_DELAY_FIELD,
                 TERRAIN_EXTENSION_FIELDS,
                 TERRAIN_ANIMATION_STATE_FIELDS,
@@ -3345,16 +3581,144 @@ mod tests {
         assert!(landed.common_absent_fields.is_empty());
         assert_eq!(
             landed.always_absent_fields,
-            then_terrain_objects(&[WARP_IN_EXTRA_DELAY_FIELD])
+            then_team_command(&[WARP_IN_EXTRA_DELAY_FIELD])
         );
         assert!(landed.removed_fields.is_empty());
         assert_eq!(landed.absent_variants, BEFORE_PLAN_ORDERS);
+        let terrain_objects =
+            previous_layout(PHOBOS_TERRAIN_OBJECTS).expect("the terrain-objects writer");
+        assert_eq!(
+            terrain_objects.always_absent_fields,
+            [
+                EXCLUDE_FROM_MULTIPLE_FACTORY_BONUS_FIELD,
+                NON_MFB_FACTORIES_FIELD,
+                PLANT_RESTRICTIONS_FIELD,
+                RESTRICTED_PLANTS_FIELD,
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        );
+        assert!(terrain_objects.removed_fields.is_empty());
         let orders = previous_layout(PLAN_ORDERS).expect("the plan-orders writer");
         assert!(orders.absent_fields.is_empty());
         assert!(orders.common_absent_fields.is_empty());
-        assert_eq!(orders.always_absent_fields, then_terrain_objects(&[]));
+        assert_eq!(orders.always_absent_fields, then_team_command(&[]));
         assert!(orders.removed_fields.is_empty());
         assert!(orders.absent_variants.is_empty());
+        let restrictions =
+            previous_layout(PHOBOS_FACTORY_RESTRICTIONS).expect("the factory-restrictions writer");
+        assert!(restrictions.absent_fields.is_empty());
+        assert!(restrictions.common_absent_fields.is_empty());
+        assert_eq!(
+            restrictions.always_absent_fields,
+            [
+                OVERLAY_HIGH_FIELD,
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        );
+        assert!(restrictions.removed_fields.is_empty());
+        assert!(restrictions.absent_variants.is_empty());
+        let wide_overlays =
+            previous_layout(OVERLAY_IDS_ABOVE_A_BYTE).expect("the overlay-id writer");
+        assert!(wide_overlays.absent_fields.is_empty());
+        assert!(wide_overlays.common_absent_fields.is_empty());
+        assert_eq!(
+            wide_overlays.always_absent_fields,
+            [
+                HELD_ROUTINES,
+                TERRAIN_MINIMAP_COLOR_TYPE,
+                TERRAIN_MINIMAP_COLOR_READ,
+                TERRAIN_MINIMAP_COLOR_OBJECT,
+                TERRAIN_MINIMAP_COLOR_CELL,
+                COMMANDER_TEAM_FIELD,
+            ]
+        );
+        assert!(wide_overlays.removed_fields.is_empty());
+        assert!(wide_overlays.absent_variants.is_empty());
+    }
+
+    #[test]
+    fn terrain_radar_color_converts_with_empty_commander_team_state() {
+        use crate::sim::commander_state::{CommanderState, TeamCoordState};
+
+        let previous =
+            previous_layout(PHOBOS_TERRAIN_RADAR_COLOR).expect("the terrain-radar-color writer");
+        let empty = CommanderState::default();
+        let old = save_codec::serialize_previous(&empty, &previous).unwrap();
+        let current = save_codec::serialize(&empty).unwrap();
+        assert_eq!(current.len(), old.len() + 2);
+        let mut missing = Vec::new();
+        let (restored, rest): (CommanderState, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].1, &[0, 0]);
+        assert_eq!(restored.team, TeamCoordState::default());
+
+        crate::test_fixture::on_game_stack(|| {
+            let mut bytes = crate::test_fixture::bytes(
+                "tools/save_compatibility/fixtures/phobos-terrain-radar-color.sav",
+            )
+            .to_vec();
+            migrate(&mut bytes).unwrap();
+            assert_eq!(
+                GameSnapshot::read_header(&bytes).unwrap().layout,
+                VERA_TEAM_COMMAND
+            );
+            GameSnapshot::load_with_resources(&bytes).unwrap();
+        });
+    }
+
+    #[test]
+    fn saved_cells_keep_overlay_ids_above_a_byte() {
+        use crate::sim::intern::InternedId;
+        use crate::sim::overlay_grid::OverlayCell;
+
+        let one_byte = previous_layout(PHOBOS_FACTORY_RESTRICTIONS).unwrap();
+        let cell = |id| OverlayCell {
+            overlay_id: id,
+            overlay_data: 7,
+            wall_owner: Some(InternedId::default()),
+            rubble_building_type: None,
+        };
+
+        for id in [None, Some(0), Some(254), Some(255), Some(300), Some(0xFFFE)] {
+            let saved = save_codec::serialize(&cell(id)).unwrap();
+            assert_eq!(
+                save_codec::deserialize::<OverlayCell>(&saved).unwrap(),
+                cell(id),
+                "id {id:?} round trip"
+            );
+        }
+        assert!(
+            save_codec::serialize(&cell(Some(crate::rules::overlay_types::NO_OVERLAY_ID))).is_err(),
+            "the no-overlay sentinel is not a stored id"
+        );
+
+        // A writer that stored one byte converts by gaining one zero high byte:
+        // its ids are 0..=254, so the high byte is always the same.
+        for id in [None, Some(0), Some(254)] {
+            let old = save_codec::serialize_previous(&cell(id), &one_byte).unwrap();
+            let current = save_codec::serialize(&cell(id)).unwrap();
+            assert_eq!(current.len(), old.len() + 1, "one high byte for {id:?}");
+            let mut missing = Vec::new();
+            let (decoded, rest) =
+                save_codec::deserialize_previous::<OverlayCell>(&old, one_byte, &mut missing)
+                    .unwrap();
+            assert!(rest.is_empty());
+            assert_eq!(decoded, cell(id), "converted id {id:?}");
+            assert_eq!(missing.len(), 1, "the high byte reads as zero for {id:?}");
+        }
     }
 
     #[test]
@@ -3364,7 +3728,7 @@ mod tests {
         let previous = previous_layout(PHOBOS_CHRONO_TELEPORT).expect("the chrono-teleport writer");
         assert!(previous.absent_fields.is_empty());
         assert!(previous.common_absent_fields.is_empty());
-        assert_eq!(previous.always_absent_fields, then_terrain_objects(&[]));
+        assert_eq!(previous.always_absent_fields, then_team_command(&[]));
         assert!(previous.removed_fields.is_empty());
         assert_eq!(previous.absent_variants, BEFORE_PLAN_ORDERS);
         let order = |command| PendingOrder {
@@ -3402,12 +3766,82 @@ mod tests {
             migrate(&mut bytes).unwrap();
             assert_eq!(
                 GameSnapshot::read_header(&bytes).unwrap().layout,
-                PHOBOS_TERRAIN_OBJECTS
+                VERA_TEAM_COMMAND
             );
-            // Only the envelope layout changes on the immediately prior writer.
-            let preamble = GameSnapshot::read_preamble(&bytes).unwrap();
-            let start = save_codec::serialize(&preamble).unwrap().len();
-            assert_eq!(bytes[start..], original[start..]);
+            // This writer's overlay high byte and terrain radar defaults sit
+            // inside the converted world, so the body grows by their bytes;
+            // every other byte the chrono save played stays where it was, and
+            // the conversion still restores its world.
+            assert!(bytes.len() > original.len());
+            GameSnapshot::load_with_resources(&bytes).unwrap();
+        });
+    }
+
+    #[test]
+    fn wide_overlay_ids_converts_with_empty_held_routines_and_round_trips() {
+        use crate::sim::ext_state::ModuleSource;
+        use crate::sim::ext_state::held::ActionHeld;
+        use crate::sim::ext_state::routines::{
+            HeldRoutine, RoutineKind, RoutineLastGoal, RoutineParams, RoutinePhase, RoutineStage,
+        };
+
+        let previous = previous_layout(OVERLAY_IDS_ABOVE_A_BYTE).expect("the overlay-id writer");
+        let empty = ActionHeld::default();
+        let old = save_codec::serialize_previous(&empty, &previous).unwrap();
+        let current = save_codec::serialize(&empty).unwrap();
+        assert_eq!(current.len(), old.len() + EMPTY_MAP.len());
+        let mut missing = Vec::new();
+        let (restored, rest): (ActionHeld, _) =
+            save_codec::deserialize_previous(&old, previous, &mut missing).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].1, EMPTY_MAP);
+        assert_eq!(restored, empty);
+
+        // Non-empty attached routine survives full current-layout round-trip.
+        let mut with_routine = ActionHeld::default();
+        let mut routine = HeldRoutine::new(
+            RoutineKind::Kite,
+            ModuleSource::Bot(1),
+            2,
+            RoutineParams {
+                health_floor: 300,
+                standoff_cells: 4,
+                radius_cells: 10,
+                hold_frames: 15,
+            },
+            RoutinePhase {
+                stage: RoutineStage::Reload,
+                wait: 7,
+                target: Some(99),
+                post: Some((12, 14)),
+                wave: 3,
+                last_goal: Some(RoutineLastGoal::Attack(99)),
+                last_cell: Some((10, 10)),
+                stalls: 2,
+                last_ammo: 4,
+            },
+        );
+        routine.refusals = 1;
+        assert!(with_routine.attach_routine(42, routine));
+        let encoded = save_codec::serialize(&with_routine).unwrap();
+        let decoded: ActionHeld = save_codec::deserialize(&encoded).unwrap();
+        assert_eq!(decoded, with_routine);
+
+        crate::test_fixture::on_game_stack(|| {
+            let mut bytes = crate::test_fixture::bytes(
+                "tools/save_compatibility/fixtures/wide-overlay-ids.sav",
+            )
+            .to_vec();
+            let original_len = bytes.len();
+            migrate(&mut bytes).unwrap();
+            assert_eq!(
+                GameSnapshot::read_header(&bytes).unwrap().layout,
+                VERA_TEAM_COMMAND
+            );
+            // Eight bytes of empty attached-routine map, plus the radar color's four
+            // Option fields over this fixture's saved terrain types and cells.
+            assert_eq!(bytes.len(), original_len + EMPTY_MAP.len() + 9);
             GameSnapshot::load_with_resources(&bytes).unwrap();
         });
     }
@@ -3419,7 +3853,7 @@ mod tests {
         assert!(previous.common_absent_fields.is_empty());
         assert_eq!(
             previous.always_absent_fields,
-            then_terrain_objects(&[
+            then_team_command(&[
                 WARP_IN_EXTRA_DELAY_FIELD,
                 GRINDING_WEAPON_FIELD,
                 TERRAIN_EXTENSION_FIELDS,
@@ -3435,7 +3869,7 @@ mod tests {
         let converted = migrate_named(source, "converted").unwrap();
         assert_eq!(
             GameSnapshot::read_header(&converted).unwrap().layout,
-            PHOBOS_TERRAIN_OBJECTS
+            VERA_TEAM_COMMAND
         );
     }
 
@@ -3445,7 +3879,7 @@ mod tests {
         assert_eq!(previous.absent_fields, &[]);
         assert_eq!(
             previous.always_absent_fields,
-            then_terrain_objects(&[
+            then_team_command(&[
                 WARP_IN_EXTRA_DELAY_FIELD,
                 AI_BUILDING_QUEUE_FIELDS,
                 GRINDING_WEAPON_FIELD,
@@ -3469,7 +3903,7 @@ mod tests {
         assert!(previous.removed_fields.is_empty());
         assert_eq!(
             previous.always_absent_fields,
-            then_terrain_objects(&[
+            then_team_command(&[
                 WARP_IN_EXTRA_DELAY_FIELD,
                 GRINDING_WEAPON_FIELD,
                 TERRAIN_EXTENSION_FIELDS,
@@ -3512,7 +3946,7 @@ mod tests {
             .to_vec();
             migrate(&mut bytes).unwrap();
             let header = GameSnapshot::read_header(&bytes).unwrap();
-            assert_eq!(header.layout, PHOBOS_TERRAIN_OBJECTS);
+            assert_eq!(header.layout, VERA_TEAM_COMMAND);
             GameSnapshot::load_with_resources(&bytes).unwrap();
         });
     }
@@ -3534,7 +3968,7 @@ mod tests {
         assert_eq!(previous.common_absent_fields, &[]);
         assert_eq!(
             previous.always_absent_fields,
-            then_terrain_objects(&[
+            then_team_command(&[
                 WARP_IN_EXTRA_DELAY_FIELD,
                 GRINDING_WEAPON_FIELD,
                 TERRAIN_EXTENSION_FIELDS,
@@ -3615,7 +4049,7 @@ mod tests {
             migrate(&mut current).unwrap();
             assert_eq!(
                 GameSnapshot::read_preamble(&current).unwrap().layout,
-                PHOBOS_TERRAIN_OBJECTS
+                VERA_TEAM_COMMAND
             );
             let _: GameSnapshot = save_codec::deserialize(&current).unwrap();
             GameSnapshot::load_with_resources(&current).unwrap();
@@ -3961,8 +4395,8 @@ mod tests {
         assert!(rest.is_empty());
         assert_eq!(
             missing.len(),
-            5,
-            "the two earlier extensions and the three terrain-object keys are absent"
+            6,
+            "the two earlier extensions and the four terrain keys are absent"
         );
         assert_eq!(missing[0].1, PHOBOS_SPAWNER_CTOR);
         assert!(missing[1].1.iter().all(|&byte| byte == 0));
@@ -4991,7 +5425,7 @@ mod tests {
             let mut updated = original.to_vec();
             migrate(&mut updated).unwrap();
             let migrated = GameSnapshot::read_preamble(&updated).unwrap();
-            assert_eq!(migrated.layout, PHOBOS_TERRAIN_OBJECTS);
+            assert_eq!(migrated.layout, VERA_TEAM_COMMAND);
             GameSnapshot::load_with_resources(&updated).unwrap();
         });
     }
@@ -5083,7 +5517,7 @@ mod tests {
         let error = migrate(&mut bytes).unwrap_err();
         assert_eq!(bytes, original);
         if SNAPSHOT_ENVELOPE_VERSION != MIGRATION_ENVELOPE_VERSION
-            || snapshot_layout() != PHOBOS_TERRAIN_OBJECTS
+            || snapshot_layout() != VERA_TEAM_COMMAND
         {
             assert!(matches!(error, MigrationError::UnsupportedTarget(_)));
             return;
@@ -5151,7 +5585,7 @@ mod tests {
         .unwrap();
         assert!(rest.is_empty());
         let target = restored.get(1).unwrap();
-        assert_eq!(target.temporal.chain_head(), Some(head));
+        assert_eq!(target.temporal().chain_head(), Some(head));
         assert!(restored.is_warped_out(1));
         assert!(!restored.is_warped_out(head));
     }
@@ -5253,9 +5687,10 @@ mod tests {
         )
         .unwrap();
         // The AI profile, then the commander and the bench handicap, sit
-        // before the policy; the House's two 32-byte stores follow, then VERA's
-        // 16-byte AI building tail and its length byte, its limbo counters and
-        // the two Phobos force fields.
+        // before the policy; the House's limbo counters and the MultipleFactory
+        // slot counters follow in its tracking, then the plants its base
+        // restricts, its two 32-byte stores, VERA's 16-byte AI building tail and
+        // its length byte, and the two Phobos force fields.
         let widths: Vec<(usize, usize)> = added
             .iter()
             .map(|&(offset, fill)| (offset, fill.len()))
@@ -5266,6 +5701,8 @@ mod tests {
             (_, 3),
             (policy_offset, 4),
             (_, 32),
+            (_, 20),
+            (_, 8),
             (_, 32),
             (_, 16),
             (_, 1),
@@ -5274,7 +5711,7 @@ mod tests {
         ] = widths.as_slice()
         else {
             panic!(
-                "the old house lacks its AI profile, commander, bench handicap, four neutral policy bytes, two stores, the AI building tail, limbo counters and the two Phobos force fields: {widths:?}"
+                "the old house lacks its AI profile, commander, bench handicap, four neutral policy bytes, limbo counters, MultipleFactory slot counters, restricted plants, two stores, the AI building tail and the two Phobos force fields: {widths:?}"
             );
         };
         // The preceding byte was the external controller's ownership flag.

@@ -519,6 +519,15 @@ impl ProcessAssets {
         }
     }
 
+    /// The skirmish/multiplayer Game Options' Unit Rebalance box: the next
+    /// offline scenario's rules read it.
+    pub fn set_unit_rebalance(&mut self, on: bool) {
+        self.personal_rules.set_unit_rebalance(on);
+        if let Some(rules) = self.native_rules.as_mut() {
+            rules.set_unit_rebalance(on);
+        }
+    }
+
     pub fn set_retail_pathfinding(&mut self, on: bool) {
         self.personal_rules.set_retail_pathfinding(on);
         if let Some(rules) = self.native_rules.as_mut() {
@@ -532,6 +541,15 @@ impl ProcessAssets {
         self.personal_rules.set_per_factory_queues(on);
         if let Some(rules) = self.native_rules.as_mut() {
             rules.set_per_factory_queues(on);
+        }
+    }
+
+    /// The Allow Automation switch (`AutomationAllowed`, RFC 0001 6i): the
+    /// next offline scenario's rules read it.
+    pub fn set_automation_allowed(&mut self, on: bool) {
+        self.personal_rules.set_automation_allowed(on);
+        if let Some(rules) = self.native_rules.as_mut() {
+            rules.set_automation_allowed(on);
         }
     }
 
@@ -1227,6 +1245,7 @@ impl ProcessAssets {
             building_production_queue: rules.personal_rules().building_production_queue(),
             original_ai: rules.personal_rules().original_ai(),
             fix_original_bugs: rules.personal_rules().fix_original_bugs(),
+            unit_rebalance: rules.personal_rules().unit_rebalance(),
             retail_pathfinding: rules.personal_rules().retail_pathfinding(),
             per_factory_queues: rules.personal_rules().per_factory_queues(),
             wasm_budget: rules.personal_rules().wasm_budget(),

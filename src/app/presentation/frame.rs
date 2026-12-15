@@ -873,7 +873,7 @@ impl ObjectRecord {
             unit_death_counter: hot.unit_death_counter(),
             foot_occupation_enabled: hot.foot_occupation_enabled_flag(),
             on_carryall: entity.is_on_carryall(),
-            parasite_infested: entity.parasite.is_infested(),
+            parasite_infested: entity.parasite().is_infested(),
             turret_anim_frame: hot.turret_anim_frame(),
             health: hot.health(),
             veterancy: entity.veterancy,
@@ -887,7 +887,7 @@ impl ObjectRecord {
                 on: entity.building.repairing.is_on(),
             },
             lifecycle: status.lifecycle(),
-            in_tube: entity.low_bridge_tube_state.is_some(),
+            in_tube: entity.low_bridge_tube_state().is_some(),
             locomotor: entity.locomotor.as_ref().map(|locomotor| {
                 LocomotorView::of(locomotor, || {
                     let type_name = at.sim.interner().resolve(entity.type_ref());
@@ -923,22 +923,22 @@ impl ObjectRecord {
             spawn_manager: entity.spawn_manager().map(|manager| SpawnManager {
                 docked: manager.count_docked_spawns(),
             }),
-            invulnerability: entity.invulnerability,
+            invulnerability: entity.invulnerability().copied(),
             airstrike_tint: hot.airstrike_tint(),
             temporal: Temporal {
-                warped: entity.temporal.is_warped(),
+                warped: entity.temporal().is_warped(),
             },
             berserk: Berserk {
-                active: entity.berserk.is_active(),
+                active: entity.berserk().is_active(),
             },
             crash: Crash {
                 crashing: entity.crash.is_crashing(),
             },
             sinking: Sinking {
-                active: entity.sinking.is_active(),
+                active: entity.sinking().is_active(),
             },
             passenger_role: PassengerRole::of(entity.passenger_role()),
-            rocking: entity.rocking.as_ref().map(|_| ()),
+            rocking: entity.rocking().map(|_| ()),
             mission: Mission::of(&hot.mission()),
             tether: Tether {
                 partner: entity.seldom.tether.partner().is_some(),
@@ -1979,18 +1979,8 @@ impl ObjectRecord {
     }
 
     /// The record of a test-built `entity` alone in an empty world under
-    /// empty rules, with `stage_value` installed in the dense `StageClass`
-    /// column before presentation capture.
-    pub(crate) fn of_test_with_stage_value(entity: &GameEntity, stage_value: i32) -> Self {
-        Self::of_test_with_stage_and_body_facing(
-            entity,
-            stage_value,
-            crate::sim::movement::FacingClass::default(),
-        )
-    }
-
-    /// [`Self::of_test_with_stage_value`] with `body_facing` installed in the
-    /// dense SoA column before presentation capture.
+    /// empty rules, with `stage_value` and `body_facing` installed in the
+    /// dense SoA columns before presentation capture.
     pub(crate) fn of_test_with_stage_and_body_facing(
         entity: &GameEntity,
         stage_value: i32,

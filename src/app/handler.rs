@@ -1545,6 +1545,7 @@ impl App {
                 );
                 super::shell_main_menu::open_launcher_options_dialog(
                     &state.platform,
+                    &state.config,
                     &state.renderer,
                     &mut state.shell_art,
                     &mut state.frontend.chrome,
@@ -1808,6 +1809,7 @@ impl App {
             ))
             || Self::shell_menu_key(
                 &state.platform,
+                &state.config,
                 &state.renderer,
                 &mut state.shell_art,
                 &mut state.frontend,
@@ -2047,6 +2049,14 @@ impl App {
                             code,
                             text,
                         );
+                        if state.frontend.skirmish_shell_state.setups_browser().is_none() {
+                            crate::app::persistence::play_profiles::refresh_skirmish_profile_choices(
+                                state.config.game_config().map(|cfg| cfg.paths.settings_dir()),
+                                state.config.active_mod_profile(),
+                                &mut state.frontend.skirmish_shell_state,
+                                &state.settings,
+                            );
+                        }
                         play_ui_sounds(
                             crate::app::shell_rules::active_rules(
                                 crate::app::shell_rules::RulesSource::of(
@@ -2533,6 +2543,8 @@ impl App {
                         state.frontend.chrome.screen(),
                         &state.settings,
                         dialog.category(),
+                        dialog.menu_plan(),
+                        dialog.has_installed_mods(),
                     );
                     dialog.shell_mouse_wheel(lines, x, y, &layout);
                     Self::dispatch_launcher_options_output(state, dialog);
@@ -2785,6 +2797,12 @@ impl App {
             }
             Ok(super::initialize::InitializationStep::Ready(state, events)) => {
                 let mut state = *state;
+                self.canonical_dummy_guard = Some(
+                    state
+                        .process_assets
+                        .shared_cell_dummy
+                        .guard_canonical_writes(),
+                );
                 // Startup built every renderer and its shaders on this device:
                 // its API works here, and a loss from now on is play's
                 // (`persistence::startup_backend`).
@@ -3106,6 +3124,14 @@ impl ApplicationHandler for App {
                     self.hidden_run
                         .as_ref()
                         .and_then(super::hidden_run::HiddenRun::ares_setting)
+                }),
+            self.spawn_request
+                .as_ref()
+                .and_then(|request| request.phobos_setting)
+                .or_else(|| {
+                    self.hidden_run
+                        .as_ref()
+                        .and_then(super::hidden_run::HiddenRun::phobos_setting)
                 }),
             self.spawn_request
                 .as_ref()
@@ -3642,18 +3668,6 @@ impl ApplicationHandler for App {
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(code) = event.physical_key {
                         let pressed = event.state.is_pressed();
-                        // The observer's statistics tables (F1-F9, no
-                        // modifier) while this game watches its match.
-                        if in_game
-                            && !state.match_state.menus.is_open()
-                            && pressed
-                            && !event.repeat
-                            && state.platform.modifiers.live().is_empty()
-                            && state.match_state.observer_stats.key(code)
-                        {
-                            state.platform.window.request_redraw();
-                            return;
-                        }
                         // The modules' hotkeys read Shift/Ctrl/Alt from the
                         // key edges, as a player's keys do below.
                         state.match_state.input.record_modifier_key_event(
@@ -3667,6 +3681,48 @@ impl ApplicationHandler for App {
                             state.frontend.chrome.shell_route(),
                             state.frontend.chrome.screen(),
                         );
+                        if watching {
+                            // An open IME composition owns pressed keys (`app::input::ime`).
+                            if pressed && state.platform.ime.composing() {
+                                return;
+                            }
+                            let unmodified = event.key_without_modifiers();
+                            let edge = crate::app::types::InGameKeyEdge {
+                                physical: code,
+                                logical: &event.logical_key,
+                                unmodified: &unmodified,
+                                location: event.location,
+                                state: event.state,
+                                repeat: event.repeat,
+                                text: event.text.as_deref(),
+                            };
+                            if crate::app::input_driver::watcher_chat_key_edge(
+                                &state.platform,
+                                &state.renderer,
+                                &state.diag,
+                                &mut state.frontend,
+                                &mut state.match_state,
+                                &state.shell_rules,
+                                &state.strings,
+                                &state.settings,
+                                &edge,
+                            ) {
+                                release_held_key(&mut state.match_state.input, event);
+                                return;
+                            }
+                        }
+                        // The observer's statistics tables (F1-F9, no
+                        // modifier) while this game watches its match.
+                        if in_game
+                            && !state.match_state.menus.is_open()
+                            && pressed
+                            && !event.repeat
+                            && state.platform.modifiers.live().is_empty()
+                            && state.match_state.observer_stats.key(code)
+                        {
+                            state.platform.window.request_redraw();
+                            return;
+                        }
                         if code == KeyCode::Escape
                             && pressed
                             && !event.repeat
@@ -3850,6 +3906,7 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                WindowEvent::Ime(_) if watching => {}
                 // A watcher or a replay opened from the shell uses the normal
                 // close path, including any pending online match cleanup.
                 WindowEvent::CloseRequested
@@ -5150,7 +5207,14 @@ impl ApplicationHandler for App {
                     Self::render_frame(state, event_loop, None, None, pass),
                     Ok(FrameRenderOutcome::Deferred)
                 );
-                event_loop.set_control_flow(if deferred {
+                let watcher_has_backlog = Self::watcher_has_catch_up_frame(
+                    &state.platform,
+                    &state.diag.frame_step,
+                    &state.frontend,
+                    &state.match_state,
+                    crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
+                );
+                event_loop.set_control_flow(if deferred || watcher_has_backlog {
                     ControlFlow::Poll
                 } else {
                     ControlFlow::WaitUntil(Self::match_service_wake(
@@ -5234,12 +5298,23 @@ impl ApplicationHandler for App {
                     {
                         return;
                     }
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(Self::match_service_wake(
-                        &state.platform.frame_pacer,
-                        state.frontend.chrome.screen(),
+                    let watcher_has_backlog = Self::watcher_has_catch_up_frame(
+                        &state.platform,
+                        &state.diag.frame_step,
+                        &state.frontend,
                         &state.match_state,
-                        Instant::now(),
-                    )));
+                        crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
+                    );
+                    event_loop.set_control_flow(if watcher_has_backlog {
+                        ControlFlow::Poll
+                    } else {
+                        ControlFlow::WaitUntil(Self::match_service_wake(
+                            &state.platform.frame_pacer,
+                            state.frontend.chrome.screen(),
+                            &state.match_state,
+                            Instant::now(),
+                        ))
+                    });
                 } else {
                     // Nothing on screen to keep fresh: draw no frames until a
                     // window event (including the un-occlude edge). The shell's
@@ -5258,11 +5333,16 @@ impl ApplicationHandler for App {
                 // pass draws only once the picture changed and the limits let
                 // it. Window events draw at once, and a moving picture or an
                 // asked-for redraw draws as soon as the limits pass.
-                let pass = state
-                    .platform
-                    .redraw_gate
-                    .probe_due(Instant::now())
-                    .then(|| Self::render_frame(state, event_loop, None, None, FramePass::Probe));
+                let watcher_has_backlog = Self::watcher_has_catch_up_frame(
+                    &state.platform,
+                    &state.diag.frame_step,
+                    &state.frontend,
+                    &state.match_state,
+                    crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
+                );
+                let pass = (watcher_has_backlog
+                    || state.platform.redraw_gate.probe_due(Instant::now()))
+                .then(|| Self::render_frame(state, event_loop, None, None, FramePass::Probe));
                 match pass {
                     Some(Ok(FrameRenderOutcome::Deferred)) => {
                         event_loop.set_control_flow(ControlFlow::Poll);
@@ -5273,7 +5353,16 @@ impl ApplicationHandler for App {
                             log::error!("Render: {err:#}");
                         }
                         let now = Instant::now();
-                        if state.platform.redraw_gate.next_pass(now)
+                        let watcher_still_has_backlog = Self::watcher_has_catch_up_frame(
+                            &state.platform,
+                            &state.diag.frame_step,
+                            &state.frontend,
+                            &state.match_state,
+                            crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
+                        );
+                        if watcher_still_has_backlog {
+                            event_loop.set_control_flow(ControlFlow::Poll);
+                        } else if state.platform.redraw_gate.next_pass(now)
                             == crate::app::match_runtime::redraw_gate::NextPass::Draw
                         {
                             event_loop.set_control_flow(

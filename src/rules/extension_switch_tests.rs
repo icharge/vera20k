@@ -125,6 +125,25 @@ fn the_global_default_keys_select_phobos() {
     );
 }
 
+/// `[CombatDamage] AdjacentWallDamage=` replaces the native `push 200` at
+/// `0x00480EA8`, so it plays only with Phobos on; stock keeps 200.
+#[test]
+fn adjacent_wall_damage_follows_the_phobos_switch() {
+    let on = rules_with_phobos(
+        "[CombatDamage]\nAdjacentWallDamage=500\n",
+        PhobosSetting::On,
+    );
+    assert_eq!(on.adjacent_wall_damage(), 500);
+    let defaulted = rules_with_phobos("", PhobosSetting::On);
+    assert_eq!(defaulted.adjacent_wall_damage(), 200);
+    let off = rules_with_phobos(
+        "[CombatDamage]\nAdjacentWallDamage=500\n",
+        PhobosSetting::Off,
+    );
+    assert!(!off.phobos());
+    assert_eq!(off.adjacent_wall_damage(), 200);
+}
+
 /// The launch setting is the outer answer: an Off setting keeps Phobos off
 /// even when the mod sets `MissingCameo`, so the renderer draws the stock
 /// placeholder rather than the configured file.
@@ -755,4 +774,48 @@ fn the_harvester_keys_select_phobos_and_read_their_values() {
     assert_eq!(harv.harvester_dump_amount, None);
     assert_eq!(stock.general.phobos_harvester_dump_amount, 0.0);
     assert!(!stock.general.phobos_harvester_scan_after_unload);
+}
+
+/// The eight engine bugfixes that Phobos also applies activate whenever Phobos
+/// plays, even when Fix Original Gameplay Bugs is off, and stay off when
+/// Phobos is disabled and Fix Original Gameplay Bugs is off.
+#[test]
+fn phobos_enables_its_original_bug_fixes() {
+    let all_eight = |rules: &RuleSet| {
+        [
+            rules.retaliation_keeps_equal_threat_target(),
+            rules.rounds_deploy_health(),
+            rules.lands_off_map_fly_wreck(),
+            rules.refuses_lift_from_bunker(),
+            rules.detaches_destroyed_wall_targets(),
+            rules.stop_keeps_aircraft_pad(),
+            rules.chrono_walk_skips_dead_owner_mark(),
+            rules.counts_cell_infantry_for_owner_reset(),
+        ]
+    };
+
+    let stock = rules_with("");
+    assert!(!stock.phobos());
+    assert!(!stock.fixes_original_bugs());
+    assert_eq!(all_eight(&stock), [false; 8]);
+
+    let by_data = rules_with("[General]\nPhobos=yes\n");
+    assert!(by_data.phobos());
+    assert!(!by_data.fixes_original_bugs());
+    assert_eq!(all_eight(&by_data), [true; 8]);
+
+    let by_launch_on = rules_with_phobos("", PhobosSetting::On);
+    assert!(by_launch_on.phobos());
+    assert!(!by_launch_on.fixes_original_bugs());
+    assert_eq!(all_eight(&by_launch_on), [true; 8]);
+
+    let by_launch_off = rules_with_phobos("[General]\nPhobos=yes\n", PhobosSetting::Off);
+    assert!(!by_launch_off.phobos());
+    assert!(!by_launch_off.fixes_original_bugs());
+    assert_eq!(all_eight(&by_launch_off), [false; 8]);
+
+    let by_fix_switch = rules_with_phobos("[General]\nFixOriginalBugs=yes\n", PhobosSetting::Off);
+    assert!(!by_fix_switch.phobos());
+    assert!(by_fix_switch.fixes_original_bugs());
+    assert_eq!(all_eight(&by_fix_switch), [true; 8]);
 }

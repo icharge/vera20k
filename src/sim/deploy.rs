@@ -489,10 +489,11 @@ pub fn can_deploy_slash_unload(
                 return false;
             }
             if object.deploys_into.is_some()
-                && (entity.parasite.eater().is_some()
+                && (entity.parasite().eater().is_some()
                     || (crate::sim::mcv_deploy::deploys_into(interner, entity, rules)
                         .is_some_and(|yard| yard.construction_yard)
-                        && entity.seldom.mind_control.controller().is_some()))
+                        && entity.seldom.mind_control.controller().is_some()
+                        && !(rules.phobos() && rules.general.allow_deploy_controlled_mcv)))
             {
                 return false;
             }

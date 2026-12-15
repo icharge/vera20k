@@ -61,6 +61,114 @@ pub enum SkirmishLeave {
     SwitchProfile(String),
     /// Open the Play Profiles page directly (returning to Skirmish on Back).
     OpenPlayProfiles,
+    /// Select or turn off the local co-pilot from the Skirmish Co-pilot dropdown
+    /// (empty string turns it off).
+    SelectCopilot(String),
+}
+
+/// Sync the Skirmish setup Co-pilot dropdown with installed modules and the active selection.
+pub fn refresh_skirmish_copilots(
+    config: &crate::app::config::Config,
+    skirmish_shell: &mut SkirmishShellState,
+    settings: &RetailOptionsProfile,
+) {
+    let copilots = config
+        .game_config()
+        .map(|cfg| crate::bot_files::list_wasm_files_in_dirs(&cfg.paths.copilots_dirs()))
+        .unwrap_or_default();
+    skirmish_shell.set_copilots(copilots, settings.copilot().to_owned());
+}
+
+/// Apply a Co-pilot pick from the Skirmish setup dropdown, persisting `VERA.INI`,
+/// syncing the active Play Profile and Skirmish menu plan, and automatically
+/// enabling `Allow Automation` for offline Skirmish when an installed co-pilot
+/// module is turned on.
+pub fn select_copilot_from_skirmish(
+    window: &crate::app::state::PlatformWindow,
+    config: &crate::app::config::Config,
+    skirmish_shell: &mut SkirmishShellState,
+    process_assets: &mut ProcessAssets,
+    settings: &mut RetailOptionsProfile,
+    file: String,
+) {
+    let settings_dir = config
+        .game_config()
+        .map(|cfg| cfg.paths.settings_dir());
+    let installed_copilots = config
+        .game_config()
+        .map(|cfg| crate::bot_files::list_wasm_files_in_dirs(&cfg.paths.copilots_dirs()))
+        .unwrap_or_default();
+    let forked_name = apply_skirmish_copilot_selection(
+        settings_dir,
+        config.active_mod_profile(),
+        &installed_copilots,
+        skirmish_shell,
+        process_assets,
+        settings,
+        file,
+    );
+    if settings_dir.is_none() {
+        crate::app::persistence::options::persist_options_profile(config, settings);
+    }
+    if let Some(name) = forked_name {
+        let notice = crate::i18n::tr_fill("VERA:ProfileNoticeCloned", &[("name", &name)]);
+        skirmish_shell.statics_mut().hover(&notice, Instant::now());
+    }
+    window.request_redraw();
+}
+
+fn apply_skirmish_copilot_selection(
+    settings_dir: Option<&std::path::Path>,
+    mod_ctx: Option<&crate::util::play_profiles::ActiveModProfile>,
+    installed_copilots: &[String],
+    skirmish_shell: &mut SkirmishShellState,
+    process_assets: &mut ProcessAssets,
+    settings: &mut RetailOptionsProfile,
+    file: String,
+) -> Option<String> {
+    let before_settings = settings.clone();
+    let session = *skirmish_shell.session();
+    let is_installed = !file.is_empty()
+        && installed_copilots
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(&file));
+    settings.choose_copilot(file);
+    if is_installed && !settings.copilot().is_empty() && !settings.automation_allowed() {
+        settings.set_automation_allowed(true);
+        process_assets.set_automation_allowed(true);
+    }
+    let automation_changed = settings.automation_allowed() != before_settings.automation_allowed();
+    let forked_name = if automation_changed {
+        settings_dir.and_then(|dir| {
+            crate::app::persistence::play_profiles::sync_skirmish_game_options_into_active_profile(
+                dir,
+                mod_ctx,
+                &before_settings,
+                &session,
+                settings,
+                &session,
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(dir) = settings_dir
+        && let Err(error) = crate::app::persistence::play_profiles::commit_options_and_skirmish(
+            dir,
+            settings,
+            &session,
+        )
+    {
+        log::warn!("Failed to persist Skirmish Co-pilot selection to VERA.INI: {error}");
+    }
+    crate::app::persistence::play_profiles::refresh_skirmish_profile_choices(
+        settings_dir,
+        mod_ctx,
+        skirmish_shell,
+        settings,
+    );
+    skirmish_shell.set_copilots(installed_copilots.to_vec(), settings.copilot().to_owned());
+    forked_name
 }
 
 /// Ensure the Skirmish shell chrome texture atlas matches the active profile.
@@ -577,11 +685,13 @@ fn open_skirmish_game_options(
         superweapon_limit: options_profile.superweapon_limit(),
         terrain_deformation: options_profile.terrain_deformation(),
         fix_original_bugs: options_profile.fix_original_bugs(),
+        unit_rebalance: options_profile.unit_rebalance(),
         retail_pathfinding: options_profile.retail_pathfinding(),
         skirmish_cheats: options_profile.skirmish_cheats(),
         original_ai: options_profile.original_ai(),
         building_production_queue: options_profile.building_production_queue(),
         auto_repair: options_profile.auto_repair(),
+        automation_allowed: options_profile.automation_allowed(),
         session: *skirmish_shell.session(),
         short_game: skirmish_shell.short_game(),
     };
@@ -634,16 +744,20 @@ pub fn close_skirmish_game_options(
         settings.superweapon_limit(),
         settings.terrain_deformation(),
         settings.fix_original_bugs(),
+        settings.unit_rebalance(),
         settings.retail_pathfinding(),
         settings.original_ai(),
         settings.building_production_queue(),
+        settings.automation_allowed(),
     ) != (
         rules.superweapon_limit,
         rules.terrain_deformation,
         rules.fix_original_bugs,
+        rules.unit_rebalance,
         rules.retail_pathfinding,
         rules.original_ai,
         rules.building_production_queue,
+        rules.automation_allowed,
     );
     let mut changed = shared_rules_changed
         || settings.skirmish_cheats() != rules.skirmish_cheats
@@ -655,18 +769,22 @@ pub fn close_skirmish_game_options(
         rules.retail_pathfinding,
         rules.skirmish_cheats,
     );
+    settings.set_unit_rebalance(rules.unit_rebalance);
     settings.set_skirmish_rule_switches(
         rules.original_ai,
         rules.building_production_queue,
         rules.auto_repair,
     );
+    settings.set_automation_allowed(rules.automation_allowed);
     if shared_rules_changed {
         process_assets.set_superweapon_limit(i32::from(rules.superweapon_limit));
         process_assets.set_terrain_deformation(rules.terrain_deformation);
         process_assets.set_fix_original_bugs(rules.fix_original_bugs);
+        process_assets.set_unit_rebalance(rules.unit_rebalance);
         process_assets.set_retail_pathfinding(rules.retail_pathfinding);
         process_assets.set_original_ai(rules.original_ai);
         process_assets.set_building_production_queue(rules.building_production_queue);
+        process_assets.set_automation_allowed(rules.automation_allowed);
     }
     if let Some(superweapons) = open.superweapons()
         && superweapons.is_dirty()
@@ -703,13 +821,13 @@ pub fn close_skirmish_game_options(
     {
         log::warn!("Failed to persist Skirmish Game Options to VERA.INI: {error}");
     }
+    crate::app::persistence::play_profiles::refresh_skirmish_profile_choices(
+        config.game_config().map(|cfg| cfg.paths.settings_dir()),
+        config.active_mod_profile(),
+        skirmish_shell,
+        settings,
+    );
     if let Some(name) = forked_name {
-        crate::app::persistence::play_profiles::refresh_skirmish_profile_choices(
-            config.game_config().map(|cfg| cfg.paths.settings_dir()),
-            config.active_mod_profile(),
-            skirmish_shell,
-            settings,
-        );
         let notice = crate::i18n::tr_fill("VERA:ProfileNoticeCloned", &[("name", &name)]);
         skirmish_shell.statics_mut().hover(&notice, Instant::now());
     } else {
@@ -1929,6 +2047,25 @@ pub fn blur_player_name(controller: &mut DialogController) {
     controller.focus_control(page, None);
 }
 
+fn profile_choice_hover_help(
+    target: Option<crate::ui::skirmish_shell::SkirmishHoverTarget>,
+    skirmish_shell: &SkirmishShellState,
+) -> Option<String> {
+    use crate::ui::skirmish_shell::{SkirmishComboId, SkirmishComboItem, SkirmishHoverTarget};
+    match target {
+        Some(SkirmishHoverTarget::ComboItem {
+            id: SkirmishComboId::ProfileMenu,
+            item: SkirmishComboItem::ProfileChoice(index),
+        }) => skirmish_shell
+            .profile_choices()
+            .get(index)
+            .map(|choice| choice.description.trim())
+            .filter(|desc| !desc.is_empty())
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
 pub fn update_skirmish_shell_status_help(
     window: &crate::app::state::PlatformWindow,
     shell_art: &ShellArt,
@@ -1947,14 +2084,16 @@ pub fn update_skirmish_shell_status_help(
     let entries = maps.catalog().shell_maps();
     let root = dialogs.root_in(page::DIALOG);
     let target = page::hover_target(gui, root, skirmish_shell, entries, x, y);
-    let key = target.and_then(|target| {
-        crate::ui::skirmish_shell::status_help_key_for_hover_with_catalog(
-            target,
-            Some(&skirmish_shell.country_catalog()),
-        )
+    let text = profile_choice_hover_help(target, skirmish_shell).unwrap_or_else(|| {
+        let key = target.and_then(|target| {
+            crate::ui::skirmish_shell::status_help_key_for_hover_with_catalog(
+                target,
+                Some(&skirmish_shell.country_catalog()),
+            )
+        });
+        let preview = target == Some(SkirmishHoverTarget::MapPreview0x468);
+        status_help(shell_art, strings, key, preview)
     });
-    let preview = target == Some(SkirmishHoverTarget::MapPreview0x468);
-    let text = status_help(shell_art, strings, key, preview);
     if skirmish_shell.statics_mut().hover(&text, Instant::now()) {
         window.request_redraw();
     }
@@ -2152,6 +2291,7 @@ pub fn skirmish_page_pointer(
         strings,
     );
     let (x, y) = input.cursor_px();
+    let before_bases = skirmish_shell.session().bases;
     let (cues, action) = crate::ui::skirmish_shell::page::pointer(
         dialogs,
         skirmish_shell,
@@ -2162,6 +2302,14 @@ pub fn skirmish_page_pointer(
         x,
         y,
     );
+    if skirmish_shell.session().bases != before_bases {
+        crate::app::persistence::play_profiles::refresh_skirmish_profile_choices(
+            config.game_config().map(|cfg| cfg.paths.settings_dir()),
+            config.active_mod_profile(),
+            skirmish_shell,
+            options_profile,
+        );
+    }
     sounds.extend(cues.into_iter().map(UiSound::from));
     match skirmish_shell.menu_pick() {
         Some(crate::ui::skirmish_shell::MenuPick::Profile(index)) => {
@@ -2180,6 +2328,23 @@ pub fn skirmish_page_pointer(
             let _ = skirmish_shell.take_menu_pick();
             platform.window.request_redraw();
             return Some(SkirmishLeave::OpenPlayProfiles);
+        }
+        Some(crate::ui::skirmish_shell::MenuPick::CopilotOff) => {
+            let _ = skirmish_shell.take_menu_pick();
+            platform.window.request_redraw();
+            return Some(SkirmishLeave::SelectCopilot(String::new()));
+        }
+        Some(crate::ui::skirmish_shell::MenuPick::Copilot(index)) => {
+            let _ = skirmish_shell.take_menu_pick();
+            platform.window.request_redraw();
+            if let Some(file) = skirmish_shell
+                .copilot_files()
+                .get(index)
+                .map(|&name| name.to_owned())
+            {
+                return Some(SkirmishLeave::SelectCopilot(file));
+            }
+            return None;
         }
         _ => {}
     }
@@ -2583,5 +2748,180 @@ mod tests {
             !should_rescan_skirmish_catalog(&client_assets),
             "ClientInstall catalogs stay static so downloaded Online maps survive Choose Map reopen"
         );
+    }
+
+    #[test]
+    fn profile_choice_hover_help_uses_description_and_falls_back_when_empty() {
+        use crate::ui::skirmish_shell::{
+            SkirmishComboId, SkirmishComboItem, SkirmishHoverTarget, SkirmishProfileChoice,
+        };
+        let mut state = SkirmishShellState::default();
+        state.set_profile_choices(vec![
+            SkirmishProfileChoice {
+                id: "default".into(),
+                label: "Default".into(),
+                description: "  Standard settings.  ".into(),
+                description_key: Some("VERA:ProfileDescDefault"),
+                active: true,
+            },
+            SkirmishProfileChoice {
+                id: "custom-blank".into(),
+                label: "Custom".into(),
+                description: "   ".into(),
+                description_key: None,
+                active: false,
+            },
+        ]);
+        assert_eq!(
+            profile_choice_hover_help(
+                Some(SkirmishHoverTarget::ComboItem {
+                    id: SkirmishComboId::ProfileMenu,
+                    item: SkirmishComboItem::ProfileChoice(0),
+                }),
+                &state,
+            ),
+            Some("Standard settings.".into())
+        );
+        assert_eq!(
+            profile_choice_hover_help(
+                Some(SkirmishHoverTarget::ComboItem {
+                    id: SkirmishComboId::ProfileMenu,
+                    item: SkirmishComboItem::ProfileChoice(1),
+                }),
+                &state,
+            ),
+            None
+        );
+        assert_eq!(
+            profile_choice_hover_help(
+                Some(SkirmishHoverTarget::ComboItem {
+                    id: SkirmishComboId::ProfileMenu,
+                    item: SkirmishComboItem::CustomizeProfiles,
+                }),
+                &state,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn selecting_skirmish_copilot_enables_offline_automation_and_surfaces_game_options_in_simple() {
+        let dir = crate::assets::asset_manager::test_support::TestDirectory::new(
+            "skirmish-copilot-selection",
+        );
+        let installed = vec!["autoplay_copilot.wasm".to_owned()];
+        let mut process_assets = ProcessAssets::new(
+            crate::assets::asset_manager::MediaArchiveMode::STOCK_DIGITAL,
+            false,
+        );
+        let mut settings = RetailOptionsProfile::default();
+        settings.set_menu_level(crate::util::play_profiles::MenuLevel::Simple);
+        let mut skirmish_shell = SkirmishShellState::default();
+        crate::app::persistence::play_profiles::refresh_skirmish_profile_choices(
+            Some(dir.path()),
+            None,
+            &mut skirmish_shell,
+            &settings,
+        );
+        assert!(settings.copilot().is_empty());
+        assert!(!settings.automation_allowed());
+        assert!(
+            !skirmish_shell.shows_game_options_button(),
+            "Simple mode hides Game Options before any match rule changes"
+        );
+
+        let forked = apply_skirmish_copilot_selection(
+            Some(dir.path()),
+            None,
+            &installed,
+            &mut skirmish_shell,
+            &mut process_assets,
+            &mut settings,
+            "autoplay_copilot.wasm".into(),
+        );
+        assert_eq!(settings.copilot(), "autoplay_copilot.wasm");
+        assert!(settings.automation_allowed());
+        assert_eq!(skirmish_shell.selected_copilot(), "autoplay_copilot.wasm");
+        assert!(
+            skirmish_shell.shows_game_options_button(),
+            "enabling Allow Automation must surface Game Options in Simple mode"
+        );
+        assert!(
+            forked.is_none(),
+            "Default profile is the VERA.INI base layer and does not fork on live edits"
+        );
+
+        // On a built-in preset that pins AutomationAllowed=false (Classic YR), selecting
+        // an installed co-pilot forks a writable custom copy carrying AutomationAllowed=true.
+        let mut preset_settings = RetailOptionsProfile::default();
+        let mut preset_shell = SkirmishShellState::default();
+        let mut preset_session = *preset_shell.session();
+        let classic = crate::util::play_profiles::PlayProfile::classic_yr_preset();
+        crate::app::persistence::play_profiles::switch_active_profile(
+            dir.path(),
+            None,
+            &classic,
+            &mut preset_settings,
+            &mut preset_session,
+        )
+        .unwrap();
+        let forked_classic = apply_skirmish_copilot_selection(
+            Some(dir.path()),
+            None,
+            &installed,
+            &mut preset_shell,
+            &mut process_assets,
+            &mut preset_settings,
+            "autoplay_copilot.wasm".into(),
+        );
+        assert!(
+            forked_classic.is_some(),
+            "enabling Allow Automation on the built-in Classic YR preset forks a custom copy"
+        );
+        assert_ne!(
+            preset_settings.active_profile_id(),
+            crate::util::play_profiles::CLASSIC_YR_PROFILE_ID
+        );
+        assert!(preset_settings.automation_allowed());
+
+        // Turning the co-pilot off clears the module without clobbering the user's automation flag.
+        apply_skirmish_copilot_selection(
+            Some(dir.path()),
+            None,
+            &installed,
+            &mut skirmish_shell,
+            &mut process_assets,
+            &mut settings,
+            String::new(),
+        );
+        assert!(settings.copilot().is_empty());
+        assert!(settings.automation_allowed());
+
+        // Missing or invalid filenames must not flip automation on.
+        let mut fresh = RetailOptionsProfile::default();
+        let mut fresh_shell = SkirmishShellState::default();
+        apply_skirmish_copilot_selection(
+            Some(dir.path()),
+            None,
+            &installed,
+            &mut fresh_shell,
+            &mut process_assets,
+            &mut fresh,
+            "missing_copilot.wasm".into(),
+        );
+        assert_eq!(fresh.copilot(), "missing_copilot.wasm");
+        assert!(!fresh.automation_allowed());
+
+        apply_skirmish_copilot_selection(
+            Some(dir.path()),
+            None,
+            &installed,
+            &mut fresh_shell,
+            &mut process_assets,
+            &mut fresh,
+            "../bad.wasm".into(),
+        );
+        assert!(fresh.copilot().is_empty());
+        assert!(!fresh.automation_allowed());
     }
 }

@@ -712,6 +712,12 @@ impl WolVisit {
         self.live_service.as_ref()
     }
 
+    pub fn send_watch_chat(&mut self, text: &str) -> bool {
+        self.live_service
+            .as_mut()
+            .is_some_and(|service| service.send_watch_chat(text))
+    }
+
     pub fn take_live_service(&mut self) -> Option<live_service::LiveService> {
         self.live_service.take()
     }
@@ -1021,15 +1027,6 @@ pub fn hold_problem_line(wol: Option<&mut WolVisit>, text: String) {
     {
         visit.problem_line = Some(text);
     }
-}
-
-/// VERA: host asks the lobby to kick (or ban) a spectator from the active match.
-pub fn kick_watcher(wol: Option<&mut WolVisit>, match_id: &str, name: &str, ban: bool) -> bool {
-    let Some(service) = wol.and_then(|visit| visit.live_service.as_mut()) else {
-        return false;
-    };
-    service.kick_watcher(match_id, name, ban);
-    true
 }
 
 /// VERA: add `text` to the line waiting for the chat this online visit next

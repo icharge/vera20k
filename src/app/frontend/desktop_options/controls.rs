@@ -20,11 +20,17 @@ pub(super) struct Devices {
     pub screens: Vec<Value>,
     pub(super) monitors: Vec<(String, String)>,
     pub(super) outputs: Vec<(String, String)>,
+    pub(super) copilots: Vec<String>,
     pub(super) max_zoom: Vec<Zoom>,
 }
 
 impl Devices {
-    pub fn new(displays: &[Display], width: u32, height: u32) -> Self {
+    pub fn new(
+        displays: &[Display],
+        width: u32,
+        height: u32,
+        copilots_dirs: &[std::path::PathBuf],
+    ) -> Self {
         let mut monitors = vec![(String::new(), tr("VERA:GraphicsApiAuto"))];
         let mut screens = Vec::new();
         let mut max_zoom = Vec::new();
@@ -63,10 +69,12 @@ impl Devices {
                 .filter(|o| !o.id.contains(['\r', '\n', '\0']))
                 .map(|o| (o.id, o.name)),
         );
+        let copilots = crate::bot_files::list_wasm_files_in_dirs(copilots_dirs);
         Self {
             screens,
             monitors,
             outputs,
+            copilots,
             max_zoom,
         }
     }
@@ -242,6 +250,39 @@ fn list(id: List, p: &mut Profile, change: Option<&Value>, devices: &Devices) ->
                 |v| v.0.clone(),
                 |v| v.1.clone(),
                 |v| p.choose_language(v.0),
+            )
+        }
+        List::Copilot => {
+            let saved = p.copilot();
+            let current = devices
+                .copilots
+                .iter()
+                .find(|file| file.eq_ignore_ascii_case(saved))
+                .cloned()
+                .unwrap_or_else(|| saved.to_owned());
+            let mut all_files = devices.copilots.clone();
+            if !current.is_empty()
+                && !all_files
+                    .iter()
+                    .any(|file| file.eq_ignore_ascii_case(&current))
+            {
+                all_files.push(current.clone());
+            }
+            let options = std::iter::once((String::new(), tr("VERA:CopilotOff"))).chain(
+                all_files.iter().map(|f| {
+                    (
+                        f.clone(),
+                        crate::bot_files::copilot_display_label(f, &all_files),
+                    )
+                }),
+            );
+            select(
+                (current, String::new()),
+                options,
+                change,
+                |v| v.0.clone(),
+                |v| v.1.clone(),
+                |v| p.choose_copilot(v.0),
             )
         }
     }

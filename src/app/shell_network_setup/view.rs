@@ -67,7 +67,10 @@ pub fn choice(
         SkirmishComboItem::TeamTool { tool, .. } => tool.code(),
         SkirmishComboItem::TeamHeading => -1,
         SkirmishComboItem::SeatAction { action, .. } => action.code(),
-        SkirmishComboItem::ProfileChoice(_) | SkirmishComboItem::CustomizeProfiles => -1,
+        SkirmishComboItem::ProfileChoice(_)
+        | SkirmishComboItem::CustomizeProfiles
+        | SkirmishComboItem::CopilotOff
+        | SkirmishComboItem::CopilotChoice(_) => -1,
     };
     SetupChoice {
         value,
@@ -535,23 +538,8 @@ pub fn view(
                     // Only an older host seats players on no team.
                     SetupGroup::NoTeam => (fill("VERA:NoTeamGroup"), None),
                     SetupGroup::ClosedSeats => (fill("VERA:ClosedSeatsGroup"), None),
-                    // VERA's room also counts its players against the
-                    // places it has for them on the spectators' header.
                     SetupGroup::Spectators => (
-                        match session.network_player_places().filter(|_| dialog.modern) {
-                            Some((playing, places)) => format!(
-                                "{}   {}",
-                                fill("VERA:SpectatorsGroup"),
-                                crate::i18n::tr_fill(
-                                    "VERA:PlayerPlaces",
-                                    &[
-                                        ("playing", &playing.to_string()),
-                                        ("places", &places.to_string()),
-                                    ],
-                                ),
-                            ),
-                            None => fill("VERA:SpectatorsGroup"),
-                        },
+                        fill("VERA:SpectatorsGroup"),
                         if queued {
                             Some((crate::i18n::tr("VERA:LeaveQueue"), true))
                         } else {
@@ -1271,6 +1259,8 @@ pub fn view(
             options.host_rules.terrain_deformation,
             options.host_rules.building_production_queue,
             options.host_rules.fix_original_bugs,
+            options.host_rules.unit_rebalance,
+            options.host_rules.automation_allowed,
         ],
         row_icons,
         headers,
