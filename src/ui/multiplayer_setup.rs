@@ -4043,8 +4043,9 @@ mod tests {
         assert!(
             bar.x == roster.x
                 && roster.y + roster.h < bar.y
-                && bar.x + bar.w < chat_log.x
-                && chat_log.y < bar.y
+                && bar.y + bar.h <= chat_log.y
+                && bar.x + bar.w <= roster.x + roster.w,
+            "team bar {bar:?}, roster {roster:?}, chat log {chat_log:?}"
         );
         for id in [TEAM_COUNT, ROOM_SIZE, TEAM_MENU, SEAT_MENU] {
             let rect = popup_layout.control_rect(id).unwrap();
@@ -4082,7 +4083,8 @@ mod tests {
         assert_eq!(guest.control_rect(TEAM_MENU), None);
         assert_eq!(guest.control_rect(SEAT_MENU), None);
         // Without teams the host's bar keeps only Room size, on one line;
-        // a guest's roster then reaches the column's foot.
+        // a guest's roster then reaches the column's foot, which ends above
+        // the chat row and its drawer.
         let mut no_teams = popup_layout.clone();
         no_teams.fit_team_bar(dialog(true, SetupFlavor::Wol, true), false, true);
         let room = no_teams.control_rect(ROOM_SIZE).unwrap();
@@ -4093,7 +4095,8 @@ mod tests {
         assert!(no_teams.team_bar.unwrap().h < popup_layout.team_bar.unwrap().h);
         guest.fit_team_bar(dialog(false, SetupFlavor::Wol, true), false, false);
         assert_eq!(guest.team_bar, None);
-        assert_eq!(guest.roster_bottom, ROSTER_BOTTOM);
+        assert_eq!(guest.roster_bottom, popup_layout.roster_limit);
+        assert!(guest.roster_bottom < ROSTER_BOTTOM);
         // VERA's missing-map offer takes every press until it is answered.
         ui.map_offer = Some(MapOffer {
             name: String::new(),
