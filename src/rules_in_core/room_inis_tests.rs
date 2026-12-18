@@ -41,6 +41,65 @@ fn stock_room_uses_the_guests_retail_archives_under_loose_overrides() {
     assert_eq!(bound.raw("RULESMD.INI"), Some(Some(&baseline[..])));
 }
 
+/// YuriNET's phase 0 question: a mod that packs its own rules, art and AI
+/// INIs in a `.mix` of its folder plays the room's pinned files online, not
+/// the ones in its archive. The pin answers before any loose file or archive
+/// (`AssetStore::get`), so where the copies come from does not matter.
+#[test]
+fn a_mods_inis_packed_in_a_mix_are_replaced_by_the_rooms_pinned_files() {
+    let baseline = b"[General]\nBuildSpeed=.70\n";
+    let art = b"[UNIT]\nFrames=1\n";
+    let ai = b"[AI]\nValue=1\n";
+    let stock = crate::map::source::test_support::make_new_format_mix_bytes(&[
+        ("rulesmd.ini", &baseline[..]),
+        ("artmd.ini", &art[..]),
+        ("aimd.ini", &ai[..]),
+    ]);
+    let host_dir = audio_test_install("host-mod-mix-inis");
+    std::fs::write(host_dir.path().join("expandmd01.mix"), &stock).unwrap();
+    let host =
+        AssetManager::with_mod(host_dir.path(), None, MediaArchiveMode::STOCK_DIGITAL).unwrap();
+
+    let modded_rules = b"[General]\nBuildSpeed=9\n";
+    let modded_art = b"[UNIT]\nFrames=99\n";
+    let modded_ai = b"[AI]\nValue=99\n";
+    let guest_dir = audio_test_install("guest-mod-mix-inis");
+    std::fs::write(guest_dir.path().join("expandmd01.mix"), &stock).unwrap();
+    let mod_dir = TestDirectory::new("guest-mod-mix-inis-mod");
+    std::fs::write(
+        mod_dir.path().join("expandmd50.mix"),
+        crate::map::source::test_support::make_new_format_mix_bytes(&[
+            ("rulesmd.ini", &modded_rules[..]),
+            ("artmd.ini", &modded_art[..]),
+            ("aimd.ini", &modded_ai[..]),
+        ]),
+    )
+    .unwrap();
+    let mut guest = AssetManager::with_mod(
+        guest_dir.path(),
+        Some(mod_dir.path()),
+        MediaArchiveMode::STOCK_DIGITAL,
+    )
+    .unwrap();
+    // Offline the mod's archive wins over the stock one.
+    assert_eq!(guest.get("rulesmd.ini").as_deref(), Some(&modded_rules[..]));
+    assert_eq!(guest.get("artmd.ini").as_deref(), Some(&modded_art[..]));
+    assert_eq!(guest.get("aimd.ini").as_deref(), Some(&modded_ai[..]));
+
+    let pack = RoomIniPack::capture(&host, "", true).unwrap();
+    let bound = BoundRoomInis::bind(&guest, &pack.manifest, &pack.bytes, "").unwrap();
+    guest.room_inis = Some(std::sync::Arc::new(bound));
+    // Online, in a room that pins the host's files, every lookup reads the pin.
+    for (name, pinned) in [
+        ("rulesmd.ini", &baseline[..]),
+        ("ARTMD.INI", &art[..]),
+        ("aimd.ini", &ai[..]),
+    ] {
+        assert_eq!(guest.get(name).as_deref(), Some(pinned), "{name}");
+        assert_eq!(guest.get_ref(name), Some(pinned), "{name}");
+    }
+}
+
 #[test]
 fn text_dependencies_must_match_locally_and_never_travel_with_room_inis() {
     let open = |label: &str, value: &str| {
