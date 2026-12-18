@@ -402,6 +402,7 @@ fn answer(state: &mut AppState, request: WolServiceRequest) {
             official_rulesets: false,
             auto_ready_option: false,
             start_prompt: false,
+            mod_code: false,
         })),
         WolServiceRequest::ListChannels { kind, .. } => WolServiceEvent::Channels {
             kind,

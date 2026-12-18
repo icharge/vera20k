@@ -17,8 +17,8 @@ text the game prints in the chat lobby, one line per `\n`. Without it the game p
 `features` lists what the lobby offers beyond protocol 4, and a game offers only what it
 lists: `visit_lobby` ([Visiting the lobby](#visiting-the-lobby)), `official_rulesets`
 ([Official online rulesets](#official-online-rulesets)), `relay_probes`
-([Relay probes](#relay-probes)), and `campaign_rooms`
-(HostOptions `campaign` below).
+([Relay probes](#relay-probes)), `campaign_rooms`
+(HostOptions `campaign` below), and `mod_code` ([Mod code](#mod-code)).
 A game says what it is and what it can do in [sign-in headers](#sign-in-headers).
 Each entry receives a fresh random player
 UUID and bearer token. `expires_at` is a Unix timestamp in seconds by the lobby's clock,
@@ -957,6 +957,17 @@ A guest's game shows the line that asks for Accept and, in another window, calls
 (a taskbar flash, a Dock bounce or an urgency hint). A game that does not know the event
 ignores it. To a lobby without the feature, the host's Start stays greyed until everyone is
 ready.
+
+## Mod code
+
+A lobby that lists `mod_code` in the sign-in's `features` takes the selected mod's files
+code in a player's agreement reports: `ready`, `map_status` and `start` carry
+`mod_code`, the code the game shows for the mod's files (the first four bytes of their
+digest, as `4F2A-91C3`). It names no file and proves nothing beyond what `rules_digest`
+already does: two players whose mods differ also differ there. A lobby may count matches,
+desyncs or players by it. A game without a mod selected, or whose mod's files could not
+be read, leaves the field out, and so does every game to a lobby without the feature, so a
+lobby that checks its fields strictly never sees it.
 
 ## Watching
 

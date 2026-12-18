@@ -373,6 +373,8 @@ pub enum Response {
         auto_ready_option: bool,
         /// The lobby offers `start_prompt`.
         start_prompt: bool,
+        /// The lobby offers `mod_code`.
+        mod_code: bool,
     },
     LoginFailed {
         attempt: u64,
@@ -1453,6 +1455,7 @@ macro_rules! serial_driver {
                                 official_rulesets: session.features.iter().any(|feature| feature == "official_rulesets"),
                                 auto_ready_option: session.features.iter().any(|feature| feature == "auto_ready_option"),
                                 start_prompt: session.features.iter().any(|feature| feature == "start_prompt"),
+                                mod_code: session.features.iter().any(|feature| feature == "mod_code"),
                                 campaign_rooms: session.features.iter().any(|feature| feature == "campaign_rooms"),
                                 sign_in_token: session
                                     .sign_in_token

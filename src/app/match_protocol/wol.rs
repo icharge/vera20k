@@ -75,6 +75,9 @@ pub struct WolLoginAccepted {
     /// VERA: the lobby carries the host's call for Accept
     /// (`start_prompt`, docs/en/lobby-protocol.md "Start prompt").
     pub start_prompt: bool,
+    /// VERA: the lobby takes the selected mod's files code in a player's
+    /// ready report (`mod_code`, docs/en/lobby-protocol.md "Mod code").
+    pub mod_code: bool,
 }
 
 /// One ladder record (`0x6C` bytes) of the ladder sink

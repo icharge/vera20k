@@ -531,6 +531,7 @@ pub(super) fn poll_start_preparation(
         &mut state.process_assets,
         service.build_version(),
         service.revision(),
+        crate::app::shell_wol::lobby_mod_code(state.frontend.wol.as_ref()),
     )?;
     payload["users"] = json!(&start.users);
     start.submitted_request = Some(service.command_with_id("start", payload));
@@ -668,6 +669,7 @@ pub(super) fn request_setup(
                 &mut state.process_assets,
                 service.build_version(),
                 service.revision(),
+                crate::app::shell_wol::lobby_mod_code(state.frontend.wol.as_ref()),
             )?;
             payload["ready"] = json!(ready);
             let id = service.command_with_id("ready", payload);
@@ -682,6 +684,7 @@ pub(super) fn request_setup(
                 &mut state.process_assets,
                 service.build_version(),
                 service.revision(),
+                crate::app::shell_wol::lobby_mod_code(state.frontend.wol.as_ref()),
             )?;
             let current_room =
                 lobby::current_channel(state.frontend.wol.as_ref()).map(|channel| channel.name);

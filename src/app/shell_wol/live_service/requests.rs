@@ -41,7 +41,9 @@ pub fn request_match(service: &mut LiveService, matchbot: String, request: &Matc
 /// The map digests are the verified local source's. Without one the map
 /// status is 0, which proves nothing: the lobby checks only the shape, and a
 /// fixed impossible effective digest keeps it valid without claiming
-/// unverified expanded content.
+/// unverified expanded content. `mod_code` is whether the lobby offered
+/// `mod_code` at sign-in: only then does the report name the selected mod's
+/// files code, so a lobby that checks its fields strictly never sees it.
 pub fn local_agreement(
     runtime: &MultiplayerShellRuntime,
     game_config: Option<&GameConfig>,
@@ -49,6 +51,7 @@ pub fn local_agreement(
     process_assets: &mut ProcessAssets,
     build_version: &str,
     revision: u64,
+    mod_code: bool,
 ) -> Result<Value> {
     let (map_digest, effective_map_digest, staging_digest) =
         if let Some(room) = session.campaign_room() {
@@ -88,7 +91,20 @@ pub fn local_agreement(
         report["official_rules_version"] = json!(pin.version);
         report["official_rules_digest"] = json!(pack.manifest.source_sha256);
     }
+    add_mod_code(
+        &mut report,
+        mod_code.then(|| process_assets.mod_code()).flatten(),
+    );
     Ok(report)
+}
+
+/// Names the selected mod's files code in an agreement report
+/// (docs/en/lobby-protocol.md "Mod code"). Without a mod, or when the lobby
+/// did not offer `mod_code`, the report stays as an older client sends it.
+fn add_mod_code(report: &mut Value, code: Option<String>) {
+    if let Some(code) = code {
+        report["mod_code"] = json!(code);
+    }
 }
 
 pub fn local_map_status(
@@ -225,4 +241,23 @@ pub fn accepted_choices_match(accepted: &Value, human: &Value) -> bool {
                 .iter()
                 .any(|candidate| seatless(candidate) == expected)
         })
+}
+
+#[cfg(all(test, tests_app_services))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_names_the_mod_code_only_when_there_is_one_to_name() {
+        let older = json!({"revision": 3, "version": "v"});
+        let mut report = older.clone();
+        add_mod_code(&mut report, None);
+        assert_eq!(
+            report, older,
+            "without a mod or the lobby's `mod_code` the report is unchanged"
+        );
+        add_mod_code(&mut report, Some("4F2A-91C3".into()));
+        assert_eq!(report["mod_code"], "4F2A-91C3");
+        assert_eq!(report["revision"], 3);
+    }
 }

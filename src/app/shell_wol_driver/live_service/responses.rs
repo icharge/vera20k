@@ -99,6 +99,7 @@ pub(super) fn apply_response(
             official_rulesets,
             auto_ready_option,
             start_prompt,
+            mod_code,
         } if attempt == service.auth_attempt()
             && state
                 .frontend
@@ -140,6 +141,7 @@ pub(super) fn apply_response(
                     official_rulesets,
                     auto_ready_option,
                     start_prompt,
+                    mod_code,
                 })),
             );
         }

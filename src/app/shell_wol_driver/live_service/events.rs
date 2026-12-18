@@ -530,6 +530,7 @@ pub(super) fn apply_event(
                 &mut state.process_assets,
                 service.build_version(),
                 service.revision(),
+                crate::app::shell_wol::lobby_mod_code(state.frontend.wol.as_ref()),
             )?;
             let current_room =
                 lobby::current_channel(state.frontend.wol.as_ref()).map(|channel| channel.name);

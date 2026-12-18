@@ -419,6 +419,16 @@ impl ProcessAssets {
         Some(self.mod_files.get_or_init(|| read_mod_files(dir)))
     }
 
+    /// The short code of the launch mod's files (`FileList::code`), which
+    /// players read to tell copies apart and an online lobby may count matches
+    /// by; `None` without a mod or when its files could not be read.
+    pub fn mod_code(&self) -> Option<String> {
+        self.mod_files()?
+            .as_ref()
+            .ok()
+            .map(|files| files.entries.code())
+    }
+
     /// The launch mod's map additions, which the matches they reach
     /// (`mod_additions::reach`) add to their maps, or why they could not be
     /// read; `None` without a mod or when its folder holds other files the

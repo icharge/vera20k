@@ -106,6 +106,7 @@ pub(super) fn begin_start(
         &mut state.process_assets,
         service.build_version(),
         service.revision(),
+        crate::app::shell_wol::lobby_mod_code(state.frontend.wol.as_ref()),
     )?;
     ensure!(
         agreement["version"].as_str() == Some(&start.version),
