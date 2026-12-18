@@ -348,6 +348,14 @@ pub fn online_request_pending(wol: Option<&WolVisit>, id: u64) -> bool {
     lobby(wol).is_some_and(|lobby| lobby.step.accepts_online_result(id))
 }
 
+/// VERA: what the lobby said of the join or create it refused, which the
+/// refusal's box shows ([`join::join_error`]); `None` clears an older one.
+pub fn set_join_refusal(wol: Option<&mut WolVisit>, message: Option<String>) {
+    if let Some(lobby) = lobby_mut(wol) {
+        lobby.join_refusal = message;
+    }
+}
+
 pub fn switching_room(wol: Option<&WolVisit>) -> bool {
     lobby(wol).is_some_and(|lobby| matches!(lobby.step, Step::SwitchingRoom { .. }))
 }
@@ -495,6 +503,9 @@ pub struct WolLobby {
     visit: Option<LobbyVisit>,
     /// VERA: the room of a running match this player waits to join.
     next_room: Option<NextRoom>,
+    /// VERA: what the lobby said of the join or create it just refused, for
+    /// the box that follows (a room's mod, `mod_needed`).
+    join_refusal: Option<String>,
 }
 
 /// VERA: the room of a running match this player waits to join once the
@@ -1938,6 +1949,13 @@ fn refill_games(
                     .filter(|v| !v.is_empty())
                     .map_or_else(|| crate::i18n::tr("VERA:OtherVersionTag"), |v| format!("v{v}")),
             );
+        } else if channel
+            .summary
+            .as_ref()
+            .is_some_and(|summary| summary.room_mod.is_some())
+        {
+            // VERA: a mod room; its help line names the mod and version.
+            row.tag = Some(crate::i18n::tr("VERA:ModRoomTag"));
         } else if cooperative_campaign(multiplayer_shell_runtime, channel).is_some() {
             row.tag = tag.clone();
         }

@@ -85,6 +85,22 @@ pub struct WolRoomSummary {
     pub forming: bool,
     pub observers: Option<u8>,
     pub computers: Option<u8>,
+    /// VERA: the mod the room plays, from the summary's `mod`
+    /// (docs/en/lobby-protocol.md "Mod rooms"); read on its own, so that a
+    /// lobby's malformed `mod` never hides the rest of the summary.
+    #[serde(skip)]
+    pub room_mod: Option<WolRoomMod>,
+}
+
+/// VERA: a room's mod as its lobby names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WolRoomMod {
+    /// `mod.ini`'s `Name=`, or the folder's name.
+    pub name: String,
+    /// `mod.ini`'s `Version=`.
+    pub version: Option<String>,
+    /// The mod's files code (`4F2A-91C3`).
+    pub code: Option<String>,
 }
 
 /// `0x0077E820`: the exInfo fields, each a CRT `strtok(",")` token through

@@ -365,9 +365,13 @@ pub(super) fn apply_response(
             id,
             operation,
             failure,
+            message,
         } => match operation {
             "join" | "create" => {
                 if lobby::online_request_pending(state.frontend.wol.as_ref(), id) {
+                    // The box that follows says why, in the lobby's words when
+                    // it gave them (a room's mod, `mod_needed`).
+                    lobby::set_join_refusal(state.frontend.wol.as_mut(), message);
                     if let Some(switch) = service.switching_room_mut()
                         && switch.request_id == id
                         && failure == http::CommandFailure::Retryable

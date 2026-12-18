@@ -50,6 +50,7 @@ pub(super) fn new_runner(
         watch_list_stale: false,
         visit: None,
         next_room: None,
+        join_refusal: None,
     })
 }
 

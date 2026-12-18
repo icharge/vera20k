@@ -85,8 +85,14 @@ impl Client {
             return Err(RequestFailure::Status(0));
         }
         let body = body.map(Value::to_string);
-        let headers = (path == "/v1/sessions")
-            .then(|| json!(sign_in_headers(&self.build_version, &self.changes)).to_string());
+        let headers = (path == "/v1/sessions").then(|| {
+            json!(sign_in_headers(
+                &self.build_version,
+                &self.changes,
+                &self.running_mod
+            ))
+            .to_string()
+        });
         let (status, body) = reply(fetch(
             self.browser,
             path,

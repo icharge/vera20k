@@ -248,6 +248,7 @@ impl OnlineCleanup {
                     id,
                     operation,
                     failure,
+                    ..
                 } => match operation {
                     "finish" => {
                         retired.service.finish_failed(id, failure, now);

@@ -104,7 +104,13 @@ pub(super) fn request_service(
                 state.frontend.mods.title(),
                 &state.process_assets,
             ));
-            service.sign_in(nickname, credential, changes);
+            // The mod this game runs, so that a lobby can keep it out of a
+            // room that plays another (docs/en/lobby-protocol.md "Mod rooms").
+            let running_mod = agreement::running_mod_header(
+                state.frontend.mods.active(),
+                state.process_assets.mod_code().as_deref(),
+            );
+            service.sign_in(nickname, credential, changes, running_mod);
         }
         WolServiceRequest::Account { attempt, request } => {
             let _ = service.send_request(http::Request::Account { attempt, request });

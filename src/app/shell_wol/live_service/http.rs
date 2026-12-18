@@ -86,6 +86,9 @@ pub enum Request {
         /// What this game changes from the original game, the `Vera-Changes`
         /// sign-in header (`agreement::changes_header`).
         changes: String,
+        /// The mod this game runs, the `Vera-Mod` sign-in header
+        /// (`agreement::running_mod_header`); empty, and not sent, without one.
+        running_mod: String,
     },
     /// An `/v1/accounts/` request, answered by [`Response::AccountAnswered`]
     /// with the same `attempt`.
@@ -407,6 +410,9 @@ pub enum Response {
         id: u64,
         operation: &'static str,
         failure: CommandFailure,
+        /// What the game shows for a refusal that explains itself, such as a
+        /// `join` of a room whose mod this game does not run (`mod_needed`).
+        message: Option<String>,
     },
     /// A notice for the lobby's chat, by its `VERA:` label.
     Failure(&'static str),
@@ -471,8 +477,12 @@ const LOBBY_LOST_POLLS: u8 = 6;
 /// too, since a browser cannot set the User-Agent released games name it in.
 /// The browser's gateway forwards only the headers it lists
 /// (tools/wasm/gateway/server.mjs).
-fn sign_in_headers(build_version: &str, changes: &str) -> [(&'static str, String); 10] {
-    [
+fn sign_in_headers(
+    build_version: &str,
+    changes: &str,
+    running_mod: &str,
+) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
         (
             "Vera-Version",
             crate::app::lobby_http::CLIENT_VERSION.to_owned(),
@@ -487,7 +497,13 @@ fn sign_in_headers(build_version: &str, changes: &str) -> [(&'static str, String
         ("Vera-Password-Watch", "1".to_owned()),
         ("Vera-Language", crate::i18n::selected_language()),
         ("Vera-Changes", changes.to_owned()),
-    ]
+    ];
+    // Only a game that runs a mod names it, so one without sends exactly
+    // what it sent before, through any lobby or browser gateway.
+    if !running_mod.is_empty() {
+        headers.push(("Vera-Mod", running_mod.to_owned()));
+    }
+    headers
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -501,6 +517,13 @@ enum RequestFailure {
     ChannelRejected {
         status: u16,
         code: u32,
+    },
+    /// `mod_needed`: the room plays a mod this game does not run, or another
+    /// version of it (docs/en/lobby-protocol.md "Mod rooms"), with what the
+    /// player is told.
+    ModNeeded {
+        status: u16,
+        message: String,
     },
     AlreadyFinished,
     /// 409 `match_active`: the lobby refuses a command this player's own
@@ -603,6 +626,33 @@ fn plain_message(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// What a `mod_needed` refusal tells the player: the lobby's own line when it
+/// gave one, else VERA's, naming the room's mod and version from the
+/// refusal's `mod` (`{name, version}`) when it names them.
+fn mod_needed_message(value: Option<&Value>) -> String {
+    if let Some(message) = plain_message(value) {
+        return message;
+    }
+    let text = |field: &str| {
+        value
+            .and_then(|value| value["error"]["mod"][field].as_str())
+            .map(str::trim)
+            .filter(|text| {
+                !text.is_empty()
+                    && text.chars().count() <= 64
+                    && !text.chars().any(char::is_control)
+            })
+    };
+    match (text("name"), text("version")) {
+        (Some(name), Some(version)) => crate::i18n::tr_fill(
+            "VERA:RoomNeedsModVersion",
+            &[("mod", &name), ("version", &version)],
+        ),
+        (Some(name), None) => crate::i18n::tr_fill("VERA:RoomNeedsMod", &[("mod", &name)]),
+        _ => crate::i18n::tr("VERA:RoomNeedsAMod"),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandFailure {
     Retryable,
@@ -654,6 +704,11 @@ impl RequestFailure {
             Some("room_unavailable") if status == 409 => Self::ChannelRejected {
                 status,
                 code: 0x8004_0070,
+            },
+            // A room whose mod this game does not run at the room's version.
+            Some("mod_needed") if (400..500).contains(&status) => Self::ModNeeded {
+                status,
+                message: mod_needed_message(value.as_ref()),
             },
             Some("unknown_match") if status == 409 => Self::AlreadyFinished,
             Some("match_active") if status == 409 => Self::MatchActive,
@@ -765,6 +820,9 @@ impl RequestFailure {
                 CommandFailure::Rejected(crate::app::services_protocol::WATCH_MATCH_ACTIVE)
             }
             Self::ChannelRejected { code, .. } => CommandFailure::Rejected(*code),
+            Self::ModNeeded { .. } => {
+                CommandFailure::Rejected(crate::app::services_protocol::MOD_NEEDED)
+            }
             Self::InvalidOptions => CommandFailure::InvalidOptions,
             Self::StaleRevision => CommandFailure::StaleRevision,
             _ if matches!(self.status(), 0 | 429 | 500..=599) => CommandFailure::Retryable,
@@ -772,9 +830,19 @@ impl RequestFailure {
         }
     }
 
+    /// What the player is told of a refusal that explains itself.
+    fn message(&self) -> Option<String> {
+        match self {
+            Self::ModNeeded { message, .. } => Some(message.clone()),
+            _ => None,
+        }
+    }
+
     fn status(&self) -> u16 {
         match self {
-            Self::Status(status) | Self::ChannelRejected { status, .. } => *status,
+            Self::Status(status)
+            | Self::ChannelRejected { status, .. }
+            | Self::ModNeeded { status, .. } => *status,
             Self::SessionNameClaimed(_) => 403,
             Self::SessionNameInUse
             | Self::LostCursor
@@ -803,6 +871,9 @@ struct Client {
     /// The `Vera-Changes` header its sign-ins send, from the last
     /// `Request::OpenSession`.
     changes: String,
+    /// The `Vera-Mod` header its sign-ins send, from the same request; empty
+    /// without a mod.
+    running_mod: String,
     /// The match `/v1/match/resume` recovers after a lost event history and
     /// a held bearer's logout finishes first: the live service's, as
     /// `Request::HoldMatch` last named it, or a returning launcher's from
@@ -904,6 +975,7 @@ impl Client {
             token: None,
             cursor: 0,
             changes: String::new(),
+            running_mod: String::new(),
             active_match: None,
             spawned: false,
             request_prefix: String::new(),
@@ -1044,7 +1116,9 @@ impl Client {
             if path == "/v1/sessions" {
                 // The gateway already identifies browser sessions to the lobby.
                 request = request.header("Vera-Platform", std::env::consts::OS);
-                for (name, value) in sign_in_headers(&self.build_version, &self.changes) {
+                for (name, value) in
+                    sign_in_headers(&self.build_version, &self.changes, &self.running_mod)
+                {
                     request = request.header(name, value);
                 }
             }
@@ -1424,8 +1498,10 @@ macro_rules! serial_driver {
                 nickname,
                 credential,
                 changes,
+                running_mod,
             }) => {
                 client.changes = changes;
+                client.running_mod = running_mod;
                 // A held bearer still holds its name: log it out first, and
                 // while the lobby is away, report that instead of the name.
                 if !platform_await!(client.release_held_session()) {
@@ -1606,6 +1682,7 @@ macro_rules! serial_driver {
                                 id,
                                 operation,
                                 failure: error.command_failure(operation),
+                                message: error.message(),
                             }
                         });
                     }
@@ -1863,9 +1940,58 @@ mod tests {
         );
     }
 
+    /// VERA: a join refused for the room's mod keeps the lobby's words, else
+    /// names the mod and version the refusal gives (docs "Mod rooms").
+    #[test]
+    fn a_join_refused_for_the_rooms_mod_says_which_mod() {
+        let said = RequestFailure::response(
+            403,
+            r#"{"error":{"code":"mod_needed","message":"Get Mental Omega 3.3.6 from the YuriNET Launcher.","mod":{"name":"Mental Omega","version":"3.3.6"}}}"#.as_bytes(),
+        );
+        assert_eq!(
+            said.command_failure("join"),
+            CommandFailure::Rejected(crate::app::services_protocol::MOD_NEEDED)
+        );
+        assert_eq!(
+            said.message().as_deref(),
+            Some("Get Mental Omega 3.3.6 from the YuriNET Launcher.")
+        );
+        let named = RequestFailure::response(
+            409,
+            br#"{"error":{"code":"mod_needed","message":"two\nlines","mod":{"name":" Mental Omega ","version":"3.3.6"}}}"#,
+        );
+        assert_eq!(
+            named.message(),
+            Some(crate::i18n::tr_fill(
+                "VERA:RoomNeedsModVersion",
+                &[("mod", &"Mental Omega"), ("version", &"3.3.6")]
+            ))
+        );
+        let unversioned = RequestFailure::response(
+            403,
+            br#"{"error":{"code":"mod_needed","mod":{"name":"Mental Omega"}}}"#,
+        );
+        assert_eq!(
+            unversioned.message(),
+            Some(crate::i18n::tr_fill(
+                "VERA:RoomNeedsMod",
+                &[("mod", &"Mental Omega")]
+            ))
+        );
+        let bare = RequestFailure::response(403, br#"{"error":{"code":"mod_needed"}}"#);
+        assert_eq!(bare.message(), Some(crate::i18n::tr("VERA:RoomNeedsAMod")));
+        // Only a refusal: a server error with the code is still retried.
+        let server = RequestFailure::response(503, br#"{"error":{"code":"mod_needed"}}"#);
+        assert_eq!(server.message(), None);
+        assert_ne!(
+            server.command_failure("join"),
+            CommandFailure::Rejected(crate::app::services_protocol::MOD_NEEDED)
+        );
+    }
+
     #[test]
     fn sign_in_headers_advertise_federation_and_watch_support_on_both_transports() {
-        let headers = sign_in_headers("0.5.0:test", "en");
+        let headers = sign_in_headers("0.5.0:test", "en", "");
         for capability in [
             "Vera-Relay-Federation",
             "Vera-All-Games",
@@ -1878,6 +2004,24 @@ mod tests {
                 "missing {capability}"
             );
         }
+    }
+
+    /// A game names the mod it runs in `Vera-Mod`, and a game without one
+    /// sends the headers it sent before.
+    #[test]
+    fn sign_in_names_the_running_mod_only_when_there_is_one() {
+        let without = sign_in_headers("0.5.0:test", "%7B%7D", "");
+        assert!(without.iter().all(|(name, _)| *name != "Vera-Mod"));
+        assert_eq!(without.len(), 10);
+        let with = sign_in_headers("0.5.0:test", "%7B%7D", "%7B%22code%22%3A%224F2A-91C3%22%7D");
+        assert_eq!(
+            with.iter()
+                .filter(|(name, _)| *name == "Vera-Mod")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            ["%7B%22code%22%3A%224F2A-91C3%22%7D"]
+        );
+        assert_eq!(&with[..10], &without[..]);
     }
 
     type LobbyRequests = Vec<(String, Value)>;
@@ -1994,6 +2138,7 @@ mod tests {
             nickname: "Player_01234567890123456".into(),
             credential: Credential::Guest,
             changes: String::new(),
+            running_mod: String::new(),
         };
         requests.send(sign_in(1)).unwrap();
         assert!(matches!(next(), Response::Authenticated { attempt: 1, .. }));
@@ -2346,6 +2491,7 @@ mod tests {
             nickname: "Player_01234567890123456".into(),
             credential: Credential::Guest,
             changes: String::new(),
+            running_mod: String::new(),
         };
         requests.send(sign_in(1)).unwrap();
         signed_in(1);

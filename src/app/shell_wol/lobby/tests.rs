@@ -208,6 +208,48 @@ fn join_errors_follow_the_on_join_sink() {
     assert_eq!(join_error_reply(0x8004_006D, false), JoinErrorReply::Chat);
 }
 
+/// VERA: a join refused for the room's mod keeps the player in the lobby
+/// and the room listed, and its box says what the lobby said.
+#[test]
+fn a_mod_rooms_refusal_shows_the_lobbys_words_in_a_box() {
+    for pending in [false, true] {
+        assert_eq!(
+            join_error_reply(crate::app::services_protocol::MOD_NEEDED, pending),
+            JoinErrorReply::Box {
+                key: "TXT_CHANNEL_FULL",
+                close: false,
+                forget: false,
+                next_lobby: false
+            }
+        );
+    }
+    assert_eq!(
+        join::mod_needed_text(Some("Install Mental Omega 3.3.6, then join.".into())),
+        "Install Mental Omega 3.3.6, then join."
+    );
+    for missing in [None, Some(" ".into())] {
+        assert_eq!(
+            join::mod_needed_text(missing),
+            crate::i18n::tr("VERA:RoomNeedsAMod")
+        );
+    }
+    let room_mod = crate::ui::wol_lobby::WolRoomMod {
+        name: "Mental Omega".into(),
+        version: Some("3.3.6".into()),
+        code: None,
+    };
+    let detail = help::room_mod_detail(&room_mod);
+    assert!(
+        detail.contains("Mental Omega") && detail.contains("3.3.6"),
+        "{detail}"
+    );
+    let detail = help::room_mod_detail(&crate::ui::wol_lobby::WolRoomMod {
+        version: None,
+        ..room_mod
+    });
+    assert!(detail.contains("Mental Omega"), "{detail}");
+}
+
 #[test]
 fn start_game_now_splits_users_by_their_first_two_squads() {
     let member = |name: &str, squad| WolMember {

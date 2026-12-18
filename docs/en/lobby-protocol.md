@@ -829,6 +829,12 @@ not know.
   (`LobbyNoChangesNamed`), and the game says the rest itself. Texts are 1–64 bytes of well-formed UTF-16 without control
   or format characters (such as bidi overrides), `count` at most 65535 and the header at
   most 8192 characters; the lobby ignores a malformed one whole.
+- `Vera-Mod: <percent-encoded JSON>`: the mod the game runs, which a lobby can check a
+  [mod room](#mod-rooms)'s join against: an object with `code` (the mod's files code, as
+  in [Mod code](#mod-code)), `folder` (the mod's folder name) and, when its `mod.ini`
+  gives them, `name` and `version`. Texts are 1–64 bytes without control characters. A
+  game without a mod, or whose mod's files could not be read, sends no such header, so
+  a game without a mod signs in exactly as before.
 - `Vera-Quick-Match: 1` ([Quick Match](#quick-match)), `Vera-Host-Handover: 1` (host
   handover), `Vera-Watch-AI: 1` ([Watching](#watching)) and `Vera-Relay-Federation: 1`
   (a RelayGrant's `federation`): what it can do. The browser gateway forwards the
@@ -879,7 +885,8 @@ balance therefore requires a map whose overrides have also been reviewed.
 ## Room list summaries
 
 The public game-room list (`kind=41`) and each listed watchable match can
-also carry `room_summary: {map?, teams?, forming?, observers?, computers?}`.
+also carry `room_summary: {map?, teams?, forming?, observers?, computers?, mod?}`
+(`mod`: [Mod rooms](#mod-rooms)).
 The lobby derives a room's figures from the host's published options and
 current membership. A running match uses its frozen options. The fields are
 display-only. A client never sends them on create or advertise.
@@ -968,6 +975,25 @@ already does: two players whose mods differ also differ there. A lobby may count
 desyncs or players by it. A game without a mod selected, or whose mod's files could not
 be read, leaves the field out, and so does every game to a lobby without the feature, so a
 lobby that checks its fields strictly never sees it.
+
+## Mod rooms
+
+A lobby may keep a room to the players who run its mod at the same version. The game
+names its mod at sign-in in `Vera-Mod` ([Sign-in headers](#sign-in-headers)); how the
+lobby learns a room's mod, and what counts as the same mod, are the lobby's.
+
+A room's `room_summary` may carry `mod: {name, version?, code?}`: the mod's name
+(1–64 characters), its version (1–32) and its files code. Clients read it apart from the
+rest of the summary, so a malformed `mod` drops only itself, and older clients ignore it.
+The modern room list tags such a room as a mod room and its details line names the mod
+and version.
+
+A `join` (or `create`) the lobby refuses for the mod fails with a 4xx status, 403
+suggested, and `{error:{code:"mod_needed",message?,phrases?,mod?:{name,version?}}}`. The
+game stays in the lobby and shows a box: the lobby's plain `message` (or its `phrases`,
+as for other errors), which can say where to get the mod, else a text it makes from
+`mod`'s name and version, else a general one. An older game shows the lobby's error as
+it shows any other failed join.
 
 ## Watching
 
