@@ -45,7 +45,7 @@ mod input;
 mod join;
 mod runners;
 mod visit;
-use help::scenario_description;
+use help::{room_mod_needed, scenario_description};
 
 use super::{
     WOL_LOBBY_DIALOG, WolEffects, WolRuntime, WolShellOwners, WolSlide, WolVisit, buddies, buddy,
@@ -881,6 +881,33 @@ fn admission_context(wol: Option<&WolVisit>, process_assets: &ProcessAssets) -> 
         },
         vera_rooms: modern_lobby(wol),
     }
+}
+
+/// [`admit`] behind VERA's own test of a room that names its mod's files
+/// code ([`mod_fits`]): this game's code is compared first, so a player
+/// without that mod is told so before the lobby is asked. The lobby still
+/// refuses the join itself (`mod_needed`).
+fn admit_room(
+    channel: &WolChannel,
+    observer: bool,
+    wol: Option<&WolVisit>,
+    process_assets: &ProcessAssets,
+) -> Result<(), Option<&'static str>> {
+    let context = admission_context(wol, process_assets);
+    let room_mod = room_mod(channel);
+    let coded = room_mod.is_some_and(|room_mod| room_mod.code.is_some());
+    if coded && !context.quick_match && !mod_fits(room_mod, process_assets.mod_code().as_deref())
+    {
+        return Err(Some(MOD_DIFFERS));
+    }
+    admit(channel, observer, context)
+}
+
+fn room_mod(channel: &WolChannel) -> Option<&WolRoomMod> {
+    channel
+        .summary
+        .as_ref()
+        .and_then(|summary| summary.room_mod.as_ref())
 }
 
 /// `[0xB77E04] ^ [0xB77E08] ^ [0xB77E00]`.
@@ -2204,15 +2231,12 @@ fn admit_row(
     {
         return false;
     }
-    match admit(
-        channel,
-        observer,
-        admission_context(owners.wol.as_ref(), rt.process_assets),
-    ) {
+    match admit_room(channel, observer, owners.wol.as_ref(), rt.process_assets) {
         Ok(()) => true,
         Err(key) => {
             if let (true, Some(key)) = (show, key) {
-                admission_refused(owners, rt, key);
+                let room_mod = room_mod(channel).cloned();
+                admission_refused(owners, rt, key, room_mod.as_ref());
             }
             false
         }
@@ -2220,8 +2244,17 @@ fn admit_row(
 }
 
 /// What a game's refused admission says in the lobby's chat.
-fn admission_refused(owners: &mut WolShellOwners<'_>, rt: &mut WolRuntime<'_>, key: &str) {
-    let text = if key == crate::ui::wol_lobby::RULES_DIFFER {
+fn admission_refused(
+    owners: &mut WolShellOwners<'_>,
+    rt: &mut WolRuntime<'_>,
+    key: &str,
+    room_mod: Option<&WolRoomMod>,
+) {
+    let text = if let (MOD_DIFFERS, Some(room_mod)) = (key, room_mod) {
+        room_mod_needed(room_mod)
+    } else if key == MOD_DIFFERS {
+        crate::i18n::tr("VERA:RoomNeedsAMod")
+    } else if key == crate::ui::wol_lobby::RULES_DIFFER {
         crate::app::shell_network_setup::agreement::rules_differ_text(
             owners.mods,
             rt.process_assets,
@@ -2885,8 +2918,7 @@ fn join_next_room(
         rt.strings,
     );
     let observer = owners.multiplayer_shell_runtime.lan_observer();
-    let context = admission_context(owners.wol.as_ref(), rt.process_assets);
-    if let Err(key) = admit(&channel, observer, context) {
+    if let Err(key) = admit_room(&channel, observer, owners.wol.as_ref(), rt.process_assets) {
         let text = crate::i18n::tr_fill("VERA:NextRoomRefused", &[("room", &channel.name)]);
         message_line(
             &mut owners.chat_targets(),
@@ -2898,7 +2930,7 @@ fn join_next_room(
             text,
         );
         if let Some(key) = key {
-            admission_refused(owners, rt, key);
+            admission_refused(owners, rt, key, room_mod(&channel));
         }
         return;
     }

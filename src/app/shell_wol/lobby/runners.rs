@@ -11,9 +11,9 @@ use crate::util::time::Instant;
 
 use super::{
     AfterLeave, BoxThen, GAMES_PERIOD, LEAVE_WAIT, LIST_WAIT, LOBBIES_PERIOD, QuickMatchBoxThen,
-    Runner, Step, WolLobby, admission_context, close_runner, continue_join, current_channel,
-    ex_info, join_channel, join_failed_locally, leave_then_create, lobby_mut, nickname,
-    options_screen, request, show_box, show_wait,
+    Runner, Step, WolLobby, admission_context, admit_room, close_runner, continue_join,
+    current_channel, ex_info, join_channel, join_failed_locally, leave_then_create, lobby_mut,
+    nickname, options_screen, request, show_box, show_wait,
 };
 use crate::app::strings::Strings;
 
@@ -276,13 +276,7 @@ pub(in crate::app::shell_wol) fn buddy_join(
         lobby.shown = false;
     }
     let observer = owners.multiplayer_shell_runtime.lan_observer();
-    if admit(
-        &channel,
-        observer,
-        admission_context(owners.wol.as_ref(), rt.process_assets),
-    )
-    .is_err()
-    {
+    if admit_room(&channel, observer, owners.wol.as_ref(), rt.process_assets).is_err() {
         join_failed_locally(owners, rt, true);
         return;
     }

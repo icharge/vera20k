@@ -163,6 +163,18 @@ pub(super) fn room_mod_detail(room_mod: &crate::ui::wol_lobby::WolRoomMod) -> St
     }
 }
 
+/// VERA: why this game may not join a room whose mod it does not run
+/// ([`crate::ui::wol_lobby::MOD_DIFFERS`]).
+pub(super) fn room_mod_needed(room_mod: &crate::ui::wol_lobby::WolRoomMod) -> String {
+    match &room_mod.version {
+        Some(version) => crate::i18n::tr_fill(
+            "VERA:RoomNeedsModVersion",
+            &[("mod", &room_mod.name), ("version", version)],
+        ),
+        None => crate::i18n::tr_fill("VERA:RoomNeedsMod", &[("mod", &room_mod.name)]),
+    }
+}
+
 /// VERA's help for a modern player row ([`badge_help`]); the name alone
 /// without a badge.
 fn modern_user_help(

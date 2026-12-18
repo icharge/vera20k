@@ -988,6 +988,13 @@ rest of the summary, so a malformed `mod` drops only itself, and older clients i
 The modern room list tags such a room as a mod room and its details line names the mod
 and version.
 
+When `mod.code` is given, the game compares it, in any letter case, with its own mod's
+files code before it asks to join or watch. A game without that mod, or running another,
+keeps Join off for the room and says in the lobby's chat which mod and version the room
+plays; it sends no `join`. A room without `code` is not checked by the game, so the
+lobby's own refusal below stays the rule, and the only check for a modded player joining
+a room without a mod.
+
 A `join` (or `create`) the lobby refuses for the mod fails with a 4xx status, 403
 suggested, and `{error:{code:"mod_needed",message?,phrases?,mod?:{name,version?}}}`. The
 game stays in the lobby and shows a box: the lobby's plain `message` (or its `phrases`,
