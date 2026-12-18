@@ -99,8 +99,11 @@ pub struct ProcessAssets {
     /// That folder's files, read once: the pre-match check compares their
     /// digest.
     mod_files: std::sync::Arc<std::sync::OnceLock<Result<ModFiles, String>>>,
-    /// [`ProcessAssets::read_mod_files_ahead`] has started its thread.
+    /// [`ProcessAssets::read_mod_files_ahead`] has been asked to start its
+    /// thread.
     mod_files_ahead: bool,
+    /// That thread started (none does in the browser).
+    mod_files_thread: bool,
     /// That folder's map additions (`app::mod_additions`), read once: the
     /// matches play what the pre-match check compares.
     map_additions: std::sync::OnceLock<
@@ -271,6 +274,7 @@ impl ProcessAssets {
             startup_rules: StartupRuleSettings::default(),
             mod_files: Default::default(),
             mod_files_ahead: false,
+            mod_files_thread: false,
             map_additions: Default::default(),
             resources: Default::default(),
             mod_name: None,
@@ -405,11 +409,12 @@ impl ProcessAssets {
             return;
         }
         let files = std::sync::Arc::clone(&self.mod_files);
-        let _ = std::thread::Builder::new()
+        self.mod_files_thread = std::thread::Builder::new()
             .name("mod-files".into())
             .spawn(move || {
                 files.get_or_init(|| read_mod_files(&dir));
-            });
+            })
+            .is_ok();
     }
 
     /// The launch's mod folder's files, or why they could not be read;
@@ -417,6 +422,33 @@ impl ProcessAssets {
     fn mod_files(&self) -> Option<&Result<ModFiles, String>> {
         let dir = self.resources.mod_folder.as_deref()?;
         Some(self.mod_files.get_or_init(|| read_mod_files(dir)))
+    }
+
+    /// Whether the launch mod's files are still being read off the thread
+    /// that draws ([`Self::read_mod_files_ahead`], started here if it was
+    /// not): a caller that can wait, such as the online sign-in, asks again
+    /// later rather than reading them itself. False without a mod, once they
+    /// are read, and where no thread could start, as in the browser, whose
+    /// mod files are already in memory.
+    pub fn mod_files_pending(&mut self) -> bool {
+        if self.resources.mod_folder.is_none() || self.mod_files.get().is_some() {
+            return false;
+        }
+        self.read_mod_files_ahead();
+        self.mod_files_thread && self.mod_files.get().is_none()
+    }
+
+    /// [`Self::mod_code`] of a mod whose files change what a match plays
+    /// (`FileList::compared_code`), which the game names to an online lobby
+    /// at sign-in and compares with a mod room's: a mod of HD art or a
+    /// translation alone has none, so its player joins rooms of the original
+    /// game.
+    pub fn online_mod_code(&self) -> Option<String> {
+        self.mod_files()?
+            .as_ref()
+            .ok()?
+            .entries
+            .compared_code()
     }
 
     /// The short code of the launch mod's files (`FileList::code`), which

@@ -833,8 +833,16 @@ not know.
   [mod room](#mod-rooms)'s join against: an object with `code` (the mod's files code, as
   in [Mod code](#mod-code)), `folder` (the mod's folder name) and, when its `mod.ini`
   gives them, `name` and `version`. Texts are 1–64 bytes without control characters. A
-  game without a mod, or whose mod's files could not be read, sends no such header, so
-  a game without a mod signs in exactly as before.
+  game without a mod, whose mod's files could not be read, or whose mod only changes what
+  one player sees, hears or reads (HD art, sounds, a translation: no file that the code
+  compares), sends no such header, so it signs in exactly as before and plays rooms of
+  the original game. The game reads the mod's files off its drawing thread before it
+  signs in, so a large mod delays the sign-in rather than the screen. A browser game
+  whose gateway refuses the header signs in once more without it.
+  The header is only the game's word: a lobby may group rooms, name a room's mod and
+  refuse a join by it, but must not take it as proof of which files a player has, so
+  never as grounds for a verified mark, a catalog entry or a mod's statistics. Its
+  4-byte code tells copies apart; it is not a signature.
 - `Vera-Quick-Match: 1` ([Quick Match](#quick-match)), `Vera-Host-Handover: 1` (host
   handover), `Vera-Watch-AI: 1` ([Watching](#watching)) and `Vera-Relay-Federation: 1`
   (a RelayGrant's `federation`): what it can do. The browser gateway forwards the
@@ -989,9 +997,10 @@ The modern room list tags such a room as a mod room and its details line names t
 and version.
 
 When `mod.code` is given, the game compares it, in any letter case, with its own mod's
-files code before it asks to join or watch. A game without that mod, or running another,
-keeps Join off for the room and says in the lobby's chat which mod and version the room
-plays; it sends no `join`. A room without `code` is not checked by the game, so the
+online code (see `Vera-Mod`) before it asks to join, as a player or a spectator, or
+to wait for the room; watching a running match is not checked. A game without that
+mod, or running another, keeps Join off for the room and says in the lobby's chat
+which mod and version the room plays; it sends no `join`. A room without `code` is not checked by the game, so the
 lobby's own refusal below stays the rule, and the only check for a modded player joining
 a room without a mod.
 

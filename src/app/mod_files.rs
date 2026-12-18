@@ -240,6 +240,15 @@ impl FileList {
         format!("{a:02X}{b:02X}-{c:02X}{d:02X}")
     }
 
+    /// [`FileList::code`] of a mod whose files change what a match plays;
+    /// `None` when every file only shows, plays or tells one player
+    /// something ([`SHOWN_KINDS`]), as a mod of HD art or a translation: such
+    /// a mod plays the original game, so no lobby needs to keep it apart.
+    pub fn compared_code(&self) -> Option<String> {
+        let (_, any) = self.digest_entries(|_| true);
+        any.then(|| self.code())
+    }
+
     /// The list as `mod-files.txt` holds it: [`HEADER`], then a line for each
     /// file with its SHA-256 in hex, its size in bytes and its path. `None`
     /// when a path cannot stand in a line ([`listable`]).
@@ -682,6 +691,22 @@ GUI:Ok=OK
         write("Two/maps/Frozen.YRM", b"map");
         write("Two/tank.vxl", b"");
         assert_ne!(digest("One"), digest("Two"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A mod of pictures and text alone plays the original game: it has no
+    /// code to name to a lobby. One file a match reads gives it one.
+    #[test]
+    fn only_a_mod_with_compared_files_has_an_online_code() {
+        let (root, write) = folder("compared-code");
+        write("Look/mod.ini", b"[Mod]\nName=Look\n");
+        write("Look/Art/menu.png", b"picture");
+        write("Look/ra2md.csf", b"text");
+        let code = |dir: &str| checked(&root.join(dir)).found.compared_code();
+        assert_eq!(code("Look"), None);
+        write("Look/rulesmd.ini", b"[General]\n");
+        let found = checked(&root.join("Look")).found;
+        assert_eq!(found.compared_code(), Some(found.code()));
         std::fs::remove_dir_all(root).unwrap();
     }
 

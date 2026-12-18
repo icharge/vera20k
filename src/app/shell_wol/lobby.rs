@@ -896,7 +896,7 @@ fn admit_room(
     let context = admission_context(wol, process_assets);
     let room_mod = room_mod(channel);
     let coded = room_mod.is_some_and(|room_mod| room_mod.code.is_some());
-    if coded && !context.quick_match && !mod_fits(room_mod, process_assets.mod_code().as_deref())
+    if coded && !context.quick_match && !mod_fits(room_mod, process_assets.online_mod_code().as_deref())
     {
         return Err(Some(MOD_DIFFERS));
     }
