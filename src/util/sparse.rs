@@ -25,17 +25,50 @@ pub trait SparseDefault: Default + PartialEq + 'static {
 pub struct Sparse<T>(Option<Box<T>>);
 
 impl<T> Sparse<T> {
-    /// Whether the value has storage of its own: it was written, or loaded
-    /// as something other than the default. A value written back to the
-    /// default keeps its storage.
+    /// An unwritten slot, usable in a shared default record.
+    pub const EMPTY: Self = Self(None);
+
+    /// Lend only an existing value. Clearing a missing link or advancing
+    /// an inactive timer must not allocate its default state.
+    #[inline]
+    pub fn stored_mut(&mut self) -> Option<&mut T> {
+        self.0.as_deref_mut()
+    }
+
+    /// Whether the value has storage of its own. In-place edits retain
+    /// the allocation even at the default. Loading or explicitly storing
+    /// the default releases it.
+    #[inline]
     pub fn is_stored(&self) -> bool {
         self.0.is_some()
     }
 }
 
+impl<T: SparseDefault> Sparse<T> {
+    /// Store `value` out of line only when it differs from the sparse default.
+    #[inline]
+    pub fn from_value(value: T) -> Self {
+        let mut slot = Self::EMPTY;
+        slot.set_value(value);
+        slot
+    }
+
+    /// Retain the allocation across replacements and release it on reset.
+    #[inline]
+    pub fn set_value(&mut self, value: T) {
+        if value == *T::sparse_default() {
+            self.0 = None;
+        } else if let Some(slot) = self.stored_mut() {
+            *slot = value;
+        } else {
+            self.0 = Some(Box::new(value));
+        }
+    }
+}
+
 impl<T> Default for Sparse<T> {
     fn default() -> Self {
-        Self(None)
+        Self::EMPTY
     }
 }
 
@@ -43,11 +76,16 @@ impl<T: Clone> Clone for Sparse<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
 }
 
 impl<T: SparseDefault> Deref for Sparse<T> {
     type Target = T;
 
+    #[inline]
     fn deref(&self) -> &T {
         match &self.0 {
             Some(value) => value,
@@ -57,8 +95,23 @@ impl<T: SparseDefault> Deref for Sparse<T> {
 }
 
 impl<T: SparseDefault> DerefMut for Sparse<T> {
+    #[inline]
     fn deref_mut(&mut self) -> &mut T {
         self.0.get_or_insert_with(Box::default)
+    }
+}
+
+impl<T: SparseDefault + PartialEq> PartialEq for Sparse<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: SparseDefault + Eq> Eq for Sparse<T> {}
+
+impl<T: SparseDefault + std::hash::Hash> std::hash::Hash for Sparse<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
     }
 }
 
@@ -76,10 +129,7 @@ impl<T: SparseDefault + serde::Serialize> serde::Serialize for Sparse<T> {
 
 impl<'de, T: SparseDefault + serde::Deserialize<'de>> serde::Deserialize<'de> for Sparse<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = T::deserialize(deserializer)?;
-        Ok(Self(
-            (value != *T::sparse_default()).then(|| Box::new(value)),
-        ))
+        T::deserialize(deserializer).map(Self::from_value)
     }
 }
 
@@ -109,6 +159,35 @@ mod tests {
         fn sparse_default() -> &'static Self {
             &UNWRITTEN
         }
+    }
+
+    #[test]
+    fn stored_mut_never_allocates_and_replacing_reuses_a_live_slot() {
+        let mut slot = Sparse::<Slots>::EMPTY;
+        assert!(slot.stored_mut().is_none());
+        assert!(!slot.is_stored());
+        slot.set_value(Slots {
+            variant: 2,
+            ..UNWRITTEN
+        });
+        let ptr = std::ptr::from_ref(&*slot);
+        slot.set_value(Slots {
+            variant: 3,
+            ..UNWRITTEN
+        });
+        assert_eq!(std::ptr::from_ref(&*slot), ptr);
+        assert_eq!(slot.variant, 3);
+        let source = Sparse::from_value(Slots {
+            variant: 4,
+            ..UNWRITTEN
+        });
+        slot.clone_from(&source);
+        assert_eq!(std::ptr::from_ref(&*slot), ptr);
+        slot.stored_mut().unwrap().variant = 5;
+        assert_eq!(source.variant, 4);
+        slot.set_value(UNWRITTEN);
+        assert!(!slot.is_stored());
+        assert_eq!(*slot, UNWRITTEN);
     }
 
     #[test]
@@ -152,5 +231,36 @@ mod tests {
             save_codec::layout::describe::<Sparse<Slots>>().unwrap(),
             save_codec::layout::describe::<Slots>().unwrap()
         );
+    }
+
+    #[test]
+    fn unwritten_and_reset_to_default_compare_and_hash_equal() {
+        use std::hash::{Hash, Hasher};
+
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+        struct Counter {
+            value: i32,
+        }
+
+        impl SparseDefault for Counter {
+            fn sparse_default() -> &'static Self {
+                static DEFAULT: Counter = Counter { value: 0 };
+                &DEFAULT
+            }
+        }
+
+        let hash_of = |value: &Sparse<Counter>| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            value.hash(&mut hasher);
+            hasher.finish()
+        };
+
+        let unwritten = Sparse::<Counter>::default();
+        let mut reset = Sparse::<Counter>::default();
+        reset.value = 5;
+        reset.value = 0;
+        assert!(reset.is_stored());
+        assert_eq!(unwritten, reset);
+        assert_eq!(hash_of(&unwritten), hash_of(&reset));
     }
 }

@@ -45,10 +45,9 @@ use crate::sim::projectile::ProjectileStore;
 use crate::sim::radio::{RadioMessage, RadioPayload, RadioResponse};
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::FrameChannel;
@@ -145,7 +144,6 @@ pub(crate) fn drop_unit_cargo_crate(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -224,7 +222,6 @@ pub(crate) fn drop_unit_cargo_crate(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -272,7 +269,7 @@ pub(crate) fn unit_damage_response(
     fog: &FogState,
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -330,7 +327,7 @@ pub(crate) fn unit_damage_response(
         });
         return;
     }
-    let Some(unit) = substrate.entities.get(id) else {
+    let Some((unit, unit_core)) = substrate.entities.get_with_core(id) else {
         return;
     };
     let Some(object) = interner.object_type(unit.type_ref(), rules) else {
@@ -338,12 +335,13 @@ pub(crate) fn unit_damage_response(
     };
     if !(object.harvester || object.weeder)
         || unit.techno_pip_fill_level(
+            substrate.miners.get(id),
             object,
             rules,
             capture_effective_count(&substrate.entities, interner, id, rules),
         ) <= 0
-        || unit
-            .health
+        || unit_core
+            .health()
             .compare_ratio(object.strength, rules.general.condition_yellow)
             == MaskedX87Ordering::Greater
     {
@@ -395,6 +393,7 @@ pub(crate) fn unit_damage_response(
         let _ = mission_queue_exact(
             &substrate.occupancy,
             &mut substrate.entities,
+            &mut substrate.miners,
             interner,
             houses,
             terrain,
@@ -422,7 +421,10 @@ fn unit_should_crush(
     source: u64,
     rules: &RuleSet,
 ) -> bool {
-    let (Some(unit), Some(victim)) = (entities.get(id), entities.get(source)) else {
+    let (Some((unit, unit_status)), Some((victim, victim_status))) = (
+        entities.get_with_status(id),
+        entities.get_with_status(source),
+    ) else {
         return false;
     };
     let Some(object) = interner.object_type(unit.type_ref(), rules) else {
@@ -432,8 +434,9 @@ fn unit_should_crush(
         return false;
     };
     let terrain = resolved_terrain;
-    let coords = |entity: &GameEntity| {
-        let coord = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let coords = |entity: &GameEntity, status: crate::sim::entity_store::HotStatus| {
+        let coord =
+            crate::sim::movement::ground_pose::object_get_coords(entity, status.on_bridge(), terrain);
         [coord.x, coord.y, coord.z]
     };
     CrushCharge {
@@ -441,7 +444,11 @@ fn unit_should_crush(
         // `0x00743927`: Is_Crushable_By, its ally test included.
         crushable: object_is_crushable_by(
             object.omni_crusher,
-            CrushTarget::from_entity(victim, binary_frame),
+            CrushTarget::from_entity(
+                victim,
+                entities.mover_facts(source).unwrap_or_default(),
+                binary_frame,
+            ),
             |owner| {
                 crate::sim::combat::combat_weapon::is_ally_by_object(
                     Some(alliances),
@@ -451,7 +458,7 @@ fn unit_should_crush(
                 )
             },
         ),
-        distance: crush_distance(coords(unit), coords(victim)),
+        distance: crush_distance(coords(unit, unit_status), coords(victim, victim_status)),
         reach: rules.combat_damage.crush,
         easy: house.difficulty() == crate::sim::house_state::HouseDifficulty::Easy,
         iq: house.current_iq(),

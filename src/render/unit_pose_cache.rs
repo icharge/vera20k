@@ -20,15 +20,17 @@
 //! A key and style determine that clean image, so one render serves the match.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::assets::asset_manager::AssetManager;
 use crate::assets::vpl_file::VplFile;
 use crate::render::atlas_growth::{SPRITE_PADDING, ShelfCursor};
 use crate::render::batch::{BatchRenderer, BatchTexture};
-use crate::render::unit_atlas::{PoseTilt, UnitModel, UnitSpriteEntry, UnitSpriteKey};
+use crate::render::unit_atlas::{
+    PoseTilt, UnitImages, UnitModel, UnitShadowPart, UnitSpriteEntry, UnitSpriteKey, load_vpl,
+};
 use crate::render::voxel_gpu::{GpuImage, PagePass, VoxelGpu};
 use crate::render::vxl_raster::{VoxelImage, VxlLighting, VxlSprite};
-use crate::rules::ruleset::RuleSet;
 
 const PAGE_SIZE: u32 = 1024;
 
@@ -46,14 +48,11 @@ pub enum LivePage {
 #[derive(Default)]
 pub struct VxlPoseFrameCache {
     pages: Vec<PosePage>,
-    /// Only frame-local derived sprites; immutable models remain cached below.
+    /// Only frame-local derived sprites. Unit models belong to the atlas.
     unit_poses: HashMap<UnitSpriteKey, HashMap<(PoseTiltKey, bool), UnitSpriteEntry>>,
-    /// `VOXELS.VPL`, parsed on the first pose.
-    vpl: Option<Option<VplFile>>,
-    /// Each posed type's voxel model, parsed on its first pose.
-    models: BTreeMap<smol_str::SmolStr, Option<UnitModel>>,
-    /// Image-file models shared by voxel debris and bullets. These keys are
-    /// retained image-load attempts, unlike the rules type keys in `models`.
+    /// Use the atlas lighting table when available, including for GPU submission.
+    vpl: Option<Option<Arc<VplFile>>>,
+    /// Bullets and debris select loose image files, independent of unit types.
     image_models: BTreeMap<String, ImageModel>,
     /// Stable images in an explicit raster style, with their pool bytes.
     stable_styles: HashMap<(UnitSpriteKey, bool), Option<(UnitSpriteEntry, u32)>>,
@@ -61,36 +60,39 @@ pub struct VxlPoseFrameCache {
     /// as the pose pages. The loader resets them together on asset changes.
     buffered_bodies: BufferedBodies,
     /// This picture's use of the buffered draw path, for the spawn benchmark.
-    pub(crate) buffered_draws: BufferedDraws,
+    pub buffered_draws: BufferedDraws,
     /// The GPU raster that draws the images it admits.
     gpu: VoxelGpu,
     /// This frame's HD voxel switches ([`Self::set_hd_switches`]).
     hd: HdSwitches,
+    /// The voxel image cache's generation the retained pages were last
+    /// checked against ([`Self::release_dropped`]).
+    records_generation: Option<u64>,
 }
 
 /// VERA's HD voxels, VERA-only, experimental (`docs/en/hd-art.md`): what this
 /// frame's posed bodies make while the camera zooms in. Both off draws them
 /// as the original does.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct HdSwitches {
+pub struct HdSwitches {
     /// Voxel draws also make their [`crate::render::vxl_raster::VxlHd`]
     /// picture: on once the camera has zoomed in during this run.
-    pub(crate) voxels: bool,
+    pub voxels: bool,
     /// This frame's posed voxels (tilted, crashing, rocking, tumbling) are
     /// rasterized on the CPU, which makes their HD picture, instead of by
     /// the GPU raster, which makes none: on while the camera zooms in (a
     /// zoom above 1).
-    pub(crate) poses: bool,
+    pub poses: bool,
 }
 
 /// The native byte depth stays available for the next object's draw. With
 /// a clean crop the existing atlas supplies the colour. A stale crop needs
 /// a new GPU image made from the stores this depth map actually accepted.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct BufferedDraws {
-    pub(crate) atlas: usize,
-    pub(crate) gpu: usize,
-    pub(crate) cpu: usize,
+pub struct BufferedDraws {
+    pub atlas: usize,
+    pub gpu: usize,
+    pub cpu: usize,
 }
 
 type BufferedBody = (
@@ -138,7 +140,9 @@ struct PosePage {
     shelf: ShelfCursor,
     /// Frame-local: used this frame. Retained: placed on since the last encode.
     dirty: bool,
-    /// Holds stable raster-style variants for the whole match.
+    /// Holds the voxel image cache's stale-depth record images and the
+    /// raster-style variants, until that cache drops them
+    /// ([`VxlPoseFrameCache::release_dropped`]).
     retained: bool,
     texture: Option<BatchTexture>,
     /// VERA-only, experimental (`docs/en/zoom-one-pass.md`): the images'
@@ -161,24 +165,28 @@ struct PageImage {
 enum PagePixels {
     /// Rasterized on the CPU, and written to the texture once.
     Cpu { indices: Vec<u8>, written: bool },
-    /// Drawn by the GPU raster. A unit pose keeps its key and tilt, to be
+    /// A GPU pose holds the atlas model, key and tilt so it can be
     /// rasterized again on the CPU for the rare reads of its pixels
     /// ([`VxlPoseFrameCache::stamp_shadow_parts`]); nothing reads a bullet's
     /// or a debris piece's.
     Gpu {
         image: GpuImage,
-        pose: Option<(UnitSpriteKey, PoseTilt)>,
+        pose: Option<(UnitSpriteKey, PoseTilt, Arc<UnitModel>)>,
     },
 }
 
 /// Bit keys preserve every retained input, including signed zero and the
 /// locomotor arm. Palette/house state is applied after rasterization.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 enum PoseTiltKey {
-    Fly([u32; 2]),
+    Fly {
+        angles: [u32; 2],
+        aircraft_pitch: u32,
+    },
     FlyNormal {
         pitch: u32,
         roll: u32,
+        aircraft_pitch: u32,
     },
     Jumpjet([u32; 2]),
     Rocket(u32),
@@ -187,7 +195,7 @@ enum PoseTiltKey {
         tunnel_tilt: Option<u32>,
         body_facing: u8,
         slope_blend: Option<crate::map::voxel_pose::VxlSlopeBlend>,
-        turret_offset: i32,
+        turret_offset: [i32; 3],
     },
     /// Sources are immutable atlas bodies or append-only pose-page regions.
     /// begin_frame clears this identity before either source can be reused.
@@ -202,10 +210,21 @@ type ShadowPartKey = (bool, usize, [u32; 2], [u32; 2], [i32; 2]);
 impl From<PoseTilt> for PoseTiltKey {
     fn from(tilt: PoseTilt) -> Self {
         match tilt {
-            PoseTilt::Fly(angles) => Self::Fly(angles.map(f32::to_bits)),
-            PoseTilt::FlyNormal { pitch, roll } => Self::FlyNormal {
+            PoseTilt::Fly {
+                angles,
+                aircraft_pitch,
+            } => Self::Fly {
+                angles: angles.map(f32::to_bits),
+                aircraft_pitch: aircraft_pitch.to_bits(),
+            },
+            PoseTilt::FlyNormal {
+                pitch,
+                roll,
+                aircraft_pitch,
+            } => Self::FlyNormal {
                 pitch: pitch.to_bits(),
                 roll: roll.to_bits(),
+                aircraft_pitch: aircraft_pitch.to_bits(),
             },
             PoseTilt::Jumpjet(angles) => Self::Jumpjet(angles.map(f32::to_bits)),
             PoseTilt::Rocket(pitch) => Self::Rocket(pitch.to_bits()),
@@ -235,19 +254,6 @@ struct MatrixPoseKey {
     use_buffer: bool,
 }
 
-/// `VOXELS.VPL`, parsed on the first draw that needs it.
-fn load_vpl<'a>(
-    vpl: &'a mut Option<Option<VplFile>>,
-    asset_manager: &AssetManager,
-) -> Option<&'a VplFile> {
-    vpl.get_or_insert_with(|| {
-        asset_manager
-            .get_ref("VOXELS.VPL")
-            .and_then(|data| VplFile::from_bytes(data).ok())
-    })
-    .as_ref()
-}
-
 fn image_model<'a>(
     image_models: &'a mut BTreeMap<String, ImageModel>,
     asset_manager: &AssetManager,
@@ -264,16 +270,15 @@ fn image_model<'a>(
 impl VxlPoseFrameCache {
     /// Read only the visible body's frame-local pixels through their owner.
     /// Stable atlas pieces use the same native composite copy owner.
-    pub(crate) fn stamp_shadow_parts(
+    pub fn stamp_shadow_parts(
         &self,
         atlas: &crate::render::unit_atlas::UnitAtlas,
-        parts: &[crate::render::unit_atlas::UnitShadowPart],
+        parts: impl IntoIterator<Item = UnitShadowPart>,
         body: &mut [u8],
     ) -> bool {
-        if parts.is_empty() {
-            return false;
-        }
+        let mut stamped = false;
         for part in parts {
+            stamped = true;
             if !part.posed {
                 if !atlas.stamp_shadow_part(body, &part.entry, part.point) {
                     return false;
@@ -288,7 +293,7 @@ impl VxlPoseFrameCache {
                 body, &pixels, width, height, part.point,
             );
         }
-        true
+        stamped
     }
 
     /// The indices `entry` names on its page, as the page's texture holds
@@ -325,16 +330,10 @@ impl VxlPoseFrameCache {
                     &rendered
                 }
                 PagePixels::Gpu { pose, .. } => {
-                    let (key, tilt) = pose.as_ref()?;
-                    let vpl = self.vpl.as_ref().and_then(Option::as_ref);
-                    let (sprite, _) = self.models.get(&key.type_id)?.as_ref()?.render_pose(
-                        key,
-                        vpl,
-                        *tilt,
-                        false,
-                        None,
-                        self.hd.voxels,
-                    )?;
+                    let (key, tilt, model) = pose.as_ref()?;
+                    let vpl = self.vpl.as_ref().and_then(Option::as_deref);
+                    let (sprite, _) =
+                        model.render_pose(key, vpl, *tilt, false, None, self.hd.voxels)?;
                     if [sprite.width, sprite.height] != image.size {
                         return None;
                     }
@@ -354,17 +353,18 @@ impl VxlPoseFrameCache {
 
     /// Unit73C472's uncached low-flight shadow uses this frame's body mask.
     /// Storage and upload follow the same owner as the visible posed body.
-    pub(crate) fn render_unit_shadow(
+    pub fn render_unit_shadow(
         &mut self,
         atlas: &crate::render::unit_atlas::UnitAtlas,
         key: &UnitSpriteKey,
         body_offset: [i32; 2],
-        parts: &[crate::render::unit_atlas::UnitShadowPart],
+        parts: impl IntoIterator<Item = UnitShadowPart> + Clone,
     ) -> Option<UnitSpriteEntry> {
         let pose_key = PoseTiltKey::Shadow {
             body_offset,
             parts: parts
-                .iter()
+                .clone()
+                .into_iter()
                 .map(|p| {
                     (
                         p.posed,
@@ -403,8 +403,35 @@ impl VxlPoseFrameCache {
 
     /// This frame's HD voxel switches, which every pose rasterized from now
     /// on follows. `render_game` sets them before each frame's first draws.
-    pub(crate) fn set_hd_switches(&mut self, hd: HdSwitches) {
+    pub fn set_hd_switches(&mut self, hd: HdSwitches) {
         self.hd = hd;
+    }
+
+    /// Before a frame's draws: once the voxel image cache dropped records
+    /// (its `generation` moved on: a pool flush, a new scenario, a loaded
+    /// game), the retained pages none of its remaining records' images is
+    /// on (`kept`) are emptied for new images, and the raster-style variants
+    /// are rendered again when next drawn. Native frees the images with the
+    /// records (`0x005F99E0`); without this the retained pages held every
+    /// image a match ever stored, on the GPU and in their CPU copies.
+    /// No draw of this frame has named a page yet, so none reads one emptied.
+    pub fn release_dropped(
+        &mut self,
+        generation: u64,
+        kept: impl FnOnce() -> std::collections::HashSet<usize>,
+    ) {
+        if self.records_generation.replace(generation) == Some(generation) {
+            return;
+        }
+        self.stable_styles.clear();
+        let kept = kept();
+        for (index, page) in self.pages.iter_mut().enumerate() {
+            if page.retained && !kept.contains(&index) {
+                page.images.clear();
+                page.shelf = ShelfCursor::new(PAGE_SIZE, PAGE_SIZE);
+                page.dirty = false;
+            }
+        }
     }
 
     /// Invalidate all frame-local entries while retaining parsed models,
@@ -428,8 +455,7 @@ impl VxlPoseFrameCache {
     /// sprites are not drawable; page capacity never drops a part.
     pub fn render(
         &mut self,
-        asset_manager: &AssetManager,
-        rules: Option<&RuleSet>,
+        source: UnitImages<'_>,
         key: &UnitSpriteKey,
         tilt: PoseTilt,
         depth_tested: bool,
@@ -442,14 +468,10 @@ impl VxlPoseFrameCache {
         {
             return Some(*entry);
         }
-        let vpl = load_vpl(&mut self.vpl, asset_manager);
-        let model = self
-            .models
-            .entry(key.type_id.clone())
-            .or_insert_with(|| UnitModel::load(asset_manager, &key.type_id, rules))
-            .as_ref()?;
+        let vpl = self.vpl.get_or_insert_with(|| source.palette()).as_deref();
+        let model = source.model(key)?;
         let (image, bounds) = model.pose_image(key, vpl, tilt, depth_tested, self.hd.voxels)?;
-        let pose = Some((key, tilt));
+        let pose = Some((key, tilt, &model));
         let entry = place_image(
             &mut self.pages,
             &mut self.gpu,
@@ -471,8 +493,7 @@ impl VxlPoseFrameCache {
     /// Keep the image and its pool bytes on a retained page.
     pub fn render_styled(
         &mut self,
-        asset_manager: &AssetManager,
-        rules: Option<&RuleSet>,
+        source: UnitImages<'_>,
         key: &UnitSpriteKey,
         depth_tested: bool,
     ) -> Option<(UnitSpriteEntry, u32)> {
@@ -480,13 +501,10 @@ impl VxlPoseFrameCache {
         if let Some(image) = self.stable_styles.get(&style_key) {
             return *image;
         }
-        let vpl = load_vpl(&mut self.vpl, asset_manager);
+        let vpl = self.vpl.get_or_insert_with(|| source.palette()).as_deref();
         let hd = self.hd.voxels;
-        let image = self
-            .models
-            .entry(key.type_id.clone())
-            .or_insert_with(|| UnitModel::load(asset_manager, &key.type_id, rules))
-            .as_ref()
+        let image = source
+            .model(key)
             .and_then(|model| {
                 model.render_styled(key, vpl, None, &mut None, depth_tested, None, hd)
             })
@@ -507,22 +525,17 @@ impl VxlPoseFrameCache {
     /// the serial depth update (0x00757980 / 0x00757BF0) and let the GPU
     /// supply the colour for stable single-part bodies. Other model layouts
     /// and the separate HD picture keep the existing live raster.
-    pub(crate) fn uncached_body(
+    pub fn uncached_body(
         &mut self,
-        assets: &AssetManager,
-        rules: Option<&RuleSet>,
+        source: UnitImages<'_>,
         key: &UnitSpriteKey,
         depth: &mut crate::render::vxl_raster::DepthMap,
         stale: bool,
     ) -> Option<UnitSpriteEntry> {
         if !self.hd.poses && !self.hd.voxels {
             let prepared = self.buffered_bodies.get(key, || {
-                let vpl = load_vpl(&mut self.vpl, assets);
-                let model = self
-                    .models
-                    .entry(key.type_id.clone())
-                    .or_insert_with(|| UnitModel::load(assets, &key.type_id, rules))
-                    .as_ref()?;
+                let vpl = self.vpl.get_or_insert_with(|| source.palette()).as_deref();
+                let model = source.model(key)?;
                 model.buffered_body(key, vpl)
             });
             if let Some((raster, bounds)) = prepared {
@@ -554,7 +567,7 @@ impl VxlPoseFrameCache {
         } else {
             LivePage::None
         };
-        self.render_live(assets, rules, key, None, depth, page)
+        self.render_live(source, key, None, depth, page)
             .map(|(entry, _)| entry)
     }
 
@@ -563,21 +576,37 @@ impl VxlPoseFrameCache {
     /// image on `page`, with its pool bytes. None when `page` keeps none, or
     /// the model or key does not draw. The image cache counts its pixels, so
     /// it stays on the CPU.
-    pub fn render_live(
+    pub fn render_part(
         &mut self,
-        asset_manager: &AssetManager,
-        rules: Option<&RuleSet>,
+        source: UnitImages<'_>,
+        part: crate::render::voxel_image_cache::PartRender,
+        depth: &mut crate::render::vxl_raster::DepthMap,
+        key: &UnitSpriteKey,
+        tilt: Option<PoseTilt>,
+        page: LivePage,
+    ) -> Option<(UnitSpriteEntry, u32)> {
+        if !part.live {
+            return None;
+        }
+        self.render_live(
+            source,
+            key,
+            tilt,
+            depth,
+            if part.stale { page } else { LivePage::None },
+        )
+    }
+
+    fn render_live(
+        &mut self,
+        source: UnitImages<'_>,
         key: &UnitSpriteKey,
         tilt: Option<PoseTilt>,
         depth: &mut crate::render::vxl_raster::DepthMap,
         page: LivePage,
     ) -> Option<(UnitSpriteEntry, u32)> {
-        let vpl = load_vpl(&mut self.vpl, asset_manager);
-        let model = self
-            .models
-            .entry(key.type_id.clone())
-            .or_insert_with(|| UnitModel::load(asset_manager, &key.type_id, rules))
-            .as_ref()?;
+        let vpl = self.vpl.get_or_insert_with(|| source.palette()).as_deref();
+        let model = source.model(key)?;
         let (sprite, bounds) = match tilt {
             Some(tilt) => model.render_pose(key, vpl, tilt, true, Some(depth), self.hd.voxels)?,
             None => model.render_depth_tested(key, vpl, Some(depth), self.hd.voxels)?,
@@ -615,7 +644,10 @@ impl VxlPoseFrameCache {
         use_buffer: bool,
         depth: Option<&mut crate::render::vxl_raster::DepthMap>,
     ) -> Option<(UnitSpriteEntry, Option<UnitSpriteEntry>)> {
-        let vpl = load_vpl(&mut self.vpl, asset_manager);
+        let vpl = self
+            .vpl
+            .get_or_insert_with(|| load_vpl(asset_manager))
+            .as_deref();
         let hd = self.hd;
         if let Some(depth) = depth {
             let (body, shadow) = UnitModel::render_tumble(
@@ -673,7 +705,10 @@ impl VxlPoseFrameCache {
         {
             return Some(*entry);
         }
-        let vpl = load_vpl(&mut self.vpl, asset_manager);
+        let vpl = self
+            .vpl
+            .get_or_insert_with(|| load_vpl(asset_manager))
+            .as_deref();
         let hd = self.hd;
         let model = image_model(&mut self.image_models, asset_manager, image)
             .model
@@ -771,7 +806,7 @@ impl VxlPoseFrameCache {
                 })
             })
             .collect();
-        let vpl = self.vpl.as_ref().and_then(Option::as_ref);
+        let vpl = self.vpl.as_ref().and_then(Option::as_deref);
         self.gpu
             .encode(device, queue, encoder, [PAGE_SIZE; 2], &passes, vpl);
         for page in self.pages.iter_mut().filter(|page| page.retained) {
@@ -785,26 +820,21 @@ impl VxlPoseFrameCache {
 
     /// [`Self::encode`] alone in a submission, for a test that reads the
     /// pages.
-    #[cfg(test)]
-    pub(crate) fn submit(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        batch: &BatchRenderer,
-    ) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn submit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, batch: &BatchRenderer) {
         let mut encoder = device.create_command_encoder(&Default::default());
         self.encode(device, queue, batch, &mut encoder);
-        queue.submit([encoder.finish()]);
+        let _ = queue.submit([encoder.finish()]);
     }
 
     /// The pixels `entry` names on its page.
-    #[cfg(test)]
-    pub(crate) fn texels(&self, entry: UnitSpriteEntry) -> Vec<u8> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn texels(&self, entry: UnitSpriteEntry) -> Vec<u8> {
         self.entry_pixels(&entry).expect("an entry on a page")
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_test_textures(textures: Vec<BatchTexture>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_test_textures(textures: Vec<BatchTexture>) -> Self {
         Self {
             pages: textures
                 .into_iter()
@@ -818,8 +848,8 @@ impl VxlPoseFrameCache {
     }
 
     /// Exercise production overflow allocation in GPU replay fixtures.
-    #[cfg(test)]
-    pub(crate) fn fill_test_page(&mut self) -> UnitSpriteEntry {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fill_test_page(&mut self) -> UnitSpriteEntry {
         place_sprite(
             &mut self.pages,
             VxlSprite {
@@ -879,6 +909,7 @@ fn write_hd(
     let view = hd_texture.get_or_insert_with(|| {
         device
             .create_texture(&wgpu::TextureDescriptor {
+                texture_binding_view_dimension: None,
                 label: Some("HD art unit pose page"),
                 size: wgpu::Extent3d {
                     width: PAGE_SIZE * 2,
@@ -920,7 +951,7 @@ fn place_image(
     vpl: Option<&VplFile>,
     image: VoxelImage<'_>,
     bounds: Option<[i32; 4]>,
-    pose: Option<(&UnitSpriteKey, PoseTilt)>,
+    pose: Option<(&UnitSpriteKey, PoseTilt, &Arc<UnitModel>)>,
     hd: HdSwitches,
 ) -> Option<UnitSpriteEntry> {
     if !hd.poses
@@ -929,7 +960,7 @@ fn place_image(
         let (size, offset) = image.frame();
         let pixels = PagePixels::Gpu {
             image: admitted,
-            pose: pose.map(|(key, tilt)| (key.clone(), tilt)),
+            pose: pose.map(|(key, tilt, model)| (key.clone(), tilt, Arc::clone(model))),
         };
         return place_on(pages, pixels, size, offset, bounds, false, None);
     }
@@ -975,14 +1006,19 @@ fn place_on(
     }
     // Retain existing page identity: only the last used page of its kind
     // can grow. Earlier entries keep their UVs and page through all later
-    // requests; every retained page holds images, the last one grows.
+    // requests. A retained image goes on the first retained page with room,
+    // so pages emptied by [`VxlPoseFrameCache::release_dropped`] fill again
+    // before a new one is made; a shelf only adds, so no image moves.
     let kind: Vec<usize> = (0..pages.len())
         .filter(|&index| pages[index].retained == retained)
         .collect();
-    let mut slot = kind
-        .iter()
-        .rposition(|&index| retained || pages[index].dirty)
-        .unwrap_or(0);
+    let mut slot = if retained {
+        0
+    } else {
+        kind.iter()
+            .rposition(|&index| pages[index].dirty)
+            .unwrap_or(0)
+    };
     let (page_index, [px, py]) = loop {
         let index = match kind.get(slot) {
             Some(&index) => index,
@@ -1065,6 +1101,9 @@ mod tests {
         let mut key = ground_key(crate::rules::voxel_frame_catalog::VxlLayer::Composite);
         key.type_id = "SHAD".into();
         let rules = Some(&battle.rules);
+        let poses_atlas =
+            crate::render::unit_atlas::UnitAtlas::from_test_entries(Default::default());
+        let source = poses_atlas.images(&assets, rules);
         let mut cached = VxlPoseFrameCache::default();
         let mut original = VxlPoseFrameCache::default();
         let mut depth = Box::new([0; 65536]);
@@ -1072,34 +1111,20 @@ mod tests {
 
         assert!(
             cached
-                .uncached_body(&assets, rules, &key, &mut depth, false)
+                .uncached_body(source, &key, &mut depth, false)
                 .is_none()
         );
-        original.render_live(
-            &assets,
-            rules,
-            &key,
-            None,
-            &mut expected_depth,
-            LivePage::None,
-        );
+        original.render_live(source, &key, None, &mut expected_depth, LivePage::None);
         assert!(depth.iter().any(|&z| z != 0));
         assert!(depth == expected_depth);
         assert_eq!(cached.buffered_draws.atlas, 1);
 
         key.facing = key.facing.wrapping_add(8);
         let clipped = cached
-            .uncached_body(&assets, rules, &key, &mut depth, true)
+            .uncached_body(source, &key, &mut depth, true)
             .unwrap();
         let (reference, _) = original
-            .render_live(
-                &assets,
-                rules,
-                &key,
-                None,
-                &mut expected_depth,
-                LivePage::Frame,
-            )
+            .render_live(source, &key, None, &mut expected_depth, LivePage::Frame)
             .unwrap();
         assert!(depth == expected_depth);
         assert_eq!(clipped.pixel_size, reference.pixel_size);
@@ -1119,7 +1144,7 @@ mod tests {
             tunnel_tilt: None,
             body_facing: 64,
             slope_blend: None,
-            turret_offset: 0,
+            turret_offset: [0; 3],
         })
     }
 
@@ -1143,6 +1168,9 @@ mod tests {
         let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
             return;
         };
+        let poses_atlas =
+            crate::render::unit_atlas::UnitAtlas::from_test_entries(Default::default());
+        let source = poses_atlas.images(&assets, Some(&battle.rules));
         let mut cache = VxlPoseFrameCache::default();
         cache.begin_frame();
         for layer in [
@@ -1152,13 +1180,13 @@ mod tests {
         ] {
             let key = ground_key(layer);
             let first = cache
-                .render(&assets, Some(&battle.rules), &key, ground_pose(0.25), false)
+                .render(source, &key, ground_pose(0.25), false)
                 .unwrap();
             let page = &cache.pages[first.page];
             let allocation = page.shelf;
             let images = page.images.len();
             let repeated = cache
-                .render(&assets, Some(&battle.rules), &key, ground_pose(0.25), false)
+                .render(source, &key, ground_pose(0.25), false)
                 .unwrap();
             assert_same_entry(repeated, first);
             assert_eq!(
@@ -1182,12 +1210,14 @@ mod tests {
             return;
         };
         use crate::rules::voxel_frame_catalog::VxlLayer;
+        let poses_atlas =
+            crate::render::unit_atlas::UnitAtlas::from_test_entries(Default::default());
+        let source = poses_atlas.images(&assets, Some(&battle.rules));
         let mut cache = VxlPoseFrameCache::default();
         cache.begin_frame();
         let first = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &ground_key(VxlLayer::Body),
                 ground_pose(0.25),
                 false,
@@ -1200,8 +1230,7 @@ mod tests {
         );
         let turret = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &ground_key(VxlLayer::Turret),
                 ground_pose(0.25),
                 false,
@@ -1209,8 +1238,7 @@ mod tests {
             .expect("GTNK turret must remain drawable after a full overflow page");
         let barrel = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &ground_key(VxlLayer::Barrel),
                 ground_pose(0.25),
                 false,
@@ -1220,8 +1248,7 @@ mod tests {
         assert_ne!(barrel.page, filled.page);
         let different = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &ground_key(VxlLayer::Body),
                 ground_pose(-0.25),
                 false,
@@ -1233,8 +1260,7 @@ mod tests {
         );
         let repeated = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &ground_key(VxlLayer::Body),
                 ground_pose(0.25),
                 false,
@@ -1242,7 +1268,7 @@ mod tests {
             .unwrap();
         assert_same_entry(repeated, first);
         let page_count = cache.pages.len();
-        let model = cache.models["MTNK"].as_ref().unwrap() as *const UnitModel;
+        let model = Arc::as_ptr(&source.model(&ground_key(VxlLayer::Body)).unwrap());
         cache.begin_frame();
         assert!(cache.unit_poses.is_empty());
         assert_eq!(
@@ -1257,13 +1283,12 @@ mod tests {
                 .all(|page| page.used_rows() == 0 && page.images.is_empty())
         );
         assert_eq!(
-            cache.models["MTNK"].as_ref().unwrap() as *const UnitModel,
+            Arc::as_ptr(&source.model(&ground_key(VxlLayer::Body)).unwrap()),
             model
         );
         let next = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &ground_key(VxlLayer::Body),
                 ground_pose(-0.25),
                 false,
@@ -1273,8 +1298,7 @@ mod tests {
         assert_eq!(next.uv_origin, [0.; 2]);
         let after = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &ground_key(VxlLayer::Body),
                 ground_pose(0.25),
                 false,
@@ -1292,11 +1316,11 @@ mod tests {
             return;
         };
         let down = crate::render::vxl_raster::projectile_voxel_matrix(
-            crate::sim::projectile::ProjectileVelocity::new(0, 0, -1),
+            crate::sim::projectile::ProjectileVelocity::new(0, 0, -1).native(),
         )
         .unwrap();
         let east = crate::render::vxl_raster::projectile_voxel_matrix(
-            crate::sim::projectile::ProjectileVelocity::new(1, 0, 0),
+            crate::sim::projectile::ProjectileVelocity::new(1, 0, 0).native(),
         )
         .unwrap();
         let mut cache = VxlPoseFrameCache::default();
@@ -1441,6 +1465,44 @@ mod tests {
         assert_eq!(cache.pages.iter().map(PosePage::used_rows).sum::<u32>(), 0);
     }
 
+    /// Retained images last until the voxel image cache drops the records
+    /// that name them: a page no remaining record is on is emptied and
+    /// filled again, so a long match's flushes do not add page after page.
+    #[test]
+    fn retained_pages_are_reused_once_their_records_are_dropped() {
+        let full = || VxlSprite {
+            palette_indices: vec![7; (PAGE_SIZE * PAGE_SIZE) as usize],
+            depth: vec![0.0; (PAGE_SIZE * PAGE_SIZE) as usize],
+            width: PAGE_SIZE,
+            height: PAGE_SIZE,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            hd: None,
+        };
+        let mut cache = VxlPoseFrameCache::default();
+        cache.release_dropped(0, Default::default);
+        // Two whole-page records fill two retained pages.
+        let first = place_sprite(&mut cache.pages, full(), None, true).unwrap();
+        let second = place_sprite(&mut cache.pages, full(), None, true).unwrap();
+        assert_eq!((first.page, second.page, cache.pages.len()), (0, 1, 2));
+        // The same generation lets go of nothing: a third page is made.
+        cache.release_dropped(0, || panic!("no drop to look at"));
+        let third = place_sprite(&mut cache.pages, full(), None, true).unwrap();
+        assert_eq!((third.page, cache.pages.len()), (2, 3));
+        // The cache dropped every record but the one on page 1: pages 0 and
+        // 2 take the next images, and page 1 keeps its own.
+        cache.release_dropped(1, || [1].into());
+        let again: Vec<_> = (0..2)
+            .map(|_| {
+                place_sprite(&mut cache.pages, full(), None, true)
+                    .unwrap()
+                    .page
+            })
+            .collect();
+        assert_eq!((again, cache.pages.len()), (vec![0, 2], 3));
+        assert_eq!(cache.pages[1].images.len(), 1);
+    }
+
     #[test]
     fn retail_spy_plane_normal_bank_rasterizes_both_signs_and_keeps_crash_identity() {
         use crate::render::unit_atlas::VxlLayer;
@@ -1465,26 +1527,32 @@ mod tests {
             .object("SPYP")
             .expect("stock Spy Plane type")
             .fly_roll_angle_radians() as f32;
+        let poses_atlas =
+            crate::render::unit_atlas::UnitAtlas::from_test_entries(Default::default());
+        let source = poses_atlas.images(&assets, Some(&battle.rules));
         let mut cache = VxlPoseFrameCache::default();
         cache.begin_frame();
         let positive = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &key,
-                PoseTilt::FlyNormal { pitch: 0.0, roll },
+                PoseTilt::FlyNormal {
+                    pitch: 0.0,
+                    roll,
+                    aircraft_pitch: 0.0,
+                },
                 false,
             )
             .expect("stock SPYP VXL accepts a normal positive bank");
         let positive_texels = pose_texels(&cache, positive);
         let negative = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &key,
                 PoseTilt::FlyNormal {
                     pitch: 0.0,
                     roll: -roll,
+                    aircraft_pitch: 0.0,
                 },
                 false,
             )
@@ -1499,11 +1567,13 @@ mod tests {
         // With pitch zero, the crash arm's X(roll)-then-Y(0) matrix equals
         // normal Y(0)-then-X(roll), but they remain distinct pose identities.
         let crash = cache
-            .render(
-                &assets,
-                Some(&battle.rules),
+.render(
+                source,
                 &key,
-                PoseTilt::Fly([roll, 0.0]),
+                PoseTilt::Fly {
+                    angles: [roll, 0.0],
+                    aircraft_pitch: 0.0,
+                },
                 false,
             )
             .expect("stock SPYP VXL accepts the existing crash pose");
@@ -1512,20 +1582,25 @@ mod tests {
 
         let pitch = 20.0_f32.to_radians();
         let pitched_normal = cache
-            .render(
-                &assets,
-                Some(&battle.rules),
+.render(
+                source,
                 &key,
-                PoseTilt::FlyNormal { pitch, roll },
+                PoseTilt::FlyNormal {
+                    pitch,
+                    roll,
+                    aircraft_pitch: 0.0,
+                },
                 false,
             )
             .expect("stock SPYP VXL accepts a pitched normal-flight matrix");
         let pitched_crash = cache
             .render(
-                &assets,
-                Some(&battle.rules),
+                source,
                 &key,
-                PoseTilt::Fly([roll, pitch]),
+                PoseTilt::Fly {
+                    angles: [roll, pitch],
+                    aircraft_pitch: 0.0,
+                },
                 false,
             )
             .expect("stock SPYP VXL accepts the existing pitched crash matrix");
@@ -1533,6 +1608,38 @@ mod tests {
             pose_texels(&cache, pitched_normal),
             pose_texels(&cache, pitched_crash),
             "normal yaw→pitch→roll and crash yaw→roll→pitch keep their native matrix order"
+        );
+    }
+
+    #[test]
+    fn pose_tilt_key_distinguishes_aircraft_pitch() {
+        let level_fly = PoseTiltKey::from(PoseTilt::Fly {
+            angles: [0.1, 0.2],
+            aircraft_pitch: 0.0,
+        });
+        let pitched_fly = PoseTiltKey::from(PoseTilt::Fly {
+            angles: [0.1, 0.2],
+            aircraft_pitch: 0.3,
+        });
+        assert_ne!(level_fly, pitched_fly);
+
+        let level_normal = PoseTiltKey::from(PoseTilt::FlyNormal {
+            pitch: 0.1,
+            roll: 0.2,
+            aircraft_pitch: 0.0,
+        });
+        let pitched_normal = PoseTiltKey::from(PoseTilt::FlyNormal {
+            pitch: 0.1,
+            roll: 0.2,
+            aircraft_pitch: 0.3,
+        });
+        assert_ne!(level_normal, pitched_normal);
+        assert_eq!(
+            pitched_fly,
+            PoseTiltKey::from(PoseTilt::Fly {
+                angles: [0.1, 0.2],
+                aircraft_pitch: 0.3,
+            })
         );
     }
 

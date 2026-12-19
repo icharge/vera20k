@@ -26,9 +26,7 @@ use crate::sim::native_identity::next_native_runtime_id;
 use crate::sim::particles::ParticleSystemStore;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::ObjectSubstrate;
@@ -46,93 +44,15 @@ use crate::util::native_x87::{
 };
 use glam::IVec3;
 
-/// A Techno's retained ParticleSystem link: `+0x304` the Fire system
-/// FireAt6FF1A7 creates, `+0x308` the Spark system, shared by FireAt6FF1F5
-/// and the Cyborg AI producer6FAEDA, `+0x314` the Railgun system
-/// FireAt6FF26E creates, and a Building's `+0x30C` natural and `+0x320`
-/// destroy-smoke systems. Constructor6F3231 clears them;
-/// PointerExpired707AC2..707AD7 clears an exact match for either control byte.
-/// The system's actual Logic/child lifetime owns expiry, not a Techno timer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct AttachedParticleSystem {
-    system: Option<u64>,
-}
-
-impl crate::util::sparse::SparseDefault for AttachedParticleSystem {
-    fn sparse_default() -> &'static Self {
-        static DEFAULT: std::sync::LazyLock<AttachedParticleSystem> =
-            std::sync::LazyLock::new(AttachedParticleSystem::default);
-        &DEFAULT
-    }
-}
-
-impl AttachedParticleSystem {
-    pub(crate) const fn system(self) -> Option<u64> {
-        self.system
-    }
-
-    /// The native producer stores the constructor result, including NULL.
-    pub(crate) fn bind(&mut self, system: Option<u64>, _: crate::sim::game_entity::NameNote) {
-        self.system = system;
-    }
-
-    pub(crate) fn forget(&mut self) {
-        self.system = None;
-    }
-
-    /// Install a fixture's system.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&mut self, system: Option<u64>) {
-        self.bind(system, crate::sim::game_entity::NameNote::fixture());
-    }
-}
-
-/// The object's damage-Smoke `ParticleSystemClass` (`TechnoClass+0x310`).
-/// The surviving ReceiveDamage postlude creates the system synchronously and
-/// records it here (`maintain_damage_smoke_after_receive`); it
-/// UnInits the system when health recovers above `ConditionYellow`, and
-/// `TechnoClass::PointerExpired` drops the handle when the system expires
-/// ([`Self::forget`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct DamageSmoke {
-    system: Option<u64>,
-}
-
-impl crate::util::sparse::SparseDefault for DamageSmoke {
-    fn sparse_default() -> &'static Self {
-        static DEFAULT: std::sync::LazyLock<DamageSmoke> =
-            std::sync::LazyLock::new(DamageSmoke::default);
-        &DEFAULT
-    }
-}
-
-impl DamageSmoke {
-    /// The live system's stable id.
-    pub(crate) const fn system(self) -> Option<u64> {
-        self.system
-    }
-
-    /// PointerExpired's drop of the expiring system.
-    pub(crate) fn forget(&mut self) {
-        self.system = None;
-    }
-
-    /// Install a fixture's system.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&mut self, system: Option<u64>) {
-        crate::sim::game_entity::NameNote::fixture();
-        self.system = system;
-    }
-}
+pub(crate) use vera20k_sim_world::sim::particles::spawn_state::AttachedParticleSystem;
+pub use vera20k_sim_world::sim::particles::spawn_state::DamageSmoke;
 
 /// Whether the Cyborg spark producer ([`Simulation::update_damage_spark_after_ai`])
 /// admits `entity`, of type `object`, past its first two tests: the type
 /// sparks, and its health ratio is below `[General] ConditionYellow=`. A
 /// steady object's visit asks it too (`world::steady_ai`).
 pub(crate) fn damage_sparks_admit(
-    entity: &crate::sim::game_entity::GameEntity,
+    health: crate::sim::combat::Health,
     object: &crate::rules::object_type::ObjectType,
     rules: &RuleSet,
 ) -> bool {
@@ -146,20 +66,20 @@ pub(crate) fn damage_sparks_admit(
     } else {
         object.emits_damage_spark()
     };
-    sparks && health_below(entity, object, rules.general.condition_yellow)
+    sparks && health_below(health, object, rules.general.condition_yellow)
 }
 
-/// Whether `entity`'s health ratio is below `threshold` as the spark
+/// Whether `health`'s ratio is below `threshold` as the spark
 /// producer compares them: an unordered answer counts as below.
 fn health_below(
-    entity: &crate::sim::game_entity::GameEntity,
+    health: crate::sim::combat::Health,
     object: &crate::rules::object_type::ObjectType,
     threshold: f64,
 ) -> bool {
     use crate::util::native_x87::{MaskedX87Chop53 as X87, MaskedX87Ordering};
     matches!(
         X87::compare(
-            entity.health.ratio(object.strength),
+            health.ratio(object.strength),
             X87::load_f64(NativeF64Bits::from_bits(threshold.to_bits()))
         ),
         MaskedX87Ordering::Less | MaskedX87Ordering::Unordered
@@ -209,21 +129,22 @@ pub(crate) fn update_damage_spark_after_ai(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &Option<ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, core)) = substrate.entities.get_with_core(id) else {
         return;
     };
+    let status = core.status();
+    let health = core.health();
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return;
     };
-    if !damage_sparks_admit(entity, object, rules)
-        || Simulation::damage_particle_owner_height(resolved_terrain, entity) <= -10
+    if !damage_sparks_admit(health, object, rules)
+        || Simulation::damage_particle_owner_height(resolved_terrain, entity, status.on_bridge())
+            <= -10
         || entity.seldom.spark_particle_system.system().is_some()
     {
         return;
@@ -244,14 +165,17 @@ pub(crate) fn update_damage_spark_after_ai(
     if count == 0 {
         return;
     }
-    let threshold = if health_below(entity, object, rules.general.condition_red) {
+    let threshold = if health_below(health, object, rules.general.condition_red) {
         rules.general.condition_red_spark_threshold
     } else {
         rules.general.condition_yellow_spark_threshold
     };
     let offset = damage_particle_offset(object);
-    let origin =
-        crate::sim::movement::ground_pose::object_get_coords(entity, resolved_terrain.as_ref());
+    let origin = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.on_bridge(),
+        resolved_terrain.as_ref(),
+    );
     let coords = IVec3::new(
         origin.x.wrapping_add(offset.x),
         origin.y.wrapping_add(offset.y),
@@ -277,9 +201,7 @@ pub(crate) fn update_damage_spark_after_ai(
         native_unique_ids_slot,
         lifecycle_test_events,
         projectiles,
-        waves,
         resolved_terrain.as_ref(),
-        smudge_grid,
         alpha_shapes,
         selected,
         coords,
@@ -291,7 +213,7 @@ pub(crate) fn update_damage_spark_after_ai(
     );
     if let Some(entity) = substrate.entities.get_mut(id) {
         let note = entity.note_names();
-        entity.seldom.spark_particle_system.bind(system, note);
+        entity.bind_spark_particle_system(system, note);
     }
 }
 
@@ -305,16 +227,18 @@ impl Simulation {
         stable_id: u64,
         rules: &RuleSet,
     ) {
-        let above = substrate.entities.get(stable_id).is_some_and(|entity| {
-            interner
-                .object_type(entity.type_ref(), rules)
-                .is_some_and(|object| {
-                    entity
-                        .health
-                        .compare_ratio(object.strength, rules.general.condition_yellow)
-                        == crate::util::native_x87::MaskedX87Ordering::Greater
-                })
-        });
+        let above = substrate
+            .entities
+            .get_with_core(stable_id)
+            .is_some_and(|(entity, core)| {
+                interner
+                    .object_type(entity.type_ref(), rules)
+                    .is_some_and(|object| {
+                        core.health()
+                            .compare_ratio(object.strength, rules.general.condition_yellow)
+                            == crate::util::native_x87::MaskedX87Ordering::Greater
+                    })
+            });
         if above {
             substrate.retire_attached_damage_smoke(stable_id);
         }
@@ -323,37 +247,62 @@ impl Simulation {
     /// Selfheal6FA75A has an additional Object GetHeight5F5F40 arm after a
     /// non-Greater health comparison. Read retained raw Object XYZ (not the
     /// building's foundation-center coordinate), then the live terrain surface.
+    /// Returns whether the shared health/height tail applied.
     pub(crate) fn retire_damage_smoke_after_self_heal(
         interner: &StringInterner,
         substrate: &mut ObjectSubstrate,
         resolved_terrain: &Option<ResolvedTerrainGrid>,
         stable_id: u64,
         rules: &RuleSet,
-    ) {
-        let retire = substrate.entities.get(stable_id).is_some_and(|entity| {
-            let Some(object) = interner.object_type(entity.type_ref(), rules) else {
-                return false;
-            };
-            if entity
-                .health
-                .compare_ratio(object.strength, rules.general.condition_yellow)
-                == crate::util::native_x87::MaskedX87Ordering::Greater
-            {
-                return true;
-            }
-            Self::damage_particle_owner_height(resolved_terrain, entity) < -10
-        });
-        if retire {
+    ) -> bool {
+        let tail =
+            Self::self_heal_tail_applies(interner, substrate, resolved_terrain, stable_id, rules);
+        if tail {
             substrate.retire_attached_damage_smoke(stable_id);
         }
+        tail
+    }
+
+    /// The `wasDamaged && (Health% > ConditionYellow || GetHeight() < -10)`
+    /// tail shared by the smoke retirement and Phobos' building animation
+    /// refresh. Health is sampled after the heal; callers gate it on the
+    /// pre-heal damage state.
+    pub(crate) fn self_heal_tail_applies(
+        interner: &StringInterner,
+        substrate: &ObjectSubstrate,
+        resolved_terrain: &Option<ResolvedTerrainGrid>,
+        stable_id: u64,
+        rules: &RuleSet,
+    ) -> bool {
+        substrate
+            .entities
+            .get_with_core(stable_id)
+            .is_some_and(|(entity, core)| {
+                let Some(object) = interner.object_type(entity.type_ref(), rules) else {
+                    return false;
+                };
+                core.health()
+                    .compare_ratio(object.strength, rules.general.condition_yellow)
+                    == crate::util::native_x87::MaskedX87Ordering::Greater
+                    || Self::damage_particle_owner_height(
+                        resolved_terrain,
+                        entity,
+                        core.status().on_bridge(),
+                    ) < -10
+            })
     }
     /// Shared original Object5F5F40 adapter for the Smoke, destroy-smoke and
     /// Cyborg Spark gates.
     fn damage_particle_owner_height(
         resolved_terrain: &Option<ResolvedTerrainGrid>,
         entity: &crate::sim::game_entity::GameEntity,
+        on_bridge: bool,
     ) -> i32 {
-        crate::sim::movement::air_movement::current_fly_height(entity, resolved_terrain.as_ref())
+        crate::sim::movement::air_movement::current_fly_height(
+            entity,
+            on_bridge,
+            resolved_terrain.as_ref(),
+        )
     }
 
     /// Spawn a new particle system and return its stable id.
@@ -413,9 +362,7 @@ impl Simulation {
             &mut self.native_unique_ids,
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
-            &mut self.waves,
             self.map.resolved_terrain.as_ref(),
-            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             type_id,
             coords,
@@ -475,9 +422,7 @@ pub(crate) fn spawn_particle_system(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     terrain: Option<&ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     type_id: ParticleSystemTypeId,
     coords: IVec3,
@@ -511,12 +456,7 @@ pub(crate) fn spawn_particle_system(
     // 62DE35..62DE5A: the target pointer and its frozen coordinate are
     // distinct. An owner Techno contributes its current TarCom; without
     // an owner the constructor retains the supplied target itself.
-    let target_ref = owner_entity.map_or(target, |owner| {
-        substrate
-            .entities
-            .get(owner)
-            .and_then(|owner| owner.attack_target.target())
-    });
+    let target_ref = owner_entity.map_or(target, |owner| substrate.entities.attack_target_of(owner));
     // Constructor62DE6D..62DEAF: retain Location - owner GetCoords,
     // not the current type's DamageSmokeOffset. Smoke62ED49 consumes
     // this stored world-lepton displacement; other behaviors retain it.
@@ -543,7 +483,6 @@ pub(crate) fn spawn_particle_system(
     let sys = ParticleSystem {
         stable_id,
         native_unique_id,
-        in_logic_vector: false,
         type_id,
         coords,
         offset,
@@ -580,15 +519,7 @@ pub(crate) fn spawn_particle_system(
     substrate.particle_systems.insert(sys);
     // A presentation system, which no shared store holds, joins neither
     // Logic nor Display here.
-    reveal_particle_system(
-        &mut *substrate,
-        &mut *terrain_objects,
-        &mut *lifecycle_test_events,
-        &mut *projectiles,
-        &mut *waves,
-        smudge_grid,
-        stable_id,
-    );
+    reveal_particle_system(substrate, lifecycle_test_events, stable_id);
     // A system at 0,0,0 gets no glow even where VERA reveals it
     // (`unlimbo_alpha_shape`).
     unlimbo_alpha_shape(
@@ -642,11 +573,9 @@ impl Simulation {
             &mut self.native_unique_ids,
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
-            &mut self.waves,
             &self.effect_anims,
             self.map.resolved_terrain.as_ref(),
             &self.map.shared_cell_dummy,
-            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             type_id,
             coords,
@@ -682,11 +611,9 @@ pub(crate) fn spawn_effect_particle_system(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     effect_anims: &EffectAnims,
     terrain: Option<&ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     type_id: ParticleSystemTypeId,
     coords: IVec3,
@@ -706,9 +633,7 @@ pub(crate) fn spawn_effect_particle_system(
             &mut *native_unique_ids_slot,
             &mut *lifecycle_test_events,
             &mut *projectiles,
-            &mut *waves,
             terrain,
-            smudge_grid,
             &mut *alpha_shapes,
             type_id,
             coords,
@@ -727,9 +652,7 @@ pub(crate) fn spawn_effect_particle_system(
             &mut *native_unique_ids_slot,
             &mut *lifecycle_test_events,
             &mut *projectiles,
-            &mut *waves,
             terrain,
-            smudge_grid,
             &mut *alpha_shapes,
             type_id,
             coords,
@@ -818,14 +741,75 @@ impl Simulation {
     /// walked in the order they were made; one made during the walk waits
     /// for the next frame.
     pub(crate) fn advance_presented_particle_systems(&mut self, rules: &RuleSet) {
-        let walk = self.substrate.particle_systems.take_presented_walk();
+        self.visit_presented_systems(rules, true);
+    }
+
+    pub(super) fn visit_presented_systems(&mut self, rules: &RuleSet, batch: bool) {
+        let _particles = crate::sim::frame_profile::particle_area();
+        let frame = super::smoke::SmokeFrame {
+            terrain: self.map.resolved_terrain.as_ref(),
+            entities: &self.substrate.entities,
+            voxels: &self.substrate.voxel_anims,
+            terrain_objects: &self.terrain_objects,
+            rules,
+            frame: self.session.binary_frame(),
+        };
+        let walk = self
+            .substrate
+            .particle_systems
+            .prepare_presented(&frame, batch);
         if !walk.is_empty() {
             let presentation = begin_presenting_particles(
                 &mut self.substrate.particle_systems,
                 self.map.resolved_terrain.as_ref(),
                 &self.map.shared_cell_dummy,
             );
-            for &id in &walk {
+            for &visit in &walk {
+                let id = match visit {
+                    super::smoke::PresentedVisit::Drift(id) => {
+                        self.substrate.particle_systems.finish_smoke_drift(id);
+                        continue;
+                    }
+                    super::smoke::PresentedVisit::DriftPrune(id) => {
+                        self.substrate
+                            .particle_systems
+                            .finish_smoke_drift_and_prune(id);
+                        continue;
+                    }
+                    super::smoke::PresentedVisit::Emit(id) => {
+                        super::smoke::finish_smoke_emit(
+                            &mut self.substrate,
+                            &mut self.scenario_rng,
+                            &mut self.native_unique_ids,
+                            self.map.resolved_terrain.as_ref(),
+                            &mut self.alpha_shapes,
+                            rules,
+                            id,
+                            false,
+                            false,
+                        );
+                        continue;
+                    }
+                    super::smoke::PresentedVisit::DriftEmit { id, prune } => {
+                        super::smoke::finish_smoke_emit(
+                            &mut self.substrate,
+                            &mut self.scenario_rng,
+                            &mut self.native_unique_ids,
+                            self.map.resolved_terrain.as_ref(),
+                            &mut self.alpha_shapes,
+                            rules,
+                            id,
+                            true,
+                            prune,
+                        );
+                        continue;
+                    }
+                    super::smoke::PresentedVisit::Retire(id) => {
+                        self.substrate.particle_systems.retire_presented(id);
+                        continue;
+                    }
+                    super::smoke::PresentedVisit::Full(id) => id,
+                };
                 super::system_ai::tick_particle_system(
                     self,
                     rules,
@@ -851,9 +835,7 @@ pub(crate) fn trigger_create_particle_system_at_waypoint(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     index: i32,
     waypoint: i32,
@@ -894,9 +876,7 @@ pub(crate) fn trigger_create_particle_system_at_waypoint(
         native_unique_ids_slot,
         lifecycle_test_events,
         projectiles,
-        waves,
         resolved_terrain,
-        smudge_grid,
         alpha_shapes,
         type_id,
         IVec3::new(center.x, center.y, z),
@@ -907,6 +887,25 @@ pub(crate) fn trigger_create_particle_system_at_waypoint(
         rules,
     );
     true
+}
+
+impl ParticleSystemStore {
+    /// This changes the completion byte only. Owner and target links remain valid.
+    fn finish_spawning_in_cell(&mut self, cell: (i16, i16)) {
+        for system in self
+            .systems
+            .values_mut()
+            .chain(self.presented.systems.values_mut())
+        {
+            let at = (
+                crate::util::lepton::lepton_to_cell_packed(system.coords.x),
+                crate::util::lepton::lepton_to_cell_packed(system.coords.y),
+            );
+            if system.alive() && at == cell {
+                system.mark_done_spawning();
+            }
+        }
+    }
 }
 
 impl Simulation {
@@ -922,18 +921,7 @@ impl Simulation {
         let Some(cell) = session.waypoint_cell(waypoint) else {
             return false;
         };
-        let mark = |system: &mut ParticleSystem| {
-            let at = (
-                crate::util::lepton::lepton_to_cell_packed(system.coords.x),
-                crate::util::lepton::lepton_to_cell_packed(system.coords.y),
-            );
-            if system.alive() && at == cell {
-                system.mark_done_spawning();
-            }
-        };
-        let systems = &mut substrate.particle_systems;
-        systems.iter_mut().for_each(|(_, system)| mark(system));
-        systems.presented_systems_mut().for_each(mark);
+        substrate.particle_systems.finish_spawning_in_cell(cell);
         true
     }
 
@@ -955,11 +943,9 @@ impl Simulation {
             &mut self.native_unique_ids,
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
-            &mut self.waves,
             &self.effect_anims,
             &self.map.resolved_terrain,
             &self.map.shared_cell_dummy,
-            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             stable_id,
             state,
@@ -979,65 +965,58 @@ pub(crate) fn maintain_damage_smoke_after_receive(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     effect_anims: &EffectAnims,
     resolved_terrain: &Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     stable_id: u64,
     state: crate::sim::combat::damage::DamageState,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(stable_id) else {
+    let Some((entity, core)) = substrate.entities.get_with_core(stable_id) else {
         return;
     };
-    let Some(object) = interner.object_type(entity.type_ref(), rules) else {
-        return;
-    };
-    let above_yellow = entity
-        .health
-        .compare_ratio(object.strength, rules.general.condition_yellow)
-        == crate::util::native_x87::MaskedX87Ordering::Greater;
-    // A presentation smoke holds the presentation's side of the slot, so
-    // an object whose type changed keeps one smoke, as `+0x310` keeps one.
     let smoking = entity.seldom.damage_smoke_system_id.system().is_some()
         || substrate
             .particle_systems
             .presented_damage_smoke(stable_id)
             .is_some();
-
-    if above_yellow {
-        substrate.retire_attached_damage_smoke(stable_id);
+    let yellow_or_red = matches!(
+        state,
+        crate::sim::combat::damage::DamageState::Yellow
+            | crate::sim::combat::damage::DamageState::Red
+    );
+    if !smoking && !yellow_or_red {
         return;
     }
-
-    if smoking
-        || !matches!(
-            state,
-            crate::sim::combat::damage::DamageState::Yellow
-                | crate::sim::combat::damage::DamageState::Red
-        )
-    {
-        return;
-    }
-
-    let Some((coords, owner_entity, system_types)) =
-        substrate.entities.get(stable_id).and_then(|entity| {
-            let object = interner.object_type(entity.type_ref(), rules)?;
-            let offset = damage_particle_offset(object);
-            let raw = crate::sim::movement::ground_pose::position_world_coord(&entity.position);
-            let coords = IVec3::new(
-                raw.x.wrapping_add(offset.x),
-                raw.y.wrapping_add(offset.y),
-                raw.z.wrapping_add(offset.z),
-            );
-            let smoke = smoke_types_last_first(&object.damage_particle_systems, rules);
-            Some((coords, stable_id, smoke))
-        })
-    else {
+    let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return;
     };
+    let above_yellow = core
+        .health()
+        .compare_ratio(object.strength, rules.general.condition_yellow)
+        == crate::util::native_x87::MaskedX87Ordering::Greater;
+
+    if above_yellow {
+        if smoking {
+            substrate.retire_attached_damage_smoke(stable_id);
+        }
+        return;
+    }
+
+    if smoking || !yellow_or_red {
+        return;
+    }
+
+    let offset = damage_particle_offset(object);
+    let raw = crate::sim::movement::ground_pose::position_world_coord(&entity.position);
+    let coords = IVec3::new(
+        raw.x.wrapping_add(offset.x),
+        raw.y.wrapping_add(offset.y),
+        raw.z.wrapping_add(offset.z),
+    );
+    let owner_entity = stable_id;
+    let system_types = smoke_types_last_first(&object.damage_particle_systems, rules);
     if system_types.is_empty() {
         return;
     }
@@ -1045,9 +1024,14 @@ pub(crate) fn maintain_damage_smoke_after_receive(
     // Original702952..70295F queries height only after the existing-slot,
     // damage-result and nonempty-type-list gates. Strictly greater than-10;
     // a rejected height must consume no selection RNG or constructor ID.
-    if substrate.entities.get(stable_id).is_none_or(|entity| {
-        Simulation::damage_particle_owner_height(resolved_terrain, entity) <= -10
-    }) {
+    if substrate
+        .entities
+        .get_with_status(stable_id)
+        .is_none_or(|(entity, status)| {
+            Simulation::damage_particle_owner_height(resolved_terrain, entity, status.on_bridge())
+                <= -10
+        })
+    {
         return;
     }
     // VERA-only sim-scale deviation ([`Simulation::spawn_effect_particle_system`]):
@@ -1082,9 +1066,7 @@ pub(crate) fn maintain_damage_smoke_after_receive(
             &mut *native_unique_ids_slot,
             &mut *lifecycle_test_events,
             &mut *projectiles,
-            &mut *waves,
             resolved_terrain.as_ref(),
-            smudge_grid,
             &mut *alpha_shapes,
             system_types[selected],
             coords,
@@ -1110,9 +1092,7 @@ pub(crate) fn maintain_damage_smoke_after_receive(
         &mut *native_unique_ids_slot,
         &mut *lifecycle_test_events,
         &mut *projectiles,
-        &mut *waves,
         resolved_terrain.as_ref(),
-        smudge_grid,
         &mut *alpha_shapes,
         system_types[selected],
         coords,
@@ -1127,7 +1107,7 @@ pub(crate) fn maintain_damage_smoke_after_receive(
     if let Some(entity) = substrate.entities.get_mut(stable_id) {
         // A name the pointer-expiry index reads.
         let _ = entity.note_names();
-        entity.seldom.damage_smoke_system_id.system = Some(system_id);
+        entity.seldom.damage_smoke_system_id.attach(system_id);
     }
 }
 
@@ -1147,9 +1127,7 @@ pub(crate) fn construct_natural_particle_system(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &Option<ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     building_id: u64,
     rules: &RuleSet,
@@ -1179,9 +1157,7 @@ pub(crate) fn construct_natural_particle_system(
         native_unique_ids_slot,
         lifecycle_test_events,
         projectiles,
-        waves,
         resolved_terrain.as_ref(),
-        smudge_grid,
         alpha_shapes,
         type_id,
         coords,
@@ -1239,26 +1215,32 @@ pub(crate) fn construct_destroy_smoke(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &Option<ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     building_id: u64,
     rules: &RuleSet,
 ) {
-    let Some((coords, system_types)) = substrate.entities.get(building_id).and_then(|entity| {
-        let object = interner.object_type(entity.type_ref(), rules)?;
-        let smoke = smoke_types_last_first(&object.destroy_particle_systems, rules);
-        if entity
-            .building
-            .destroy_smoke_particle_system
-            .system()
-            .is_some()
-            || smoke.is_empty()
-            || Simulation::damage_particle_owner_height(resolved_terrain, entity) <= -10
-        {
-            return None;
-        }
+    let Some((coords, system_types)) =
+        substrate
+            .entities
+            .get_with_status(building_id)
+            .and_then(|(entity, status)| {
+                let object = interner.object_type(entity.type_ref(), rules)?;
+                let smoke = smoke_types_last_first(&object.destroy_particle_systems, rules);
+                if entity
+                    .building
+                    .destroy_smoke_particle_system
+                    .system()
+                    .is_some()
+                    || smoke.is_empty()
+                    || Simulation::damage_particle_owner_height(
+                        resolved_terrain,
+                        entity,
+                        status.on_bridge(),
+                    ) <= -10
+                {
+                    return None;
+                }
         let location = crate::sim::movement::ground_pose::position_world_coord(&entity.position);
         let offset = object.destroy_smoke_offset;
         let coords = IVec3::new(
@@ -1278,9 +1260,7 @@ pub(crate) fn construct_destroy_smoke(
         native_unique_ids_slot,
         lifecycle_test_events,
         projectiles,
-        waves,
         resolved_terrain.as_ref(),
-        smudge_grid,
         alpha_shapes,
         system_types[pick],
         coords,
@@ -1574,8 +1554,12 @@ mod tests {
             let mut entity = GameEntity::test_default(id, name, "A", 3, 3);
             entity.set_type_ref_for_test(sim.interner.intern(name));
             entity.set_owner_for_test(sim.interner.intern("A"));
-            entity.health.set_for_test(20);
             sim.substrate.entities.insert(entity);
+            sim.substrate
+                .entities
+                .health_mut_for_test(id)
+                .unwrap()
+                .set_for_test(20);
             let before = sim.scenario_rng.logical_state();
             update_damage_spark_after_ai(
                 &mut sim.substrate,
@@ -1585,9 +1569,7 @@ mod tests {
                 &mut sim.native_unique_ids,
                 &mut sim.lifecycle_test_events,
                 &mut sim.projectiles,
-                &mut sim.waves,
                 &sim.map.resolved_terrain,
-                sim.map.smudge_grid.as_ref(),
                 &mut sim.alpha_shapes,
                 id,
                 &rules,
@@ -1620,7 +1602,6 @@ mod tests {
                 GameEntity::test_default(id, "TEST", "A", (x >> 8) as u16, (y >> 8) as u16);
             entity.set_type_ref_for_test(sim.interner.intern("TEST"));
             entity.set_owner_for_test(sim.interner.intern("A"));
-            entity.health.set_for_test(40);
             entity
                 .position
                 .set_sub_x_for_test(SimFixed::from_num(x & 255));
@@ -1628,16 +1609,30 @@ mod tests {
                 .position
                 .set_sub_y_for_test(SimFixed::from_num(y & 255));
             entity.position.set_exact_z_leptons_for_test(Some(z));
-            entity.set_on_bridge(input["on_bridge"].as_bool().unwrap());
+            let on_bridge = input["on_bridge"].as_bool().unwrap();
             let mut cell = test_flat_cell(entity.position.rx(), entity.position.ry());
             cell.level = input["level"].as_u64().unwrap() as u8;
             cell.slope_type = input["slope"].as_u64().unwrap() as u8;
-            *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(8, 8, vec![cell]));
+            sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(8, 8, vec![cell]));
             assert_eq!(
-                Simulation::damage_particle_owner_height(&sim.map.resolved_terrain, &entity),
+                Simulation::damage_particle_owner_height(
+                    &sim.map.resolved_terrain,
+                    &entity,
+                    on_bridge,
+                ),
                 row["output"]["height"].as_i64().unwrap() as i32
             );
             sim.substrate.entities.insert(entity);
+            sim.substrate
+                .entities
+                .health_mut_for_test(id)
+                .unwrap()
+                .set_for_test(40);
+            sim.substrate
+                .entities
+                .status_mut_for_test(id)
+                .unwrap()
+                .set_on_bridge_for_test(on_bridge);
             let before_rng = sim.scenario_rng.logical_state();
             sim.maintain_damage_smoke_after_receive(
                 id,
@@ -1727,9 +1722,7 @@ mod tests {
                 &mut sim.native_unique_ids,
                 &mut sim.lifecycle_test_events,
                 &mut sim.projectiles,
-                &mut sim.waves,
                 sim.map.resolved_terrain.as_ref(),
-                sim.map.smudge_grid.as_ref(),
                 &mut sim.alpha_shapes,
                 ParticleSystemTypeId(0),
                 source,
@@ -1826,9 +1819,7 @@ mod tests {
             &mut sim.native_unique_ids,
             &mut sim.lifecycle_test_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             sim.map.resolved_terrain.as_ref(),
-            sim.map.smudge_grid.as_ref(),
             &mut sim.alpha_shapes,
             ParticleSystemTypeId(0),
             IVec3::ZERO,

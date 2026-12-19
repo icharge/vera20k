@@ -35,7 +35,7 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -48,7 +48,6 @@ use crate::sim::world::Simulation;
 use crate::sim::world::WorldMap;
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::gated::LifecycleTestEvents;
-use crate::sim::world::infantry_can_enter;
 use crate::sim::world::lifecycle::ObjectPlacementScope;
 
 /// Infantry 0x51DAF6..0x51DB44: the action the failed-path receiver requests
@@ -68,7 +67,6 @@ impl Simulation {
     /// both motion bytes then invoke the owner +54C before returning.
     /// Original Stop/callback controls: infantry_deploy_action.json. This
     /// dispatch also preserves Do_Action's zero-health synchronous re-entry.
-    #[cfg(test)]
     pub(crate) fn walk_stop_moving(&mut self, id: u64, rules: &RuleSet) -> Result<(), String> {
         walk_stop_moving(
             self.playfield_bounds(),
@@ -84,7 +82,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -117,7 +115,7 @@ pub(crate) fn walk_stop_moving(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -233,7 +231,7 @@ impl Simulation {
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.sound_events,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     &self.map,
                     &self.ares_firestorm,
@@ -277,7 +275,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.zone_grid.as_ref(),
             &self.map.path_grid,
@@ -318,7 +316,7 @@ pub(crate) fn infantry_stop_driver(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -330,9 +328,9 @@ pub(crate) fn infantry_stop_driver(
     id: u64,
     rules: &RuleSet,
 ) -> Result<(), String> {
-    let actor = substrate
+    let (actor, status) = substrate
         .entities
-        .get(id)
+        .get_with_status(id)
         .ok_or("retired failed-path receiver")?;
     let facts = super::infantry_action::DoActionType::of(&*interner, actor.type_ref(), rules)
         .ok_or("failed-path receiver requires the Infantry type")?;
@@ -345,12 +343,15 @@ pub(crate) fn infantry_stop_driver(
         .infantry
         .as_ref()
         .is_some_and(|infantry| infantry.is_prone());
-    let on_bridge = actor.on_bridge();
+    let on_bridge = status.on_bridge();
     let coord = ground_pose::position_world_coord(&actor.position);
     //0x51DB68..0x51DB7A: the 16-bit facing (+388) becomes an octant through
     //`((facing >> 12) + 1) >> 1 & 7`.
     let direction = i32::from(crate::util::direction_tables::dir_from_facing16(
-        actor.body_facing_current(session.binary_frame()),
+        substrate
+            .entities
+            .body_facing_current(id, session.binary_frame())
+            .unwrap_or(0),
     ));
     let requested = failed_path_requested_action(doing, prone);
     apply_infantry_do_action(
@@ -395,12 +396,13 @@ pub(crate) fn infantry_stop_driver(
     // A Can_Enter_Cell input VERA lacks (a terrain without the owner's
     // speed row) leaves the +6DC byte as it was; the Stop below still runs,
     // as the native call always reaches it.
-    let answer = infantry_can_enter(
+    let answer = crate::sim::world::entry_reads(
         playfield_bounds,
         object_placement_scope_depth,
         &substrate.occupancy,
         &substrate.raw_cell_occupation,
         &substrate.entities,
+        &substrate.slave_managers,
         &*interner,
         terrain_objects,
         session,
@@ -412,6 +414,9 @@ pub(crate) fn infantry_stop_driver(
         resolved_terrain.as_ref(),
         overlays,
         ares_firestorm,
+        rules,
+    )
+    .infantry_can_enter(
         id,
         cell,
         InfantryEntryArgs {
@@ -419,7 +424,6 @@ pub(crate) fn infantry_stop_driver(
             height,
             previous_cell: None,
         },
-        rules,
     );
     let actor = substrate
         .entities
@@ -509,7 +513,7 @@ fn finish_failed_walk_process(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -671,7 +675,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             &self.map,
             &self.ares_firestorm,
@@ -701,7 +705,7 @@ pub(crate) fn finish_failed_walk_tail(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -781,7 +785,7 @@ fn finish_failed_walk_after_receiver(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -918,7 +922,7 @@ fn finish_failed_walk_stop(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -985,7 +989,7 @@ fn finish_exhausted_walk_retry(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -1002,16 +1006,16 @@ fn finish_exhausted_walk_retry(
         .navigation
         .path_runtime_mut()
         .clear_scold_latch(); //75B0A9, even when the guard was zero.
-    let actor = substrate
+    let (actor, status) = substrate
         .entities
-        .get(id)
+        .get_with_status(id)
         .ok_or("retired exhausted Walk actor")?;
     let destination = actor
         .locomotor
         .as_ref()
         .and_then(|loco| loco.walk_destination())
         .unwrap_or(DriveCoord { x: 0, y: 0, z: 0 });
-    if actor.in_playfield()
+    if status.in_playfield()
         && !foot_can_reach_navigation_cell(
             playfield_bounds,
             playfield_size_height,
@@ -1058,10 +1062,7 @@ fn finish_exhausted_walk_retry(
     // setter's notes apply after the target checks below (0x0075B18A..); in
     // retail only a Wasm `DeployAllowed` deploy is among them.
     //75B18A asks a nonnull target's+4C even when3D5 will then be false.
-    let target = substrate
-        .entities
-        .get(id)
-        .and_then(|e| e.attack_target.target());
+    let target = substrate.entities.attack_target_of(id);
     if let Some(target) = target {
         let coordinate = super::navcom::nav_target_coordinate(
             target.into(),
@@ -1072,12 +1073,12 @@ fn finish_exhausted_walk_retry(
             map.resolved_terrain.as_ref(),
             Some((rules, &*interner)),
         )?;
-        let actor = substrate
+        let status = substrate
             .entities
-            .get(id)
+            .status(id)
             .ok_or("retired exhausted Walk actor")?;
-        if actor.in_playfield()
-            && actor.attack_target.target().is_some()
+        if status.in_playfield()
+            && substrate.entities.attack_target_of(id).is_some()
             && !foot_can_reach_navigation_cell(
                 playfield_bounds,
                 playfield_size_height,

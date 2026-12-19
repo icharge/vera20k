@@ -32,7 +32,6 @@ use crate::sim::movement::FacingClass;
 use crate::sim::runtime::{SimResources, SimRuntime};
 use crate::sim::world::{Simulation, display_layers::DisplayLayer};
 use serde_json::Value;
-use std::cell::RefCell;
 use std::collections::HashSet;
 
 fn int(value: &Value) -> i32 {
@@ -305,7 +304,7 @@ fn render_original_body_pixels(
     let owner = sim.intern("PreparedHouse");
     let type_id = sim.intern("E1");
     let actor = &shared["actor"];
-    let mut gi = GameEntity::new_at_frame_zero_for_test(
+    let (mut gi, mut hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         10,
         20,
@@ -324,14 +323,17 @@ fn render_original_body_pixels(
         y: int(&actor["xyz"][1]),
         z: int(&actor["xyz"][2]),
     });
-    gi.lifecycle
-        .set_in_limbo_for_test(actor["limbo"].as_bool().unwrap());
-    gi.lifecycle
-        .set_object_alive_for_test(actor["alive"].as_bool().unwrap());
     gi.mission_leaf
         .set_infantry_doing_verified(int(&actor["doing"]))
         .unwrap();
-    sim.entities_mut_for_test().insert(gi);
+    let status = hot.status_mut_for_test();
+    status
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(actor["limbo"].as_bool().unwrap());
+    status
+        .lifecycle_mut_for_test()
+        .set_object_alive_for_test(actor["alive"].as_bool().unwrap());
+    sim.entities_mut_for_test().insert_pair((gi, hot));
     sim.submit_object_display_for_test(1, DisplayLayer::GROUND);
     let order = NativeDisplayOrder::from_world(&sim, None);
     let resources = SimResources::new(rules);
@@ -401,6 +403,7 @@ fn render_original_body_pixels(
             &gpu.queue,
             &batch,
             sim.entities(),
+            false,
             &assets,
             &palette,
             "tem",
@@ -487,9 +490,13 @@ fn render_original_body_pixels(
                 batch.write_camera(&gpu.queue, view);
             }
             let gi = runtime.simulation.entity_mut_for_test(1).unwrap();
-            gi.berserk
+            gi.berserk_mut()
                 .set_active_for_test(input["berserk"].as_bool().unwrap());
-            gi.body_facing = FacingClass::new(int(&input["facing"]) as u16, 0);
+            *runtime
+                .simulation
+                .entities_mut_for_test()
+                .body_facing_mut_for_test(1)
+                .unwrap() = FacingClass::new(int(&input["facing"]) as u16, 0);
             let sim = &runtime.simulation;
             let gi = sim.entities().get(1).unwrap();
             let presented = crate::app::presentation::frame::PresentationFrame::capture(
@@ -508,7 +515,9 @@ fn render_original_body_pixels(
                 .unwrap();
             let frame = u16::try_from(animation::resolve_shp_frame(
                 record,
-                gi.body_facing_byte(sim.session().binary_frame()),
+                sim.entities()
+                    .body_facing_byte(1, sim.session().binary_frame())
+                    .unwrap(),
                 int(&actor["stage"]),
             ))
             .unwrap();
@@ -581,9 +590,6 @@ fn render_original_body_pixels(
             assert_eq!(gradient, int(&body["gradient"]) as u32);
             let mut objects = PlannedObjects::default();
             if production {
-                let voxel_images =
-                    RefCell::new(crate::render::voxel_image_cache::VoxelImageCache::default());
-                let zshape_skips = std::cell::RefCell::default();
                 build_shp_instances_from_inputs(
                     &ShpInputs {
                         motion: None,
@@ -593,8 +599,6 @@ fn render_original_body_pixels(
                         atlas: Some(&atlas),
                         overlay_atlas: None,
                         unit_atlas: None,
-                        voxel_images: &voxel_images,
-                        zshape_skips: &zshape_skips,
                         depth_tested_images: None,
                         camera: view.camera_pos,
                         render_size: size,
@@ -610,7 +614,6 @@ fn render_original_body_pixels(
                         lighting: &light_grid,
                         house_colors: &house_colors,
                         building_zshape: None,
-                        model_frame: None,
                     },
                     &mut objects,
                     &order,

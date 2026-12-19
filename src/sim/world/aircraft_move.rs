@@ -14,8 +14,6 @@ use crate::sim::components::NavTargetRef;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::MissionType;
-use crate::sim::movement::foot_mark::foot_mark_put;
-use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::{ground_pose, motion_query, nav_target_coordinate};
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
@@ -24,9 +22,7 @@ use crate::sim::passenger::add_cargo_members;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
-use crate::sim::team_script_vm::member_team_is_moving_outside_playfield;
-use crate::sim::team_script_vm::team_assign_mission_target;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::aircraft_fire_location::aircraft_cell_free_for_landing;
@@ -111,13 +107,14 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &self.substrate.entities,
+            &self.substrate.spawn_managers,
             &self.substrate.voxel_anims,
             &self.interner,
             &self.terrain_objects,
             &self.session,
             self.object_placement_scope.depth(),
             &mut self.scenario_rng,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             self.map.zone_grid.as_ref(),
             self.map.resolved_terrain.as_ref(),
             self.map.overlay_grid.as_ref(),
@@ -146,13 +143,14 @@ pub(crate) fn aircraft_find_attack_cell(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
     object_placement_scope_depth: u32,
     rng: &mut SimRng,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     zone_grid: Option<&ZoneGrid>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -162,10 +160,9 @@ pub(crate) fn aircraft_find_attack_cell(
 ) -> Option<NavTargetRef> {
     let target = target?;
     if object_placement_scope_active(object_placement_scope_depth)
-        || member_team_is_moving_outside_playfield(
+        || teams.member_team_is_moving_outside_playfield(
             playfield_bounds,
             session,
-            teams,
             resolved_terrain,
             id,
         )
@@ -183,6 +180,7 @@ pub(crate) fn aircraft_find_attack_cell(
         occupancy,
         raw_occupation,
         entities,
+        spawn_managers,
         voxel_anims,
         interner,
         terrain_objects,
@@ -209,6 +207,7 @@ pub(crate) fn aircraft_find_attack_cell(
             playfield_bounds,
             occupancy,
             entities,
+            spawn_managers,
             interner,
             resolved_terrain,
             id,
@@ -259,6 +258,7 @@ pub(crate) fn aircraft_find_attack_cell(
                     occupancy,
                     raw_occupation,
                     entities,
+                    spawn_managers,
                     voxel_anims,
                     interner,
                     terrain_objects,
@@ -273,6 +273,7 @@ pub(crate) fn aircraft_find_attack_cell(
                     playfield_bounds,
                     occupancy,
                     entities,
+                    spawn_managers,
                     interner,
                     resolved_terrain,
                     id,
@@ -345,6 +346,7 @@ pub(crate) fn aircraft_nav_cell_free(
     playfield_bounds: Option<PlayfieldBounds>,
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -366,6 +368,7 @@ pub(crate) fn aircraft_nav_cell_free(
         playfield_bounds,
         occupancy,
         entities,
+        spawn_managers,
         interner,
         terrain,
         id,
@@ -467,6 +470,7 @@ impl move_mission::MoveHost for WorldMove<'_> {
             self.sim.playfield_bounds(),
             &self.sim.substrate.occupancy,
             &self.sim.substrate.entities,
+            &self.sim.substrate.spawn_managers,
             &self.sim.substrate.voxel_anims,
             &self.sim.interner,
             &self.sim.terrain_objects,
@@ -484,6 +488,74 @@ impl move_mission::MoveHost for WorldMove<'_> {
             self.id,
             MissionType::Move,
         )
+    }
+
+    /// Phobos `AircraftClass_Mission_Move_SmoothMoving` (`0x4168C7`,
+    /// `0x416A0A`, `Ext/Aircraft/Hooks.cpp`): within
+    /// `max(SlowdownDistance / 2, turning radius)` of the NavCom, try the
+    /// next planning node; when none is queued, enter idle unless an
+    /// AreaGuard mission waits. Returns true when the hook handled the visit.
+    fn smooth_move(&mut self) -> bool {
+        let Some((entity, core, mission)) = self
+            .sim
+            .substrate
+            .entities
+            .get_with_core_and_mission(self.id)
+        else {
+            return false;
+        };
+        let Some(object) = self.sim.interner.object_type(entity.type_ref(), self.rules) else {
+            return false;
+        };
+        let extended =
+            object.extended_aircraft_missions(self.rules.general.extended_aircraft_missions);
+        if !object.airport_bound
+            || !object.extended_aircraft_smooth_moving(extended)
+            || entity.seldom.airstrike.is_linked()
+            || entity.is_mission_only()
+            || self.sim.team_script_vm.team_of(self.id).is_some()
+        {
+            return false;
+        }
+        let Some(nav) = self.nav() else {
+            return false;
+        };
+        let Some(target) = nav_target_coordinate(
+            nav,
+            Some(self.id),
+            &self.sim.substrate.entities,
+            &self.sim.substrate.voxel_anims,
+            &self.sim.terrain_objects,
+            self.sim.map.resolved_terrain.as_ref(),
+            Some((self.rules, &self.sim.interner)),
+        )
+        .ok() else {
+            return false;
+        };
+        let some = crate::sim::movement::ground_pose::position_world_coord(&entity.position);
+        let distance = crate::sim::cell_kernel::native_xy_distance(
+            target.x.wrapping_sub(some.x),
+            target.y.wrapping_sub(some.y),
+        );
+        // Phobos `GetTurningRadius`: Speed / abs(ROT in radians), ROT read
+        // from PrimaryFacing's raw word (2π/65536 per unit).
+        let rot =
+            f64::from(core.body_facing().rot_per_frame() as i16) * std::f64::consts::TAU / 65536.0;
+        let speed = f64::from(object.speed);
+        let turning_radius = if rot.abs() > 1e-10 {
+            (speed / rot.abs()) as i32
+        } else {
+            0
+        };
+        let threshold = (object.slowdown_distance / 2).max(turning_radius);
+        if distance > threshold {
+            return false;
+        }
+        let area_guard_queued = mission.queued().known() == Some(MissionType::AreaGuard);
+        if !self.sim.planning_start_actor(self.id, self.rules) && !area_guard_queued {
+            enter_idle_mode_for(self.sim, self.id, self.rules, &mut self.effects);
+        }
+        true
     }
 }
 
@@ -561,20 +633,19 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
         // `0x00416EE4..0x00416EF5` rereads the team and the NavCom after the
         // destination setter.
         if let Some(team) = self.sim.team_script_vm.team_of(self.id) {
-            let target = self
-                .nav()
-                .map(|nav| crate::sim::combat::TargetKind::from(nav).into());
-            team_assign_mission_target(
-                self.sim.playfield_bounds(),
+            let target = self.nav().map(crate::sim::combat::TargetKind::from);
+            let playfield_bounds = self.sim.playfield_bounds();
+            self.sim.team_script_vm.team_assign_mission_target(
+                playfield_bounds,
                 &self.sim.substrate.occupancy,
                 &mut self.sim.substrate.entities,
+                &self.sim.substrate.miners,
                 &mut self.sim.substrate.call_follow_ups,
                 &self.sim.substrate.voxel_anims,
                 &self.sim.interner,
                 &self.sim.terrain_objects,
                 &self.sim.session,
                 &self.sim.house_alliances,
-                &mut self.sim.team_script_vm,
                 &self.sim.houses,
                 self.sim.map.resolved_terrain.as_ref(),
                 self.sim.map.overlay_grid.as_ref(),
@@ -624,6 +695,7 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
             &self.sim.substrate.occupancy,
             &self.sim.substrate.raw_cell_occupation,
             &self.sim.substrate.entities,
+            &self.sim.substrate.spawn_managers,
             &self.sim.substrate.voxel_anims,
             &self.sim.interner,
             &self.sim.terrain_objects,
@@ -682,46 +754,16 @@ impl crate::sim::aircraft::carryall::CarryallMoveHost for WorldMove<'_> {
             .substrate
             .entities
             .get(self.id)
-            .is_some_and(|entity| entity.pending_entry.get().is_some())
+            .is_some_and(|entity| entity.pending_entry().is_some())
     }
 
     fn mark(&mut self, down: bool) {
         if down {
-            foot_mark_put(
-                self.sim.playfield_bounds(),
-                self.sim.object_placement_scope_depth(),
-                &mut self.sim.substrate,
-                &self.sim.interner,
-                &self.sim.session,
-                &self.sim.fog,
-                &mut self.sim.lifecycle_test_events,
-                &mut self.sim.houses,
-                &mut self.sim.map.zone_grid,
-                &mut self.sim.map.path_grid,
-                &self.sim.map.structure_navigation_cells,
-                &mut self.sim.map.resolved_terrain,
-                &mut self.sim.map.overlay_grid,
-                &mut self.sim.power_states,
-                &self.sim.trigger_runtime,
-                self.id,
-                self.rules,
-                Some(self.rules.overlay_registry()),
-            );
+            self.sim
+                .foot_mark_put(self.id, self.rules, Some(self.rules.overlay_registry()));
         } else {
-            foot_mark_remove(
-                self.sim.playfield_bounds(),
-                &mut self.sim.substrate,
-                &self.sim.interner,
-                &mut self.sim.lifecycle_test_events,
-                &mut self.sim.map.zone_grid,
-                &mut self.sim.map.path_grid,
-                &self.sim.map.structure_navigation_cells,
-                &mut self.sim.map.resolved_terrain,
-                &mut self.sim.map.overlay_grid,
-                self.id,
-                self.rules,
-                Some(self.rules.overlay_registry()),
-            );
+            self.sim
+                .foot_mark_remove(self.id, self.rules, Some(self.rules.overlay_registry()));
         }
     }
 

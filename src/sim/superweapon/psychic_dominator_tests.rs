@@ -219,7 +219,6 @@ fn retail_process_steps_match_native() {
                 &mut sim.lifecycle_test_events,
                 &mut sim.sound_events,
                 &mut sim.projectiles,
-                &mut sim.waves,
                 &mut sim.map.resolved_terrain,
                 &sim.map.shared_cell_dummy,
                 &mut sim.map.overlay_grid,
@@ -239,7 +238,7 @@ fn retail_process_steps_match_native() {
                 .current_frame = stage;
             anim
         });
-        *sim.psychic_dominator =
+        sim.psychic_dominator =
             PsychicDominatorState::for_test(status, ORACLE_CELL, Some(americans), anim);
         let (target, current) = pair(&row["ambient"]);
         sim.session
@@ -258,7 +257,7 @@ fn retail_process_steps_match_native() {
             &mut crate::sim::world::FrameEffects::default(),
         );
 
-        let state = *sim.psychic_dominator;
+        let state = sim.psychic_dominator;
         assert_eq!(i32::from(state.status_number()), status_after, "{row}");
         let (x, y) = pair(&row["coords_after"]);
         assert_eq!(state.cell(), (x as i16, y as i16), "{row}");
@@ -337,12 +336,12 @@ fn update_lighting_matches_native() {
         sim.session
             .lighting_mut()
             .set_nuke_flash_for_test(int(&row["nuke"]), 0, 30);
-        *sim.lightning_storm = if row["storm"].as_bool().unwrap() {
+        sim.lightning_storm = if row["storm"].as_bool().unwrap() {
             LightningStorm::raging_for_test(owner, (10, 10))
         } else {
             LightningStorm::default()
         };
-        *sim.psychic_dominator =
+        sim.psychic_dominator =
             PsychicDominatorState::for_test(psydom, ORACLE_CELL, Some(owner), None);
         let lighting_before = global_lighting_events(&sim);
 
@@ -411,7 +410,7 @@ fn ambient_step_matches_native() {
         let (start, duration) = pair(&row["timer"]);
         lighting.set_transition_timer_for_test(CdTimer::from_raw(start, duration));
         let psydom = u8::try_from(int(&row["psydom"])).unwrap();
-        *sim.psychic_dominator =
+        sim.psychic_dominator =
             PsychicDominatorState::for_test(psydom, ORACLE_CELL, Some(owner), None);
         let lighting_before = global_lighting_events(&sim);
 
@@ -520,7 +519,7 @@ fn retail_computer_dominator_sends_its_captives_hunting() {
     }
     for id in [tank, gi] {
         assert_eq!(owner_name(&sim, id), "Russians");
-        let mission = sim.substrate.entities.get(id).unwrap().mission.clone();
+        let mission = sim.substrate.entities.mission(id).unwrap();
         assert!(
             [mission.current().known(), mission.queued().known()]
                 .contains(&Some(MissionType::Hunt)),

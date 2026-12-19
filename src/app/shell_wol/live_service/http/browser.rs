@@ -49,17 +49,19 @@ pub(super) async fn delay(ms: u32) {
 /// Fetch errors can include URLs or server text. Keep only the existing
 /// numeric failure consumed by the caller.
 async fn reply(promise: js_sys::Promise) -> Result<(u16, String), RequestFailure> {
-    let value = JsFuture::from(promise)
-        .await
-        .map_err(|_| RequestFailure::Status(0))?;
+    answer(JsFuture::from(promise).await)
+}
+
+fn answer(settled: Result<JsValue, JsValue>) -> Result<(u16, String), RequestFailure> {
+    let value = settled.map_err(|_| RequestFailure::Status(0))?;
     let encoded = value.as_string().ok_or(RequestFailure::Status(0))?;
     serde_json::from_str(&encoded).map_err(|_| RequestFailure::Status(0))
 }
 
 /// The sign-in page can ask for public stats before anyone has a session.
-pub(in crate::app::shell_wol) async fn browser_stats()
--> anyhow::Result<crate::app::shell_wol::login_info::LobbyStats> {
-    use crate::app::shell_wol::login_info::{MAX_STATS_BYTES, STATS_PATH};
+pub async fn browser_stats()
+-> anyhow::Result<crate::app::services_protocol::LobbyStats> {
+    use crate::app::services_protocol::{MAX_STATS_BYTES, STATS_PATH};
     let owner = RequestOwner::new(None)?;
     let (status, body) = reply(fetch(
         owner.0,
@@ -85,17 +87,39 @@ impl Client {
             return Err(RequestFailure::Status(0));
         }
         let body = body.map(Value::to_string);
-        let headers =
-            (path == "/v1/sessions").then(|| json!(sign_in_headers(&self.changes)).to_string());
-        let (status, body) = reply(fetch(
-            self.browser,
-            path,
-            self.token.as_deref(),
-            body.as_deref(),
-            MAX_BODY_BYTES as u32,
-            headers.as_deref(),
-        ))
-        .await?;
+        let sign_in = path == "/v1/sessions";
+        let send = |running_mod: &str| {
+            let headers = sign_in.then(|| {
+                json!(sign_in_headers(
+                    &self.build_version,
+                    &self.changes,
+                    running_mod
+                ))
+                .to_string()
+            });
+            fetch(
+                self.browser,
+                path,
+                self.token.as_deref(),
+                body.as_deref(),
+                MAX_BODY_BYTES as u32,
+                headers.as_deref(),
+            )
+        };
+        let mut settled = JsFuture::from(send(&self.running_mod)).await;
+        if settled.is_err()
+            && sign_in
+            && !self.running_mod.is_empty()
+            && !self.stopping.load(Ordering::Acquire)
+        {
+            // A gateway older than Vera-Mod refuses the header in the
+            // browser's preflight, before any lobby sees the sign-in, and the
+            // fetch fails with no answer. Signing in once more without it
+            // keeps a modded browser game online, as one running no mod
+            // (docs/en/lobby-protocol.md "Mod rooms").
+            settled = JsFuture::from(send("")).await;
+        }
+        let (status, body) = answer(settled)?;
         if self.stopping.load(Ordering::Acquire) {
             return Err(RequestFailure::Status(0));
         }
@@ -107,6 +131,7 @@ impl Client {
 }
 
 pub(in crate::app::shell_wol::live_service) fn start(
+    build_version: String,
     input: Receiver<Request>,
     output: Sender<Response>,
     stopping: Arc<AtomicBool>,
@@ -114,7 +139,7 @@ pub(in crate::app::shell_wol::live_service) fn start(
 ) -> anyhow::Result<RequestOwner> {
     let owner = RequestOwner::new(service_url)?;
     let id = owner.0;
-    let client = Client::new(Arc::clone(&stopping), id);
+    let client = Client::new(Arc::clone(&stopping), build_version, id);
     let (jobs, translations) = std::sync::mpsc::channel::<TranslateJob>();
     let mut translator = client.sibling();
     let translated = output.clone();

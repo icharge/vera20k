@@ -19,18 +19,12 @@ fn deployed_move_matches_native_action_navigation_timer_and_rng() {
         let now = sim.session.binary_frame();
         sim.substrate
             .entities
-            .get_mut(id)
+            .mission_mut_for_test(id)
             .unwrap()
-            .mission
             .write_dispatch_epilogue(now as i32, 0);
         dispatch_foot_mission(&mut sim, id, &rules, &mut Default::default()).unwrap();
         assert_eq!(
-            sim.substrate
-                .entities
-                .get(id)
-                .unwrap()
-                .mission
-                .dispatch_timer(),
+            sim.substrate.entities.mission(id).unwrap().dispatch_timer(),
             MissionDispatchTimer::from_raw(
                 now as i32,
                 row["return_signed"].as_i64().unwrap() as i32

@@ -1,9 +1,10 @@
-//! The browser build's picture budget: the sprite atlas's picture pages
+//! The picture budget of the browser and Android builds (the
+//! `picture_budget` cfg, build.rs): the sprite atlas's picture pages
 //! (`render::picture_atlas`, `render::picture_zoom`) within a fixed number of
 //! GPU bytes, however long the match runs. A phone's tab counts its WebGL
-//! textures towards its memory limit, and a match keeps showing new object
-//! types and house colours, whose picture frames were added on pages of
-//! their own and never freed.
+//! textures towards its memory limit, as a phone app does its GPU memory,
+//! and a match keeps showing new object types and house colours, whose
+//! picture frames were added on pages of their own and never freed.
 //!
 //! The pages are a pool of fixed-size pages ([`PAGE_SIDE`] texels square,
 //! one texel a game pixel, with the zoom-out mip level), each with a house
@@ -37,10 +38,7 @@
 
 // The host builds this module only for its tests, which take the
 // bookkeeping without the GPU side.
-#![cfg_attr(
-    not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")),
-    allow(dead_code)
-)]
+#![cfg_attr(not(picture_budget), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -50,9 +48,8 @@ use super::{PictureFramePlace, ShpSpriteEntry, ShpSpriteKey};
 use crate::render::picture_atlas::{PAGE_GAP, PictureFile, PictureFrameId, ZOOM_OUT_LEVELS};
 use crate::render::picture_stream::{Shelf, tile_extent};
 
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 use {
-    super::SpriteAtlasPage,
     crate::render::batch::{BatchRenderer, BatchTexture},
     crate::render::picture_atlas::{PageSprite, PictureBytes, PicturePage},
     crate::render::picture_zoom::PictureHdPage,
@@ -66,9 +63,11 @@ use {
 /// five or six pages, which the screen of a phone at one render pixel per
 /// CSS pixel draws from. Safari on iOS and iPadOS closes a tab near 1.5 GiB,
 /// and wasm and GPU memory share it.
+#[cfg(any(test, not(target_os = "android")))]
 const SMALL_BUDGET_MB: u64 = 160;
 /// On other phones and tablets: twice the pages, so a battle's many types
 /// and house colours stay on them.
+#[cfg(any(test, not(target_os = "android")))]
 const MOBILE_BUDGET_MB: u64 = 320;
 /// On a desktop browser, or a device that says it has 8 GiB or more
 /// (`navigator.deviceMemory` reports at most 8): the frames of a long
@@ -77,7 +76,7 @@ const LARGE_BUDGET_MB: u64 = 512;
 /// A page's side in texels (game pixels): 24 MiB without a house layer,
 /// 34 MiB with one (mips and index plane included), so an eviction frees a
 /// small part of the budget. A larger frame draws nothing.
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 const PAGE_SIDE: u32 = crate::render::picture_atlas::BROWSER_PAGE_SIDE;
 /// A page's mip levels: one texel a game pixel and the zoom-out level
 /// (`picture_atlas::page_levels(1)`).
@@ -85,12 +84,12 @@ const LEVELS: u32 = 1 + ZOOM_OUT_LEVELS;
 /// Texel bytes of frames drawn in again a frame, and the time their reads
 /// may take: past either, the frames still asked for wait for the next
 /// frame. One file is always read.
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 const UPLOAD_BYTES_PER_FRAME: u64 = 8 << 20;
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 const SERVICE_TIME: Duration = Duration::from_millis(4);
 /// Frames between two summaries in the log.
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 const SUMMARY_FRAMES: u64 = 600;
 /// Frames of a file read ahead past the last one asked for: an animation
 /// draws them next, and the read decodes the file a frame at a time from
@@ -152,9 +151,22 @@ pub(super) fn budget_bytes() -> u64 {
     megabytes << 20
 }
 
+/// The budget in bytes on an Android app: a desktop browser's. The
+/// app has its own memory limit, larger than a tab's, and its GPU memory
+/// counts towards it, so the pictures of a long match stay within it
+/// instead of growing with every new type and house colour.
+#[cfg(all(picture_budget, target_os = "android"))]
+pub(super) fn budget_bytes() -> u64 {
+    log::info!(
+        "Picture budget: {LARGE_BUDGET_MB} MiB of picture pages {PAGE_SIDE}x{PAGE_SIDE} texels (a phone app)"
+    );
+    LARGE_BUDGET_MB << 20
+}
+
 /// Whether the browser with user agent `agent` and `touch_points` touch
 /// points runs on iOS or iPadOS, and whether it is a phone or tablet at all.
 /// iPadOS Safari names itself a Mac by default; a Mac has no touch points.
+#[cfg(any(test, not(target_os = "android")))]
 fn device_kind(agent: &str, touch_points: f64) -> (bool, bool) {
     let ios = ["iPhone", "iPad", "iPod"]
         .iter()
@@ -170,6 +182,7 @@ fn device_kind(agent: &str, touch_points: f64) -> (bool, bool) {
 /// 1.5 GiB, and reports no memory); 8 GiB or more, or a desktop browser,
 /// [`LARGE_BUDGET_MB`]; a phone or tablet that says 4 GiB or less
 /// [`SMALL_BUDGET_MB`]; any other [`MOBILE_BUDGET_MB`].
+#[cfg(any(test, not(target_os = "android")))]
 fn device_budget_mb(ios: bool, mobile: bool, memory: Option<f64>) -> (u64, &'static str) {
     if ios {
         (SMALL_BUDGET_MB, "an iPhone or iPad")
@@ -178,7 +191,10 @@ fn device_budget_mb(ios: bool, mobile: bool, memory: Option<f64>) -> (u64, &'sta
     } else if !mobile {
         (LARGE_BUDGET_MB, "a desktop browser")
     } else if memory.is_some_and(|gib| gib <= 4.0) {
-        (SMALL_BUDGET_MB, "a phone or tablet with 4 GiB or less of memory")
+        (
+            SMALL_BUDGET_MB,
+            "a phone or tablet with 4 GiB or less of memory",
+        )
     } else {
         (MOBILE_BUDGET_MB, "a phone or tablet")
     }
@@ -433,7 +449,7 @@ struct Stats {
     /// Frames not asked for that a read brought in with those asked for.
     read_ahead: u64,
     reads: u64,
-    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(picture_budget)]
     read_time: Duration,
     emptied: u64,
     evicted: u64,
@@ -456,15 +472,15 @@ struct Resident {
 
 /// The sprite atlas parts the budget changes: its pages, which of them are
 /// RGBA pages, its entries and its picture frames' places.
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 pub(super) struct AtlasParts<'a> {
-    pub pages: &'a mut Vec<SpriteAtlasPage>,
+    pub pages: &'a mut Vec<BatchTexture>,
     pub picture_pages: &'a mut HashSet<usize>,
     pub entries: &'a mut HashMap<ShpSpriteKey, ShpSpriteEntry>,
     pub frames: &'a mut HashMap<PictureFrameId, Option<PictureFramePlace>>,
 }
 
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 pub(super) struct Gpu<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
@@ -497,15 +513,15 @@ pub(super) struct PictureBudget {
     starved: u64,
     stats: Stats,
     /// Each frame's file, to draw it again from.
-    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(picture_budget)]
     sources: HashMap<PictureFile, (PictureBytes, Option<[u32; 2]>)>,
     /// The textures of each pool page.
-    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(picture_budget)]
     gpu: Vec<Option<PictureHdPage>>,
-    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(picture_budget)]
     blank_texture: Option<BatchTexture>,
     /// Files whose frames could not be drawn again, logged.
-    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    #[cfg(picture_budget)]
     told_failed: HashSet<String>,
 }
 
@@ -525,13 +541,13 @@ impl PictureBudget {
             frame: 0,
             starved: 0,
             stats: Stats::default(),
-            #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+            #[cfg(picture_budget)]
             sources: HashMap::new(),
-            #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+            #[cfg(picture_budget)]
             gpu: Vec::new(),
-            #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+            #[cfg(picture_budget)]
             blank_texture: None,
-            #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+            #[cfg(picture_budget)]
             told_failed: HashSet::new(),
         }
     }
@@ -877,7 +893,7 @@ impl PictureBudget {
     }
 }
 
-#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(picture_budget)]
 impl PictureBudget {
     /// Draw `file`'s frames again from `bytes`, shrunk to `canvas`.
     pub(super) fn add_source(
@@ -890,8 +906,9 @@ impl PictureBudget {
     }
 
     /// Take new frame `id` on `canvas`, drawn as `sprite`: on a page while
-    /// the budget has room, else on the blank page until it is drawn. Its
-    /// place, or None when it draws nothing (larger than a page, or no
+    /// the budget has room, else on the blank page until it is drawn. Returns
+    /// its place and the exact GPU texel bytes uploaded (0 when placed on the
+    /// blank page), or None when it draws nothing (larger than a page, or no
     /// atlas page is left for the blank one).
     pub(super) fn add_frame(
         &mut self,
@@ -900,7 +917,7 @@ impl PictureBudget {
         id: &PictureFrameId,
         canvas: [u32; 2],
         sprite: &PageSprite,
-    ) -> Option<PictureFramePlace> {
+    ) -> Option<(PictureFramePlace, u64)> {
         if !self.pool.fits(tile_extent(sprite.size)) {
             let side = self.pool.side - 2 * PAGE_GAP;
             log::warn!(
@@ -928,12 +945,14 @@ impl PictureBudget {
             origin: sprite.origin,
             size: sprite.size,
         };
-        if let Some((_, resident)) = self.upload(gpu, atlas, slot, sprite, true) {
+        let mut uploaded = 0u64;
+        if let Some((bytes, resident)) = self.upload(gpu, atlas, slot, sprite, true) {
             place.page = resident.page;
             place.uv_origin = resident.uv_origin;
             place.uv_size = resident.uv_size;
+            uploaded = bytes;
         }
-        Some(place)
+        Some((place, uploaded))
     }
 
     /// The frame's hook, before the world's instances are built: draw the
@@ -1099,9 +1118,7 @@ impl PictureBudget {
         // (`sprite_source.wgsl`).
         let texture =
             PictureHdPage::empty_with(gpu.device, 2, 1, false).texture(gpu.device, gpu.batch);
-        atlas.pages.push(SpriteAtlasPage {
-            texture: texture.clone(),
-        });
+        atlas.pages.push(texture.clone());
         atlas.picture_pages.insert(index);
         self.blank_texture = Some(texture);
         self.blank = Some(byte);
@@ -1133,7 +1150,7 @@ impl PictureBudget {
             {
                 *textures = None;
             }
-            atlas.pages[atlas_page].texture = blank_texture.clone();
+            atlas.pages[atlas_page] = blank_texture.clone();
         }
         let (page, at) = placement.place?;
         if placement.created {
@@ -1142,12 +1159,12 @@ impl PictureBudget {
             let pool_page = self.pool.pages[page].as_mut()?;
             let atlas_page = match pool_page.atlas_page {
                 Some(atlas_page) => {
-                    atlas.pages[atlas_page].texture = texture;
+                    atlas.pages[atlas_page] = texture;
                     atlas_page
                 }
                 None => {
                     let atlas_page = atlas.pages.len();
-                    atlas.pages.push(SpriteAtlasPage { texture });
+                    atlas.pages.push(texture);
                     atlas.picture_pages.insert(atlas_page);
                     pool_page.atlas_page = Some(atlas_page);
                     atlas_page
@@ -1338,6 +1355,7 @@ mod tests {
         let slot = budget.add_slot(&id, [1, 2], [3, 4], false);
         budget.add_key(&key(0), &id);
         let blank = ShpSpriteEntry {
+            custom_palette: false,
             uv_origin: [0.0; 2],
             uv_size: [0.0; 2],
             pixel_size: [3.0, 4.0],
@@ -1418,19 +1436,35 @@ mod tests {
         let mut pool = Pool::new(page_bytes(16, false), 16);
         let extent = tile_extent([8, 8]);
         assert!(pool.has_room(false, extent, 1, true, false));
-        assert!(!pool.has_room(false, extent, 1, false, false), "no atlas page");
+        assert!(
+            !pool.has_room(false, extent, 1, false, false),
+            "no atlas page"
+        );
         pool.place(false, extent, 1, true, true);
-        assert_eq!(pool.pages[0].as_ref().unwrap().used(), 1, "placed counts as drawn");
+        assert_eq!(
+            pool.pages[0].as_ref().unwrap().used(),
+            1,
+            "placed counts as drawn"
+        );
         pool.pages[0].as_mut().unwrap().slots.push(3);
         // The one page is full and was placed on at frame 1.
         assert!(!pool.has_room(false, extent, 2, true, true));
-        assert!(!pool.has_room(true, extent, 2, true, true), "no budget for a house page");
+        assert!(
+            !pool.has_room(true, extent, 2, true, true),
+            "no budget for a house page"
+        );
         assert!(pool.has_room(false, extent, 3, true, true));
         assert!(!pool.has_room(false, extent, 3, true, false));
-        assert_eq!(pool.place(false, extent, 3, true, false), Placement::default());
+        assert_eq!(
+            pool.place(false, extent, 3, true, false),
+            Placement::default()
+        );
         assert_eq!(pool.pages[0].as_ref().unwrap().slots, [3], "not emptied");
         let emptied = pool.place(false, extent, 3, true, true);
-        assert_eq!((emptied.place, emptied.evicted), (Some((0, [0, 0])), vec![3]));
+        assert_eq!(
+            (emptied.place, emptied.evicted),
+            (Some((0, [0, 0])), vec![3])
+        );
     }
 
     fn frame_id(frame: usize, deferred: bool) -> PictureFrameId {
@@ -1541,6 +1575,7 @@ mod tests {
             let slot = budget.add_slot(&id, [0, 0], [20, 20], false);
             budget.add_key(&key(frame as u16), &id);
             let blank = ShpSpriteEntry {
+                custom_palette: false,
                 uv_origin: [0.0; 2],
                 uv_size: [0.0; 2],
                 pixel_size: [20.0; 2],

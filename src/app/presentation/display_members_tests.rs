@@ -36,7 +36,7 @@ fn each_display_member_is_filed_under_its_store_and_terrain_is_left_out() {
     let owner = sim.intern("Americans");
     let tank = sim.intern("MTNK");
     sim.entities_mut_for_test()
-        .insert(GameEntity::new_at_frame_zero_for_test(
+        .insert_pair(GameEntity::new_at_frame_zero_for_test(
             tank_id,
             20,
             20,
@@ -63,15 +63,19 @@ fn each_display_member_is_filed_under_its_store_and_terrain_is_left_out() {
     let frame = PresentationFrame::of_test(&sim, &rules);
     let members = frame.display_members(&sim);
     assert_eq!(
-        members.objects(),
+        members.objects(None).copied().collect::<Vec<_>>(),
         [ObjectMember {
             layer: DisplayLayer::GROUND,
             id: tank_id,
             kind: ObjectKind::Record {
                 slot: 0,
-                span: ScreenSpan::of(frame.object(tank_id).unwrap()),
+                span: screen_span_of(frame.object(tank_id).unwrap()),
             },
         }]
+    );
+    assert_eq!(
+        members.pick_spans().collect::<Vec<_>>(),
+        [(&tank_id, screen_span_of(frame.object(tank_id).unwrap()))],
     );
     // The Anim is filed with the point it draws at.
     assert!(
@@ -97,7 +101,7 @@ fn a_frame_files_its_members_in_the_order_its_world_had_at_capture() {
     let ids: Vec<u64> = (1..=FILED_RUN as u64 + 2).collect();
     for &id in &ids {
         sim.entities_mut_for_test()
-            .insert(GameEntity::new_at_frame_zero_for_test(
+            .insert_pair(GameEntity::new_at_frame_zero_for_test(
                 id,
                 10 + id as u16,
                 10,
@@ -121,11 +125,29 @@ fn a_frame_files_its_members_in_the_order_its_world_had_at_capture() {
         .set_rx_for_test(20 + ids.len() as u16);
     let filed: Vec<u64> = frame
         .display_members(&sim)
-        .objects()
-        .iter()
+        .objects(None)
         .map(|member| member.id)
         .collect();
     assert_eq!(filed, ids);
+    let members = frame.display_members(&sim);
+    let [x, y] = frame.object(1).unwrap().pose.screen;
+    let view = PassByWindow::around([[x, y, x + 500.0, y + 500.0]]);
+    let visible = |item: &&ObjectMember| match item.kind {
+        ObjectKind::Record { span, .. } => view.reaches(span),
+        _ => true,
+    };
+    let expected: Vec<_> = members.objects(None).filter(visible).collect();
+    assert!(!expected.is_empty());
+    assert!(members.objects(Some(view)).count() < ids.len());
+    assert!(members.objects(Some(view)).filter(visible).eq(expected));
+    // A projectile in a distant run can still enter the view.
+    let mut changed = members.clone();
+    changed.objects.last_mut().unwrap().push(ObjectMember {
+        layer: DisplayLayer::GROUND,
+        id: 1001,
+        kind: ObjectKind::Bullet,
+    });
+    assert_eq!(changed.objects(Some(view)).last().unwrap().id, 1001);
 }
 
 /// An aircraft's shadow, drawn on the ground below it, lies in its span for
@@ -137,7 +159,7 @@ fn an_aircraft_span_covers_its_shadow_on_the_ground() {
     let mut sim = Simulation::new();
     let owner = sim.intern("Americans");
     let plane = sim.intern("ORCA");
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (mut entity, _hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         30,
         30,
@@ -153,12 +175,12 @@ fn an_aircraft_span_covers_its_shadow_on_the_ground() {
     );
     entity.position.set_exact_z_leptons_for_test(Some(1500));
     let record = ObjectRecord::of_test(&entity);
-    let span = ScreenSpan::of(&record);
+    let span = screen_span_of(&record);
     let [x, y] = crate::sim::movement::ground_pose::position_world_xy(&record.position);
     for locomotor in [LocomotorKind::Fly, LocomotorKind::Rocket] {
         let shadow = crate::render::aircraft_shadow::pose(
             crate::render::aircraft_shadow::AircraftShadowContext {
-                xyz: [x, y, record.place.world_z_leptons],
+                xyz: [x, y, record.hud.location.z],
                 on_bridge: false,
                 locomotor,
                 is_dropship: false,

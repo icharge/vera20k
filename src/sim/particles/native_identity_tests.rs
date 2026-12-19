@@ -98,7 +98,10 @@ fn assert_state(sim: &Simulation, id: u64, expected: &Value) {
         system.done_spawning,
         native["time_to_die"].as_bool().unwrap()
     );
-    assert_eq!(system.in_logic_vector, native["logic"].as_bool().unwrap());
+    assert_eq!(
+        sim.in_logic_vector(system.stable_id()),
+        native["logic"].as_bool().unwrap()
+    );
     assert_eq!(
         system.particles.len(),
         native["particle_count"].as_u64().unwrap() as usize
@@ -178,23 +181,23 @@ fn original_spark_birth_and_first_live_visit_preserve_ids_rng_and_particle_state
             .iter()
             .find(|event| event["pc"] == "0x62dc50")
             .unwrap();
-        *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
+        sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(
             system_entry["native_id_before"].as_u64().unwrap() as u32,
         ));
         // EBolt Init's Main draw precedes the system constructor. Adopt that
         // executed boundary; this test covers the actual system/particle path.
         let rng = &case["birth"]["rng_after"];
-        *sim.main_rng = SimRng::from_native_state_hex_for_test(rng["main"].as_str().unwrap());
-        *sim.scenario_rng =
+        sim.main_rng = SimRng::from_native_state_hex_for_test(rng["main"].as_str().unwrap());
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(rng["scenario"].as_str().unwrap());
-        *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(rng["mapgen"].as_str().unwrap());
+        sim.mapgen_rng = SimRng::from_native_state_hex_for_test(rng["mapgen"].as_str().unwrap());
         let position: [i32; 3] =
             serde_json::from_value(case["endpoint"]["target"].clone()).unwrap();
         let cells = (43..=47)
             .flat_map(|x| (47..=51).map(move |y| test_flat_cell(x, y)))
             .collect();
-        *sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(64, 64, cells));
-        *sim.map.overlay_grid = Some(OverlayGrid::new(64, 64));
+        sim.map.resolved_terrain = Some(ResolvedTerrainGrid::from_cells(64, 64, cells));
+        sim.map.overlay_grid = Some(OverlayGrid::new(64, 64));
         let id = spawn_particle_system(
             &mut sim.substrate,
             &sim.interner,
@@ -202,9 +205,7 @@ fn original_spark_birth_and_first_live_visit_preserve_ids_rng_and_particle_state
             &mut sim.native_unique_ids,
             &mut sim.lifecycle_test_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             sim.map.resolved_terrain.as_ref(),
-            sim.map.smudge_grid.as_ref(),
             &mut sim.alpha_shapes,
             ParticleSystemTypeId(0),
             IVec3::from_array(position),

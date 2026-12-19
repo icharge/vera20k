@@ -129,7 +129,6 @@ pub(crate) fn launch(
         &mut sim.lifecycle_test_events,
         &mut sim.sound_events,
         &mut sim.projectiles,
-        &mut sim.waves,
         &mut sim.map.resolved_terrain,
         &sim.map.shared_cell_dummy,
         &mut sim.map.overlay_grid,
@@ -330,7 +329,7 @@ pub(super) fn ares_launch(
         range,
         cell,
     ) {
-        let Some(entity) = sim.substrate.entities.get(id) else {
+        let Some((entity, status)) = sim.substrate.entities.get_with_status(id) else {
             continue;
         };
         if entity.category() != EntityCategory::Infantry
@@ -343,6 +342,7 @@ pub(super) fn ares_launch(
             || !super::protect::techno_affected(
                 sim.map.resolved_terrain.as_ref(),
                 entity,
+                status.on_bridge(),
                 targeting.affects_target(),
             )
         {

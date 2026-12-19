@@ -5,26 +5,32 @@
 use super::*;
 use crate::rules::art_data::ArtRegistry;
 use crate::rules::ini_parser::IniFile;
+use crate::sim::house_state::HouseState;
 use crate::sim::overlay_grid::OverlayGrid;
 
 const RULES: &str = "[InfantryTypes]\n0=E1\n\
      [VehicleTypes]\n0=MTNK\n\
      [AircraftTypes]\n\
      [BuildingTypes]\n0=GAPOWR\n1=GAGATE\n2=GAWALL\n3=GAFENCE\n4=NAYARD\n5=GAPAVE\n6=GAPLUG\n\
-     7=NAGATE\n\
-     [OverlayTypes]\n0=GASAND\n1=CYCL\n2=GAWALL\n3=TIB01\n\
-     [General]\nGDIGateOne=GAGATE\n\
+     7=NAGATE\n8=YAGATE\n9=FGATE\n10=XGATE\n\
+     [OverlayTypes]\n0=GASAND\n1=CYCL\n2=GAWALL\n3=TIB01\n4=YAWALL\n5=FWALL\n6=XWALL\n\
+     [General]\nGDIGateOne=GAGATE\nSideGateOne=,,YAGATE,FGATE\n\
+     OverlayWalls=2,26,4,5\n\
      [E1]\nStrength=125\nSpeed=4\n\
      [MTNK]\nStrength=400\nSpeed=6\n\
      [GAPOWR]\nStrength=750\n\
      [GAGATE]\nStrength=1000\nGate=yes\n\
      [NAGATE]\nStrength=1000\nGate=yes\n\
+     [YAGATE]\nStrength=1000\nGate=yes\n\
+     [FGATE]\nStrength=1000\nGate=yes\n\
+     [XGATE]\nStrength=1000\nGate=yes\n\
      [GAWALL]\nStrength=300\nWall=yes\n\
      [GAFENCE]\nStrength=300\nLaserFence=yes\n\
      [NAYARD]\nStrength=1500\nWaterBound=yes\nNaval=yes\n\
      [GAPAVE]\nStrength=100\nPlaceAnywhere=yes\n\
      [GAPLUG]\nStrength=100\n\
-     [GASAND]\nWall=yes\n[CYCL]\n[GAWALL]\nWall=yes\n[TIB01]\nTiberium=yes\n";
+     [GASAND]\nWall=yes\n[CYCL]\n[GAWALL]\nWall=yes\n[TIB01]\nTiberium=yes\n\
+     [YAWALL]\nWall=yes\n[FWALL]\nWall=yes\n[XWALL]\nWall=yes\n";
 
 const ART: &str = "[GAPOWR]\nFoundation=2x2\n[GAGATE]\nFoundation=1x1\n\
     [GAWALL]\nFoundation=1x1\nToOverlay=GAWALL\n[GAFENCE]\nFoundation=1x1\n\
@@ -52,7 +58,7 @@ fn arena(land: &str) -> Arena {
     let registry = OverlayTypeRegistry::from_ini(&ini, None);
     let mut sim = Simulation::new();
     crate::sim::arena_fixture::flat_arena(&mut sim, &rules);
-    *sim.map.overlay_grid = Some(OverlayGrid::new(32, 32));
+    sim.map.overlay_grid = Some(OverlayGrid::new(32, 32));
     Arena {
         sim,
         rules,
@@ -67,6 +73,18 @@ impl Arena {
 
     fn house(&mut self, name: &str) -> InternedId {
         self.sim.interner.intern(name)
+    }
+
+    /// Register a House at a specific Side so the NPatch side-indexed wall
+    /// arms can see which side owns the wall.
+    fn house_on(&mut self, name: &str, side: i32) -> InternedId {
+        let id = self.house(name);
+        if self.sim.houses.get(&id).is_none() {
+            self.sim
+                .houses
+                .register(HouseState::new(id, side, None, false, 0, 1));
+        }
+        id
     }
 
     fn cell_clear(&self, cell: (i16, i16), ty: &str, house: Option<InternedId>) -> bool {
@@ -223,6 +241,43 @@ fn a_gate_outside_the_general_list_stands_on_a_wall_only_under_ares() {
 }
 
 #[test]
+fn npatch_side_gate_stands_on_its_own_wall_without_ares() {
+    let mut a = arena(CLEAR_BUILDABLE);
+    a.rules.set_npatch_for_test(true);
+    let americans = a.house_on("Americans", 0);
+    let yuri = a.house_on("Yuri", 2);
+    let fourth = a.house_on("Fourth", 3);
+    assert!(!a.rules.ares_form());
+    a.overlay((10, 10), "FWALL", 0, Some(fourth));
+    a.overlay((11, 10), "YAWALL", 0, Some(yuri));
+    assert!(a.cell_clear((10, 10), "FGATE", Some(fourth)));
+    assert!(!a.cell_clear((10, 10), "YAGATE", Some(fourth)));
+    assert!(!a.cell_clear((10, 10), "FGATE", Some(americans)));
+    assert!(a.cell_clear((11, 10), "YAGATE", Some(yuri)));
+    assert!(!a.cell_clear((11, 10), "FGATE", Some(yuri)));
+}
+
+#[test]
+fn npatch_side_gate_reaches_a_fifth_side_wall() {
+    let mut a = arena(CLEAR_BUILDABLE);
+    a.rules.set_npatch_for_test(true);
+    a.rules.general.building_types.overlay_walls = vec![2, 26, 4, 5, 6];
+    a.rules.general.building_types.side_gate_one = vec![
+        None,
+        None,
+        Some("YAGATE".to_owned()),
+        Some("FGATE".to_owned()),
+        Some("XGATE".to_owned()),
+    ];
+    let fifth = a.house_on("Fifth", 4);
+    let americans = a.house_on("Americans", 0);
+    a.overlay((12, 10), "XWALL", 0, Some(fifth));
+    assert!(a.cell_clear((12, 10), "XGATE", Some(fifth)));
+    assert!(!a.cell_clear((12, 10), "XGATE", Some(americans)));
+    assert!(!a.cell_clear((12, 10), "FGATE", Some(fifth)));
+}
+
+#[test]
 fn a_wall_rebuilds_only_over_its_own_damaged_wall() {
     let mut a = arena(CLEAR_BUILDABLE);
     let americans = a.house("Americans");
@@ -231,4 +286,104 @@ fn a_wall_rebuilds_only_over_its_own_damaged_wall() {
     assert!(a.cell_clear((10, 10), "GAWALL", Some(americans)));
     assert!(!a.cell_clear((11, 10), "GAWALL", Some(americans)));
     assert!(!a.cell_clear((10, 10), "GAWALL", None));
+}
+
+#[test]
+fn phobos_can_be_built_on_ignores_the_terrain_object_and_its_occupy_bits() {
+    use crate::sim::terrain_object::{TerrainObjectState, mark_terrain_raw_occupation};
+
+    let land = "[TerrainTypes]\n0=TREE01\n\
+                [TREE01]\nStrength=100\nCanBeBuiltOn=yes\n[Clear]\nBuildable=yes\nFloat=0%\n";
+    let mut a = arena(land);
+    assert!(a.rules.phobos());
+    let cell = (10i16, 10i16);
+    let state_cell = (cell.0 as u16, cell.1 as u16);
+    let type_ref = a.sim.interner.intern("TREE01");
+    let ty = a
+        .rules
+        .terrain_object_type_case_insensitive("TREE01")
+        .expect("fixture terrain type");
+    let state = TerrainObjectState::new(900, type_ref, state_cell, ty, false, None);
+    a.sim.terrain_objects.insert_constructed(state, false);
+    a.sim.terrain_objects.add_to_cell(900, state_cell);
+    mark_terrain_raw_occupation(&mut a.sim.substrate.raw_cell_occupation, state_cell, 7);
+    let americans = a.house("Americans");
+    assert!(a.cell_clear(cell, "GAPOWR", Some(americans)));
+
+    // A passable buildable Terrain has no occupy bits left; `Some(0)` must
+    // still admit it rather than looking like "no buildable Terrain".
+    let passable_land = "[TerrainTypes]\n0=TREE01\n\
+                         [TREE01]\nStrength=100\nIsPassable=yes\nCanBeBuiltOn=yes\n\
+                         [Clear]\nBuildable=yes\nFloat=0%\n";
+    let mut passable = arena(passable_land);
+    let passable_type = passable
+        .rules
+        .terrain_object_type_case_insensitive("TREE01")
+        .expect("passable fixture terrain type");
+    let passable_ref = passable.sim.interner.intern("TREE01");
+    let mut passable_state =
+        TerrainObjectState::new(902, passable_ref, state_cell, passable_type, false, None);
+    passable_state.set_passable();
+    passable
+        .sim
+        .terrain_objects
+        .insert_constructed(passable_state, false);
+    passable.sim.terrain_objects.add_to_cell(902, state_cell);
+    mark_terrain_raw_occupation(
+        &mut passable.sim.substrate.raw_cell_occupation,
+        state_cell,
+        0,
+    );
+    let passable_house = passable.house("Americans");
+    assert!(passable.cell_clear(cell, "GAPOWR", Some(passable_house)));
+
+    // Same object and bits without `CanBeBuiltOn`: a stock Terrain still
+    // blocks the foundation cell.
+    let mut stock = arena(CLEAR_BUILDABLE);
+    let type_ref = stock.sim.interner.intern("TREE01_STOCK");
+    let stock_state = TerrainObjectState::for_test(901, type_ref, state_cell.0, state_cell.1);
+    stock
+        .sim
+        .terrain_objects
+        .insert_constructed(stock_state, false);
+    stock.sim.terrain_objects.add_to_cell(901, state_cell);
+    mark_terrain_raw_occupation(&mut stock.sim.substrate.raw_cell_occupation, state_cell, 7);
+    let stock_house = stock.house("Americans");
+    assert!(!stock.cell_clear(cell, "GAPOWR", Some(stock_house)));
+}
+
+#[test]
+fn phobos_can_be_built_on_requires_every_terrain_in_the_cell() {
+    use crate::sim::terrain_object::{TerrainObjectState, mark_terrain_raw_occupation};
+
+    let land = "[TerrainTypes]\n0=TREE01\n1=ROCK01\n\
+                [TREE01]\nStrength=100\nCanBeBuiltOn=yes\n\
+                [ROCK01]\nStrength=100\n[Clear]\nBuildable=yes\nFloat=0%\n";
+    let mut a = arena(land);
+    let cell = (12i16, 12i16);
+    let state_cell = (cell.0 as u16, cell.1 as u16);
+    let tree_ref = a.sim.interner.intern("TREE01");
+    let tree_type = a
+        .rules
+        .terrain_object_type_case_insensitive("TREE01")
+        .expect("fixture buildable terrain type");
+    let rock_ref = a.sim.interner.intern("ROCK01");
+    let rock_type = a
+        .rules
+        .terrain_object_type_case_insensitive("ROCK01")
+        .expect("fixture blocking terrain type");
+    // CellAddContent prepends: add ROCK01 first so TREE01 becomes the head.
+    let rock = TerrainObjectState::new(910, rock_ref, state_cell, rock_type, false, None);
+    a.sim.terrain_objects.insert_constructed(rock, false);
+    a.sim.terrain_objects.add_to_cell(910, state_cell);
+    let tree = TerrainObjectState::new(911, tree_ref, state_cell, tree_type, false, None);
+    a.sim.terrain_objects.insert_constructed(tree, false);
+    a.sim.terrain_objects.add_to_cell(911, state_cell);
+    mark_terrain_raw_occupation(&mut a.sim.substrate.raw_cell_occupation, state_cell, 7);
+
+    let americans = a.house("Americans");
+    assert!(
+        !a.cell_clear(cell, "GAPOWR", Some(americans)),
+        "a non-buildable Terrain anywhere in the cell must still refuse placement"
+    );
 }

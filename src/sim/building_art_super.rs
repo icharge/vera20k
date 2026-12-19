@@ -319,14 +319,14 @@ pub(crate) fn update_super_weapon_anims(
     rules: &RuleSet,
 ) {
     use crate::sim::mission::MissionType;
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, hot)) = substrate.entities.get_with_hot(id) else {
         return;
     };
     let ares = rules.ares_form();
     let owner = entity.owner();
-    let health = entity.health;
+    let health = hot.health();
     if matches!(
-        entity.mission.current().known(),
+        hot.mission().current().known(),
         Some(MissionType::Construction | MissionType::Selling)
     ) {
         return;
@@ -395,10 +395,9 @@ pub(crate) fn update_super_weapon_anims(
         } else {
             (SUPER_ANIM_OPEN, SUPER_ANIM_CLOSING)
         };
-        let present = substrate
-            .entities
-            .get(id)
-            .is_some_and(|entity| entity.building_art.anim_slots[usize::from(occupied)].is_some());
+        let present = substrate.entities.get(id).is_some_and(|entity| {
+            entity.building_art.anim_slots()[usize::from(occupied)].is_some()
+        });
         if !present {
             continue;
         }
@@ -408,9 +407,7 @@ pub(crate) fn update_super_weapon_anims(
             &mut *fog,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut *expiry_listeners,
-            map.smudge_grid.as_ref(),
             &mut *alpha_shapes,
             id,
             occupied,
@@ -565,26 +562,14 @@ mod tests {
         let owner = sim.interner.intern("Russians");
         sim.houses
             .register(HouseState::new(owner, 1, None, true, 0, 10));
-        *sim.map.resolved_terrain = Some(test_grid(16, 16, test_flat_cell));
+        sim.map.resolved_terrain = Some(test_grid(16, 16, test_flat_cell));
         crate::sim::arena_fixture::supply_native_map(&mut sim);
         let id = sim
             .spawn_object_at_height("SUPERB", "Russians", 5, 5, 0, 0, &rules)
             .unwrap();
         // The spawn's own opening is not the row's: start from empty slots.
         for slot in SUPER_ANIM..=SUPER_ANIM_CLOSING {
-            crate::sim::building_art::clear_building_anim_slot(
-                &mut sim.substrate,
-                &mut sim.terrain_objects,
-                &mut sim.fog,
-                &mut sim.sound_events,
-                &mut sim.projectiles,
-                &mut sim.waves,
-                &mut sim.expiry_listeners,
-                sim.map.smudge_grid.as_ref(),
-                &mut sim.alpha_shapes,
-                id,
-                slot,
-            );
+            sim.clear_building_anim_slot(id, slot);
         }
         let weapons = sim
             .super_weapons
@@ -608,9 +593,8 @@ mod tests {
             .set_binary_frame_for_test(u32::try_from(int(&row["frame"])).unwrap());
         sim.substrate
             .entities
-            .get_mut(id)
+            .health_mut_for_test(id)
             .unwrap()
-            .health
             .set_for_test(int(&row["health"]));
         (sim, rules, id)
     }
@@ -624,7 +608,7 @@ mod tests {
         let entity = entities.get(id).unwrap();
         (SUPER_ANIM..=SUPER_ANIM_CLOSING)
             .filter_map(|slot| {
-                let anim = entity.building_art.anim_slots[usize::from(slot)]?;
+                let anim = entity.building_art.anim_slots()[usize::from(slot)]?;
                 let anim = anims.get(anim)?;
                 Some((slot, interner.resolve(anim.type_id()).to_string()))
             })
@@ -678,59 +662,32 @@ mod tests {
                 continue;
             }
             let (mut sim, rules, id) = world(row, Some(minutes));
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
-            entity.mission.apply_test_fixture(MissionTestFixture {
-                current: MissionId::from_raw(int(&row["mission"])),
-                suspended: MissionId::NONE,
-                queued: MissionId::NONE,
-                movement_bypass_latch: 0,
-                handler_state: 0,
-                mission_start_frame: 0,
-                ai_counter: 0,
-                dispatch_timer: MissionDispatchTimer::at_frame(0),
-            });
+            sim.substrate
+                .entities
+                .mission_mut_for_test(id)
+                .unwrap()
+                .apply_test_fixture(MissionTestFixture {
+                    current: MissionId::from_raw(int(&row["mission"])),
+                    suspended: MissionId::NONE,
+                    queued: MissionId::NONE,
+                    movement_bypass_latch: 0,
+                    handler_state: 0,
+                    mission_start_frame: 0,
+                    ai_counter: 0,
+                    dispatch_timer: MissionDispatchTimer::at_frame(0),
+                });
             // The slots stand in the building's damage state, as PlayAnim
             // keeps every slot (`0x00451890`).
             let damaged = super::super::requested_damage_state(
-                sim.substrate.entities.get(id).unwrap().health,
+                sim.substrate.entities.health(id).unwrap(),
                 int(&row["strength"]),
                 rules.general.condition_yellow,
             );
             for slot in row["slots"].as_array().unwrap() {
                 let slot = u8::try_from(int(slot)).unwrap();
                 assert!(
-                    crate::sim::building_art::set_building_anim_slot(
-                        sim.object_placement_scope_depth(),
-                        &mut sim.substrate,
-                        &mut sim.interner,
-                        &sim.building_upgrade_art_names,
-                        &mut sim.terrain_objects,
-                        &sim.ore_growth_config,
-                        &mut sim.ore_growth_state,
-                        &sim.session,
-                        &mut sim.scenario_rng,
-                        &mut sim.native_unique_ids,
-                        &mut sim.fog,
-                        &mut sim.lifecycle_test_events,
-                        &mut sim.sound_events,
-                        &mut sim.projectiles,
-                        &mut sim.waves,
-                        &mut sim.expiry_listeners,
-                        &mut sim.map.resolved_terrain,
-                        &sim.map.shared_cell_dummy,
-                        &mut sim.map.overlay_grid,
-                        &mut sim.map.smudge_grid,
-                        &mut sim.dirty_cells,
-                        &sim.power_states,
-                        &mut sim.alpha_shapes,
-                        id,
-                        slot,
-                        damaged,
-                        false,
-                        0,
-                        &rules
-                    )
-                    .is_some(),
+                    sim.set_building_anim_slot(id, slot, damaged, false, 0, &rules)
+                        .is_some(),
                     "{row}"
                 );
             }
@@ -792,7 +749,7 @@ mod tests {
         for row in rows {
             let (mut sim, rules, id) = world(row, None);
             let damaged = super::super::requested_damage_state(
-                sim.substrate.entities.get(id).unwrap().health,
+                sim.substrate.entities.health(id).unwrap(),
                 int(&row["strength"]),
                 rules.general.condition_yellow,
             );

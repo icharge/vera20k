@@ -577,28 +577,53 @@ fn model_identity(declared: &DeclaredModel) -> Option<(String, Option<String>)> 
     ))
 }
 
-/// One native model resolver for gameplay, UnitModel and metadata consumers.
-/// A rules-backed request never reconstructs a slot from the current filename.
+/// Resolve the parts for a batch of models from the same rules and assets.
+/// An unbound ruleset needs a temporary catalog only once for the batch.
+pub struct VoxelModels<'a> {
+    assets: &'a AssetManager,
+    rules: Option<&'a RuleSet>,
+    temporary: Option<Box<VoxelAssetCatalog>>,
+}
+
+impl<'a> VoxelModels<'a> {
+    pub fn new(assets: &'a AssetManager, rules: Option<&'a RuleSet>) -> Self {
+        Self {
+            assets,
+            rules,
+            temporary: None,
+        }
+    }
+
+    pub fn resolve(&mut self, type_id: &str) -> Option<std::borrow::Cow<'_, LoadedVoxelModel>> {
+        use std::borrow::Cow;
+        if let Some(rules) = self.rules
+            && let Some(object) = rules.object(type_id)
+        {
+            let model = if rules.voxel_models_bound() {
+                rules.loaded_voxel_model(type_id)
+            } else {
+                self.temporary
+                    .get_or_insert_with(|| Box::new(VoxelAssetCatalog::bind(rules, self.assets)))
+                    .model(object.category, &object.id)
+            };
+            return model.map(Cow::Borrowed);
+        }
+        Some(Cow::Owned(LoadedVoxelModel {
+            main: Some(VoxelPart::load(self.assets, type_id, false)?),
+            ..Default::default()
+        }))
+    }
+}
+
+/// Read a single owned model, including its retained part identities.
 pub fn load_voxel_model(
     assets: &AssetManager,
     type_id: &str,
     rules: Option<&RuleSet>,
 ) -> Option<LoadedVoxelModel> {
-    if let Some(rules) = rules
-        && let Some(object) = rules.object(type_id)
-    {
-        if rules.voxel_models_bound() {
-            return rules.loaded_voxel_model(type_id).cloned();
-        }
-        return VoxelAssetCatalog::bind(rules, assets)
-            .models
-            .get(&(object.category, object.id.to_ascii_uppercase()))
-            .cloned();
-    }
-    Some(LoadedVoxelModel {
-        main: Some(VoxelPart::load(assets, type_id, false)?),
-        ..Default::default()
-    })
+    VoxelModels::new(assets, rules)
+        .resolve(type_id)
+        .map(std::borrow::Cow::into_owned)
 }
 
 #[derive(Debug)]
@@ -751,7 +776,7 @@ impl VoxelAssetCatalog {
         }));
         result
     }
-    pub(crate) fn bind(rules: &RuleSet, assets: &AssetManager) -> Self {
+    pub fn bind(rules: &RuleSet, assets: &AssetManager) -> Self {
         // VERA-only, experimental (docs/en/picture-model-art.md): a voxel type
         // whose image's art section declares `Model=` takes its parts from
         // the model, admitted or not, and the VXL and HVA files only such
@@ -1038,7 +1063,7 @@ impl VoxelAssetCatalog {
     pub(crate) fn is_bound(&self) -> bool {
         self.bound
     }
-    pub(crate) fn declares_models(&self) -> bool {
+    pub fn declares_models(&self) -> bool {
         self.declared_models
     }
 
@@ -1048,16 +1073,16 @@ impl VoxelAssetCatalog {
     pub(crate) fn fold_loaded(&self, state: &mut impl std::hash::Hasher) {
         std::hash::Hash::hash(&self.loaded, state);
     }
-    pub(crate) fn model(&self, category: ObjectCategory, name: &str) -> Option<&LoadedVoxelModel> {
+    pub fn model(&self, category: ObjectCategory, name: &str) -> Option<&LoadedVoxelModel> {
         self.models.get(&(category, name.to_ascii_uppercase()))
     }
-    pub(crate) fn voxel_anim(&self, index: usize) -> Option<&VoxelPart> {
+    pub fn voxel_anim(&self, index: usize) -> Option<&VoxelPart> {
         self.voxel_anims.get(index)?.as_ref()
     }
     /// VERA-only, experimental (`docs/en/picture-model-art.md`): the declared
     /// model of building `type_id`'s voxel guns. None when its art declares
     /// none (the VXL path); `Some(None)` when it was refused (nothing draws).
-    pub(crate) fn building_gun_model(&self, type_id: &str) -> Option<Option<&Arc<DeclaredModel>>> {
+    pub fn building_gun_model(&self, type_id: &str) -> Option<Option<&Arc<DeclaredModel>>> {
         if self.building_guns.is_empty() {
             return None;
         }
@@ -1066,7 +1091,7 @@ impl VoxelAssetCatalog {
         })
     }
     /// [`Self::building_gun_model`] for a voxel projectile type.
-    pub(crate) fn projectile_model(&self, type_id: &str) -> Option<Option<&Arc<DeclaredModel>>> {
+    pub fn projectile_model(&self, type_id: &str) -> Option<Option<&Arc<DeclaredModel>>> {
         if self.projectiles.is_empty() {
             return None;
         }
@@ -1076,16 +1101,16 @@ impl VoxelAssetCatalog {
     }
     /// The declared model the VoxelAnim type at `index` draws in place of
     /// its VXL, and what of it ([`DebrisModel`]); None for the VXL path.
-    pub(crate) fn voxel_anim_declared_model(&self, index: usize) -> Option<&DebrisModel> {
+    pub fn voxel_anim_declared_model(&self, index: usize) -> Option<&DebrisModel> {
         self.voxel_anim_models.get(&index)
     }
-    pub(crate) fn contains(&self, object: TypeHandle) -> bool {
+    pub fn contains(&self, object: TypeHandle) -> bool {
         self.by_handle
             .get(object.0 as usize)
             .copied()
             .unwrap_or(false)
     }
-    pub(crate) fn half_sizes(&self, type_id: &str) -> Option<[f32; 2]> {
+    pub fn half_sizes(&self, type_id: &str) -> Option<[f32; 2]> {
         crate::util::native_string::with_ascii_uppercase(type_id, |key| {
             self.loaded.get(key)?.map(|bits| bits.map(f32::from_bits))
         })
@@ -1130,7 +1155,7 @@ mod tests {
     /// VXL path, which here finds no file.
     #[test]
     fn a_declared_model_is_loaded_with_tilt_sizes_from_its_body() {
-        let directory = crate::map::source::test_support::TestDirectory::new("declared-model");
+        let directory = crate::test_fixture::TestDirectory::new("declared-model");
         let glb = crate::assets::model_file::test_glb::box_model(2.0, 1.0, 4.0, &[]);
         std::fs::write(directory.path().join("tank.glb"), &glb).unwrap();
         let assets = AssetManager::from_loose_root_for_test(directory.path());
@@ -1171,7 +1196,7 @@ mod tests {
     /// need be there; a refused value leaves them to `ModelSize=`.
     #[test]
     fn model_voxels_give_the_vxls_tilt_half_sizes() {
-        let directory = crate::map::source::test_support::TestDirectory::new("model-voxels");
+        let directory = crate::test_fixture::TestDirectory::new("model-voxels");
         let glb = crate::assets::model_file::test_glb::box_model(2.0, 1.0, 4.0, &[]);
         std::fs::write(directory.path().join("tank.glb"), &glb).unwrap();
         let assets = AssetManager::from_loose_root_for_test(directory.path());
@@ -1205,8 +1230,7 @@ mod tests {
     /// optional.
     #[test]
     fn a_declared_model_without_an_indexed_turret_node_is_not_loaded() {
-        let directory =
-            crate::map::source::test_support::TestDirectory::new("declared-model-turrets");
+        let directory = crate::test_fixture::TestDirectory::new("declared-model-turrets");
         let body = crate::assets::model_file::test_glb::box_model;
         std::fs::write(
             directory.path().join("two.glb"),
@@ -1246,7 +1270,7 @@ mod tests {
     /// reach the config hash as its VXL's identity did.
     #[test]
     fn building_guns_and_debris_take_their_declared_models() {
-        let directory = crate::map::source::test_support::TestDirectory::new("declared-art-models");
+        let directory = crate::test_fixture::TestDirectory::new("declared-art-models");
         let bind = |length: f32| {
             let glb = crate::assets::model_file::test_glb::box_model(1.0, 1.0, length, &["barrel"]);
             std::fs::write(directory.path().join("gun.glb"), &glb).unwrap();
@@ -1301,7 +1325,7 @@ mod tests {
     /// without a model keeps the shared VXL path (docs/en/picture-model-art.md).
     #[test]
     fn a_sharing_debris_type_draws_its_source_models_part() {
-        let directory = crate::map::source::test_support::TestDirectory::new("shared-debris-model");
+        let directory = crate::test_fixture::TestDirectory::new("shared-debris-model");
         let glb = crate::assets::model_file::test_glb::box_model(1.0, 1.0, 2.0, &["turret"]);
         std::fs::write(directory.path().join("src.glb"), &glb).unwrap();
         let assets = AssetManager::from_loose_root_for_test(directory.path());
@@ -1342,7 +1366,7 @@ mod tests {
         let Some((_, retail)) = crate::rules::retail_ini_fixture::retail_assets() else {
             return;
         };
-        let directory = crate::map::source::test_support::TestDirectory::new("shared-voxel-slots");
+        let directory = crate::test_fixture::TestDirectory::new("shared-voxel-slots");
         for name in [
             "MTNK.VXL",
             "MTNK.HVA",
@@ -1500,8 +1524,7 @@ mod tests {
         let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
             return;
         };
-        let directory =
-            crate::map::source::test_support::TestDirectory::new("voxel-main-admission");
+        let directory = crate::test_fixture::TestDirectory::new("voxel-main-admission");
         for (source, destination) in [("DEST.VXL", "BODY.VXL"), ("DEST.HVA", "BODY.HVA")] {
             std::fs::write(
                 directory.path().join(destination),

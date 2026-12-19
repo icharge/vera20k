@@ -13,7 +13,7 @@ use crate::sim::world::Simulation;
 /// tests take their click and box coordinates from [`screen_of`] rather than
 /// inventing pixel values that no longer have anywhere to be stored.
 fn spawn_mobile(store: &mut EntityStore, sid: u64, rx: u16, ry: u16, owner: &str, selected: bool) {
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (entity, mut hot) = GameEntity::new_at_frame_zero_for_test(
         sid,
         rx,
         ry,
@@ -27,10 +27,12 @@ fn spawn_mobile(store: &mut EntityStore, sid: u64, rx: u16, ry: u16, owner: &str
         5,
         false,
     );
-    entity.seldom.selection.set_selected_for_test(selected);
+    hot.set_selected_for_test(selected);
     // Revealed onto the map — the picker refuses limbo objects.
-    entity.lifecycle.set_in_limbo_for_test(false);
-    store.insert(entity);
+    hot.status_mut_for_test()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    store.insert_pair((entity, hot));
 }
 
 /// Where an entity in `store` is drawn — the same answer the picking code gets.
@@ -46,11 +48,7 @@ fn encounter_order(store: &EntityStore) -> Vec<u64> {
 }
 
 fn selected_order(store: &EntityStore) -> Vec<u64> {
-    store
-        .values()
-        .filter(|entity| entity.seldom.selection.is_selected())
-        .map(|entity| entity.stable_id())
-        .collect()
+    store.selected_ids().collect()
 }
 
 #[test]
@@ -98,7 +96,7 @@ fn test_box_additive_adds_only_and_excludes_structures() {
     spawn_mobile(&mut store, 1, 10, 10, "Americans", true);
     spawn_mobile(&mut store, 2, 12, 10, "Americans", true);
     spawn_mobile(&mut store, 3, 14, 10, "Americans", false);
-    let mut building = GameEntity::new_at_frame_zero_for_test(
+    let (building, mut hot) = GameEntity::new_at_frame_zero_for_test(
         4,
         11,
         11,
@@ -112,8 +110,10 @@ fn test_box_additive_adds_only_and_excludes_structures() {
         5,
         false,
     );
-    building.lifecycle.set_in_limbo_for_test(false);
-    store.insert(building);
+    hot.status_mut_for_test()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    store.insert_pair((building, hot));
 
     // The box covers all four: the units span (0,315)..(120,375) and the
     // building sits at (0,345). The native band callback only ever calls
@@ -147,7 +147,7 @@ fn spawn_structure(
     type_id: &str,
     owner: &str,
 ) {
-    let mut building = GameEntity::new_at_frame_zero_for_test(
+    let (building, mut hot) = GameEntity::new_at_frame_zero_for_test(
         sid,
         rx,
         ry,
@@ -161,8 +161,10 @@ fn spawn_structure(
         5,
         false,
     );
-    building.lifecycle.set_in_limbo_for_test(false);
-    store.insert(building);
+    hot.status_mut_for_test()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    store.insert_pair((building, hot));
 }
 
 /// A box drawn around both units: `hi` is the id expected to survive the filter.
@@ -235,7 +237,7 @@ fn test_box_keeps_a_vehicle_that_drove_clear_of_its_factory() {
 fn test_box_selection_excludes_selectable_no_types() {
     let mut store = EntityStore::new();
     spawn_mobile(&mut store, 1, 10, 10, "Americans", false);
-    let mut plane = GameEntity::new_at_frame_zero_for_test(
+    let (plane, mut hot) = GameEntity::new_at_frame_zero_for_test(
         2,
         11,
         10,
@@ -249,8 +251,10 @@ fn test_box_selection_excludes_selectable_no_types() {
         5,
         true,
     );
-    plane.lifecycle.set_in_limbo_for_test(false);
-    store.insert(plane);
+    hot.status_mut_for_test()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    store.insert_pair((plane, hot));
 
     let ini = crate::rules::ini_parser::IniFile::from_str(
         "[InfantryTypes]\n0=E1\n\n\
@@ -336,7 +340,7 @@ fn test_hover_target_distinguishes_friendly_and_enemy_categories() {
 
     // Hover coordinates come from the drawn position, which is the cell
     // centre — the point `screen_to_iso` resolves back to the right cell.
-    let mut friendly = GameEntity::new_at_frame_zero_for_test(
+    let (friendly, mut friendly_hot) = GameEntity::new_at_frame_zero_for_test(
         10,
         5,
         5,
@@ -350,15 +354,19 @@ fn test_hover_target_distinguishes_friendly_and_enemy_categories() {
         5,
         false,
     );
-    friendly.lifecycle.set_in_limbo_for_test(false);
-    sim.entities_mut_for_test().insert(friendly);
+    friendly_hot
+        .status_mut_for_test()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    sim.entities_mut_for_test()
+        .insert_pair((friendly, friendly_hot));
     sim.resubmit_entity_display_for_test(10);
     let (friendly_sx, friendly_sy) = crate::render::locomotor_visual::screen_position(
         sim.entities().get(10).expect("friendly"),
         crate::render::locomotor_visual::HighTerrainLift::Native,
     );
 
-    let mut enemy = GameEntity::new_at_frame_zero_for_test(
+    let (enemy, mut enemy_hot) = GameEntity::new_at_frame_zero_for_test(
         11,
         20,
         5,
@@ -372,8 +380,11 @@ fn test_hover_target_distinguishes_friendly_and_enemy_categories() {
         5,
         false,
     );
-    enemy.lifecycle.set_in_limbo_for_test(false);
-    sim.entities_mut_for_test().insert(enemy);
+    enemy_hot
+        .status_mut_for_test()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
+    sim.entities_mut_for_test().insert_pair((enemy, enemy_hot));
     sim.resubmit_entity_display_for_test(11);
     let (enemy_sx, enemy_sy) = crate::render::locomotor_visual::screen_position(
         sim.entities().get(11).expect("enemy"),

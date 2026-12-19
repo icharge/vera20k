@@ -50,7 +50,7 @@ fn watched_world(
 ) -> (Simulation, InternedId, InternedId, InternedId) {
     let (mut sim, ann, bob, computer) = players(mode, watcher);
     let type_ref = sim.interner.intern("MTNK");
-    let mut tank = GameEntity::new_at_frame_zero_for_test(
+    let (mut tank, hot) = GameEntity::new_at_frame_zero_for_test(
         1,
         5,
         5,
@@ -65,8 +65,10 @@ fn watched_world(
         true,
     );
     // Bob is the second human: bit 1.
-    tank.seldom.discovery.network_human_discovery = 0b10;
-    sim.substrate.entities.insert(tank);
+    tank.seldom
+        .discovery
+        .set_network_human_discovery_for_test(0b10);
+    sim.substrate.entities.insert_pair((tank, hot));
     (sim, ann, bob, computer)
 }
 
@@ -110,7 +112,7 @@ fn following_another_player_moves_only_this_games_view() {
     let tank = sim.substrate.entities.get(1).unwrap().seldom.discovery;
     assert!(tank.owned_by_current_house());
     assert!(tank.discovered_by_current_house(), "Bob saw his own tank");
-    assert!(!tank.discovered_by_other_house, "nobody else has seen it");
+    assert!(!tank.discovered_by_other_house(), "nobody else has seen it");
     assert_eq!(
         sim.state_hash(),
         shared,
@@ -126,7 +128,7 @@ fn following_another_player_moves_only_this_games_view() {
     let tank = sim.substrate.entities.get(1).unwrap().seldom.discovery;
     assert!(!tank.owned_by_current_house() && !tank.discovered_by_current_house());
     assert!(
-        tank.discovered_by_other_house,
+        tank.discovered_by_other_house(),
         "Bob, now another receiver, saw it"
     );
 }
@@ -254,7 +256,7 @@ fn the_followed_players_own_records_are_another_games() {
             .lifecycle_outputs
             .contains(&LifecycleOutput::OptionsRequested)
     );
-    assert!(!*sim.quit_requested, "the watch goes on");
+    assert!(!sim.quit_requested, "the watch goes on");
     let house = sim.houses.get(&ann).unwrap();
     assert!(
         house.is_to_die() || house.has_lost(),

@@ -85,14 +85,14 @@ pub(crate) fn start_refinery_unload(
     rules: &RuleSet,
     building_id: u64,
 ) {
-    let Some(building) = substrate.entities.get(building_id) else {
+    let Some((building, core)) = substrate.entities.get_with_core(building_id) else {
         return;
     };
     let Some(object) = interner.object_type(building.type_ref(), rules) else {
         return;
     };
     let damaged = at_or_below_condition_yellow(
-        building.health.current(),
+        core.health().current(),
         object.strength,
         rules.general.condition_yellow,
     );
@@ -159,14 +159,14 @@ pub(crate) fn begin_refinery_unload_gate(
     rules: &RuleSet,
     building_id: u64,
 ) {
-    let Some(building) = substrate.entities.get(building_id) else {
+    let Some((building, core)) = substrate.entities.get_with_core(building_id) else {
         return;
     };
     let Some(object) = interner.object_type(building.type_ref(), rules) else {
         return;
     };
     let damaged = at_or_below_condition_yellow(
-        building.health.current(),
+        core.health().current(),
         object.strength,
         rules.general.condition_yellow,
     );
@@ -177,9 +177,7 @@ pub(crate) fn begin_refinery_unload_gate(
         &mut *native_unique_ids_slot,
         &mut *lifecycle_test_events,
         &mut *projectiles,
-        &mut *waves,
         resolved_terrain.as_ref(),
-        smudge_grid_slot.as_ref(),
         &mut *alpha_shapes,
         rules,
         building_id,
@@ -234,9 +232,7 @@ pub(crate) fn emit_refinery_smoke(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     terrain: Option<&ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     rules: &RuleSet,
     building_id: u64,
@@ -264,9 +260,7 @@ pub(crate) fn emit_refinery_smoke(
                 native_unique_ids_slot,
                 lifecycle_test_events,
                 projectiles,
-                waves,
                 terrain,
-                smudge_grid,
                 alpha_shapes,
                 particle_type,
                 coord,
@@ -333,14 +327,14 @@ pub(crate) fn end_refinery_unload_empty(
     rules: &RuleSet,
     building_id: u64,
 ) {
-    let Some(building) = substrate.entities.get(building_id) else {
+    let Some((building, core)) = substrate.entities.get_with_core(building_id) else {
         return;
     };
     let Some(object) = interner.object_type(building.type_ref(), rules) else {
         return;
     };
     let damaged = at_or_below_condition_yellow(
-        building.health.current(),
+        core.health().current(),
         object.strength,
         rules.general.condition_yellow,
     );
@@ -383,9 +377,7 @@ pub(crate) fn end_refinery_unload_empty(
         &mut *fog,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *expiry_listeners,
-        smudge_grid_slot.as_ref(),
         &mut *alpha_shapes,
         building_id,
         10,
@@ -430,9 +422,7 @@ pub(crate) fn set_bunker_wall_slots(
             &mut *fog,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut *expiry_listeners,
-            smudge_grid_slot.as_ref(),
             &mut *alpha_shapes,
             building_id,
             10,
@@ -443,9 +433,7 @@ pub(crate) fn set_bunker_wall_slots(
             &mut *fog,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut *expiry_listeners,
-            smudge_grid_slot.as_ref(),
             &mut *alpha_shapes,
             building_id,
             11,
@@ -630,8 +618,8 @@ mod tests {
         );
         entity.set_type_ref_for_test(interner.intern(name));
         entity.set_owner_for_test(interner.intern("Americans"));
-        entity.health.set_for_test(100);
         entities.insert(entity);
+        entities.health_mut_for_test(id).unwrap().set_for_test(100);
     }
     fn refinery_sim_with_bale() -> Simulation {
         let mut sim = Simulation::new();
@@ -874,9 +862,8 @@ mod tests {
             let mut sim = refinery_sim_with_bale();
             sim.substrate
                 .entities
-                .get_mut(41)
+                .health_mut_for_test(41)
                 .unwrap()
-                .health
                 .set_for_test(row.input.current);
             begin_refinery_unload_gate(
                 sim.object_placement_scope_depth(),
@@ -936,9 +923,8 @@ mod tests {
         let mut sim = refinery_sim_with_bale();
         sim.substrate
             .entities
-            .get_mut(41)
+            .health_mut_for_test(41)
             .unwrap()
-            .health
             .set_for_test(50);
         begin_refinery_unload_gate(
             sim.object_placement_scope_depth(),

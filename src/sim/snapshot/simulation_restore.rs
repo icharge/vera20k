@@ -13,7 +13,6 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::sim::ares_firestorm::ares_firestorm_restore_zone_classes;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::entity_store::EntityStore;
-use crate::sim::ext_modules::restore_ext_modules;
 use crate::sim::factory_owners::validate_factory_country_references;
 use crate::sim::game_entity::validate_attached_stats_after_restore;
 use crate::sim::occupancy::OccupancyGrid;
@@ -29,7 +28,6 @@ use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::validate_restored_trigger_runtime;
 use crate::sim::world::Simulation;
 use crate::sim::world::map_size_diamond;
-use crate::sim::world::rebuild_logic_membership;
 use crate::sim::world::validate_restored_spotlights;
 
 /// An ordinary player-file load re-anchors object-owned clocks after the
@@ -39,24 +37,30 @@ pub(super) fn restore_object_timers_after_player_load(
     binary_frame: u32,
 ) {
     let frame = binary_frame as i32;
-    for id in substrate.entities.keys_sorted() {
-        // BuildingLoad453ECF calls NoInit43B680 for the independent repair Stage.
-        if let Some(entity) = substrate.entities.get_mut(id) {
-            entity
+    substrate.entities.for_each_entry_mut(
+        |_| true,
+        |entry| {
+            let actor = entry.into_mut();
+            if let Some(cloak) = actor.cloak_mut() {
+                cloak.restart_progress_after_player_load(frame);
+            }
+            actor
                 .mission_leaf
                 .reconstruct_building_repair_progress_after_player_load(frame);
-        }
-        substrate.update_capture_manager(id, |manager| manager.restart_timers_after_load(frame));
-        substrate.update_spawn_manager(id, |manager| manager.restart_timers_after_load(frame));
-        substrate.update_slave_manager(id, |manager| manager.restart_timer_after_load(frame));
-    }
+            if let Some(manager) = actor.capture_manager_mut() {
+                manager.restart_timers_after_load(frame);
+            }
+        },
+    );
+    substrate.spawn_managers.restart_after_player_load(frame);
+    substrate.slave_managers.restart_after_player_load(frame);
 }
 
 /// Saved Ares state (a delivery base override, an attached superweapon,
 /// a pending unit delivery, a paid superweapon selection) loads only into
 /// a game Ares plays in; the player load checks it with the loading
 /// game's switch before restoring.
-pub(crate) fn validate_ares_state_for_load(
+pub fn validate_ares_state_for_load(
     entities: &EntityStore,
     super_weapons: &SuperWeapons,
     unit_deliveries: &UnitDeliveryState,
@@ -76,6 +80,35 @@ pub(crate) fn validate_ares_state_for_load(
 }
 
 impl Simulation {
+    /// NPatch's extra Side is a dynamically sized registry, so a save made
+    /// with it must not be admitted into a smaller one: the native load would
+    /// index a House's saved Side past the rebuilt array. Stock three-Side
+    /// games keep their old admission path; a save or rules set that reaches
+    /// side index 3 checks every saved non-negative Side index before Houses
+    /// restore.
+    pub(crate) fn validate_side_registry_for_load(
+        &self,
+        rules: &crate::rules::ruleset::RuleSet,
+    ) -> Result<(), SnapshotRestoreError> {
+        let side_count = rules.allocated_sides().count();
+        let reaches_fourth =
+            side_count > 3 || self.houses.iter().any(|(_, house)| house.side_index() >= 3);
+        if !reaches_fourth {
+            return Ok(());
+        }
+        for (&owner, house) in &self.houses {
+            let side = house.side_index();
+            if side >= 0 && usize::try_from(side).unwrap_or(usize::MAX) >= side_count {
+                return Err(SnapshotRestoreError::InvalidHouseSide {
+                    owner,
+                    side,
+                    side_count,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Every interned id the saved Simulation holds must name an entry of the
     /// saved interner: both come from the file, and `StringInterner::resolve`
     /// panics on an id it never produced. A save that fails this is refused
@@ -100,7 +133,7 @@ impl Simulation {
             check("object", object_id, "type", entity.type_ref())?;
             check("object", object_id, "owner", entity.owner())?;
         }
-        for (&key, house) in &*self.houses {
+        for (&key, house) in &self.houses {
             let object_id = u64::from(key.index());
             check("House", object_id, "key", key)?;
             check("House", object_id, "type", house.house_type_id())?;
@@ -141,17 +174,12 @@ impl Simulation {
     /// rejects any unmatched modeled native pointer, cleans only deliberate
     /// weak/derived identities, and reconstructs skipped indexes in dependency
     /// order.
-    pub(crate) fn restore_after_snapshot_load(&mut self) -> Result<(), SnapshotRestoreError> {
+    pub fn restore_after_snapshot_load(&mut self) -> Result<(), SnapshotRestoreError> {
         let retain_continuation = retains_snapshot_continuation(&self.session);
         // Wasm extension modules come back with their memory and globals;
         // no module code runs.
-        restore_ext_modules(
-            &mut self.substrate.entities,
-            &mut self.houses,
-            &mut self.trigger_runtime,
-            &mut self.ext_modules,
-        )
-        .map_err(SnapshotRestoreError::ExtModule)?;
+        self.restore_ext_modules_after_load()
+            .map_err(SnapshotRestoreError::ExtModule)?;
         for (_, entity) in self.substrate.entities.iter_sorted() {
             if !entity.seldom.type_facts.foundation().valid() {
                 return Err(SnapshotRestoreError::InvalidFoundation {
@@ -183,7 +211,14 @@ impl Simulation {
             .map_err(SnapshotRestoreError::InvalidRadiationSiteOrder)?;
         self.validate_planning_references()
             .map_err(|reason| SnapshotRestoreError::InvalidPlanningReferences { reason })?;
+        self.wake_teams().map_err(|error| {
+            log::warn!("the saved teams do not restore: {error}");
+            SnapshotRestoreError::InvalidTeamState {
+                reason: "the saved teams do not restore",
+            }
+        })?;
         self.team_script_vm
+            .definitions()
             .validate_restored_task_forces()
             .map_err(|reason| SnapshotRestoreError::InvalidTeamState { reason })?;
         if let Some(owner) = self.session.current_house()
@@ -239,14 +274,19 @@ impl Simulation {
         // UnInit's. A live infantryman with it would take the vehicle death
         // path; his corpse is an ordinary IsAlive object at Health 0.
         for (object_id, entity) in self.substrate.entities.iter_sorted() {
+            let status = self
+                .substrate
+                .entities
+                .status(object_id)
+                .unwrap_or_default();
             if entity.category() == crate::map::entities::EntityCategory::Infantry
-                && entity.death.is_dying()
-                && entity.lifecycle.object_alive()
+                && status.is_dying()
+                && status.is_object_alive()
             {
                 return Err(SnapshotRestoreError::InvalidInfantryDyingMark { object_id });
             }
         }
-        for (&owner, house) in &*self.houses {
+        for (&owner, house) in &self.houses {
             house.validate_scenario_name().map_err(|reason| {
                 SnapshotRestoreError::InvalidHouseScenarioName { owner, reason }
             })?;
@@ -278,17 +318,12 @@ impl Simulation {
         }
 
         let (index, identities) = RestoredObjectIndex::build(self)?;
-        let seen_logic = self
-            .substrate
+        self.substrate
             .validate_restored_counters_and_logic(index.highest_id, &identities)?;
-        let pending_delete_ids = self
-            .substrate
-            .pending_delete
-            .object_tickets()
-            .collect::<BTreeSet<_>>();
+        let deletions = &self.substrate.pending_delete;
         for (object_id, _, alive, in_limbo) in self.substrate.particle_systems.detached_particles()
         {
-            if seen_logic.contains(&object_id)
+            if self.substrate.logic.contains(object_id)
                 || (in_limbo && self.display_layers().layer_of(object_id).is_some())
                 || (!alive && !in_limbo)
             {
@@ -297,14 +332,14 @@ impl Simulation {
                     reason: "detached body remains in Logic, limbo body remains in Display, or dead body is not in limbo",
                 });
             }
-            if !alive && !pending_delete_ids.contains(&object_id) {
+            if !alive && !deletions.contains_object(&object_id) {
                 return Err(SnapshotRestoreError::MissingDeferredDeleteIdentity {
                     registry: "ParticleSystemStore.detached",
                     object_id,
                 });
             }
         }
-        for ticket in self.substrate.pending_delete.retained_tickets() {
+        for ticket in deletions.retained_tickets() {
             use crate::sim::world::DeferredDeleteTicket;
             let (registry, identity, resolves) = match ticket {
                 DeferredDeleteTicket::Object(id) => ("Object", id, identities.contains_key(&id)),
@@ -328,18 +363,18 @@ impl Simulation {
                 });
             }
         }
-        if let Some(grid) = &*self.map.smudge_grid {
+        if let Some(grid) = &self.map.smudge_grid {
             for (object_id, object) in grid.objects() {
                 if object.object_alive() || !object.in_limbo() {
                     return Err(SnapshotRestoreError::InvalidSmudgeLifetime { object_id });
                 }
-                if seen_logic.contains(&object_id) {
+                if self.substrate.logic.contains(object_id) {
                     return Err(SnapshotRestoreError::InactiveLogicIdentity {
                         registry: "SmudgeGrid",
                         object_id,
                     });
                 }
-                if !pending_delete_ids.contains(&object_id) {
+                if !deletions.contains_object(&object_id) {
                     return Err(SnapshotRestoreError::MissingDeferredDeleteIdentity {
                         registry: "SmudgeGrid",
                         object_id,
@@ -358,8 +393,8 @@ impl Simulation {
             .validate_membership()
             .map_err(|reason| SnapshotRestoreError::InvalidCellMembership { reason })?;
         for terrain in self.terrain_objects.objects().values() {
-            let in_logic = seen_logic.contains(&terrain.stable_id());
-            let pending_delete = pending_delete_ids.contains(&terrain.stable_id());
+            let in_logic = self.substrate.logic.contains(terrain.stable_id());
+            let pending_delete = deletions.contains_object(&terrain.stable_id());
             if !terrain.is_live() && in_logic {
                 return Err(SnapshotRestoreError::InactiveLogicIdentity {
                     registry: "TerrainObjectStore",
@@ -382,36 +417,30 @@ impl Simulation {
                 });
             }
         }
-        for (&object_id, _) in self.projectiles.iter() {
-            let in_logic = seen_logic.contains(&object_id);
-            let pending_delete = pending_delete_ids.contains(&object_id);
-            if !in_logic && !pending_delete {
-                return Err(SnapshotRestoreError::MissingRequiredLogicIdentity {
-                    registry: "ProjectileStore",
-                    object_id,
-                });
-            }
-            if in_logic && pending_delete {
-                return Err(SnapshotRestoreError::DeferredDeleteLogicIdentity {
-                    registry: "ProjectileStore",
-                    object_id,
-                });
-            }
-        }
-        for (&object_id, _) in self.waves.iter() {
-            let in_logic = seen_logic.contains(&object_id);
-            let pending_delete = pending_delete_ids.contains(&object_id);
-            if !in_logic && !pending_delete {
-                return Err(SnapshotRestoreError::MissingRequiredLogicIdentity {
-                    registry: "WaveStore",
-                    object_id,
-                });
-            }
-            if in_logic && pending_delete {
-                return Err(SnapshotRestoreError::DeferredDeleteLogicIdentity {
-                    registry: "WaveStore",
-                    object_id,
-                });
+        // A fired projectile or wave is either scheduled or awaiting destruction.
+        let shots = self
+            .projectiles
+            .iter()
+            .map(|(&id, _)| (id, "ProjectileStore"));
+        let waves = self.waves.iter().map(|(&id, _)| (id, "WaveStore"));
+        for (object_id, registry) in shots.chain(waves) {
+            match (
+                self.substrate.logic.contains(object_id),
+                deletions.contains_object(&object_id),
+            ) {
+                (false, false) => {
+                    return Err(SnapshotRestoreError::MissingRequiredLogicIdentity {
+                        registry,
+                        object_id,
+                    });
+                }
+                (true, true) => {
+                    return Err(SnapshotRestoreError::DeferredDeleteLogicIdentity {
+                        registry,
+                        object_id,
+                    });
+                }
+                _ => {}
             }
         }
 
@@ -426,7 +455,7 @@ impl Simulation {
                 entity.clear_distributed_fire_after_load();
             }
         }
-        restore_object_references(self, &identities)?;
+        restore_object_references(self)?;
 
         // EntityStore already restored its indexes during Deserialize (Clone
         // retains them too). Reference restoration above changes no indexed identity.
@@ -447,25 +476,19 @@ impl Simulation {
                 self.substrate.restore_move_sound_state_after_load(id);
                 // ParasiteClass Load6295DB..6295F3 leaves a bite due and
                 // drops suppression on a stock player load.
-                if let Some(entity) = self.substrate.entities.get_mut(id) {
-                    entity.parasite.restart_timers_after_load(frame);
+                if let Some(parasite) = self
+                    .substrate
+                    .entities
+                    .get_mut(id)
+                    .and_then(|entity| entity.parasite_if_stored_mut())
+                {
+                    parasite.restart_timers_after_load(frame);
                 }
             }
         }
-        rebuild_logic_membership(
-            &mut self.substrate,
-            &mut self.terrain_objects,
-            &mut self.projectiles,
-            &mut self.waves,
-            self.map.smudge_grid.as_ref(),
-        );
-        self.substrate.rebuild_building_anim_slot_indices();
-        Self::rebuild_bomb_carriers(&self.substrate, &mut self.bombs);
-        self.substrate.rebuild_capture_managers();
-        self.substrate.rebuild_spawn_managers();
-        self.substrate.rebuild_slave_managers();
-        self.substrate.rebuild_cloaks();
-        self.substrate.rebuild_miners();
+        self.bind_turn_kinds();
+        #[cfg(debug_assertions)]
+        self.substrate.debug_assert_spawn_managers();
         if !retain_continuation {
             // The kamikaze tracker's Load (`0x0054E7B0`) follows its Clear.
             self.kamikaze.restart_after_load(frame);
@@ -488,7 +511,7 @@ impl Simulation {
     /// through the dynamic terrain cells above, and its overlay identity and
     /// state byte through OverlayGrid.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn restore_map_authority_after_snapshot_load(
+    pub fn restore_map_authority_after_snapshot_load(
         &mut self,
         rules: &crate::rules::ruleset::RuleSet,
         overlay_registry: &crate::rules::overlay_types::OverlayTypeRegistry,
@@ -497,9 +520,9 @@ impl Simulation {
         self.restore_map_authority_after_load(rules, overlay_registry, prepare_terrain_assets, None)
     }
 
-    /// Player-file CellLoad4839F0 / Map no-init565190 crate resets.
-    /// Internal simulation continuations and Ares games keep their saved
-    /// crates.
+    /// Player-file load: the saved Cell Land values replace the map's, and the
+    /// saved crates stay (CellLoad4839F0 / Map no-init565190 cleared them
+    /// natively; every VERA game keeps them, as Ares does).
     pub(crate) fn restore_map_authority_after_user_load(
         &mut self,
         rules: &crate::rules::ruleset::RuleSet,
@@ -569,11 +592,12 @@ impl Simulation {
                     reason: error.to_string(),
                 }
             })?;
-            if !terrain.in_logic_vector()
+            if !self.in_logic_vector(terrain.stable_id())
                 && terrain.joins_logic_on_unlimbo(
                     terrain_type,
                     self.session.rule_policy(),
                     rules.ares_form(),
+                    rules.phobos(),
                 )
             {
                 return Err(SnapshotRestoreError::MissingRequiredLogicIdentity {
@@ -596,6 +620,10 @@ impl Simulation {
             validate_factory_country_references(&self.substrate.entities, &self.houses, rules)
                 .map_err(|reason| SnapshotRestoreError::InvalidFactoryCountry { reason })?;
         }
+        if rules.phobos() {
+            self.rebuild_phobos_stat_multipliers(rules);
+        }
+        self.restore_phobos_anim_state_after_load(rules);
         self.validate_disk_lasers_after_restore(rules)
             .map_err(
                 |(object_id, reason)| SnapshotRestoreError::InvalidDiskLaserState {
@@ -612,7 +640,7 @@ impl Simulation {
                     grid.width(),
                     grid.height(),
                     grid.cell_storage_len(),
-                    grid.retained_neighbor_count_storage_len(),
+                    grid.retained_neighbor_counts().len(),
                 )
             })
             .ok_or(SnapshotRestoreError::MissingMapAuthorityComponent {
@@ -652,7 +680,7 @@ impl Simulation {
             });
         }
 
-        if let Some(saved_land) = saved_land.as_ref() {
+        if saved_land.is_some() {
             // MouseLoad restores Map+68/raw rows before LoadContent67E8CD's
             // hierarchy pass. A user file cannot invent that saved topology
             // from the Cell+4C values which CellLoad has just reset to zero.
@@ -664,13 +692,15 @@ impl Simulation {
             if !zones.is_native_load_pending() {
                 return Err(SnapshotRestoreError::NavigationAuthorityPublicationFailed);
             }
-            // Ares skips both resets, so a loaded Ares game keeps its crates:
-            // CellClass_Load_Crates (hook 0x00483BF1 -> 0x00483BFE, Ares.dll
-            // 1006ADE0) and MapClass_CTOR_NoInit_Crates (0x00565215 ->
-            // 0x0056522D, 1006AEC0).
-            if !retains_snapshot_continuation(&self.session) && !rules.ares() {
-                self.reset_crates_after_user_load(saved_land)?;
-            }
+            // Every game keeps its saved crates. Natively CellClass::Load
+            // clears a CRATE or WCRATE overlay (179, 242) and Map's no-init
+            // constructor empties all 256 crate slots, so a loaded game loses
+            // its crates and their emptied slots never regenerate (only a
+            // trigger's or a CrateBeneath= building's crate can take one).
+            // Ares skips both (CellClass_Load_Crates 0x00483BF1 -> 0x00483BFE,
+            // Ares.dll 1006ADE0; MapClass_CTOR_NoInit_Crates 0x00565215 ->
+            // 0x0056522D, 1006AEC0); VERA does so in every game, as a save
+            // bug fixed without a switch.
         }
 
         // Reproject runtime isometric replacements onto the pristine
@@ -767,6 +797,12 @@ impl Simulation {
                 .map_err(|error| SnapshotRestoreError::InvalidSavedCellLand(error.to_string()))?;
         }
 
+        // A save written before the veinhole runtime existed carries the
+        // `VEINHOLE` overlay but no monster instance. Rebuild one from the
+        // restored overlay exactly as a fresh map does; an already-saved
+        // runtime is retained through its centre index (or the linear scan).
+        crate::sim::veinhole::construct_monsters(self, rules, overlay_registry, false);
+
         // Ares 3.0 10014B70 (hook 0x483D94): a powered firestorm section's
         // Impassable class is a Recalc product the template lacks.
         if ares {
@@ -812,20 +848,16 @@ impl Simulation {
         // allocation is restored. Keep their final owner validation in this
         // shared admission seam, before an app can publish the candidate.
         validate_restored_trigger_runtime(
-            &self.substrate.logic,
-            &self.substrate.entities,
-            &self.substrate.anims,
-            &self.substrate.voxel_anims,
-            &self.substrate.spotlights,
-            &self.substrate.particle_systems,
+            &self.substrate.object_stores(
+                &self.terrain_objects,
+                &self.projectiles,
+                &self.waves,
+                self.map.smudge_grid.as_ref(),
+            ),
             &self.substrate.pending_delete,
-            &self.terrain_objects,
-            &self.projectiles,
-            &self.waves,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
-            self.map.smudge_grid.as_ref(),
             &self.trigger_runtime,
             rules.ares_form(),
         )
@@ -845,7 +877,7 @@ impl Simulation {
 /// dynamic queue stores and calls `InitGrowthQueues_All @ 0x00722D00` then
 /// `InitSpreadQueues_All @ 0x00722240`. Spread admission reads the ground
 /// CellClass object list, never the bridge/AltObject list.
-fn rebuild_native_tiberium_queues_after_snapshot_load(
+pub(super) fn rebuild_native_tiberium_queues_after_snapshot_load(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,

@@ -49,30 +49,7 @@ use crate::sim::world::announce_building_capture;
 use crate::sim::world::control_scope_for_source;
 use crate::sim::world::{CallFollowUp, Simulation};
 
-/// A building's `OwnerBeforeRaid` (BuildingExt `+0x8`): the house it
-/// belonged to before an occupier of another house raided it. Only this
-/// module writes it.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub(crate) struct RaidState {
-    owner_before_raid: Option<InternedId>,
-}
-
-impl RaidState {
-    /// Whether the building is raided (`OwnerBeforeRaid` set).
-    pub(crate) fn raided(self) -> bool {
-        self.owner_before_raid.is_some()
-    }
-
-    /// Folded only while the building is raided.
-    pub(crate) fn hash_state(&self, hasher: &mut impl std::hash::Hasher) {
-        if let Some(owner) = self.owner_before_raid {
-            std::hash::Hash::hash(b"ares-owner-before-raid-v1", hasher);
-            std::hash::Hash::hash(&owner, hasher);
-        }
-    }
-}
+pub(crate) use vera20k_sim_world::sim::ares_garrison_state::RaidState;
 
 /// `InfantryClass_GarrisonBuilding_OccupierEntered @ 10017240` (hook
 /// `0x0052297F`, after the occupier joins the list, before the threat
@@ -113,7 +90,7 @@ pub(crate) fn ares_occupier_entered(
         return;
     }
     if let Some(building) = entities.get_mut(building_id) {
-        building.seldom.ares.ares_raid.owner_before_raid = Some(owner);
+        building.seldom.ares.ares_raid.raid_from(owner);
     }
     announce_building_capture(
         &*entities,
@@ -146,7 +123,7 @@ pub(crate) fn ares_eval_raid_status(
     let Some(building) = entities.get(building_id) else {
         return;
     };
-    let Some(owner) = building.seldom.ares.ares_raid.owner_before_raid else {
+    let Some(owner) = building.seldom.ares.ares_raid.owner_before_raid() else {
         return;
     };
     if !building.passenger_role().occupants().is_empty() {
@@ -167,7 +144,7 @@ pub(crate) fn ares_eval_raid_status(
 /// (OwnerBeforeRaid cleared).
 pub(crate) fn end_raid(entities: &mut EntityStore, building: u64) {
     if let Some(building) = entities.get_mut(building) {
-        building.seldom.ares.ares_raid.owner_before_raid = None;
+        building.seldom.ares.ares_raid.end_raid();
     }
 }
 
@@ -246,8 +223,16 @@ fn ares_traversing_occupants<'w>(
     // CoordStruct::DistanceFrom (sqrt of the squared sum) <= 256.0: the
     // integer square compares the same.
     let terrain = resolved_terrain;
-    let from = crate::sim::movement::ground_pose::object_location(source, terrain);
-    let to = crate::sim::movement::ground_pose::object_location(target, terrain);
+    let from = crate::sim::movement::ground_pose::object_location(
+        source,
+        entities.on_bridge(source.stable_id()),
+        terrain,
+    );
+    let to = crate::sim::movement::ground_pose::object_location(
+        target,
+        entities.on_bridge(target.stable_id()),
+        terrain,
+    );
     let [dx, dy, dz] = [to.x - from.x, to.y - from.y, to.z - from.z].map(i64::from);
     if dx * dx + dy * dy + dz * dz > 256 * 256 {
         return None;

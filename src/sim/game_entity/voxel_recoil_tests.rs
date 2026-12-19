@@ -40,12 +40,12 @@ fn config(native: &Value, name: &str) -> RecoilConfig {
 
 fn assert_part(part: &Recoil, native: &Value, context: &str) {
     assert_eq!(
-        part.state,
+        part.state(),
         native["state"].as_i64().unwrap() as i32,
         "state {context}"
     );
     assert_eq!(
-        part.left,
+        part.left(),
         native["left"].as_i64().unwrap() as i32,
         "countdown {context}"
     );
@@ -55,10 +55,10 @@ fn assert_part(part: &Recoil, native: &Value, context: &str) {
         .iter()
         .map(|v| v.as_i64().unwrap() as i32)
         .collect();
-    assert_eq!(part.control.parameters().as_slice(), expected);
+    assert_eq!(part.control().parameters().as_slice(), expected);
     // Rendering only. Original0E7F chops stock8/3 at each f32 store; Rust
     // rounds to nearest. Pin the observed bound without emulating x87.
-    for (actual, key) in [(part.step, "step_bits"), (part.travel, "travel_bits")] {
+    for (actual, key) in [(part.step(), "step_bits"), (part.travel(), "travel_bits")] {
         let expected = f32::from_bits(native[key].as_u64().unwrap() as u32);
         // Deliberate rapid refires accumulate another invisible float delta.
         let tolerance = if context.starts_with("refire ") {
@@ -93,8 +93,8 @@ fn recoil_original_histories_cover_fire_hold_recovery_and_refire() {
                     entity.fire_voxel_recoil(true);
                 }
             }
-            if let Some(recoil) = &entity.voxel_recoil {
-                for (part, expected) in recoil.parts.iter().zip(expected.as_array().unwrap()) {
+            if let Some(recoil) = &entity.attachments().voxel_recoil {
+                for (part, expected) in recoil.parts().iter().zip(expected.as_array().unwrap()) {
                     assert_part(part, expected, &format!("{name} update{frame}"));
                 }
             } else {
@@ -127,8 +127,8 @@ fn recoil_original_fireat_gates() {
             if phase == "tick" {
                 entity.update_voxel_recoil();
             }
-            if let Some(recoil) = &entity.voxel_recoil {
-                for (part, expected) in recoil.parts.iter().zip(row[phase].as_array().unwrap()) {
+            if let Some(recoil) = &entity.attachments().voxel_recoil {
+                for (part, expected) in recoil.parts().iter().zip(row[phase].as_array().unwrap()) {
                     assert_part(part, expected, phase);
                 }
             } else {
@@ -140,31 +140,32 @@ fn recoil_original_fireat_gates() {
 
 #[cfg(target_pointer_width = "64")]
 #[test]
-fn inline_recoil_keeps_the_record_ceiling_and_old_wire_encoding() {
+fn boxed_recoil_keeps_the_record_ceiling_and_old_wire_encoding() {
     assert_eq!(std::mem::size_of::<VoxelRecoil>(), 64);
-    assert_eq!(std::mem::size_of::<Option<VoxelRecoil>>(), 68);
-    assert!(std::mem::size_of::<GameEntity>() <= 1208);
+    assert_eq!(std::mem::size_of::<Option<Box<VoxelRecoil>>>(), 8);
+    let size = std::mem::size_of::<GameEntity>();
+    assert!(size <= 848, "GameEntity is {size} bytes");
 
     let native = corpus();
     let mut entity = GameEntity::test_default(1, "control-3", "French", 10, 10);
     entity.initialize_voxel_recoil(config(&native, "control-3"));
     entity.fire_voxel_recoil(true);
     entity.update_voxel_recoil();
-    let inline = entity.voxel_recoil.clone();
-    let boxed = inline.as_ref().map(|recoil| Box::new(recoil.clone()));
+    let boxed = entity.attachments().voxel_recoil.clone();
+    let inline = boxed.as_deref().cloned();
     assert_eq!(
         crate::util::save_codec::serialize(&inline).unwrap(),
         crate::util::save_codec::serialize(&boxed).unwrap()
     );
     let bytes = crate::util::save_codec::serialize(&inline).unwrap();
-    let loaded: Option<VoxelRecoil> = crate::util::save_codec::deserialize(&bytes).unwrap();
+    let loaded: Option<Box<VoxelRecoil>> = crate::util::save_codec::deserialize(&bytes).unwrap();
     let mut restored = GameEntity::test_default(2, "control-3", "French", 10, 10);
-    restored.voxel_recoil = loaded;
+    restored.attachments_mut().voxel_recoil = loaded;
     assert_eq!(restored.voxel_recoil(), entity.voxel_recoil());
 
     let disabled = GameEntity::test_default(3, "T", "French", 10, 10);
     assert_eq!(
-        crate::util::save_codec::serialize(&disabled.voxel_recoil).unwrap(),
-        crate::util::save_codec::serialize(&Option::<Box<VoxelRecoil>>::None).unwrap()
+        crate::util::save_codec::serialize(&disabled.attachments().voxel_recoil).unwrap(),
+        crate::util::save_codec::serialize(&Option::<VoxelRecoil>::None).unwrap()
     );
 }

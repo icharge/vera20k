@@ -57,7 +57,7 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
                 input["mode"].as_u64().unwrap() != 0,
             ),
         );
-        *sim.playfield_bounds = Some(crate::map::playfield::PlayfieldBounds {
+        sim.playfield_bounds = Some(crate::map::playfield::PlayfieldBounds {
             base: 16,
             off_fc: if input["rim"].as_bool().unwrap() {
                 0
@@ -84,9 +84,13 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
         mover.set_owner_for_test(ours);
         mover.set_type_ref_for_test(sim.intern("MOVER"));
         mover.set_category_for_test(EntityCategory::Infantry);
-        mover.set_in_playfield(true);
         mover.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Walk));
         sim.substrate.entities.insert(mover);
+        sim.substrate
+            .entities
+            .status_mut_for_test(90)
+            .unwrap()
+            .set_in_playfield_for_test(true);
         sim.substrate
             .mission_assign_exact(90, crate::sim::mission::MissionId::from_raw(5), 0)
             .unwrap();
@@ -106,11 +110,11 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
             blocker.set_category_for_test(category);
             blocker.position.set_sub_x_for_test(SimFixed::from_num(128));
             blocker.position.set_sub_y_for_test(SimFixed::from_num(128));
-            blocker.set_foot_occupation_enabled(true);
             let moving = input["occupant"] == "moving";
             if infantry {
                 let mut locomotor = LocomotorState::for_test_kind(LocomotorKind::Walk);
-                let LocomotorRuntimePayload::Walk(walk) = locomotor.runtime_payload_mut() else {
+                let LocomotorRuntimePayload::Walk(walk) = locomotor.runtime_payload_mut_for_test()
+                else {
                     unreachable!()
                 };
                 walk.set_moving_for_test(moving);
@@ -148,13 +152,13 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
         if input["raw_owner"] == 1 {
             sim.substrate
                 .raw_cell_occupation
-                .mark_ground_infantry(11, 10, bits, enemy);
+                .mark_ground_infantry_for_test(11, 10, bits, enemy);
         } else {
             sim.substrate.raw_cell_occupation.mark_ground(11, 10, bits);
         }
-        *sim.scenario_rng = SimRng::new(31);
-        *sim.main_rng = SimRng::new(37);
-        *sim.mapgen_rng = SimRng::new(41);
+        sim.scenario_rng = SimRng::new(31);
+        sim.main_rng = SimRng::new(37);
+        sim.mapgen_rng = SimRng::new(41);
         let cell = sim
             .map
             .resolved_terrain
@@ -166,30 +170,12 @@ fn escape_counter_matches_native_cell_list_and_raw_owner_gates() {
             let kept =
                 EntryFacts::fitted(&sim.substrate.entities, sim.map.resolved_terrain.as_ref());
             let [world, batched] = [None, Some(&kept)].map(|facts| {
-                foot_entry_receiver(
-                    sim.playfield_bounds(),
-                    sim.object_placement_scope_depth(),
-                    &sim.substrate.occupancy,
-                    &sim.substrate.raw_cell_occupation,
-                    &sim.substrate.entities,
-                    &sim.interner,
-                    &sim.terrain_objects,
-                    &sim.session,
-                    &sim.debug_tools,
-                    &sim.fog,
-                    &sim.house_alliances,
-                    &sim.team_script_vm,
-                    &sim.houses,
-                    sim.map.resolved_terrain.as_ref(),
-                    sim.map.overlay_grid.as_ref(),
-                    &sim.ares_firestorm,
-                    90,
-                    &rules,
-                    facts,
-                )
-                .unwrap()
-                .can_enter(cell, InfantryEntryArgs::REPAIR)
-                .unwrap()
+                sim.entry_reads(&rules)
+                    .prepared(facts)
+                    .receiver(90)
+                    .unwrap()
+                    .can_enter(cell, InfantryEntryArgs::REPAIR)
+                    .unwrap()
             });
             assert_eq!(world, batched, "kept facts answer as the world does");
             world
@@ -247,10 +233,14 @@ fn target_shortcut_scene(
     mover.set_owner_for_test(ours);
     mover.set_type_ref_for_test(sim.intern("MOVER"));
     mover.set_category_for_test(EntityCategory::Infantry);
-    mover.set_in_playfield(true);
     mover.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Walk));
     mover.navigation.set_nav_com_for_test(Some(nav_com));
     sim.substrate.entities.insert(mover);
+    sim.substrate
+        .entities
+        .status_mut_for_test(90)
+        .unwrap()
+        .set_in_playfield_for_test(true);
     sim.substrate
         .mission_assign_exact(90, crate::sim::mission::MissionId::from_raw(mission), 0)
         .unwrap();
@@ -278,8 +268,18 @@ fn a_tethered_enter_mover_may_take_its_warped_out_navcom() {
     depot.set_owner_for_test(ours);
     depot.set_type_ref_for_test(sim.intern("DEPOT"));
     depot.set_category_for_test(EntityCategory::Structure);
-    depot.set_temporal_for_test(crate::sim::temporal::TemporalState::warped_by_for_test(92));
     sim.substrate.entities.insert(depot);
+    {
+        let (depot, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(91)
+            .unwrap();
+        depot.set_temporal_for_test(
+            status,
+            crate::sim::temporal::TemporalState::warped_by_for_test(92),
+        );
+    }
     sim.substrate.occupancy.add(
         11,
         10,
@@ -289,30 +289,11 @@ fn a_tethered_enter_mover_may_take_its_warped_out_navcom() {
         CellListInsertion::from_category(EntityCategory::Structure),
     );
     let entry = |sim: &mut Simulation| {
-        foot_entry_receiver(
-            sim.playfield_bounds(),
-            sim.object_placement_scope_depth(),
-            &sim.substrate.occupancy,
-            &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.terrain_objects,
-            &sim.session,
-            &sim.debug_tools,
-            &sim.fog,
-            &sim.house_alliances,
-            &sim.team_script_vm,
-            &sim.houses,
-            sim.map.resolved_terrain.as_ref(),
-            sim.map.overlay_grid.as_ref(),
-            &sim.ares_firestorm,
-            90,
-            &rules,
-            None,
-        )
-        .unwrap()
-        .can_enter(cell, InfantryEntryArgs::REPAIR)
-        .unwrap()
+        sim.entry_reads(&rules)
+            .receiver(90)
+            .unwrap()
+            .can_enter(cell, InfantryEntryArgs::REPAIR)
+            .unwrap()
     };
     assert_eq!(entry(&mut sim), 7);
     let mover = sim.substrate.entities.get_mut(90).unwrap();
@@ -338,30 +319,11 @@ fn an_engineer_patrolling_to_a_tree_cell_is_not_refused_by_the_tree() {
             &rules,
             false,
         );
-        foot_entry_receiver(
-            sim.playfield_bounds(),
-            sim.object_placement_scope_depth(),
-            &sim.substrate.occupancy,
-            &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.terrain_objects,
-            &sim.session,
-            &sim.debug_tools,
-            &sim.fog,
-            &sim.house_alliances,
-            &sim.team_script_vm,
-            &sim.houses,
-            sim.map.resolved_terrain.as_ref(),
-            sim.map.overlay_grid.as_ref(),
-            &sim.ares_firestorm,
-            90,
-            &rules,
-            None,
-        )
-        .unwrap()
-        .can_enter(cell, InfantryEntryArgs::REPAIR)
-        .unwrap()
+        sim.entry_reads(&rules)
+            .receiver(90)
+            .unwrap()
+            .can_enter(cell, InfantryEntryArgs::REPAIR)
+            .unwrap()
     };
     assert_eq!(probe(NavTargetRef::cell(11, 10)), 0);
     assert_eq!(probe(NavTargetRef::cell(12, 10)), 7);

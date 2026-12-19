@@ -1,13 +1,10 @@
-//! Producer tests for the Mission gate's readiness inputs.
-//!
-//! These assert the mapping direction, not native parity. The predicate they
-//! feed is separately proven exhaustively in `locomotor_ready.rs`.
+//! Live locomotor answers before and after orders and motion changes.
 
 use super::*;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::components::DriveCoord;
 use crate::sim::movement::SpeedRules;
-use crate::sim::movement::motion_query::is_moving_now;
+use crate::sim::movement::locomotor::LocomotorState;
 use crate::sim::movement::{DriveLocomotionRuntime, ShipLocomotionRuntime};
 use crate::util::fixed_math::{SIM_ONE, SimFixed};
 use crate::util::native_x87::NativeF64Bits;
@@ -69,14 +66,24 @@ fn speed_crate_reaches_the_next_moving_query() {
     entity
         .foot_speed
         .set_speed_fraction(SimFixed::lit("0.75") / SimFixed::from_num(full));
-    assert!(!is_moving_now(&entity, speed, 100));
+    assert!(!is_moving_now(
+        &entity,
+        crate::sim::movement::FacingClass::default(),
+        speed,
+        100
+    ));
 
     assert!(
         entity
             .foot_speed
             .accept_speed_crate(NativeF64Bits::from_bits(2.0f64.to_bits()))
     );
-    assert!(is_moving_now(&entity, speed, 100));
+    assert!(is_moving_now(
+        &entity,
+        crate::sim::movement::FacingClass::default(),
+        speed,
+        100
+    ));
 }
 
 /// Standing exactly on the stale head-to point reads not-moving. This is native
@@ -99,17 +106,16 @@ fn unit_parked_on_its_head_to_reports_not_moving() {
             ))
     );
 
-    let state = ready_state_for(
+    assert!(!is_moving_now(
         &entity,
+        crate::sim::movement::FacingClass::default(),
         crate::sim::movement::SpeedRules::new(
             crate::rules::ruleset::RuleSet::empty_for_test(),
             &crate::sim::intern::test_interner(),
             &crate::sim::houses::Houses::default(),
         ),
         100,
-    )
-    .expect("Drive has a producer");
-    assert!(!state.is_moving_now());
+    ));
 }
 
 #[test]
@@ -173,8 +179,11 @@ fn retained_motion_and_walk_readiness_match_original_queries() {
                 )
             }
             LocomotorKind::Walk => {
-                let LocomotorRuntimePayload::Walk(state) =
-                    entity.locomotor.as_mut().unwrap().runtime_payload_mut()
+                let LocomotorRuntimePayload::Walk(state) = entity
+                    .locomotor
+                    .as_mut()
+                    .unwrap()
+                    .runtime_payload_mut_for_test()
                 else {
                     unreachable!()
                 };
@@ -204,6 +213,7 @@ fn retained_motion_and_walk_readiness_match_original_queries() {
                 assert_eq!(
                     is_moving_now(
                         &entity,
+                        crate::sim::movement::FacingClass::default(),
                         crate::sim::movement::SpeedRules::new(
                             crate::rules::ruleset::RuleSet::empty_for_test(),
                             &crate::sim::intern::test_interner(),
@@ -222,4 +232,79 @@ fn retained_motion_and_walk_readiness_match_original_queries() {
             );
         }
     }
+}
+
+#[test]
+fn hover_requires_an_order_and_an_ordered_nonzero_speed() {
+    use crate::sim::movement::hover::HoverRuntime;
+    for (bits, expected) in [
+        (1.0_f64.to_bits(), true),
+        ((-1.0_f64).to_bits(), true),
+        (f64::INFINITY.to_bits(), true),
+        (f64::NEG_INFINITY.to_bits(), true),
+        (1, true),
+        (0, false),
+        ((-0.0_f64).to_bits(), false),
+        (0x7ff0_0000_0000_0001, false),
+        (0x7ff8_0000_0000_0001, false),
+        (0xfff8_0000_0000_0001, false),
+    ] {
+        let speed = NativeF64Bits::from_bits(bits);
+        let moving = HoverRuntime::moving_for_test(Some(DriveCoord::cell(6, 5, 0)), speed);
+        assert_eq!(moving.is_moving_now(), expected);
+        assert!(!HoverRuntime::moving_for_test(None, speed).is_moving_now());
+    }
+}
+
+#[test]
+fn active_jumpjet_tunnel_and_teleport_states_drive_readiness() {
+    use crate::sim::movement::tunnel_movement::TunnelState;
+    let interner = crate::sim::intern::test_interner();
+    let houses = crate::sim::houses::Houses::default();
+    let speed = SpeedRules::new(RuleSet::empty_for_test(), &interner, &houses);
+    let moving = |actor: &GameEntity| is_moving_now(actor, Default::default(), speed, 1);
+    let mut jet = entity_with(LocomotorKind::Jumpjet);
+    for phase in -1..=6 {
+        let state = jet
+            .locomotor
+            .as_mut()
+            .unwrap()
+            .jumpjet_runtime_mut()
+            .unwrap();
+        *state = state.clone().with_phase_for_test(phase);
+        assert_eq!(moving(&jet), phase != 0 && phase != 2);
+    }
+    let mut tunnel = entity_with(LocomotorKind::Tunnel);
+    for state in [
+        TunnelState::Idle,
+        TunnelState::PreDigIn,
+        TunnelState::DiggingIn,
+        TunnelState::DugOut,
+    ] {
+        tunnel
+            .locomotor
+            .as_mut()
+            .unwrap()
+            .tunnel_runtime_mut()
+            .unwrap()
+            .set_state(state);
+        assert_eq!(moving(&tunnel), state.raw() >= 2);
+    }
+    let mut teleport = entity_with(LocomotorKind::Teleport);
+    teleport
+        .locomotor
+        .as_mut()
+        .unwrap()
+        .teleport_runtime_mut()
+        .unwrap()
+        .mark_requested();
+    assert!(moving(&teleport));
+    teleport
+        .locomotor
+        .as_mut()
+        .unwrap()
+        .teleport_runtime_mut()
+        .unwrap()
+        .clear_requested();
+    assert!(!moving(&teleport));
 }

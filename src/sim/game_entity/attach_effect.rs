@@ -36,51 +36,10 @@ pub(crate) use receiver::update_ares_attach_effects;
 pub(crate) use receiver::validate_attached_stats_after_restore;
 use std::hash::{Hash, Hasher};
 
-/// Native instance+0 holds the shared descriptor pointer, belonging either
-/// to a Warhead or to a concrete TechnoType (10058ED1 compares its owner).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-enum EffectOrigin {
-    Warhead(InternedId),
-    TechnoType(crate::rules::object_type::ObjectCategory, InternedId),
-}
-
-impl EffectOrigin {
-    fn settings<'a>(
-        self,
-        rules: &'a crate::rules::ruleset::RuleSet,
-        interner: &crate::sim::intern::StringInterner,
-    ) -> Option<&'a crate::rules::ares_warhead::AttachEffectRules> {
-        match self {
-            Self::Warhead(id) => rules
-                .warhead(interner.try_resolve(id)?)
-                .and_then(|wh| wh.ares_rules())
-                .map(|ext| ext.attach_effect()),
-            Self::TechnoType(category, id) => interner
-                .object_type_in_category(id, category, rules)
-                .and_then(|kind| kind.self_attach_effect()),
-        }
-    }
-
-    fn for_type(entity: &GameEntity) -> Self {
-        Self::TechnoType(entity.category().into(), entity.type_ref())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-enum SelfEffectState {
-    Pending(i32),
-    // The native +2C counter survives while +31 is Applied/Disabled. A type
-    // conversion clears only that flag, exposing the same counter again.
-    Applied(i32),
-    Disabled(i32),
-}
-impl Default for SelfEffectState {
-    fn default() -> Self {
-        // TechnoExt allocation10042CD7: +2C starts INT_MAX. Update10058F9D
-        // substitutes the current descriptor's InitialDelay on first use.
-        Self::Pending(i32::MAX)
-    }
-}
+pub(super) use vera20k_sim_world::sim::game_entity::attach_effect_state::AttachEffects;
+use vera20k_sim_world::sim::game_entity::attach_effect_state::{
+    AttachedEffect, EffectOrigin, SelfEffectState,
+};
 
 #[cfg(all(test, tests_sim_c_g))]
 #[path = "attach_speed_tests.rs"]
@@ -106,41 +65,17 @@ mod armor_tests;
 #[path = "attach_rof_tests.rs"]
 mod rof_tests;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-struct AttachedEffect {
-    origin: EffectOrigin,
-    animation: Option<u64>,
-    remaining: i32,
-    source_house: Option<InternedId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(super) struct AttachEffects {
-    entries: Vec<AttachedEffect>,
-    animations_hidden: bool,
-    self_effect: SelfEffectState,
-    rof_multiplier: NativeF64Bits,
-}
-
-impl Default for AttachEffects {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            animations_hidden: false,
-            self_effect: SelfEffectState::default(),
-            // Installed Ares TechnoExt constructor10042D98..10042DAC:
-            // FLD1; FST qword[Ext+78], independent of crate baselines.
-            rof_multiplier: NativeF64Bits::ONE,
-        }
-    }
-}
-
 struct AttachedStats {
     firepower: NativeF64Bits,
     speed: NativeF64Bits,
     armor: NativeF64Bits,
     cloak: bool,
     rof: NativeF64Bits,
+}
+
+/// The origin of `entity`'s own type's self-attachment.
+fn effect_origin_for_type(entity: &GameEntity) -> EffectOrigin {
+    EffectOrigin::TechnoType(entity.category().into(), entity.type_ref())
 }
 
 impl GameEntity {
@@ -159,9 +94,9 @@ impl GameEntity {
         let mut armor = self.seldom.crate_multipliers.crate_armor();
         let mut cloak = false;
         let mut rof = NativeF64Bits::ONE;
-        for entry in &self.seldom.ares.attach_effects.entries {
+        for entry in self.seldom.ares.attach_effects.entries() {
             let settings = entry
-                .origin
+                .origin()
                 .settings(rules, interner)
                 .ok_or("attachment descriptor is absent from restored rules")?;
             firepower = X::store_f64_masked_chop(X::mul(
@@ -211,7 +146,7 @@ impl GameEntity {
         self.seldom.ares.attached_cloak = stats.cloak;
         // RecalculateStats10046130..10046134 commits Ext+78. The reload
         // consumer samples it on a later GetROF; existing timers stay intact.
-        self.seldom.ares.attach_effects.rof_multiplier = stats.rof;
+        self.seldom.ares.attach_effects.fold_rof(stats.rof);
         if self.category().is_foot() {
             self.set_attached_speed(stats.speed);
         }
@@ -274,16 +209,29 @@ impl GameEntity {
     }
 
     pub(crate) fn attached_rof_multiplier(&self) -> NativeF64Bits {
-        self.seldom.ares.attach_effects.rof_multiplier
+        self.seldom.ares.attach_effects.rof_multiplier()
+    }
+
+    /// On the first temporal update, mark the target for restoration and
+    /// return the opted-in animations for retirement in attachment order.
+    pub(crate) fn take_temporal_effect_anims(
+        &mut self,
+        rules: &crate::rules::ruleset::RuleSet,
+        interner: &crate::sim::intern::StringInterner,
+    ) -> Vec<u64> {
+        self.seldom
+            .ares
+            .attach_effects
+            .take_temporal_anims(rules, interner)
     }
 
     pub(crate) fn attached_effect_anims(&self) -> impl Iterator<Item = u64> + '_ {
         self.seldom
             .ares
             .attach_effects
-            .entries
+            .entries()
             .iter()
-            .filter_map(|entry| entry.animation)
+            .filter_map(AttachedEffect::animation)
     }
     /// 10058737..10058745 publishes the replacement Anim on the effect at
     /// `index`, through
@@ -295,27 +243,14 @@ impl GameEntity {
         anim: u64,
         _: crate::sim::entity_store::AnimHolderAuthority,
     ) -> Option<u64> {
-        self.seldom
-            .ares
-            .attach_effects
-            .entries
-            .get_mut(index)
-            .and_then(|entry| entry.animation.replace(anim))
+        self.seldom.ares.attach_effects.hold_anim(index, anim)
     }
     pub(crate) fn attached_effect_anim_expired(&mut self, expired: u64) {
         //10058770 clears the held pointer, without restarting or erasing the effect.
-        for entry in &mut self.seldom.ares.attach_effects.entries {
-            if entry.animation == Some(expired) {
-                entry.animation = None;
-            }
-        }
+        self.seldom.ares.attach_effects.anim_expired(expired);
     }
     pub(crate) fn hash_attach_effects<H: Hasher>(&self, hasher: &mut H) {
-        if !self.seldom.ares.attach_effects.entries.is_empty()
-            || self.seldom.ares.attach_effects.animations_hidden
-            || self.seldom.ares.attach_effects.self_effect != SelfEffectState::default()
-            || self.seldom.ares.attach_effects.rof_multiplier != NativeF64Bits::ONE
-        {
+        if self.seldom.ares.attach_effects.is_active() {
             b"ares-attach-effects-v1".hash(hasher);
             self.seldom.ares.attach_effects.hash(hasher);
         }
@@ -448,9 +383,9 @@ mod tests {
             let source_house = sim.entities().get(source).unwrap().owner();
             sim.substrate
                 .entities
-                .get_mut(target)
+                .status_mut_for_test(target)
                 .unwrap()
-                .deactivated
+                .deactivated_mut_for_test()
                 .set_for_test(true);
             for step in row["steps"].as_array().unwrap() {
                 match step["action"].as_str().unwrap() {
@@ -548,19 +483,16 @@ mod tests {
                     "limbo_on" | "limbo_off" => sim
                         .substrate
                         .entities
-                        .get_mut(target)
+                        .status_mut_for_test(target)
                         .unwrap()
-                        .lifecycle
+                        .lifecycle_mut_for_test()
                         .set_in_limbo_for_test(step["action"] == "limbo_on"),
                     "cloak_on" | "cloak_off" => {
                         sim.substrate
                             .entities
                             .get_mut(target)
                             .unwrap()
-                            .cloak
-                            .get_or_insert_with(|| {
-                                Box::new(crate::sim::cloak_disguise::CloakRuntime::new(0))
-                            })
+                            .cloak_or_insert_for_test(0)
                             .set_state_for_test(if step["action"] == "cloak_on" { 1 } else { 0 });
                     }
                     "pointer_expiry" => {
@@ -571,8 +503,8 @@ mod tests {
                             .seldom
                             .ares
                             .attach_effects
-                            .entries[0]
-                            .animation
+                            .entries()[0]
+                            .animation()
                             .unwrap();
                         sim.notify_anim_pointer_expired(held);
                     }
@@ -619,9 +551,9 @@ mod tests {
                 assert_eq!(
                     serde_json::json!(
                         state
-                            .entries
+                            .entries()
                             .iter()
-                            .map(|entry| entry.remaining)
+                            .map(|entry| entry.remaining())
                             .collect::<Vec<_>>()
                     ),
                     step["remaining"],
@@ -630,9 +562,9 @@ mod tests {
                 assert_eq!(
                     serde_json::json!(
                         state
-                            .entries
+                            .entries()
                             .iter()
-                            .map(|entry| entry.animation.is_some())
+                            .map(|entry| entry.animation().is_some())
                             .collect::<Vec<_>>()
                     ),
                     step["animations"],
@@ -641,9 +573,9 @@ mod tests {
                 assert_eq!(
                     serde_json::json!(
                         state
-                            .entries
+                            .entries()
                             .iter()
-                            .map(|entry| entry.source_house == Some(source_house))
+                            .map(|entry| entry.source_house() == Some(source_house))
                             .collect::<Vec<_>>()
                     ),
                     step["owner_matches_source"],
@@ -652,9 +584,9 @@ mod tests {
                 assert_eq!(
                     serde_json::json!(
                         state
-                            .entries
+                            .entries()
                             .iter()
-                            .map(|entry| entry.animation.map(|id| sim
+                            .map(|entry| entry.animation().map(|id| sim
                                 .anim(id)
                                 .unwrap()
                                 .runtime()
@@ -665,7 +597,7 @@ mod tests {
                     "{label}"
                 );
                 assert_eq!(
-                    state.animations_hidden,
+                    state.animations_hidden(),
                     step["hidden"].as_bool().unwrap(),
                     "{label}"
                 );
@@ -685,6 +617,117 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn temporal_hiding_preserves_the_building_effect_and_recreates_its_smoke() {
+        let _ares = crate::rules::ares_switch::read_ares_way(true);
+        let ini = crate::sim::arena_fixture::clear_ground_ini(
+            "[VehicleTypes]\n0=WARPER\n[BuildingTypes]\n0=TOWER\n\
+             [Warheads]\n0=PULSE\n1=WARP\n2=VISIBLE\n[Animations]\n0=SMOKE\n\
+             [TOWER]\nStrength=1000\nArmor=steel\nAttachEffect.Duration=-1\n\
+             AttachEffect.InitialDelay=1\nAttachEffect.Animation=SMOKE\n\
+             AttachEffect.TemporalHidesAnim=yes\nAttachEffect.FirepowerMultiplier=2\n\
+             [PULSE]\nCellSpread=.7\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+             AffectsAllies=yes\nAttachEffect.Duration=5\nAttachEffect.Animation=SMOKE\n\
+             AttachEffect.AnimResetOnReapply=yes\nAttachEffect.TemporalHidesAnim=yes\n\
+             AttachEffect.ArmorMultiplier=2\n\
+             [VISIBLE]\nCellSpread=.7\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+             AffectsAllies=yes\nAttachEffect.Duration=5\nAttachEffect.Animation=SMOKE\n\
+             AttachEffect.TemporalHidesAnim=no\n\
+             [WARPER]\nStrength=100\nPrimary=BEAM\n\
+             [BEAM]\nDamage=1\nWarhead=WARP\n\
+             [WARP]\nTemporal=yes\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let art = IniFile::from_str("[TOWER]\nFoundation=1x1\n[SMOKE]\nRate=1\nEnd=4\n");
+        let layers = crate::rules::native_processing::RulesLayerStack::new(ini);
+        let processed = layers.process_with_fixed_art(&art).unwrap();
+        let mut rules = RuleSet::from_processed_rules(&processed).unwrap();
+        let mut registry = crate::rules::art_data::ArtRegistry::from_ini(&art);
+        registry.bind_anim_frame_count_for_test("SMOKE", 4);
+        rules.install_art_data(registry);
+        let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 17);
+        crate::sim::world::intern_rule_type_ids(&mut sim.interner, &rules);
+        let target = sim
+            .spawn_object("TOWER", "Russians", 10, 10, 0, &rules)
+            .unwrap();
+        let source = sim
+            .spawn_object("WARPER", "Americans", 12, 10, 0, &rules)
+            .unwrap();
+        sim.resolve_type_handles(&rules);
+        let visit = |sim: &mut Simulation| {
+            sim.object_ai_visit_one(target, Some(&rules), &mut ObjectAiCtx::default())
+        };
+        let smoke = |sim: &Simulation| {
+            sim.entities()
+                .get(target)
+                .unwrap()
+                .attached_effect_anims()
+                .collect::<Vec<_>>()
+        };
+        visit(&mut sim);
+        assert!(smoke(&sim).is_empty());
+        visit(&mut sim);
+        let initial = smoke(&sim);
+        assert_eq!(initial.len(), 1);
+        let double = NativeF64Bits::from_bits(2.0_f64.to_bits());
+        assert_eq!(
+            sim.entities().get(target).unwrap().firepower_multiplier(),
+            double
+        );
+        let coord = crate::sim::movement::ground_pose::position_world_coord(
+            &sim.entities().get(target).unwrap().position,
+        );
+        let hit = |sim: &mut Simulation, warhead: &str| {
+            sim.apply_ares_attach_effect_detonation(
+                ProjectileCoord {
+                    x: coord.x,
+                    y: coord.y,
+                    z: coord.z,
+                },
+                Some(sim.entities().get(source).unwrap().owner()),
+                rules.warhead(warhead).unwrap(),
+                &rules,
+            );
+        };
+        hit(&mut sim, "PULSE");
+        let both = smoke(&sim);
+        assert_eq!(both.len(), 2);
+        // A third effect uses the same art but stays visible during the attack.
+        hit(&mut sim, "VISIBLE");
+        let all = smoke(&sim);
+        assert_eq!(all.len(), 3);
+        let visible = *all.iter().find(|id| !both.contains(id)).unwrap();
+        sim.temporal_initiate_warp(
+            source,
+            Some(target),
+            &rules,
+            None,
+            &mut FrameEffects::default(),
+        );
+        assert!(sim.entities().get(target).unwrap().temporal().is_warped());
+        visit(&mut sim);
+        assert_eq!(smoke(&sim), [visible]);
+        assert!(both.iter().all(|&id| sim.object_is_pending_delete(id)));
+        sim.process_pending_delete();
+        assert!(both.iter().all(|&id| sim.anim(id).is_none()));
+        // Even a forced reset must wait until the temporal attack ends.
+        hit(&mut sim, "PULSE");
+        assert_eq!(smoke(&sim), [visible]);
+        let building = sim.entities().get(target).unwrap();
+        assert_eq!(building.firepower_multiplier(), double);
+        assert_eq!(building.armor_multiplier(), double);
+        Simulation::temporal_let_go(
+            &mut sim.substrate,
+            &mut sim.houses,
+            &mut sim.power_states,
+            source,
+            rules.ares_form(),
+        );
+        visit(&mut sim);
+        let recreated = smoke(&sim);
+        assert_eq!(recreated.len(), 3);
+        assert!(recreated.iter().all(|id| !all.contains(id)));
     }
 
     #[test]
@@ -708,9 +751,12 @@ mod tests {
             sim.object_ai_visit_one(id, Some(&rules), &mut ObjectAiCtx::default());
         }
         let victim = sim.entities().get(target).unwrap();
-        assert_eq!(victim.seldom.ares.attach_effects.entries[0].remaining, 5);
-        let anim = victim.seldom.ares.attach_effects.entries[0]
-            .animation
+        assert_eq!(
+            victim.seldom.ares.attach_effects.entries()[0].remaining(),
+            5
+        );
+        let anim = victim.seldom.ares.attach_effects.entries()[0]
+            .animation()
             .unwrap();
         assert_eq!(
             sim.anim(anim).unwrap().owner_house(),
@@ -751,7 +797,10 @@ mod tests {
         }
         let anim_digest = |world: &Simulation| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            world.anim(anim).unwrap().hash(&mut hasher);
+            world
+                .anim(anim)
+                .unwrap()
+                .hash_state(world.in_logic_vector(anim), &mut hasher);
             hasher.finish()
         };
         assert_eq!(anim_digest(&restored), anim_digest(&sim));
@@ -764,8 +813,8 @@ mod tests {
                 .seldom
                 .ares
                 .attach_effects
-                .entries[0]
-                .remaining,
+                .entries()[0]
+                .remaining(),
             4
         );
         restored.techno_limbo_with_rules(target, &rules);
@@ -777,8 +826,8 @@ mod tests {
                 .seldom
                 .ares
                 .attach_effects
-                .entries[0]
-                .animation
+                .entries()[0]
+                .animation()
                 .is_none()
         );
         assert!(restored.pending_delete().contains_object(&anim));
@@ -817,8 +866,8 @@ mod tests {
                 .seldom
                 .ares
                 .attach_effects
-                .entries[0]
-                .remaining,
+                .entries()[0]
+                .remaining(),
             4
         );
         // Ordinary UnInit and its deferred drain reach the shared Techno DTOR.
@@ -838,7 +887,9 @@ mod receiver {
     impl Simulation {
         /// Bullet46920B ->100536E0 calls AE10052700 after EMP. Source is the
         /// House captured from the live firer before either effect, not a Techno.
-        #[cfg(test)]
+        /// Area damage calls it too (`world_receiver::apply_area_damage`): Ares
+        /// `WarheadTypeExt::Detonate` applies the warhead's `AttachEffect` at
+        /// the detonation point whatever delivered it.
         pub(crate) fn apply_ares_attach_effect_detonation(
             &mut self,
             impact: crate::sim::projectile::ProjectileCoord,
@@ -918,16 +969,6 @@ mod receiver {
         if settings.duration() == 0 {
             return;
         }
-        // Ground WH speed/firepower/armor share the existing aggregate owner.
-        // ROF and Temporal remain explicit
-        // later mechanisms; never apply a misleading visual-only substitute.
-        if !settings.visual_combat_path() {
-            log::debug!(
-                "Ares AttachEffect {} requires a later dependency chain",
-                warhead.id
-            );
-            return;
-        }
         let targets = crate::sim::game_entity::emp::ares_cell_spread_items(
             &substrate.occupancy,
             &substrate.entities,
@@ -940,9 +981,10 @@ mod receiver {
             rules,
         );
         for target in targets {
-            let Some(victim) = substrate.entities.get(target) else {
+            let Some((victim, core)) = substrate.entities.get_with_core(target) else {
                 continue;
             };
+            let status = core.status();
             let Some(kind) = interner.object_type(victim.type_ref(), rules) else {
                 continue;
             };
@@ -954,9 +996,9 @@ mod receiver {
                     victim.owner(),
                 )
             });
-            if victim.lifecycle.in_limbo()
-                || !victim.lifecycle.object_alive()
-                || victim.health.current() <= 0
+            if status.in_limbo()
+                || !status.is_object_alive()
+                || !core.is_alive()
                 || !extension.can_affect_house(
                     source_house.is_some(),
                     source_house == Some(victim.owner()),
@@ -1043,7 +1085,7 @@ mod receiver {
         };
         if !settings.penetrates_iron_curtain()
             && crate::sim::superweapon::invulnerability::is_invulnerable(
-                victim.invulnerability.as_ref(),
+                victim.invulnerability(),
                 session.binary_frame(),
             )
         {
@@ -1058,14 +1100,18 @@ mod receiver {
                     .seldom
                     .ares
                     .attach_effects
-                    .entries
+                    .entries()
                     .iter()
-                    .position(|entry| entry.origin == origin)
+                    .position(|entry| entry.origin() == origin)
             })
             .flatten();
         if let Some(index) = repeated {
             let victim = substrate.entities.get_mut(target).unwrap();
-            victim.seldom.ares.attach_effects.entries[index].remaining = settings.duration();
+            victim
+                .seldom
+                .ares
+                .attach_effects
+                .renew(index, settings.duration());
             //100585BB preserves the first source House on reapplication.
             if settings.animation().is_some() && settings.anim_reset_on_reapply() {
                 create_attached_effect_anim(
@@ -1099,18 +1145,11 @@ mod receiver {
             }
         } else {
             let victim = substrate.entities.get_mut(target).unwrap();
-            let index = victim.seldom.ares.attach_effects.entries.len();
-            victim
+            let index = victim
                 .seldom
                 .ares
                 .attach_effects
-                .entries
-                .push(AttachedEffect {
-                    origin,
-                    animation: None,
-                    remaining: duration,
-                    source_house,
-                });
+                .attach(origin, duration, source_house);
             create_attached_effect_anim(
                 object_placement_scope_depth,
                 substrate,
@@ -1162,7 +1201,7 @@ mod receiver {
                     )
                 });
             if let Some((speed, stages)) = speed {
-                substrate.update_cloak(target, |cloak| {
+                substrate.entities.update_cloak(target, |cloak| {
                     cloak.start_uncloaking(session.binary_frame() as i32, speed, stages, true);
                 });
             }
@@ -1205,15 +1244,17 @@ mod receiver {
         if matches!(victim.cloak().map(|cloak| cloak.state()), Some(1 | 2)) {
             return;
         }
-        let Some(entry) = victim.seldom.ares.attach_effects.entries.get(index) else {
+        let Some(entry) = victim.seldom.ares.attach_effects.entries().get(index) else {
             return;
         };
-        let source = entry.source_house;
-        let Some(name) = entry
-            .origin
-            .settings(rules, &*interner)
-            .and_then(|settings| settings.animation())
-        else {
+        let source = entry.source_house();
+        let Some(settings) = entry.origin().settings(rules, interner) else {
+            return;
+        };
+        if victim.temporal().is_warped() && settings.temporal_hides_anim() {
+            return;
+        }
+        let Some(name) = settings.animation() else {
             return;
         };
         let coord = crate::sim::movement::ground_pose::position_world_coord(&victim.position);
@@ -1241,7 +1282,6 @@ mod receiver {
             lifecycle_test_events,
             sounds,
             projectiles,
-            waves,
             resolved_terrain,
             shared_cell_dummy,
             overlay_grid,
@@ -1251,6 +1291,7 @@ mod receiver {
             rules,
             descriptor,
             world,
+            None,
         ) {
             //10058737..10058745 publishes the replacement before calling
             //old Anim.UnInit. Its pointer-expiry callback must compare
@@ -1335,8 +1376,7 @@ mod receiver {
         let anim = substrate
             .entities
             .get_mut(target)
-            .and_then(|victim| victim.seldom.ares.attach_effects.entries.get_mut(index))
-            .and_then(|entry| entry.animation.take());
+            .and_then(|victim| victim.seldom.ares.attach_effects.take_anim(index));
         if let Some(anim) = anim {
             crate::sim::anim_class::destroy_anim_with_context(
                 object_placement_scope_depth,
@@ -1397,31 +1437,31 @@ mod receiver {
         target: u64,
         rules: &RuleSet,
     ) {
-        let Some(victim) = substrate.entities.get(target) else {
+        let Some((victim, status)) = substrate.entities.get_with_status(target) else {
             return;
         };
-        if victim.lifecycle.in_limbo()
+        if status.in_limbo()
             || victim.chrono_warp_latch()
             || victim.passenger_role().inside_transport_id().is_some()
         {
             return;
         }
-        if victim.seldom.ares.attach_effects.entries.is_empty()
+        if victim.seldom.ares.attach_effects.entries().is_empty()
             && !matches!(
-                victim.seldom.ares.attach_effects.self_effect,
+                victim.seldom.ares.attach_effects.self_effect(),
                 SelfEffectState::Pending(_)
             )
         {
             return;
         }
-        let own_origin = EffectOrigin::for_type(victim);
+        let own_origin = effect_origin_for_type(victim);
         let own_settings = own_origin.settings(rules, &*interner);
-        let deactivated = victim.deactivated.is_offline();
+        let deactivated = status.is_offline();
         let hidden = matches!(victim.cloak().map(|cloak| cloak.state()), Some(1 | 2));
-        if !victim.seldom.ares.attach_effects.entries.is_empty()
-            && hidden != victim.seldom.ares.attach_effects.animations_hidden
+        if !victim.seldom.ares.attach_effects.entries().is_empty()
+            && hidden != victim.seldom.ares.attach_effects.animations_hidden()
         {
-            let len = victim.seldom.ares.attach_effects.entries.len();
+            let len = victim.seldom.ares.attach_effects.entries().len();
             for index in 0..len {
                 if hidden {
                     retire_attached_effect_anim(
@@ -1490,7 +1530,7 @@ mod receiver {
                 .seldom
                 .ares
                 .attach_effects
-                .animations_hidden = hidden;
+                .note_hidden(hidden);
         }
         // Update10058EC0..10058EEF decrements positive counters. Only
         // a descriptor owned by the actor's current Type has self-effect
@@ -1501,24 +1541,15 @@ mod receiver {
             let Some(victim) = substrate.entities.get_mut(target) else {
                 break;
             };
-            let effects = &mut victim.seldom.ares.attach_effects;
-            let Some(entry) = effects.entries.get_mut(index) else {
+            let Some(entry_expired) = victim.seldom.ares.attach_effects.step(
+                index,
+                own_origin,
+                deactivated,
+                own_settings.map(|settings| settings.delay()),
+            ) else {
                 break;
             };
-            if entry.remaining > 0 {
-                entry.remaining -= 1;
-            }
-            if entry.origin == own_origin {
-                if deactivated {
-                    entry.remaining = 0;
-                }
-                if entry.remaining == 0 {
-                    effects.self_effect = SelfEffectState::Pending(
-                        own_settings.expect("current self descriptor").delay(),
-                    );
-                }
-            }
-            if entry.remaining == 0 {
+            if entry_expired {
                 expired = true;
                 retire_attached_effect_anim(
                     object_placement_scope_depth,
@@ -1555,8 +1586,7 @@ mod receiver {
                     .seldom
                     .ares
                     .attach_effects
-                    .entries
-                    .remove(index);
+                    .detach(index);
             } else {
                 index += 1;
             }
@@ -1572,7 +1602,7 @@ mod receiver {
         let Some(SelfEffectState::Pending(saved_delay)) = substrate
             .entities
             .get(target)
-            .map(|victim| victim.seldom.ares.attach_effects.self_effect)
+            .map(|victim| victim.seldom.ares.attach_effects.self_effect())
         else {
             return;
         };
@@ -1587,10 +1617,7 @@ mod receiver {
                 .seldom
                 .ares
                 .attach_effects
-                .self_effect = SelfEffectState::Disabled(saved_delay);
-            return;
-        }
-        if !settings.visual_combat_path() {
+                .disable_self_effect(saved_delay);
             return;
         }
         let delay = if saved_delay == i32::MAX {
@@ -1606,7 +1633,7 @@ mod receiver {
                 .seldom
                 .ares
                 .attach_effects
-                .self_effect = SelfEffectState::Pending(delay - 1);
+                .pend_self_effect(delay - 1);
         } else if delay == 0 && !deactivated {
             let owner = substrate.entities.get(target).unwrap().owner();
             if attach_ares_effect(
@@ -1646,7 +1673,7 @@ mod receiver {
                     .seldom
                     .ares
                     .attach_effects
-                    .self_effect = SelfEffectState::Applied(saved_delay);
+                    .apply_self_effect(saved_delay);
             }
         }
     }
@@ -1686,28 +1713,20 @@ mod receiver {
             return;
         };
         let origin = EffectOrigin::TechnoType(victim.category().into(), old_type);
-        let delay = match victim.seldom.ares.attach_effects.self_effect {
+        let delay = match victim.seldom.ares.attach_effects.self_effect() {
             SelfEffectState::Pending(delay)
             | SelfEffectState::Applied(delay)
             | SelfEffectState::Disabled(delay) => delay,
         };
-        victim.seldom.ares.attach_effects.self_effect = SelfEffectState::Pending(delay);
+        victim.seldom.ares.attach_effects.pend_self_effect(delay);
         let animation = victim
             .seldom
             .ares
             .attach_effects
-            .entries
+            .entries()
             .iter()
-            .position(|entry| entry.origin == origin)
-            .and_then(|index| {
-                victim
-                    .seldom
-                    .ares
-                    .attach_effects
-                    .entries
-                    .remove(index)
-                    .animation
-            });
+            .position(|entry| entry.origin() == origin)
+            .and_then(|index| victim.seldom.ares.attach_effects.detach(index).animation());
         if let Some(animation) = animation {
             crate::sim::anim_class::destroy_anim_with_context(
                 object_placement_scope_depth,
@@ -1771,10 +1790,10 @@ mod receiver {
         let Some(victim) = substrate.entities.get(target) else {
             return;
         };
-        if victim.seldom.ares.attach_effects.entries.is_empty() {
+        if victim.seldom.ares.attach_effects.entries().is_empty() {
             return;
         }
-        let len = victim.seldom.ares.attach_effects.entries.len();
+        let len = victim.seldom.ares.attach_effects.entries().len();
         substrate
             .entities
             .get_mut(target)
@@ -1782,7 +1801,7 @@ mod receiver {
             .seldom
             .ares
             .attach_effects
-            .animations_hidden = true;
+            .note_hidden(true);
         for index in 0..len {
             retire_attached_effect_anim(
                 object_placement_scope_depth,
@@ -1815,15 +1834,14 @@ mod receiver {
         }
         let interner = &*string_interner;
         let victim = substrate.entities.get_mut(target).unwrap();
-        victim.seldom.ares.attach_effects.entries.retain(|entry| {
-            !entry
-                .origin
-                .settings(rules, interner)
-                .is_some_and(|settings| settings.discard_on_entry())
-        });
+        victim
+            .seldom
+            .ares
+            .attach_effects
+            .discard_on_entry(rules, interner);
         //100588E0's removal result gates1004B197. Merely hiding held
         //animations leaves the previously committed stats untouched.
-        if victim.seldom.ares.attach_effects.entries.len() != len {
+        if victim.seldom.ares.attach_effects.entries().len() != len {
             victim.recompute_ares_attached_stats(rules, interner);
         }
     }
@@ -1890,10 +1908,9 @@ mod receiver {
         target: u64,
         rules: &RuleSet,
     ) {
-        let len = substrate
-            .entities
-            .get(target)
-            .map_or(0, |victim| victim.seldom.ares.attach_effects.entries.len());
+        let len = substrate.entities.get(target).map_or(0, |victim| {
+            victim.seldom.ares.attach_effects.entries().len()
+        });
         for index in 0..len {
             retire_attached_effect_anim(
                 object_placement_scope_depth,
@@ -1925,7 +1942,7 @@ mod receiver {
             );
         }
         if let Some(victim) = substrate.entities.get_mut(target) {
-            victim.seldom.ares.attach_effects.entries.clear();
+            victim.seldom.ares.attach_effects.clear();
         }
     }
 

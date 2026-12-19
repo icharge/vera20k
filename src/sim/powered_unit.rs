@@ -87,14 +87,12 @@ use crate::sim::powered_by::ares_is_powered;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::smudge_grid::SmudgeGrid;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vehicle_theft::ares_is_operated;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::CallFollowUps;
@@ -111,33 +109,12 @@ use crate::sim::world::object_deselect;
 use crate::sim::world::techno_select;
 use crate::sim::world::{FrameEffects, SimSoundEvent, Simulation};
 
+pub use vera20k_sim_world::sim::powered_unit_state::PoweredCenter;
+
 /// String `0x00824E4C`.
 pub(crate) const EVA_ROBOT_TANKS_OFFLINE: &str = "EVA_RobotTanksOffline";
 /// String `0x00824FE4`.
 pub(crate) const EVA_ROBOT_TANKS_BACK_ONLINE: &str = "EVA_RobotTanksBackOnline";
-
-/// A `PowersUnit=` building's share in its house's powered centers,
-/// `BuildingClass+0x662`: the operational edge counts it on and off
-/// (`0x004549D1..0x004549F3`, `0x00454B16..0x00454B38`) and
-/// Removed_From_Game stops it counting (`0x0050269F`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct PoweredCenter {
-    counted: bool,
-}
-
-impl PoweredCenter {
-    /// The building counts among its house's powered centers.
-    pub(crate) const fn is_counted(self) -> bool {
-        self.counted
-    }
-
-    /// Install a fixture's share.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_for_test(&mut self, counted: bool) {
-        self.counted = counted;
-    }
-}
 
 /// `TechnoClass+0x1C8`: offline for want of a powering building (a Robot
 /// Tank). `TechnoClass::Deactivate @ 0x0070FC90` raises it and `Reactivate @
@@ -162,83 +139,97 @@ impl Deactivation {
     }
 }
 
-impl Simulation {
-    /// The `PowersUnit=` arms of the operational-edge dispatcher
-    /// (`0x004549B0`), which run before the rest of it: coming online, an
-    /// uncounted building counts and calls RobotTanksBackOnline
-    /// (`0x004549D1..0x004549F3`); going offline, a counted one stops
-    /// counting and calls LostPoweredCenter (`0x00454B16..0x00454B38`).
-    pub(crate) fn powered_center_edge(
-        &mut self,
-        id: u64,
-        operational: bool,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let Some(building) = self.substrate.entities.get(id) else {
-            return;
-        };
-        let Some(powers_unit) = self
-            .object_type(building.type_ref(), rules)
-            .and_then(|object| object.powers_unit.as_deref())
-        else {
-            return;
-        };
-        if building.building.building_powered_center.is_counted() == operational {
-            return;
-        }
-        let owner = building.owner();
-        self.substrate
-            .entities
-            .get_mut(id)
-            .expect("same building")
-            .building
-            .building_powered_center
-            .counted = operational;
-        if operational {
-            let reactivated = house_gained_powered_center(
-                self.playfield_bounds(),
-                self.playfield_size_height(),
-                &mut self.substrate,
-                &mut self.interner,
-                &self.terrain_objects,
-                &self.session,
-                &self.debug_tools,
-                &self.object_placement_scope,
-                &mut self.scenario_rng,
-                &self.fog,
-                &self.house_alliances,
-                &mut self.lifecycle_test_events,
-                &mut self.sound_events,
-                &self.team_script_vm,
-                &mut self.houses,
-                &self.map,
-                &self.ares_firestorm,
-                &self.ares_tunnels,
-                &self.trigger_runtime,
+/// The `PowersUnit=` arms of the operational-edge dispatcher
+/// (`0x004549B0`), which run before the rest of it: coming online, an
+/// uncounted building counts and calls RobotTanksBackOnline
+/// (`0x004549D1..0x004549F3`); going offline, a counted one stops
+/// counting and calls LostPoweredCenter (`0x00454B16..0x00454B38`).
+/// Leaves the follow-ups (and EVA line behind them) for the caller.
+pub(crate) fn powered_center_edge(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    teams: &dyn TeamRoster,
+    houses: &mut Houses,
+    map: &WorldMap,
+    ares_firestorm: &FirestormHouses,
+    ares_tunnels: &AresTunnels,
+    triggers: &TriggerRuntime,
+    id: u64,
+    operational: bool,
+    rules: &RuleSet,
+) {
+    let Some(building) = substrate.entities.get(id) else {
+        return;
+    };
+    let Some(powers_unit) = interner
+        .object_type(building.type_ref(), rules)
+        .and_then(|object| object.powers_unit.as_deref())
+    else {
+        return;
+    };
+    if building.building.building_powered_center.is_counted() == operational {
+        return;
+    }
+    let owner = building.owner();
+    substrate
+        .entities
+        .get_mut(id)
+        .expect("same building")
+        .building
+        .building_powered_center
+        .count_operational(operational);
+    if operational {
+        let reactivated = house_gained_powered_center(
+            playfield_bounds,
+            playfield_size_height,
+            substrate,
+            interner,
+            terrain_objects,
+            session,
+            debug_tools,
+            object_placement_scope,
+            rng,
+            fog,
+            alliances,
+            lifecycle_test_events,
+            sounds,
+            teams,
+            houses,
+            map,
+            ares_firestorm,
+            ares_tunnels,
+            triggers,
+            owner,
+            powers_unit,
+            rules,
+        );
+        // RobotTanksBackOnline's line, behind the last Reactivate.
+        if reactivated {
+            substrate.call_follow_ups.push(CallFollowUp::HouseEva {
                 owner,
-                powers_unit,
-                rules,
-            );
-            self.apply_call_follow_ups(rules, effects);
-            // RobotTanksBackOnline's line, after the last Reactivate.
-            if reactivated {
-                self.sound_events.emit(SimSoundEvent::HouseEva {
-                    owner,
-                    event: EVA_ROBOT_TANKS_BACK_ONLINE,
-                });
-            }
-        } else {
-            house_lost_powered_center(
-                &self.substrate.entities,
-                &mut self.substrate.call_follow_ups,
-                &self.interner,
-                &mut self.houses,
-                owner,
-                Some(powers_unit),
-            );
-            self.apply_call_follow_ups(rules, effects);
+                event: EVA_ROBOT_TANKS_BACK_ONLINE,
+            });
         }
+    } else {
+        house_lost_powered_center(
+            &substrate.entities,
+            &mut substrate.call_follow_ups,
+            interner,
+            houses,
+            owner,
+            Some(powers_unit),
+        );
     }
 }
 
@@ -270,7 +261,7 @@ pub(super) fn powered_center_removed(
         .expect("same building")
         .building
         .building_powered_center
-        .counted = false;
+        .stop_counting();
     house_lost_powered_center(
         &*entities,
         call_follow_ups,
@@ -305,7 +296,7 @@ fn house_gained_powered_center(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -427,14 +418,14 @@ impl<'t> PoweredUnits<'t> {
 
     fn next(&mut self, entities: &EntityStore, interner: &StringInterner) -> Option<u64> {
         while let Some(id) = self.units.next(entities) {
-            let Some(entity) = entities.get(id) else {
+            let Some((entity, status)) = entities.get_with_status(id) else {
                 continue;
             };
             if entity.owner() == self.owner
                 && interner
                     .resolve(entity.type_ref())
                     .eq_ignore_ascii_case(self.unit_type)
-                && !entity.lifecycle.in_limbo()
+                && !status.in_limbo()
             {
                 return Some(id);
             }
@@ -444,7 +435,7 @@ impl<'t> PoweredUnits<'t> {
 }
 
 /// `HouseClass @ 0x0050E1B0`: the house counts a powered center.
-pub(crate) fn has_powered_center(houses: &Houses, owner: InternedId) -> bool {
+pub fn has_powered_center(houses: &Houses, owner: InternedId) -> bool {
     houses
         .get(&owner)
         .is_some_and(|house| house.has_powered_center())
@@ -470,7 +461,7 @@ impl Simulation {
         effects: &mut FrameEffects<'_>,
     ) {
         let ares = rules.ares_form();
-        let Some(entity) = self.substrate.entities.get(id) else {
+        let Some((entity, status)) = self.substrate.entities.get_with_status(id) else {
             return;
         };
         if entity.seldom.tether.partner().is_some()
@@ -484,7 +475,7 @@ impl Simulation {
             return;
         }
         let foot = entity.category().is_foot();
-        let was_offline = entity.deactivated.is_offline();
+        let was_offline = status.is_offline();
         reset_orders_to_guard(
             self.playfield_bounds(),
             self.playfield_size_height(),
@@ -499,7 +490,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             &self.map,
             &self.ares_firestorm,
@@ -525,7 +516,7 @@ impl Simulation {
                 &self.session,
                 &mut self.scenario_rng,
                 &mut self.lifecycle_test_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 self.map.path_grid.as_deref(),
@@ -579,7 +570,7 @@ impl Simulation {
         let Some(entity) = self.substrate.entities.get(id) else {
             return;
         };
-        let selected = entity.seldom.selection.is_selected();
+        let selected = self.substrate.entities.is_selected(id);
         let focus =
             (entity.category() == EntityCategory::Structure).then(|| entity.archive_target());
         self.techno_deactivate(id, rules, effects);
@@ -588,6 +579,7 @@ impl Simulation {
             let context = crate::sim::world::UninitContext::new(rules).with_effects(&mut silent);
             techno_select(
                 &mut self.substrate.entities,
+                &self.substrate.spawn_managers,
                 &mut self.substrate.call_follow_ups,
                 &self.interner,
                 &self.session,
@@ -628,7 +620,7 @@ pub(crate) fn update_ares_operator_operability(
     rules: &RuleSet,
 ) {
     let (offline, powered, operated) = {
-        let Some(actor) = entities.get(id) else {
+        let Some((actor, status)) = entities.get_with_status(id) else {
             return;
         };
         if !actor.category().is_foot()
@@ -647,7 +639,11 @@ pub(crate) fn update_ares_operator_operability(
         let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
         let cell = crate::sim::movement::ground_pose::query_object_cell(
             &cells,
-            crate::sim::movement::ground_pose::object_location(actor, Some(terrain)),
+            crate::sim::movement::ground_pose::object_location(
+                actor,
+                status.on_bridge(),
+                Some(terrain),
+            ),
         );
         let (rx, ry) = cells.coord(cell);
         //1004B459/468: a Foot inside a building skips this update.
@@ -662,12 +658,15 @@ pub(crate) fn update_ares_operator_operability(
         {
             return;
         }
-        let Some(powered) = crate::sim::movement::motion_query::is_powered(actor, Some(&cells))
-        else {
+        let Some(powered) = crate::sim::movement::motion_query::is_powered(
+            actor,
+            status.on_bridge(),
+            Some(&cells),
+        ) else {
             return;
         };
         (
-            actor.deactivated.is_offline(),
+            status.is_offline(),
             powered,
             ares_is_operated(entities, interner, id, rules),
         )
@@ -705,13 +704,13 @@ pub(crate) fn stop_ares_deactivated_unit_driving(
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, status)) = entities.get_with_status(id) else {
         return;
     };
-    if !entity.deactivated.is_offline()
+    if !status.is_offline()
         || entity.category() != EntityCategory::Unit
         || entity.navigation.nav_com().is_none()
-        || entity.lift.source().is_some()
+        || entity.lift().source().is_some()
         || crate::sim::movement::motion_query::is_moving(entity) != Some(true)
     {
         return;
@@ -768,7 +767,7 @@ pub(crate) fn techno_reactivate(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -777,7 +776,7 @@ pub(crate) fn techno_reactivate(
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, status)) = substrate.entities.get_with_status(id) else {
         return;
     };
     // Installed Ares Activate1004CCB0 replaces70FBE0 and vetoes before
@@ -786,7 +785,12 @@ pub(crate) fn techno_reactivate(
     if rules.ares_form() {
         // vt+0x37C: Techno70EFD0 tests signed +504 > 0, Unit746C90 also
         // a running DeathFrames= counter.
-        if entity.is_under_emp() {
+        if entity.is_under_emp(
+            substrate
+                .entities
+                .unit_death_counter(id)
+                .unwrap_or_default(),
+        ) {
             return;
         }
         //100454F0: a PoweredUnit= center or the PoweredBy source.
@@ -798,7 +802,7 @@ pub(crate) fn techno_reactivate(
             return;
         }
     }
-    let was_offline = entity.deactivated.is_offline();
+    let was_offline = status.is_offline();
     reset_orders_to_guard(
         playfield_bounds,
         playfield_size_height,
@@ -840,13 +844,10 @@ pub(crate) fn techno_reactivate(
 pub(crate) fn techno_reactivate_tail(
     substrate: &mut ObjectSubstrate,
     interner: &StringInterner,
-    terrain_objects: &mut TerrainObjectStore,
     session: &ScenarioSession,
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     map: &WorldMap,
     id: u64,
     was_offline: bool,
@@ -877,15 +878,11 @@ pub(crate) fn techno_reactivate_tail(
         construct_spotlight(
             &mut *substrate,
             interner,
-            terrain_objects,
             placement_depth,
             native_unique_ids_slot,
             lifecycle_test_events,
-            projectiles,
-            waves,
             map.resolved_terrain.as_ref(),
             &map.shared_cell_dummy,
-            map.smudge_grid.as_ref(),
             session.binary_frame(),
             id,
             rules,
@@ -916,10 +913,10 @@ impl Simulation {
         quiet: bool,
         rules: &RuleSet,
     ) {
-        let Some(entity) = substrate.entities.get(id) else {
+        let Some((entity, status)) = substrate.entities.get_with_status(id) else {
             return;
         };
-        if entity.deactivated.is_offline() != deactivated
+        if status.is_offline() != deactivated
             && !quiet
             && let Some(object) = interner.object_type(entity.type_ref(), rules)
             && let Some(sound) = if deactivated {
@@ -935,9 +932,9 @@ impl Simulation {
         }
         substrate
             .entities
-            .get_mut(id)
+            .status_mut(id)
             .expect("same object")
-            .deactivated
+            .deactivated_mut()
             .offline = deactivated;
     }
 }
@@ -991,22 +988,20 @@ pub(crate) fn deactivated_unit_sparks(
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     binary_frame: u32,
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, status)) = substrate.entities.get_with_status(id) else {
         return;
     };
-    if !entity.deactivated.is_offline() {
+    if !status.is_offline() {
         return;
     }
-    let location = object_location(entity, terrain);
+    let location = object_location(entity, status.on_bridge(), terrain);
     let phase = (location.x / 10)
         .wrapping_add((location.y / 10) << 16)
         .wrapping_add(binary_frame as i32)
@@ -1037,9 +1032,7 @@ pub(crate) fn deactivated_unit_sparks(
         native_unique_ids_slot,
         lifecycle_test_events,
         projectiles,
-        waves,
         terrain,
-        smudge_grid,
         alpha_shapes,
         system,
         glam::IVec3::new(
@@ -1076,7 +1069,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             &self.map,
             &self.ares_firestorm,
@@ -1100,13 +1093,10 @@ impl Simulation {
         techno_reactivate_tail(
             &mut self.substrate,
             &self.interner,
-            &mut self.terrain_objects,
             &self.session,
             &mut self.native_unique_ids,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &mut self.projectiles,
-            &mut self.waves,
             &self.map,
             id,
             was_offline,
@@ -1119,3 +1109,21 @@ impl Simulation {
 #[cfg(all(test, tests_sim_p_s))]
 #[path = "powered_unit_tests.rs"]
 mod tests;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Simulation {
+    /// [`Self::techno_deactivate`] outside the frame that would call it.
+    pub fn techno_deactivate_for_test(
+        &mut self,
+        id: u64,
+        rules: &RuleSet,
+        effects: &mut FrameEffects<'_>,
+    ) {
+        self.techno_deactivate(id, rules, effects);
+    }
+
+    /// [`Self::techno_reactivate`] outside the frame that would call it.
+    pub fn techno_reactivate_for_test(&mut self, id: u64, rules: &RuleSet) {
+        self.techno_reactivate(id, rules)
+    }
+}

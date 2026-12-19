@@ -24,7 +24,7 @@
 //!   keeps a building's build-up in `building_up`
 //!   (`sim::building_construction`) without publishing the Construction
 //!   mission or a BState, so both gates read it with the Selling mission
-//!   (`GameEntity::constructing_or_selling`, `in_construction_bstate`).
+//!   (`MissionCom::is_constructing_or_selling`, `in_construction_bstate`).
 //! - A slave looks for ore within `SlaveMinerSlaveScan` (the Foot
 //!   Scan_For_Tiberium), walks there, digs one level per `HarvestRate` frames
 //!   (`InfantryClass::Mission_Harvest @ 0x00522E70`), carries its full load to
@@ -95,7 +95,6 @@ use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
-use crate::sim::miner::CargoBale;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::authority::queue_entity_mission_deferred;
 use crate::sim::mission::retask::reset_orders_to_guard;
@@ -114,13 +113,10 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::smudge_grid::SmudgeGrid;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::timer::CdTimer;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUp;
 use crate::sim::world::CallFollowUps;
@@ -140,286 +136,68 @@ use crate::sim::world::{
     UninitContext,
 };
 
+pub use vera20k_sim_world::sim::slave_manager_state::SlaveLink;
+pub(crate) use vera20k_sim_world::sim::slave_manager_state::SlaveState;
+pub use vera20k_sim_world::sim::slave_manager_state::{ManagerState, SlaveManager, SlaveNode};
+
 /// Infantry actions the slave machine requests (`InfantryClass::Do_Action`).
 const DO_READY: i32 = 0;
 const DO_SHOVEL: i32 = 38;
 
-/// The manager's own state (`SlaveManagerClass+0x5C`, jump table `0x006B0238`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum ManagerState {
-    /// 0: idle; a building owner moves on once it has built up.
-    Ready = 0,
-    /// 1: a Slave Miner looks for a field (chain 6).
-    Scanning = 1,
-    /// 2: driving to the field (chain 6).
-    Travelling = 2,
-    /// 3: deploying there (chain 6).
-    Deploying = 3,
-    /// 4: just deployed; the refinery is still building up.
-    Deployed = 4,
-    /// 5: working; idle slaves go out on every visit.
-    Working = 5,
-    /// 6: packing up to move (chain 6).
-    PackingUp = 6,
+/// Maximum terrain elevation difference (in levels) considered the same
+/// ground level for slave harvesting, short-scan checks, and Slave Miner
+/// deployment (matching `find_nearby_cell`'s `check_height` gate `|delta| < 2`).
+const MAX_DEPLOY_ELEVATION_DELTA: i16 = 1;
+
+/// Whether `terrain` spans more than [`MAX_DEPLOY_ELEVATION_DELTA`] levels, so
+/// cliff/elevated-crossing separation is possible. Flat maps stay on the single
+/// native scan/search pass with zero extra Dummy/zone work.
+fn terrain_has_cliff_elevation(terrain: Option<&ResolvedTerrainGrid>) -> bool {
+    terrain.is_some_and(|grid| {
+        i16::from(grid.level_span_max()) - i16::from(grid.level_span_min())
+            > MAX_DEPLOY_ELEVATION_DELTA
+    })
 }
 
-/// One slave's state (`SlaveControl+4`, jump table `0x006AFD40`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) enum SlaveState {
-    /// 0: inside, ready to go out.
-    Ready = 0,
-    /// 1: looking for ore.
-    Scanning = 1,
-    /// 2: walking to ore.
-    Moving = 2,
-    /// 3: digging.
-    Harvesting = 3,
-    /// 4: carrying its load home.
-    Returning = 4,
-    /// 5: inside after paying, until `SlaveReloadRate` has passed.
-    Reloading = 5,
-    /// 6: lost; regrown after `SlaveRegenRate`.
-    Dead = 6,
-}
-
-/// A `SlaveControl` node (0x14 bytes): the slave, its state and its timer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct SlaveNode {
-    slave: Option<u64>,
-    state: SlaveState,
-    timer: CdTimer,
-}
-
-impl SlaveNode {
-    /// A fixture's node.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn for_test(slave: Option<u64>, state: SlaveState, timer: CdTimer) -> Self {
-        Self {
-            slave,
-            state,
-            timer,
-        }
-    }
-
-    /// See the field.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn slave(&self) -> Option<u64> {
-        self.slave
-    }
-
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_slave_for_test(&mut self, slave: Option<u64>) {
-        self.slave = slave;
-    }
-
-    /// See the field.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn state(&self) -> SlaveState {
-        self.state
-    }
-
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_state_for_test(&mut self, state: SlaveState) {
-        self.state = state;
-    }
-
-    /// See the field.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn timer(&self) -> &CdTimer {
-        &self.timer
-    }
-}
-
-/// `SlaveManagerClass`, held by its master (Techno+0x2D8). Its owner (`+0x24`)
-/// is the entity holding it; FreeSlaves takes it off the master, which stands
-/// for the owner's release (`0x006B0C67`).
-#[derive(Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct SlaveManager {
-    /// `+0x28`: the `Enslaves=` type.
-    slave_type: InternedId,
-    /// `+0x30`: `SlaveRegenRate`.
-    regen_rate: i32,
-    /// `+0x34`: `SlaveReloadRate`.
-    reload_rate: i32,
-    /// `+0x38`: the nodes, in the order AI_Update walks them.
-    nodes: Vec<SlaveNode>,
-    /// `+0x50..+0x58`: every 10 frames.
-    ai_timer: CdTimer,
-    /// `+0x5C`.
-    state: ManagerState,
-    /// `+0x60`: the frame stamp the unit-owner states keep.
-    frame: i32,
-}
-
-// `clone_from` keeps the target's node buffer: an AI pass restarts the AI
-// timer and steps every node, and the entity cache copy
-// (`ObjectSubstrate::update_slave_manager`) follows each of those writes.
-impl Clone for SlaveManager {
-    fn clone(&self) -> Self {
-        Self {
-            nodes: self.nodes.clone(),
-            ..*self
-        }
-    }
-
-    fn clone_from(&mut self, source: &Self) {
-        let mut nodes = std::mem::take(&mut self.nodes);
-        nodes.clone_from(&source.nodes);
-        *self = Self { nodes, ..*source };
-    }
-}
-
-impl SlaveManager {
-    /// SlaveManagerClass::Load 0x6B11AC..0x6B11C0 restarts the manager's
-    /// AI timer before reading the saved slave records and their timers.
-    pub(crate) fn restart_timer_after_load(&mut self, frame: i32) {
-        self.ai_timer.start(frame, 0);
-    }
-
-    /// The constructor (`0x006AF1A0`) at `now`: a node per slave it tried to
-    /// create, in state 0 with its timer at `now` for 0, and the AI timer at
-    /// `now` for 10. A refused CreateObject still appends its node
-    /// (`0x006AF258..0x006AF2C5`), which AI_Update then loses (state 6); the
-    /// heap leaves that node's state unwritten, and 0 stands for it.
-    pub(crate) fn new(
-        slave_type: InternedId,
-        slaves: impl IntoIterator<Item = Option<u64>>,
-        regen_rate: i32,
-        reload_rate: i32,
-        now: i32,
-    ) -> Self {
-        Self {
-            slave_type,
-            regen_rate,
-            reload_rate,
-            nodes: slaves
-                .into_iter()
-                .map(|slave| SlaveNode {
-                    slave,
-                    state: SlaveState::Ready,
-                    timer: CdTimer::started(now, 0),
-                })
-                .collect(),
-            ai_timer: CdTimer::started(now, 10),
-            state: ManagerState::Ready,
-            frame: 0,
-        }
-    }
-
-    pub fn state(&self) -> ManagerState {
-        self.state
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn frame(&self) -> i32 {
-        self.frame
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn nodes(&self) -> &[SlaveNode] {
-        &self.nodes
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn ai_timer(&self) -> CdTimer {
-        self.ai_timer
-    }
-
-    /// SlaveManagerClass::SuspendWork as Ares inlines it (EnableEMPEffect2
-    /// 10062980, the driver change 100458F3..10045953): the AI timer's start
-    /// becomes -1 and keeps its duration, a duration of 0 raised to 1.
-    pub(crate) fn suspend_work(&mut self) {
-        let duration = self.ai_timer.duration();
-        self.ai_timer = CdTimer::from_raw(-1, if duration == 0 { 1 } else { duration });
-    }
-
-    /// SlaveManagerClass::ResumeWork as Ares inlines it (DisableEMPEffect2
-    /// 10062650, the driver change): a -1 start becomes `now`.
-    pub(crate) fn resume_work(&mut self, now: i32) {
-        self.ai_timer.resume(now);
-    }
-
-    /// The slaves the nodes hold, in node order.
-    pub(crate) fn slaves(&self) -> impl Iterator<Item = u64> + '_ {
-        self.nodes.iter().filter_map(|node| node.slave)
-    }
-
-    /// `0x006B09E0`'s membership walk (IsSlaveAtCell), last node first.
-    pub(crate) fn holds(&self, slave: u64) -> bool {
-        self.nodes
-            .iter()
-            .rev()
-            .any(|node| node.slave == Some(slave))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_for_test(
-        &mut self,
-        state: ManagerState,
-        frame: i32,
-        nodes: Vec<SlaveNode>,
-        ai_timer: CdTimer,
-    ) {
-        self.state = state;
-        self.frame = frame;
-        self.nodes = nodes;
-        self.ai_timer = ai_timer;
-    }
-}
-
-/// World-owned master→SlaveManagerClass records. The entity's manager box is
-/// a derived read/save cache; this table is the only gameplay writer.
+/// World-owned master→SlaveManagerClass records, the only owner of the
+/// class: no entity slot mirrors it. A current save carries them in the
+/// snapshot's store block; an old layout's entity cache moves here on
+/// conversion.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SlaveManagerStore {
+pub struct SlaveManagerStore {
     records: BTreeMap<u64, SlaveManager>,
 }
 
-/// The slave side, on the slave itself: SlaveOwner (`TechnoClass+0x2DC`),
-/// the master whose manager holds it, and its Storage (`+0x33C`), one bale
-/// per level of ore or gems. The cargo is the Storage of every object
-/// without a [`crate::sim::miner::Miner`], which covers all infantry, a
-/// freed slave and a Full team's masterless SLAV or WEEDGUY. Only this
-/// module writes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SlaveLink {
-    owner: Option<u64>,
-    cargo: Vec<CargoBale>,
-}
-
-impl crate::util::sparse::SparseDefault for SlaveLink {
-    fn sparse_default() -> &'static Self {
-        static DEFAULT: std::sync::LazyLock<SlaveLink> =
-            std::sync::LazyLock::new(SlaveLink::default);
-        &DEFAULT
-    }
-}
-
-impl SlaveLink {
-    /// SlaveOwner: the master whose manager holds this slave.
-    pub fn owner(&self) -> Option<u64> {
-        self.owner
-    }
-
-    /// The Storage levels the slave carries, in the order it cut them.
-    pub fn cargo(&self) -> &[CargoBale] {
-        &self.cargo
-    }
-
-    /// [`crate::sim::miner::add_amount`] on this hold: the slave's harvest
-    /// and [`crate::sim::world::ObjectSubstrate::add_storage_bales`].
-    pub(crate) fn add_bales(&mut self, bale: CargoBale, amount: u16) {
-        crate::sim::miner::add_amount(&mut self.cargo, bale, amount);
-    }
-
-    /// A slave of `master` carrying `cargo`, for fixtures.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(master: Option<u64>, cargo: Vec<CargoBale>) -> Self {
-        Self {
-            owner: master,
-            cargo,
+impl SlaveManagerStore {
+    /// Restart only the managers this store owns. Their links are unchanged.
+    pub(crate) fn restart_after_player_load(&mut self, frame: i32) {
+        for manager in self.records.values_mut() {
+            manager.restart_timer_after_load(frame);
         }
+    }
+
+    /// Test-only writer: a fixture that holds the table without a world.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn install_record_for_test(&mut self, master: u64, manager: SlaveManager) {
+        self.records.insert(master, manager);
+    }
+
+    pub(crate) fn records(&self) -> &BTreeMap<u64, SlaveManager> {
+        &self.records
+    }
+
+    /// The record of `master`, if this world holds one.
+    pub(crate) fn get(&self, master: u64) -> Option<&SlaveManager> {
+        self.records.get(&master)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn get_mut(&mut self, master: u64) -> Option<&mut SlaveManager> {
+        self.records.get_mut(&master)
+    }
+
+    pub(crate) fn replace_records(&mut self, records: BTreeMap<u64, SlaveManager>) {
+        self.records = records;
     }
 }
 
@@ -564,7 +342,7 @@ pub(crate) fn slave_manager_plan<'r>(
         count,
         owner: parent.owner(),
         cell: (parent.position.rx(), parent.position.ry()),
-        facing: parent.body_facing_byte(session.binary_frame()),
+        facing: entities.body_facing_byte(master, session.binary_frame())?,
         z: parent.position.z(),
         regen_rate: object.slave_regen_rate,
         reload_rate: object.slave_reload_rate,
@@ -578,7 +356,7 @@ impl SlaveManagerPlan<'_> {
     /// keeps its node ([`SlaveManager::new`]).
     pub(crate) fn add_slave(&mut self, entities: &mut EntityStore, slave: Option<u64>) {
         if let Some(entity) = slave.and_then(|slave| entities.get_mut(slave)) {
-            entity.seldom.slave.owner = Some(self.master);
+            entity.set_slave_owner(Some(self.master));
         }
         self.slaves.push(slave);
     }
@@ -625,17 +403,17 @@ impl Simulation {
         if !self
             .substrate
             .slave_manager(master)
-            .is_some_and(|manager| manager.ai_timer.expired(now))
+            .is_some_and(|manager| manager.ai_timer().expired(now))
         {
             return Ok(());
         }
         self.substrate
-            .update_slave_manager(master, |manager| manager.ai_timer.start(now, 10));
+            .update_slave_manager(master, |manager| manager.restart_ai_timer(now, 10));
         // `SlaveManagerClass::AI_Update @ 0x006AF6C0`: each node in order.
         let count = self
             .substrate
             .slave_manager(master)
-            .map_or(0, |m| m.nodes.len());
+            .map_or(0, |m| m.nodes().len());
         for index in 0..count {
             let Some(mut node) = slave_ai_node(&self.substrate, master, index, now) else {
                 break;
@@ -662,10 +440,10 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<(), TiberiumImageError> {
         let now = Self::now_frame(&self.session);
-        match node.state {
+        match node.state() {
             SlaveState::Ready => {}
             SlaveState::Scanning => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
                 // 0x006AF73B: the Foot Scan_For_Tiberium over SlaveMinerSlaveScan;
@@ -681,28 +459,45 @@ impl Simulation {
                         rules.general.slave_miner_slave_scan,
                     ),
                 );
-                let native = crate::sim::miner::ore_scan::scan_for_tiberium(
-                    self.playfield_bounds(),
-                    self.playfield_size_height(),
-                    &self.substrate.occupancy,
-                    &self.substrate.raw_cell_occupation,
-                    &self.substrate.entities,
-                    &self.interner,
-                    &self.terrain_objects,
-                    &self.session,
-                    &self.debug_tools,
-                    &self.object_placement_scope,
-                    &self.fog,
-                    &self.house_alliances,
-                    &self.team_script_vm,
-                    &self.houses,
-                    &self.map,
-                    &self.ares_firestorm,
-                    rules,
-                    registry,
-                    slave,
-                    range,
-                )?;
+                let scan_slave = |max_level_diff| {
+                    crate::sim::miner::ore_scan::scan_for_tiberium_within_elevation(
+                        self.playfield_bounds(),
+                        self.playfield_size_height(),
+                        &self.substrate.occupancy,
+                        &self.substrate.raw_cell_occupation,
+                        &self.substrate.entities,
+                        &self.substrate.slave_managers,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.debug_tools,
+                        &self.object_placement_scope,
+                        &self.fog,
+                        &self.house_alliances,
+                        &*self.team_script_vm,
+                        &self.houses,
+                        &self.map,
+                        &self.ares_firestorm,
+                        rules,
+                        registry,
+                        crate::sim::miner::ore_scan::HarvestField::Ore,
+                        slave,
+                        range,
+                        max_level_diff,
+                    )
+                };
+                // On maps with cliffs, prefer ore on the slave's own elevation
+                // band before falling back to an unrestricted scan so slaves do
+                // not take a long detour around a cliff when ore lies on their
+                // own level.
+                let native = if terrain_has_cliff_elevation(self.map.resolved_terrain.as_ref()) {
+                    match scan_slave(Some(MAX_DEPLOY_ELEVATION_DELTA))? {
+                        Some(cell) => Some(cell),
+                        None => scan_slave(None)?,
+                    }
+                } else {
+                    scan_slave(None)?
+                };
                 // Wasm module `HarvestCell` on the scan's answer
                 // (`ext_modules::control`).
                 let answer = harvest_cell_ask(&self.trigger_runtime, slave, native)
@@ -727,7 +522,7 @@ impl Simulation {
                             rules,
                         );
                         self.apply_call_follow_ups(rules, frame_effects);
-                        node.state = SlaveState::Moving;
+                        node.enter(SlaveState::Moving);
                     }
                     None => {
                         if let Some(entity) = self.substrate.entities.get_mut(slave) {
@@ -750,12 +545,12 @@ impl Simulation {
                             );
                             self.apply_call_follow_ups(rules, frame_effects);
                         }
-                        node.state = SlaveState::Returning;
+                        node.enter(SlaveState::Returning);
                     }
                 }
             }
             SlaveState::Moving => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
                 let Some(entity) = self.substrate.entities.get(slave) else {
@@ -764,30 +559,34 @@ impl Simulation {
                 let cell = (entity.position.rx(), entity.position.ry());
                 let driving = entity.navigation.nav_com().is_some();
                 // 0x006AF7F8: Tiberium land under the slave (0x00487DF0).
-                if crate::sim::miner::ore_scan::cell_is_tiberium_land(
-                    self.map.resolved_terrain.as_ref(),
-                    self.map.overlay_grid.as_ref(),
-                    registry,
-                    cell,
-                ) {
+                // A slave walking on an elevated bridge deck is above the ground
+                // plane and must not dig ore four levels beneath the deck.
+                if !self.substrate.entities.on_bridge(slave)
+                    && crate::sim::miner::ore_scan::cell_is_tiberium_land(
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
+                        registry,
+                        cell,
+                    )
+                {
                     self.substrate.slave_start_harvest(slave);
-                    node.state = SlaveState::Harvesting;
+                    node.enter(SlaveState::Harvesting);
                 } else if !driving {
-                    node.state = SlaveState::Scanning;
+                    node.enter(SlaveState::Scanning);
                 }
             }
             SlaveState::Harvesting => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
-                let Some(entity) = self.substrate.entities.get(slave) else {
+                let Some((entity, hot)) = self.substrate.entities.get_with_hot(slave) else {
                     return Ok(());
                 };
                 let cell = (entity.position.rx(), entity.position.ry());
                 // 0x00522FC0: Get_Mission (vt+0x184 = 0x005B3040, the current
                 // mission, else the queued one) is Harvest.
-                let harvesting = entity.mission.effective().known() == Some(MissionType::Harvest);
-                if slave_is_full(&self.substrate.entities, &self.interner, slave, rules) {
+                let harvesting = hot.mission().effective().known() == Some(MissionType::Harvest);
+                if slave_is_full(&self.substrate, &self.interner, slave, rules) {
                     // 0x006AF8F3: archive its cell and carry the load home.
                     if let Some(entity) = self.substrate.entities.get_mut(slave) {
                         entity.set_archive_target(Some(TargetKind::Cell(cell.0, cell.1)));
@@ -809,24 +608,26 @@ impl Simulation {
                         );
                         self.apply_call_follow_ups(rules, frame_effects);
                     }
-                    node.state = SlaveState::Returning;
-                } else if !crate::sim::miner::ore_scan::cell_is_tiberium_land(
-                    self.map.resolved_terrain.as_ref(),
-                    self.map.overlay_grid.as_ref(),
-                    registry,
-                    cell,
-                ) {
+                    node.enter(SlaveState::Returning);
+                } else if hot.status().on_bridge()
+                    || !crate::sim::miner::ore_scan::cell_is_tiberium_land(
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
+                        registry,
+                        cell,
+                    )
+                {
                     // 0x00522D20: Queue_Mission(Guard, 0).
                     self.substrate
                         .queue_slave_mission(slave, MissionType::Guard);
-                    node.state = SlaveState::Scanning;
+                    node.enter(SlaveState::Scanning);
                 } else if !harvesting {
                     // 0x00522FC0: the mission is no longer Harvest.
-                    node.state = SlaveState::Scanning;
+                    node.enter(SlaveState::Scanning);
                 }
             }
             SlaveState::Returning => {
-                let Some(slave) = node.slave else {
+                let Some(slave) = node.slave() else {
                     return Ok(());
                 };
                 slave_returning_step(
@@ -834,11 +635,11 @@ impl Simulation {
                     &self.interner,
                     &mut self.terrain_objects,
                     &self.session,
+                    &self.debug_tools,
                     &mut self.native_unique_ids,
                     &self.house_alliances,
                     &mut self.lifecycle_test_events,
                     &mut self.projectiles,
-                    &mut self.waves,
                     &mut self.houses,
                     &self.map,
                     &mut self.alpha_shapes,
@@ -850,29 +651,31 @@ impl Simulation {
                 self.apply_call_follow_ups(rules, frame_effects);
             }
             SlaveState::Reloading => {
-                if !node.timer.expired(now) {
+                if !node.timer().expired(now) {
                     return Ok(());
                 }
                 // 0x006AFCDF..0x006AFCF4: Strength and EstimatedHealth back to
                 // the type's Strength, then ready.
-                if let Some(slave) = node.slave {
+                if let Some(slave) = node.slave() {
                     let strength = self
                         .substrate
                         .entities
                         .get(slave)
                         .and_then(|e| self.object_type(e.type_ref(), rules))
                         .map(|object| object.strength);
-                    if let (Some(strength), Some(entity)) =
-                        (strength, self.substrate.entities.get_mut(slave))
+                    if let (Some(strength), Some(health)) =
+                        (strength, self.substrate.entities.health_mut(slave))
                     {
-                        entity.health.set(strength);
-                        entity.estimated_health.reset(strength);
+                        health.set(strength);
+                        if let Some(est) = self.substrate.entities.estimated_health_mut(slave) {
+                            est.reset(strength);
+                        }
                     }
                 }
-                node.state = SlaveState::Ready;
+                node.enter(SlaveState::Ready);
             }
             SlaveState::Dead => {
-                if node.timer.expired(now) {
+                if node.timer().expired(now) {
                     // `0x006AF650`: a new slave for the master's house
                     // ([`regrow_slave_order`]), constructed in limbo, then
                     // adopted ([`adopt_regrown_slave`]).
@@ -916,11 +719,10 @@ fn slave_ai_node(
     now: i32,
 ) -> Option<SlaveNode> {
     let manager = substrate.slave_manager(master)?;
-    let mut node = manager.nodes.get(index).copied()?;
+    let mut node = manager.nodes().get(index).copied()?;
     // 0x006AF6EB..0x006AF724: a node whose slave is gone is lost.
-    if node.slave.is_none() && node.state != SlaveState::Dead {
-        node.state = SlaveState::Dead;
-        node.timer.start(now, manager.regen_rate);
+    if node.slave().is_none() && node.state() != SlaveState::Dead {
+        node.die(now, manager.regen_rate());
     }
     Some(node)
 }
@@ -928,11 +730,7 @@ fn slave_ai_node(
 /// AI_Update's write of node `index` back to `master`'s manager after its
 /// step ([`slave_ai_node`]).
 fn store_slave_node(substrate: &mut ObjectSubstrate, master: u64, index: usize, node: SlaveNode) {
-    substrate.update_slave_manager(master, |manager| {
-        if let Some(slot) = manager.nodes.get_mut(index) {
-            *slot = node;
-        }
-    });
+    substrate.update_slave_manager(master, |manager| manager.store_node(index, node));
 }
 
 /// AI_Update state 4 (`0x006AF9FE..0x006AFCD4`).
@@ -941,11 +739,11 @@ fn slave_returning_step(
     interner: &StringInterner,
     terrain_objects: &mut TerrainObjectStore,
     session: &ScenarioSession,
+    debug_tools: &crate::sim::world::gated::DebugTools,
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &mut Houses,
     map: &WorldMap,
     alpha_shapes: &mut AlphaShapes,
@@ -989,13 +787,12 @@ fn slave_returning_step(
             interner,
             &mut *terrain_objects,
             session,
+            debug_tools,
             &mut *native_unique_ids_slot,
             &mut *lifecycle_test_events,
             &mut *projectiles,
-            &mut *waves,
             &mut *houses,
             map.resolved_terrain.as_ref(),
-            map.smudge_grid.as_ref(),
             &mut *alpha_shapes,
             slave,
             master,
@@ -1005,9 +802,11 @@ fn slave_returning_step(
         // Limbo (0x006AFBCC on) applies after the node's Reloading state
         // and timer, which only the manager reads.
         limbo_slave(&mut substrate.call_follow_ups, slave);
-        let reload = substrate.slave_manager(master).map_or(0, |m| m.reload_rate);
-        node.state = SlaveState::Reloading;
-        node.timer.start(Simulation::now_frame(session), reload);
+        let reload = substrate
+            .slave_manager(master)
+            .map_or(0, |m| m.reload_rate());
+        node.enter(SlaveState::Reloading);
+        node.start_timer(Simulation::now_frame(session), reload);
     } else if nav_com.is_none() || drifted {
         send_slave(
             substrate,
@@ -1034,15 +833,17 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<(), TiberiumImageError> {
         let now = Self::now_frame(&self.session);
-        let Some(owner) = self.substrate.entities.get(master) else {
+        let Some((owner, owner_hot)) = self.substrate.entities.get_with_hot(master) else {
             return Ok(());
         };
+        let owner_mission = owner_hot.mission();
         let building = owner.category() == EntityCategory::Structure;
         let unit = owner.category() == EntityCategory::Unit;
         let driving = owner.navigation.nav_com().is_some();
         let deploy_pending = owner.seldom.mcv_deploy_pending.is_pending();
-        let guarding = owner.mission.current().known() == Some(MissionType::Guard);
-        let constructing_or_selling = owner.constructing_or_selling();
+        let unloading = owner_mission.effective().known() == Some(MissionType::Unload);
+        let guarding = owner_mission.current().known() == Some(MissionType::Guard);
+        let constructing_or_selling = owner_mission.is_constructing_or_selling();
         let built = !owner.in_construction_bstate();
         let Some(state) = self
             .substrate
@@ -1087,6 +888,7 @@ impl Simulation {
                     &self.substrate.occupancy,
                     &self.substrate.raw_cell_occupation,
                     &self.substrate.entities,
+                    &self.substrate.slave_managers,
                     &self.interner,
                     &self.terrain_objects,
                     &self.session,
@@ -1094,12 +896,13 @@ impl Simulation {
                     &self.object_placement_scope,
                     &self.fog,
                     &self.house_alliances,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     &self.map,
                     &self.ares_firestorm,
                     rules,
                     registry,
+                    crate::sim::miner::ore_scan::HarvestField::Ore,
                     master,
                     range,
                 )?;
@@ -1161,13 +964,145 @@ impl Simulation {
                     self.substrate
                         .set_manager_state(master, ManagerState::Ready, now);
                 } else if !driving {
+                    // If a Slave Miner stopped prematurely on a cliff/elevated
+                    // crossing (e.g., traffic-jammed on a bridgehead) while
+                    // harvestable ore exists on another elevation with a
+                    // same-elevation deploy site, re-scan instead of deploying
+                    // on the elevated crossing where its slaves cannot reach
+                    // the ore field.
+                    if !deploy_pending
+                        && !unloading
+                        && terrain_has_cliff_elevation(self.map.resolved_terrain.as_ref())
+                        && let Some((own, own_on_bridge, short, long)) =
+                            self.substrate.entities.get_with_status(master).map(|(owner, status)| {
+                                let object = entity_object_type(&self.interner, owner, rules);
+                                (
+                                    (owner.position.rx(), owner.position.ry()),
+                                    status.on_bridge(),
+                                    crate::sim::miner::ore_scan::scan_cells(
+                                        crate::sim::miner::ore_scan::harvester_value(
+                                            object,
+                                            crate::sim::miner::ore_scan::HarvesterKey::ShortScan,
+                                            rules.general.slave_miner_short_scan,
+                                        ),
+                                    ),
+                                    crate::sim::miner::ore_scan::scan_cells(
+                                        crate::sim::miner::ore_scan::harvester_value(
+                                            object,
+                                            crate::sim::miner::ore_scan::HarvesterKey::LongScan,
+                                            rules.general.slave_miner_long_scan,
+                                        ),
+                                    ),
+                                )
+                            })
+                    {
+                        let short_native =
+                            crate::sim::miner::ore_scan::scan_for_tiberium_within_elevation(
+                                self.playfield_bounds(),
+                                self.playfield_size_height(),
+                                &self.substrate.occupancy,
+                                &self.substrate.raw_cell_occupation,
+                                &self.substrate.entities,
+                                &self.substrate.slave_managers,
+                                &self.interner,
+                                &self.terrain_objects,
+                                &self.session,
+                                &self.debug_tools,
+                                &self.object_placement_scope,
+                                &self.fog,
+                                &self.house_alliances,
+                                &*self.team_script_vm,
+                                &self.houses,
+                                &self.map,
+                                &self.ares_firestorm,
+                                rules,
+                                registry,
+                                crate::sim::miner::ore_scan::HarvestField::Ore,
+                                master,
+                                short,
+                                Some(MAX_DEPLOY_ELEVATION_DELTA),
+                            )?;
+                        let short_answer =
+                            harvest_cell_ask(&self.trigger_runtime, master, short_native)
+                                .and_then(|ask| self.decide(rules, ask).answer);
+                        if harvest_cell_answer(
+                            self.playfield_bounds(),
+                            self.playfield_size_height(),
+                            short_native,
+                            short_answer,
+                        )
+                        .is_none()
+                        {
+                            let long_native = crate::sim::miner::ore_scan::scan_for_tiberium(
+                                self.playfield_bounds(),
+                                self.playfield_size_height(),
+                                &self.substrate.occupancy,
+                                &self.substrate.raw_cell_occupation,
+                                &self.substrate.entities,
+                                &self.substrate.slave_managers,
+                                &self.interner,
+                                &self.terrain_objects,
+                                &self.session,
+                                &self.debug_tools,
+                                &self.object_placement_scope,
+                                &self.fog,
+                                &self.house_alliances,
+                                &*self.team_script_vm,
+                                &self.houses,
+                                &self.map,
+                                &self.ares_firestorm,
+                                rules,
+                                registry,
+                                crate::sim::miner::ore_scan::HarvestField::Ore,
+                                master,
+                                long,
+                            )?;
+                            let long_answer =
+                                harvest_cell_ask(&self.trigger_runtime, master, long_native)
+                                    .and_then(|ask| self.decide(rules, ask).answer);
+                            if let Some(field) = harvest_cell_answer(
+                                self.playfield_bounds(),
+                                self.playfield_size_height(),
+                                long_native,
+                                long_answer,
+                            ) && off_elevation_deploy_spot_in_range(
+                                self.playfield_bounds(),
+                                self.playfield_size_height(),
+                                &self.substrate.occupancy,
+                                &self.substrate.raw_cell_occupation,
+                                &self.substrate.entities,
+                                &self.interner,
+                                &self.terrain_objects,
+                                &self.map,
+                                self.session.binary_frame(),
+                                master,
+                                own,
+                                own_on_bridge,
+                                field,
+                                short,
+                                rules,
+                            ) {
+                                self.substrate.set_manager_state(
+                                    master,
+                                    ManagerState::Scanning,
+                                    i32::MAX,
+                                );
+                                if self.substrate.slave_manager(master).is_some() {
+                                    self.substrate.update_slave_manager(master, |manager| {
+                                        manager.restart_ai_timer(now, 30)
+                                    });
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
                     presume_master_deployed(&mut self.substrate, master);
                     if !self.deploy_mcv(master, rules, registry, frame_effects) {
                         self.substrate
                             .set_manager_state(master, ManagerState::Deploying, i32::MAX);
                         if self.substrate.slave_manager(master).is_some() {
                             self.substrate.update_slave_manager(master, |manager| {
-                                manager.ai_timer.start(now, 30)
+                                manager.restart_ai_timer(now, 30)
                             });
                         }
                     }
@@ -1220,12 +1155,21 @@ impl Simulation {
                         rules.general.slave_miner_short_scan,
                     ),
                 );
-                let native = crate::sim::miner::ore_scan::scan_for_tiberium(
+                // On maps with cliffs, a deployed refinery's short scan only
+                // counts ore on its own elevation band so a refinery sitting on
+                // an elevated crossing/cliff above an ore valley relocates down
+                // to the ore field instead of treating cliff-separated ore as
+                // nearby.
+                let short_level_diff =
+                    terrain_has_cliff_elevation(self.map.resolved_terrain.as_ref())
+                        .then_some(MAX_DEPLOY_ELEVATION_DELTA);
+                let native = crate::sim::miner::ore_scan::scan_for_tiberium_within_elevation(
                     self.playfield_bounds(),
                     self.playfield_size_height(),
                     &self.substrate.occupancy,
                     &self.substrate.raw_cell_occupation,
                     &self.substrate.entities,
+                    &self.substrate.slave_managers,
                     &self.interner,
                     &self.terrain_objects,
                     &self.session,
@@ -1233,14 +1177,16 @@ impl Simulation {
                     &self.object_placement_scope,
                     &self.fog,
                     &self.house_alliances,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &self.houses,
                     &self.map,
                     &self.ares_firestorm,
                     rules,
                     registry,
+                    crate::sim::miner::ore_scan::HarvestField::Ore,
                     master,
                     short,
+                    short_level_diff,
                 )?;
                 // Wasm module `HarvestCell` on each scan's answer
                 // (`ext_modules::control`).
@@ -1270,6 +1216,7 @@ impl Simulation {
                         &self.substrate.occupancy,
                         &self.substrate.raw_cell_occupation,
                         &self.substrate.entities,
+                        &self.substrate.slave_managers,
                         &self.interner,
                         &self.terrain_objects,
                         &self.session,
@@ -1277,12 +1224,13 @@ impl Simulation {
                         &self.object_placement_scope,
                         &self.fog,
                         &self.house_alliances,
-                        &self.team_script_vm,
+                        &*self.team_script_vm,
                         &self.houses,
                         &self.map,
                         &self.ares_firestorm,
                         rules,
                         registry,
+                        crate::sim::miner::ore_scan::HarvestField::Ore,
                         master,
                         long,
                     )?;
@@ -1337,6 +1285,70 @@ impl Simulation {
     }
 }
 
+/// Whether `own` (possibly on a high bridge deck) sits on a different cliff
+/// elevation from `field` while a same-elevation deploy spot exists within
+/// slave harvesting range of `field`.
+fn off_elevation_deploy_spot_in_range(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    map: &WorldMap,
+    binary_frame: u32,
+    master: u64,
+    own: (u16, u16),
+    own_on_bridge: bool,
+    field: (u16, u16),
+    short: i32,
+    rules: &RuleSet,
+) -> bool {
+    let terrain = map.resolved_terrain.as_ref();
+    if crate::sim::miner::ore_scan::entity_within_cell_elevation(
+        terrain,
+        own,
+        own_on_bridge,
+        field,
+        MAX_DEPLOY_ELEVATION_DELTA,
+    ) {
+        return false;
+    }
+    let Some(spot) = find_deploy_cell(
+        playfield_bounds,
+        playfield_size_height,
+        occupancy,
+        raw_occupation,
+        entities,
+        interner,
+        terrain_objects,
+        map.zone_grid.as_ref(),
+        map.path_grid.as_deref(),
+        terrain,
+        map.overlay_grid.as_ref(),
+        binary_frame,
+        master,
+        field,
+        rules,
+    ) else {
+        return false;
+    };
+    let max_spot_dist =
+        crate::sim::miner::ore_scan::scan_cells(rules.general.slave_miner_slave_scan).max(short);
+    let spot_dist = cell_distance(
+        (spot.0 as i16).wrapping_sub(field.0 as i16),
+        (spot.1 as i16).wrapping_sub(field.1 as i16),
+    );
+    spot_dist <= max_spot_dist
+        && crate::sim::miner::ore_scan::cells_within_elevation(
+            terrain,
+            spot,
+            field,
+            MAX_DEPLOY_ELEVATION_DELTA,
+        )
+}
+
 /// States 2 and 3's write of state 4 (frame MAX) ahead of
 /// `UnitClass::Deploy` (`deploy_mcv`), which the caller runs right after.
 /// Natively they write it to the manager when Deploy answers yes
@@ -1376,8 +1388,9 @@ fn refinery_should_relocate(
     field: Option<(u16, u16)>,
     rules: &RuleSet,
 ) -> bool {
-    let field = field.unwrap_or((0, 0));
-    let spot = find_deploy_cell(
+    let field_opt = field;
+    let field = field_opt.unwrap_or((0, 0));
+    let spot_opt = find_deploy_cell(
         playfield_bounds,
         playfield_size_height,
         occupancy,
@@ -1393,8 +1406,8 @@ fn refinery_should_relocate(
         master,
         field,
         rules,
-    )
-    .unwrap_or((0, 0));
+    );
+    let spot = spot_opt.unwrap_or((0, 0));
     let Some(owner) = entities.get(master) else {
         return false;
     };
@@ -1406,16 +1419,61 @@ fn refinery_should_relocate(
         (spot.1 as i16).wrapping_sub(fy),
     );
     let to_own = cell_distance(own.0.wrapping_sub(fx), own.1.wrapping_sub(fy));
+    let owner_object = entity_object_type(interner, owner, rules);
     // Ares 3.0 1004D4C0 (hook 0x6B01A3): Harvester.ScanCorrection.
     let correction =
         crate::sim::miner::ore_scan::scan_cells(crate::sim::miner::ore_scan::harvester_value(
-            entities
-                .get(master)
-                .and_then(|entity| entity_object_type(interner, entity, rules)),
+            owner_object,
             crate::sim::miner::ore_scan::HarvesterKey::ScanCorrection,
             rules.general.slave_miner_scan_correction,
         ));
-    correction.wrapping_add(to_spot) < to_own
+    let closer = correction.wrapping_add(to_spot) < to_own;
+    let Some(real_field) = field_opt else {
+        return closer;
+    };
+    let own_cell = (own.0 as u16, own.1 as u16);
+    if crate::sim::miner::ore_scan::cells_within_elevation(
+        map.resolved_terrain.as_ref(),
+        own_cell,
+        real_field,
+        MAX_DEPLOY_ELEVATION_DELTA,
+    ) {
+        return closer;
+    }
+    // A cliff can put a nearby field into the long scan. A shorter trip to
+    // a spot on this side of a wall does not make the ore reachable.
+    if map.zone_grid.as_ref().is_some_and(|zones| {
+        !zones.can_reach(
+            crate::rules::locomotor_type::MovementZone::Normal,
+            own_cell,
+            crate::sim::movement::locomotor::MovementLayer::Ground,
+            real_field,
+            crate::sim::movement::locomotor::MovementLayer::Ground,
+        )
+    }) {
+        return false;
+    }
+    if closer {
+        return true;
+    }
+    // Even a small horizontal gain can avoid a long detour down a ramp.
+    let short =
+        crate::sim::miner::ore_scan::scan_cells(crate::sim::miner::ore_scan::harvester_value(
+            owner_object,
+            crate::sim::miner::ore_scan::HarvesterKey::ShortScan,
+            rules.general.slave_miner_short_scan,
+        ));
+    let max_spot_dist =
+        crate::sim::miner::ore_scan::scan_cells(rules.general.slave_miner_slave_scan).max(short);
+    to_spot <= max_spot_dist
+        && spot_opt.is_some_and(|real_spot| {
+            crate::sim::miner::ore_scan::cells_within_elevation(
+                map.resolved_terrain.as_ref(),
+                real_spot,
+                real_field,
+                MAX_DEPLOY_ELEVATION_DELTA,
+            )
+        })
 }
 
 /// The relocation (`0x006B01C1..0x006B01F5`): the refinery archives its
@@ -1452,6 +1510,7 @@ fn relocate_refinery(
     let _ = mission_queue_exact(
         &substrate.occupancy,
         &mut substrate.entities,
+        &mut substrate.miners,
         interner,
         houses,
         terrain,
@@ -1487,11 +1546,11 @@ pub(crate) fn reset_live_slaves(substrate: &mut ObjectSubstrate, master: u64) {
         .slave_manager(master)
         .map_or_else(Vec::new, |manager| {
             manager
-                .nodes
+                .nodes()
                 .iter()
                 .rev()
-                .filter(|node| node.state != SlaveState::Dead)
-                .filter_map(|node| node.slave)
+                .filter(|node| node.state() != SlaveState::Dead)
+                .filter_map(|node| node.slave())
                 .collect()
         });
     for slave in slaves {
@@ -1545,7 +1604,7 @@ pub(crate) fn should_recall_slaves(
     object_placement_scope: &ObjectPlacementScope,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -1556,10 +1615,10 @@ pub(crate) fn should_recall_slaves(
     let Some(manager) = substrate.slave_manager(master) else {
         return Ok(Recall::Decided(false));
     };
-    if manager.state != ManagerState::Ready {
+    if manager.state() != ManagerState::Ready {
         return Ok(Recall::Decided(false));
     }
-    let stamp = manager.frame;
+    let stamp = manager.frame();
     let Some(owner) = substrate.entities.get(master) else {
         return Ok(Recall::Decided(false));
     };
@@ -1570,12 +1629,14 @@ pub(crate) fn should_recall_slaves(
     {
         return Ok(Recall::Decided(true));
     }
-    if crate::sim::miner::ore_scan::cell_is_tiberium_land(
-        map.resolved_terrain.as_ref(),
-        map.overlay_grid.as_ref(),
-        registry,
-        cell,
-    ) {
+    if !substrate.entities.on_bridge(master)
+        && crate::sim::miner::ore_scan::cell_is_tiberium_land(
+            map.resolved_terrain.as_ref(),
+            map.overlay_grid.as_ref(),
+            registry,
+            cell,
+        )
+    {
         return Ok(Recall::Decided(true));
     }
     // Ares 3.0 1004D3F0 (hook 0x6B1065): the owner's Harvester.KickDelay,
@@ -1603,6 +1664,7 @@ pub(crate) fn should_recall_slaves(
                 &substrate.occupancy,
                 &substrate.raw_cell_occupation,
                 &substrate.entities,
+                &substrate.slave_managers,
                 interner,
                 terrain_objects,
                 session,
@@ -1616,6 +1678,7 @@ pub(crate) fn should_recall_slaves(
                 ares_firestorm,
                 rules,
                 registry,
+                crate::sim::miner::ore_scan::HarvestField::Ore,
                 master,
                 range,
             )?,
@@ -1629,7 +1692,7 @@ pub(crate) fn should_recall_slaves(
 pub(crate) fn begin_slave_hunt(substrate: &mut ObjectSubstrate, master: u64) {
     if !substrate
         .slave_manager(master)
-        .is_some_and(|manager| manager.state == ManagerState::Ready)
+        .is_some_and(|manager| manager.state() == ManagerState::Ready)
     {
         return;
     }
@@ -1811,39 +1874,50 @@ fn find_deploy_cell(
             search.zone_check_bridge,
         )
     })?;
-    let found = nearby_passable_cell(
-        playfield_bounds,
-        playfield_size_height,
-        occupancy,
-        raw_occupation,
-        entities,
-        terrain_objects,
-        zone_grid,
-        path_grid,
-        resolved_terrain,
-        overlays,
-        binary_frame,
-        search.seed,
-        NearbyArgs {
-            passability: PassabilityArgs {
-                speed_type: search.speed_type,
-                // A DWORD -1 disables the comparison; FNPC turns a raw
-                // 0xFFFF into -1 as well (`find_nearby_cell`).
-                required_zone_id: Some(zone),
-                movement_zone: search.movement_zone,
-                bridge_aware_zone: search.bridge_aware,
+    let run_search = |check_height| {
+        nearby_passable_cell(
+            playfield_bounds,
+            playfield_size_height,
+            occupancy,
+            raw_occupation,
+            entities,
+            terrain_objects,
+            zone_grid,
+            path_grid,
+            resolved_terrain,
+            overlays,
+            binary_frame,
+            search.seed,
+            NearbyArgs {
+                passability: PassabilityArgs {
+                    speed_type: search.speed_type,
+                    // A DWORD -1 disables the comparison; FNPC turns a raw
+                    // 0xFFFF into -1 as well (`find_nearby_cell`).
+                    required_zone_id: Some(zone),
+                    movement_zone: search.movement_zone,
+                    bridge_aware_zone: search.bridge_aware,
+                },
+                footprint: NearbyFootprint::new(search.footprint.0, search.footprint.1),
+                allow_bridge_cells: search.allow_bridge_cells,
+                check_height,
+                require_burrowable: false,
+                check_occupancy: search.check_occupancy,
+                target_cell: Some(search.target),
+                options: NearbySearchOptions {
+                    reject_any_overlay: search.reject_any_overlay,
+                },
             },
-            footprint: NearbyFootprint::new(search.footprint.0, search.footprint.1),
-            allow_bridge_cells: search.allow_bridge_cells,
-            check_height: search.check_height,
-            require_burrowable: false,
-            check_occupancy: search.check_occupancy,
-            target_cell: Some(search.target),
-            options: NearbySearchOptions {
-                reject_any_overlay: search.reject_any_overlay,
-            },
-        },
-    )?;
+        )
+    };
+    // On maps with cliffs, prefer a deploy site at the ore field's own
+    // elevation (`|seed_level - candidate_level| < 2`) so Slave Miners do not
+    // deploy atop elevated crossings/cliffs overlooking a valley ore field,
+    // falling back to the unrestricted native search only if none exists.
+    let found = if terrain_has_cliff_elevation(resolved_terrain) {
+        run_search(true).or_else(|| run_search(search.check_height))
+    } else {
+        run_search(search.check_height)
+    }?;
     Some((
         found.0 + u16::from(foundation.0 > 2),
         found.1 + u16::from(foundation.1 > 2),
@@ -1869,7 +1943,7 @@ pub(crate) fn slave_master_kick_due(
     object_placement_scope: &ObjectPlacementScope,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -1877,15 +1951,15 @@ pub(crate) fn slave_master_kick_due(
     rules: &RuleSet,
     registry: Option<&OverlayTypeRegistry>,
 ) -> Result<Recall, TiberiumImageError> {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some(mission) = substrate.entities.mission(id) else {
         return Ok(Recall::Decided(false));
     };
-    // The entity's cache mirrors the manager's record; asking the
-    // record would look a manager-less Unit up again on every Guard.
-    if entity.slave_manager().is_none() {
+    // The world table owns the manager record; a manager-less Unit answers
+    // here without looking it up again on every Guard.
+    if substrate.slave_managers.get(id).is_none() {
         return Ok(Recall::Decided(false));
     }
-    let started = entity.mission.mission_start_frame() as i32;
+    let started = mission.mission_start_frame() as i32;
     // Ares 3.0 1004D5F0/1004D5A0 (hooks 0x74081F/0x74410D): the Unit's
     // Harvester.KickDelay; a negative delay never kicks.
     let delay = crate::sim::miner::ore_scan::harvester_value(
@@ -1992,18 +2066,19 @@ fn send_slave(
 /// `Storage`) equals 1.0. Every cut is a whole level, so that is a full
 /// store.
 pub(crate) fn slave_is_full(
-    entities: &EntityStore,
+    substrate: &ObjectSubstrate,
     interner: &StringInterner,
     slave: u64,
     rules: &RuleSet,
 ) -> bool {
-    let Some(entity) = entities.get(slave) else {
+    let Some(entity) = substrate.entities.get(slave) else {
         return false;
     };
     let storage = interner
         .object_type(entity.type_ref(), rules)
         .map_or(0, |object| object.storage);
-    storage > 0 && entity.seldom.slave.cargo.len() as i64 == i64::from(storage)
+    storage > 0
+        && entity.storage_bales(substrate.miners.get(slave)).len() as i64 == i64::from(storage)
 }
 
 impl Simulation {
@@ -2024,19 +2099,19 @@ impl Simulation {
         let count = self
             .substrate
             .slave_manager(master)
-            .map_or(0, |m| m.nodes.len());
+            .map_or(0, |m| m.nodes().len());
         for index in (0..count).rev() {
             let Some(node) = self
                 .substrate
                 .slave_manager(master)
-                .and_then(|manager| manager.nodes.get(index).copied())
+                .and_then(|manager| manager.nodes().get(index).copied())
             else {
                 return;
             };
-            if node.state != SlaveState::Ready {
+            if node.state() != SlaveState::Ready {
                 continue;
             }
-            let Some(slave) = node.slave else { continue };
+            let Some(slave) = node.slave() else { continue };
             let Some(drop) =
                 slave_drop_cell(&self.substrate.entities, &self.interner, master, rules)
             else {
@@ -2076,6 +2151,7 @@ impl Simulation {
                 &self.substrate.occupancy,
                 &self.substrate.raw_cell_occupation,
                 &mut self.substrate.entities,
+                &mut self.substrate.slave_managers,
                 &self.interner,
                 &self.terrain_objects,
                 &self.session,
@@ -2084,7 +2160,7 @@ impl Simulation {
                 &mut self.scenario_rng,
                 &self.fog,
                 &self.house_alliances,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 &self.map,
                 &self.ares_firestorm,
@@ -2120,11 +2196,8 @@ impl Simulation {
             {
                 log::debug!("slave {slave} did not scatter: {cause}");
             }
-            self.substrate.update_slave_manager(master, |manager| {
-                if let Some(slot) = manager.nodes.get_mut(index) {
-                    slot.state = SlaveState::Scanning;
-                }
-            });
+            self.substrate
+                .update_slave_manager(master, |manager| manager.rescan_node(index));
         }
     }
 }
@@ -2153,6 +2226,7 @@ fn unlimbo_slave_request(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &mut EntityStore,
+    slave_managers: &crate::sim::slave_manager::SlaveManagerStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     session: &ScenarioSession,
@@ -2161,7 +2235,7 @@ fn unlimbo_slave_request(
     rng: &mut SimRng,
     fog: &FogState,
     alliances: &HouseAlliances,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -2182,6 +2256,7 @@ fn unlimbo_slave_request(
         occupancy,
         raw_occupation,
         entities,
+        slave_managers,
         interner,
         terrain_objects,
         session,
@@ -2229,6 +2304,7 @@ impl Simulation {
             &self.substrate.occupancy,
             &self.substrate.raw_cell_occupation,
             &mut self.substrate.entities,
+            &mut self.substrate.slave_managers,
             &self.interner,
             &self.terrain_objects,
             &self.session,
@@ -2237,7 +2313,7 @@ impl Simulation {
             &mut self.scenario_rng,
             &self.fog,
             &self.house_alliances,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             &self.map,
             &self.ares_firestorm,
@@ -2286,7 +2362,7 @@ struct RegrownSlave {
 fn regrow_slave_order(substrate: &ObjectSubstrate, master: u64) -> Option<RegrownSlave> {
     let slave_type = substrate
         .slave_manager(master)
-        .map(|manager| manager.slave_type)?;
+        .map(|manager| manager.slave_type())?;
     let master = substrate.entities.get(master)?;
     Some(RegrownSlave {
         slave_type,
@@ -2308,7 +2384,7 @@ fn adopt_regrown_slave(
     node: &mut SlaveNode,
     slave: Option<u64>,
 ) {
-    node.slave = slave;
+    node.bind_slave(slave);
     let Some(slave) = slave else {
         return;
     };
@@ -2317,10 +2393,10 @@ fn adopt_regrown_slave(
     // node's state are written.
     limbo_slave(&mut substrate.call_follow_ups, slave);
     if let Some(entity) = substrate.entities.get_mut(slave) {
-        entity.seldom.slave.owner = Some(master);
+        entity.set_slave_owner(Some(master));
     }
-    node.state = SlaveState::Ready;
-    node.timer.start(Simulation::now_frame(session), 0);
+    node.enter(SlaveState::Ready);
+    node.start_timer(Simulation::now_frame(session), 0);
 }
 
 /// `InfantryClass::Mission_Harvest @ 0x00522E70`, the slave's Harvest
@@ -2347,7 +2423,7 @@ pub(crate) fn infantry_mission_harvest(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -2367,14 +2443,16 @@ pub(crate) fn infantry_mission_harvest(
     let harvest_rate = object.harvest_rate;
     let cell = (entity.position.rx(), entity.position.ry());
     let doing = entity.mission_leaf.as_infantry().map(|leaf| leaf.doing());
+    let held = entity.storage_bales(substrate.miners.get(slave)).len() as i64;
     if storage != 0
+        && !substrate.entities.on_bridge(slave)
         && crate::sim::miner::ore_scan::cell_is_tiberium_land(
             map.resolved_terrain.as_ref(),
             map.overlay_grid.as_ref(),
             registry,
             cell,
         )
-        && !slave_is_full(&substrate.entities, &*interner, slave, rules)
+        && held != i64::from(storage)
     {
         if doing != Some(DO_SHOVEL) {
             slave_do_action(
@@ -2409,23 +2487,25 @@ pub(crate) fn infantry_mission_harvest(
             // `0x0051DA96`) applies after the level is taken
             // (`Reduce_Tiberium`), not before it.
         }
-        // ftol(min(1.0, Storage - total)): one level while not full.
-        if let Some(bale) = crate::sim::miner::extract_bale(
-            terrain_objects,
-            ore_growth_config,
-            &mut *ore_growth_state,
-            session,
-            &mut *rng,
-            &*substrate,
-            &mut map.resolved_terrain,
-            &mut map.overlay_grid,
-            &mut *dirty_cells,
-            rules,
-            registry,
-            cell,
-        )? && let Some(entity) = substrate.entities.get_mut(slave)
+        // A type change can leave more than the present capacity.
+        // There is then no positive level to take from the field.
+        if held < i64::from(storage)
+            && let Some(bale) = crate::sim::miner::extract_bale(
+                terrain_objects,
+                ore_growth_config,
+                &mut *ore_growth_state,
+                session,
+                &mut *rng,
+                &*substrate,
+                &mut map.resolved_terrain,
+                &mut map.overlay_grid,
+                &mut *dirty_cells,
+                rules,
+                registry,
+                cell,
+            )?
         {
-            entity.seldom.slave.add_bales(bale, 1);
+            substrate.add_storage_bales(slave, bale, 1);
         }
         return Ok((harvest_rate, false));
     }
@@ -2473,7 +2553,7 @@ fn slave_do_action(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -2530,36 +2610,33 @@ pub(crate) fn slave_deposit(
     interner: &StringInterner,
     terrain_objects: &mut TerrainObjectStore,
     session: &ScenarioSession,
+    debug_tools: &crate::sim::world::gated::DebugTools,
     native_unique_ids_slot: &mut Option<NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &mut Houses,
     terrain: Option<&ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     slave: u64,
     master: u64,
     rules: &RuleSet,
 ) {
-    let Some(mut cargo) = substrate
-        .entities
-        .get_mut(slave)
-        .map(|entity| std::mem::take(&mut entity.seldom.slave.cargo))
-    else {
+    let Some(mut cargo) = substrate.take_storage_bales(slave) else {
         return;
     };
     let mut paid = false;
-    while let Some((slot, bales)) = crate::sim::miner::drain_first_slot(&mut cargo) {
+    while let Some((slot, bales)) = crate::sim::miner::drain_first_slot(&mut cargo, 0) {
         crate::sim::miner::pay_refinery_owner(
             &substrate.entities,
             interner,
             session,
+            debug_tools,
             &mut *houses,
             rules,
             master,
             slot,
             bales,
+            None,
         );
         paid = true;
     }
@@ -2576,9 +2653,7 @@ pub(crate) fn slave_deposit(
             native_unique_ids_slot,
             lifecycle_test_events,
             projectiles,
-            waves,
             terrain,
-            smudge_grid,
             alpha_shapes,
             rules,
             master,
@@ -2598,26 +2673,14 @@ impl Simulation {
         let Some(master) = substrate
             .entities
             .get(slave)
-            .and_then(|entity| entity.seldom.slave.owner)
+            .and_then(|entity| entity.seldom.slave.owner())
         else {
             return;
         };
         let now = Self::now_frame(session);
-        substrate.update_slave_manager(master, |manager| {
-            let regen_rate = manager.regen_rate;
-            if let Some(node) = manager
-                .nodes
-                .iter_mut()
-                .rev()
-                .find(|node| node.slave == Some(slave))
-            {
-                node.slave = None;
-                node.state = SlaveState::Dead;
-                node.timer.start(now, regen_rate);
-            }
-        });
+        substrate.update_slave_manager(master, |manager| manager.bury_slave(slave, now));
         if let Some(entity) = substrate.entities.get_mut(slave) {
-            entity.seldom.slave.owner = None;
+            entity.set_slave_owner(None);
         }
     }
 
@@ -2663,7 +2726,7 @@ impl Simulation {
         let Some(count) = self
             .substrate
             .slave_manager(master)
-            .map(|manager| manager.nodes.len())
+            .map(|manager| manager.nodes().len())
         else {
             return None;
         };
@@ -2680,16 +2743,16 @@ impl Simulation {
             let Some(slave) = self
                 .substrate
                 .slave_manager(master)
-                .and_then(|manager| manager.nodes.get(index))
-                .and_then(|node| node.slave)
+                .and_then(|manager| manager.nodes().get(index))
+                .and_then(|node| node.slave())
             else {
                 continue;
             };
-            let Some(entity) = self.substrate.entities.get_mut(slave) else {
+            let Some((entity, status)) = self.substrate.entities.get_mut_with_status(slave) else {
                 continue;
             };
-            entity.seldom.slave.owner = None;
-            if entity.lifecycle.in_limbo() {
+            entity.set_slave_owner(None);
+            if status.in_limbo() {
                 self.slave_dies_inside(slave, killer, rules, frame_effects);
                 continue;
             }
@@ -2719,7 +2782,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 &self.map,
                 &self.ares_firestorm,
@@ -2743,7 +2806,7 @@ impl Simulation {
                 &self.house_alliances,
                 &mut self.lifecycle_test_events,
                 &mut self.sound_events,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &self.houses,
                 self.map.zone_grid.as_ref(),
                 &self.map.path_grid,
@@ -2789,15 +2852,12 @@ impl Simulation {
             return;
         };
         let now = Self::now_frame(&self.session);
-        for node in &mut manager.nodes {
-            if let Some(slave) = node.slave.take()
-                && let Some(entity) = self.substrate.entities.get_mut(slave)
-            {
-                entity.seldom.slave.owner = None;
+        let entities = &mut self.substrate.entities;
+        manager.release_all_slaves(now, |slave| {
+            if let Some(entity) = entities.get_mut(slave) {
+                entity.set_slave_owner(None);
             }
-            node.state = SlaveState::Dead;
-            node.timer.start(now, manager.regen_rate);
-        }
+        });
         if passive {
             manager.suspend_work();
         } else {
@@ -2836,7 +2896,7 @@ fn slave_dies_unfreed(
     slave: u64,
     rules: &RuleSet,
 ) {
-    let Some(health) = entities.get(slave).map(|entity| entity.health.current()) else {
+    let Some(health) = entities.health(slave).map(|health| health.current()) else {
         return;
     };
     let c4 = interner.intern(&rules.bridge_warheads.c4_name);
@@ -2865,7 +2925,7 @@ fn slave_dies_unfreed(
 pub(crate) fn slave_manager_hand_off(substrate: &mut ObjectSubstrate, master: u64) {
     if substrate
         .slave_manager(master)
-        .is_some_and(|manager| manager.state == ManagerState::Ready)
+        .is_some_and(|manager| manager.state() == ManagerState::Ready)
     {
         substrate.set_manager_state(master, ManagerState::Deployed, i32::MAX);
         substrate
@@ -2900,7 +2960,7 @@ impl Simulation {
         self.free_slaves(to, None, None, rules, registry, frame_effects);
         for slave in manager.slaves() {
             if let Some(entity) = self.substrate.entities.get_mut(slave) {
-                entity.seldom.slave.owner = Some(to);
+                entity.set_slave_owner(Some(to));
             }
         }
         self.substrate.install_slave_manager_record(to, manager);
@@ -2909,10 +2969,7 @@ impl Simulation {
 
 impl crate::sim::world::ObjectSubstrate {
     pub(crate) fn slave_manager(&self, master: u64) -> Option<&SlaveManager> {
-        self.slave_managers
-            .records
-            .get(&master)
-            .or_else(|| self.entities.get(master)?.slave_manager())
+        self.slave_managers.get(master)
     }
 
     pub(crate) fn update_slave_manager(
@@ -2920,114 +2977,50 @@ impl crate::sim::world::ObjectSubstrate {
         master: u64,
         update: impl FnOnce(&mut SlaveManager),
     ) -> Option<()> {
-        if !self.slave_managers.records.contains_key(&master) {
-            self.import_slave_manager_cache(master);
-        }
         update(self.slave_managers.records.get_mut(&master)?);
-        let manager = self.slave_managers.records.get(&master)?;
-        if self
-            .entities
-            .get(master)
-            .and_then(|entity| entity.slave_manager())
-            == Some(manager)
-        {
-            return Some(());
-        }
-        if let Some(cached) = self
-            .entities
-            .get_mut(master)
-            .and_then(|entity| entity.slave_manager_mut())
-        {
-            cached.clone_from(manager);
-        } else if let Some(entity) = self.entities.get_mut(master) {
-            entity.install_slave_manager(Box::new(manager.clone()));
-        }
         Some(())
     }
 
     pub(crate) fn install_slave_manager_record(&mut self, master: u64, manager: SlaveManager) {
-        let Some(entity) = self.entities.get_mut(master) else {
+        if self.entities.get(master).is_none() {
             return;
-        };
-        self.slave_managers.records.insert(master, manager.clone());
-        entity.install_slave_manager(Box::new(manager));
-    }
-
-    pub(crate) fn import_slave_manager_cache(&mut self, master: u64) {
-        if let Some(manager) = self
-            .entities
-            .get(master)
-            .and_then(|entity| entity.slave_manager())
-            .cloned()
-        {
-            self.slave_managers.records.insert(master, manager);
         }
-    }
-
-    pub(crate) fn rebuild_slave_managers(&mut self) {
-        self.slave_managers.records = self
-            .entities
-            .iter_sorted()
-            .filter_map(|(id, entity)| entity.slave_manager().cloned().map(|manager| (id, manager)))
-            .collect();
-        #[cfg(debug_assertions)]
-        self.debug_assert_slave_managers();
+        // The record is external state the sleeping-object tests read
+        // (`rests`), so a manager appearing wakes the master.
+        self.entities.wake(master);
+        self.slave_managers.records.insert(master, manager);
     }
 
     pub(crate) fn take_slave_manager_record(&mut self, master: u64) -> Option<SlaveManager> {
-        if !self.slave_managers.records.contains_key(&master) {
-            self.import_slave_manager_cache(master);
-        }
         let manager = self.slave_managers.records.remove(&master)?;
-        if let Some(entity) = self.entities.get_mut(master) {
-            entity.clear_slave_manager();
-        }
+        self.entities.wake(master);
         Some(manager)
     }
 
     pub(crate) fn remove_slave_manager(&mut self, master: u64) {
-        self.slave_managers.records.remove(&master);
-        if let Some(entity) = self.entities.get_mut(master) {
-            entity.clear_slave_manager();
+        if self.slave_managers.records.remove(&master).is_some() {
+            self.entities.wake(master);
         }
-    }
-
-    #[cfg(debug_assertions)]
-    fn debug_assert_slave_managers(&self) {
-        for (id, entity) in self.entities.iter_sorted() {
-            debug_assert_eq!(
-                entity.slave_manager(),
-                self.slave_managers.records.get(&id),
-                "slave manager cache differs from its authoritative record"
-            );
-        }
-        debug_assert_eq!(
-            self.slave_managers.records.len(),
-            self.entities
-                .iter_sorted()
-                .filter(|(_, entity)| entity.slave_manager().is_some())
-                .count(),
-            "slave manager table contains a missing master"
-        );
     }
 
     fn set_manager_state(&mut self, master: u64, state: ManagerState, frame: i32) {
-        self.update_slave_manager(master, |manager| {
-            manager.state = state;
-            manager.frame = frame;
-        });
+        self.update_slave_manager(master, |manager| manager.enter(state, frame));
     }
     fn queue_slave_mission(&mut self, slave: u64, mission: MissionType) {
-        if let Some(entity) = self.entities.get_mut(slave) {
-            queue_entity_mission_deferred(entity, MissionId::from_known(mission));
+        if let Some((entity, entity_mission)) = self.entities.get_mut_with_mission(slave) {
+            queue_entity_mission_deferred(entity, entity_mission, MissionId::from_known(mission));
         }
     }
     /// `0x00522D00`: queue Harvest unless it is already the mission.
     fn slave_start_harvest(&mut self, slave: u64) {
-        if let Some(entity) = self.entities.get_mut(slave)
-            && entity.mission.current().known() != Some(MissionType::Harvest)
+        if let Some((entity, entity_mission)) = self.entities.get_mut_with_mission(slave)
+            && entity_mission.current().known() != Some(MissionType::Harvest)
         {
-            queue_entity_mission_deferred(entity, MissionId::from_known(MissionType::Harvest));
+            queue_entity_mission_deferred(
+                entity,
+                entity_mission,
+                MissionId::from_known(MissionType::Harvest),
+            );
         }
     }
 }
@@ -3035,6 +3028,7 @@ impl crate::sim::world::ObjectSubstrate {
 #[cfg(all(test, tests_sim_p_s))]
 mod tests {
     use super::*;
+    use crate::sim::timer::CdTimer;
 
     #[test]
     fn sparse_slave_link_avoids_default_storage_and_roundtrips() {
@@ -3076,9 +3070,8 @@ mod tests {
             .unwrap();
         sim.substrate
             .entities
-            .get_mut(slave)
+            .body_facing_mut(slave)
             .unwrap()
-            .body_facing
             .snap(0x4000, 0);
         sim.substrate.raw_cell_occupation.mark_ground(15, 15, 0x20);
         let before = sim.scenario_rng.logical_state();
@@ -3090,21 +3083,12 @@ mod tests {
             &rules,
             &mut crate::sim::world::FrameEffects::default(),
         ));
-        assert!(
-            sim.substrate
-                .entities
-                .get(slave)
-                .unwrap()
-                .lifecycle
-                .in_limbo()
-        );
+        assert!(sim.substrate.entities.in_limbo(slave));
         assert_eq!(
             sim.substrate
                 .entities
-                .get(slave)
-                .unwrap()
-                .body_facing
-                .current(0),
+                .body_facing_current(slave, 0)
+                .unwrap(),
             0x4000
         );
         assert_eq!(sim.scenario_rng.logical_state(), before);
@@ -3116,14 +3100,20 @@ mod tests {
             &rules,
             &mut crate::sim::world::FrameEffects::default(),
         )));
-        let entity = sim.substrate.entities.get(slave).unwrap();
-        assert!(!entity.lifecycle.in_limbo());
+        let (entity, status) = sim.substrate.entities.get_with_status(slave).unwrap();
+        assert!(!status.in_limbo());
         assert_eq!(entity.sub_cell(), Some(0));
         assert_eq!(
             (entity.position.sub_x(), entity.position.sub_y()),
             (centre, centre)
         );
-        assert_eq!(entity.body_facing.current(0), 0);
+        assert_eq!(
+            sim.substrate
+                .entities
+                .body_facing_current(slave, 0)
+                .unwrap(),
+            0
+        );
         assert_eq!(sim.scenario_rng.logical_state(), before);
         assert!(!sim.object_placement_scope_active());
     }
@@ -3148,9 +3138,9 @@ mod tests {
             .unwrap();
         sim.substrate
             .entities
-            .get_mut(slave)
+            .status_mut_for_test(slave)
             .unwrap()
-            .set_on_bridge(true);
+            .set_on_bridge_for_test(true);
         let centre = crate::util::lepton::CELL_CENTER_LEPTON;
         assert!(sim.with_object_placement_scope(|sim| sim.unlimbo_slave(
             slave,
@@ -3159,7 +3149,7 @@ mod tests {
             &rules,
             &mut crate::sim::world::FrameEffects::default(),
         )));
-        assert!(sim.substrate.entities.get(slave).unwrap().on_bridge());
+        assert!(sim.substrate.entities.on_bridge(slave));
     }
 
     #[test]
@@ -3172,7 +3162,7 @@ mod tests {
     }
 
     #[test]
-    fn slave_manager_table_owns_writes_and_rebuilds_the_entity_cache() {
+    fn slave_manager_table_owns_writes_and_wakes_the_master() {
         let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture();
         let master = sim
             .construct_object_limbo_at_height(
@@ -3188,8 +3178,14 @@ mod tests {
             .unwrap();
         let slave_type = sim.interner.intern("ENGINEER");
         let manager = SlaveManager::new(slave_type, std::iter::empty(), 10, 20, 30);
+        sim.substrate.entities.set_steady(master);
+        assert!(sim.substrate.entities.is_steady(master));
         sim.substrate
             .install_slave_manager_record(master, manager.clone());
+        assert!(
+            !sim.substrate.entities.is_steady(master),
+            "a manager appearing is external state the sleeping-object tests read"
+        );
 
         sim.substrate.update_slave_manager(master, |manager| {
             manager.set_for_test(
@@ -3199,38 +3195,26 @@ mod tests {
                 CdTimer::started(40, 10),
             );
         });
-        let cached = sim
+        let record = sim
             .substrate
-            .entities
+            .slave_managers
             .get(master)
-            .and_then(|entity| entity.slave_manager())
-            .expect("derived cache");
-        assert_eq!(cached.state(), ManagerState::Working);
-        assert_eq!(sim.substrate.slave_manager(master), Some(cached));
+            .expect("store record");
+        assert_eq!(record.state(), ManagerState::Working);
 
-        sim.substrate.slave_managers.records.clear();
-        sim.substrate.rebuild_slave_managers();
-        assert_eq!(
-            sim.substrate.slave_manager(master).map(SlaveManager::state),
-            Some(ManagerState::Working)
-        );
-
+        sim.substrate.entities.set_steady(master);
         assert!(sim.substrate.take_slave_manager_record(master).is_some());
-        assert!(sim.substrate.slave_manager(master).is_none());
         assert!(
-            sim.substrate
-                .entities
-                .get(master)
-                .and_then(|entity| entity.slave_manager())
-                .is_none()
+            !sim.substrate.entities.is_steady(master),
+            "a manager leaving wakes the master too"
         );
+        assert!(sim.substrate.slave_manager(master).is_none());
     }
 
-    /// An AI pass restarts the AI timer and steps every node, and the entity
-    /// cache copy follows each of those writes; it writes into the cached
-    /// node buffer.
+    /// An AI pass restarts the AI timer and steps every node, and it writes
+    /// into the record's node buffer.
     #[test]
-    fn a_manager_write_copies_into_the_cached_node_buffer() {
+    fn a_manager_write_keeps_its_node_buffer() {
         let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::fixture();
         let master = sim
             .construct_object_limbo_at_height(
@@ -3249,34 +3233,28 @@ mod tests {
             master,
             SlaveManager::new(slave_type, [None, None], 10, 20, 30),
         );
-        let cached_nodes = |sim: &crate::sim::world::Simulation| {
+        let record_nodes = |sim: &crate::sim::world::Simulation| {
             sim.substrate
-                .entities
+                .slave_managers
                 .get(master)
-                .and_then(|entity| entity.slave_manager())
-                .expect("derived cache")
-                .nodes
+                .expect("store record")
+                .nodes()
                 .as_ptr()
         };
-        let before = cached_nodes(&sim);
+        let before = record_nodes(&sim);
 
         sim.substrate
-            .update_slave_manager(master, |manager| manager.ai_timer.start(40, 10));
+            .update_slave_manager(master, |manager| manager.restart_ai_timer(40, 10));
 
-        let cached = sim
-            .substrate
-            .entities
-            .get(master)
-            .and_then(|entity| entity.slave_manager());
+        let record = sim.substrate.slave_managers.get(master);
         assert_eq!(
-            cached.map(|manager| manager.ai_timer),
+            record.map(|manager| manager.ai_timer()),
             Some(CdTimer::started(40, 10))
         );
-        assert_eq!(sim.substrate.slave_manager(master), cached);
         assert_eq!(
-            cached_nodes(&sim),
+            record_nodes(&sim),
             before,
-            "the copy reuses the node buffer"
+            "the write reuses the node buffer"
         );
     }
 }

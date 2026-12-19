@@ -43,12 +43,12 @@ pub(super) fn diplomacy_row(sim: &crate::sim::world::Simulation, owner: &str) ->
 }
 
 pub(super) fn disguise_inputs(
-    match_state: &MatchState,
+    match_state: &TacticalMatchView<'_>,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     entity: &crate::sim::game_entity::GameEntity,
 ) -> Result<Value> {
     use crate::app::presentation::instances;
-    let Some(disguise) = entity.seldom.disguise.as_ref() else {
+    let Some(disguise) = entity.disguise_state() else {
         return Ok(Value::Null);
     };
     let runtime = match_state
@@ -59,8 +59,8 @@ pub(super) fn disguise_inputs(
     let draw = if entity.category() == crate::map::entities::EntityCategory::Unit {
         // The record the draw reads (`presentation::frame`).
         let frame = match_state
-            .sim_runtime
-            .frame()
+            .match_presentation
+            .frame(match_state.sim_runtime)
             .context("presentation frame absent")?;
         let entity = frame
             .object(entity.stable_id())
@@ -76,13 +76,20 @@ pub(super) fn disguise_inputs(
         let voxel = instances::drawn_type_uses_voxel(entity, &chosen, sim.interner(), rules);
         observer.drawn_voxel = Some(voxel);
         let frame = (!voxel)
-            .then(|| instances::resolve_object_shp_frame(match_state, rules, &chosen, entity, None))
+            .then(|| {
+                instances::resolve_object_shp_frame(
+                    match_state.presentation_view(),
+                    rules,
+                    &chosen,
+                    entity,
+                    None,
+                )
+            })
             .flatten();
         let terrain_pair = frame.is_some_and(|frame| {
             match_state
                 .match_presentation
-                .overlay_atlas
-                .as_ref()
+                .atlases().overlay_atlas()
                 .is_some_and(|atlas| {
                     let (body, shadow) = atlas.terrain_pieces(&chosen, i32::from(frame));
                     body.is_some() || shadow.is_some()
@@ -116,7 +123,11 @@ pub(super) fn retask_observation(entity: &crate::sim::game_entity::GameEntity) -
     })
 }
 
-pub(super) fn prism_observation(entity: &crate::sim::game_entity::GameEntity, frame: i32) -> Value {
+pub(super) fn prism_observation(
+    entities: &crate::sim::entity_store::EntityStore,
+    entity: &crate::sim::game_entity::GameEntity,
+    frame: i32,
+) -> Value {
     use crate::sim::world::DelayedFire;
     if entity.category() != crate::map::entities::EntityCategory::Structure {
         return Value::Null;
@@ -131,19 +142,27 @@ pub(super) fn prism_observation(entity: &crate::sim::game_entity::GameEntity, fr
             DelayedFire::SupportBeam { to } => json!({"mode": 2,
             "payload": {"to": [to.x, to.y, to.z]}, "remaining": pending.remaining_ticks()}),
         });
+    let rearm_timer = entities
+        .rearm_timer(entity.stable_id())
+        .unwrap_or_default();
     json!({"support_count": entity.building.prism_support_count, "pending": pending,
-        "rearm": {"start": entity.seldom.rearm_timer.start_frame(),
-                  "duration": entity.seldom.rearm_timer.duration(),
-                  "remaining": entity.seldom.rearm_timer.remaining(frame)}})
+        "rearm": {"start": rearm_timer.start_frame(),
+                  "duration": rearm_timer.duration(),
+                  "remaining": rearm_timer.remaining(frame)}})
 }
 
-pub(super) fn fire_observation(entity: &crate::sim::game_entity::GameEntity, frame: i32) -> Value {
+pub(super) fn fire_observation(
+    entities: &crate::sim::entity_store::EntityStore,
+    entity: &crate::sim::game_entity::GameEntity,
+    frame: i32,
+) -> Value {
     // Existing immutable counters and timer queries only. In particular this
     // neither completes a firing sequence nor draws GetROF's Scenario RNG.
-    json!({"last_fire_frame": entity.last_fire_frame.frame(),
-        "body_counter": entity.body_frame_counter,
-        "stage_value": entity.native_stage().value(),
-        "rearm": timer_observation(entity.seldom.rearm_timer.timer(), frame)})
+    let hot = entities.hot_of(entity.stable_id()).unwrap_or_default();
+    json!({"last_fire_frame": hot.last_fire_frame().frame(),
+        "body_counter": hot.body_frame_counter(),
+        "stage_value": hot.stage().value(),
+        "rearm": timer_observation(hot.rearm_timer().timer(), frame)})
 }
 
 fn timer_observation(timer: crate::sim::timer::CdTimer, frame: i32) -> Value {
@@ -177,9 +196,9 @@ pub(super) fn temporal_observation(entity: &crate::sim::game_entity::GameEntity)
     let inside = entity.passenger_role().inside_transport().map(
         |(transport, open_topped)| json!({"transport": transport, "open_topped": open_topped}),
     );
-    json!({"has_link": entity.temporal.has_link(),
-        "warp_target": entity.temporal.warp_target(),
-        "chain_head": entity.temporal.chain_head(),
+    json!({"has_link": entity.temporal().has_link(),
+        "warp_target": entity.temporal().warp_target(),
+        "chain_head": entity.temporal().chain_head(),
         "inside_transport": inside, "cargo": cargo})
 }
 
@@ -195,7 +214,7 @@ pub(super) fn spawn_observation(
     entity: &crate::sim::game_entity::GameEntity,
     rules: &crate::rules::ruleset::RuleSet,
 ) -> Result<Value> {
-    let Some(manager) = entity.spawn_manager() else {
+    let Some(manager) = sim.spawn_manager(entity.stable_id()) else {
         return Ok(Value::Null);
     };
     let object = rules
@@ -241,7 +260,7 @@ pub(super) struct MapLaserObservation {
 }
 
 impl MapLaserObservation {
-    pub(super) fn capture(match_state: &MatchState) -> Result<Self> {
+    pub(super) fn capture(match_state: &TacticalMatchView<'_>) -> Result<Self> {
         let runtime = match_state
             .sim_runtime
             .runtime()
@@ -249,9 +268,9 @@ impl MapLaserObservation {
         let sim = &runtime.simulation;
         let presentation = &match_state.match_presentation;
         let snapshot = Self {
-            detail: presentation.detail.borrow().observation(),
+            detail: presentation.detail().observation(),
             live: presentation
-                .lasers
+                .effects().lasers()
                 .observations()
                 .take(MAX_OBSERVATION_SAMPLES + 1)
                 .collect(),
@@ -355,7 +374,7 @@ pub(super) struct MapElectricBoltObservation {
 }
 
 impl MapElectricBoltObservation {
-    pub(super) fn capture(match_state: &MatchState) -> Result<Self> {
+    pub(super) fn capture(match_state: &TacticalMatchView<'_>) -> Result<Self> {
         let runtime = match_state
             .sim_runtime
             .runtime()
@@ -364,12 +383,12 @@ impl MapElectricBoltObservation {
         let rules = &runtime.resources.rules;
         let presentation = &match_state.match_presentation;
         let live: Vec<_> = presentation
-            .electric_bolts
+            .effects().electric_bolts()
             .observations()
             .take(MAX_OBSERVATION_SAMPLES + 1)
             .collect();
         let lights: Vec<_> = presentation
-            .combat_lights
+            .effects().combat_lights()
             .observations()
             .take(MAX_OBSERVATION_SAMPLES + 1)
             .collect();
@@ -404,7 +423,7 @@ impl MapElectricBoltObservation {
                 "spawn_timer_bits": system.spawn_timer().bits(),
                 "in_limbo": system.in_limbo(),
                 "display_layer": sim.display_layers().layer_of(id).map(|layer| layer.index()),
-                "done_spawning": system.done_spawning(), "in_logic_vector": system.in_logic_vector(),
+                "done_spawning": system.done_spawning(), "in_logic_vector": sim.in_logic_vector(id),
                 "owner_entity": system.owner_entity(), "attached_entity": match system.target_ref() { Some(crate::sim::combat::TargetKind::Entity(id)) => Some(id), _ => None },
                 "particles": particles}));
         }
@@ -420,8 +439,8 @@ impl MapElectricBoltObservation {
             words: &rng.main.words,
         };
         Ok(Self {
-            detail: presentation.detail.borrow().observation(),
-            game_detail_level: presentation.in_game_options.detail_level,
+            detail: presentation.detail().observation(),
+            game_detail_level: presentation.in_game_options().detail_level,
             live,
             lights,
             particle_systems,
@@ -492,7 +511,7 @@ impl MapEffectObservation {
                 "owner_house": debris.owner_house().map(|owner| sim.interner().resolve(owner)),
                 "stored_leptons": [location.x, location.y, location.z],
                 "duration": debris.duration(), "marked_for_deletion": debris.marked_for_deletion(),
-                "in_logic_vector": debris.in_logic_vector(),
+                "in_logic_vector": sim.in_logic_vector(id),
                 "object_alive": lifecycle.object_alive(), "in_limbo": lifecycle.in_limbo(),
                 "bounce_position_bits": bounce.position().map(|value| value.bits()),
                 "bounce_velocity_bits": bounce.velocity().map(|value| value.bits())})
@@ -505,7 +524,7 @@ impl MapEffectObservation {
                 json!({"stable_id": id, "native_id": bullet.native_unique_id(),
                     "weapon": weapon, "type_id": type_id, "source_id": bullet.source_id(),
                     "physical_leptons": [bullet.position().x, bullet.position().y, bullet.position().z],
-                    "in_logic_vector": bullet.in_logic_vector(), "awaiting_anim": bullet.awaiting_anim(),
+                    "in_logic_vector": sim.in_logic_vector(id), "awaiting_anim": bullet.awaiting_anim(),
                     "visual_frame": bullet.visual().runtime_frame,
                     "visual_countdown": bullet.visual().runtime_countdown})
             }).collect::<Vec<_>>()
@@ -519,7 +538,7 @@ impl MapEffectObservation {
                         "type_id": sim.interner().resolve(anim.type_id()),
                         "stored_leptons": [anim.world_coord().x, anim.world_coord().y, anim.world_coord().z],
                         "physical_leptons": absolute, "owner_entity": anim.owner_entity(),
-                        "in_logic_vector": anim.in_logic_vector(), "completed": anim.completed(),
+                        "in_logic_vector": sim.in_logic_vector(id), "completed": anim.completed(),
                         "effective_end": anim.effective_end(), "effective_loop_end": anim.effective_loop_end(),
                         "draw_flags": anim.draw_flags(), "z_adjust": anim.z_adjust(),
                         "hidden": anim.draw_runtime().hidden,
@@ -533,7 +552,7 @@ impl MapEffectObservation {
                 let target = wave.target();
                 let polygon = wave.sonic_draw_geometry([0, 0]).map(|geometry| geometry.polygon);
                 json!({"stable_id": id, "wave_type": wave.wave_type(), "owner_id": wave.owner_id(),
-                    "in_logic_vector": wave.in_logic_vector(), "lifetime": wave.lifetime(),
+                    "in_logic_vector": sim.in_logic_vector(id), "lifetime": wave.lifetime(),
                     "active_geometry": wave.active_geometry(), "decaying": wave.decaying(),
                     "direction_octant": wave.direction_octant(),
                     "source_leptons": [source.x, source.y, source.z],
@@ -639,7 +658,7 @@ pub(super) struct MapFrameObservation {
 /// In particular, a missing/out-of-view A sample remains null rather than
 /// claiming the shader's disabled/out-of-bounds neutral fallback was sampled.
 pub(super) fn terrain_render_observation(
-    match_state: &MatchState,
+    match_state: &TacticalMatchView<'_>,
     gpu: &crate::render::gpu::GpuContext,
     rx: u16,
     ry: u16,
@@ -662,8 +681,8 @@ pub(super) fn terrain_render_observation(
             variant: tactical_variant.unwrap_or(cell.variant),
         })
     });
-    let uv = atlas_key.and_then(|key| presentation.tile_atlas.as_ref()?.get_uv(key));
-    let lighting = presentation.lighting.grid();
+    let uv = atlas_key.and_then(|key| presentation.atlases().tile_atlas()?.get_uv(key));
+    let lighting = presentation.effects().lighting().grid();
     let palette_light = cell.and_then(|_| {
         lighting.cell_light_at((rx, ry))?;
         Some(crate::render::palette_light::PaletteLight::cell(lighting, (rx, ry), false).0)
@@ -675,9 +694,9 @@ pub(super) fn terrain_render_observation(
             y + crate::map::terrain::TILE_HEIGHT / 2.0,
         ]
     });
-    let camera = [match_state.input.camera_x, match_state.input.camera_y];
-    let a_source = (!match_state.sandbox_full_visibility)
-        .then_some(presentation.shroud_buffer.as_ref())
+    let camera = [match_state.input.camera_x(), match_state.input.camera_y()];
+    let a_source = (!match_state.presentation_flags.sandbox_full_visibility)
+        .then_some(presentation.atlases().shroud_buffer())
         .flatten();
     let a_center = center.and_then(|point| {
         a_source?.read_world(
@@ -694,7 +713,7 @@ pub(super) fn terrain_render_observation(
         "variant": cell.map(|cell| cell.variant),
         "tactical_variant": tactical_variant,
         "atlas_key": atlas_key.map(|key| [u32::from(key.tile_id), u32::from(key.sub_tile), u32::from(key.variant)]),
-        "atlas_ready": presentation.tile_atlas.is_some(),
+        "atlas_ready": presentation.atlases().tile_atlas().is_some(),
         "exact_atlas_uv": uv.map(|uv| json!({"origin": uv.uv_origin, "size": uv.uv_size,
             "pixel_size": uv.pixel_size, "draw_offset": uv.draw_offset})),
         "palette_light": palette_light,

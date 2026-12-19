@@ -5,7 +5,7 @@
 //! tiberium type and its raw 0..=11 density byte; there is no second store.
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) mod test_support;
+pub mod test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use test_support::TestPlacementContext as PlaceTiberiumContext;
 
@@ -13,7 +13,7 @@ use crate::map::bridge_facts::{BRIDGE_FLAG_DESTROYED_OR_RAMP, BRIDGE_FLAG_STRUCT
 use crate::map::cell_index::NativeCellIdentity;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
-use crate::rules::overlay_types::{OverlayTypeRegistry, TiberiumImageError};
+use crate::rules::overlay_types::{OverlayId, OverlayTypeRegistry, TiberiumImageError};
 use crate::rules::ruleset::RuleSet;
 use crate::rules::tiberium_type::{TiberiumTypeId, TiberiumTypeRegistry};
 use crate::sim::cell_rect::PlayfieldBounds;
@@ -30,7 +30,6 @@ use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::LoadObjectLifecycle;
@@ -38,6 +37,8 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::WorldMap;
 use crate::sim::world::gated::DebugTools;
 use crate::sim::world::gated::LifecycleTestEvents;
+
+pub use vera20k_sim_world::sim::tiberium::tiberium_state::ReduceTiberiumOutcome;
 
 /// 8 adjacent directions for spread: N, NE, E, SE, S, SW, W, NW.
 pub(crate) const ADJACENT_OFFSETS: [(i32, i32); 8] = crate::util::direction::DIRECTION_DELTAS;
@@ -66,7 +67,7 @@ pub struct ReduceTiberiumContext<'a> {
 /// full-removal return value is the raw pre-removal byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TiberiumCellView {
-    pub overlay_id: u8,
+    pub overlay_id: OverlayId,
     pub overlay_data: u8,
     pub tiberium_type: TiberiumTypeId,
     pub resource_type: ResourceType,
@@ -142,7 +143,7 @@ pub struct TiberiumPlacementObjectContext<'a> {
 }
 
 impl<'a> TiberiumPlacementObjectContext<'a> {
-    pub(crate) fn new(
+    pub fn new(
         entities: &'a EntityStore,
         occupancy: &'a OccupancyGrid,
         raw_occupation: &'a RawCellOccupationGrid,
@@ -161,7 +162,7 @@ impl<'a> TiberiumPlacementObjectContext<'a> {
     }
 
     /// The ground object-list view of this context.
-    pub(crate) fn object_view(&self) -> NativeCellObjectView<'a> {
+    pub fn object_view(&self) -> NativeCellObjectView<'a> {
         NativeCellObjectView::new(self.occupancy, self.terrain_object_cells)
     }
 }
@@ -195,7 +196,7 @@ impl<'a> NativeCellObjectView<'a> {
 
     /// `CellClass+0xE4 FirstObject != 0`: a terrain object or any member of
     /// the cell's ground object list (the bridge list is `AltObject`).
-    pub(crate) fn ground_object_present(&self, cell: (u16, u16)) -> bool {
+    pub fn ground_object_present(&self, cell: (u16, u16)) -> bool {
         self.terrain_object_cells.contains_key(&cell)
             || self.occupancy.count_on_layer(
                 cell.0,
@@ -205,7 +206,7 @@ impl<'a> NativeCellObjectView<'a> {
     }
 
     /// Every cell whose ground object list is non-empty.
-    pub(crate) fn occupied_ground_cells(&self) -> impl Iterator<Item = (u16, u16)> + 'a {
+    pub fn occupied_ground_cells(&self) -> impl Iterator<Item = (u16, u16)> + 'a {
         self.terrain_object_cells.keys().copied().chain(
             self.occupancy
                 .occupied_cells_on_layer(crate::sim::movement::locomotor::MovementLayer::Ground),
@@ -238,7 +239,7 @@ impl<'a> NewTiberiumAdmission<'a> {
     }
 }
 
-pub(crate) fn resolved_cell_accepts_tiberium(cell: &ResolvedTerrainCell) -> bool {
+pub fn resolved_cell_accepts_tiberium(cell: &ResolvedTerrainCell) -> bool {
     !cell.outside_playfield
         && cell.allows_tiberium
         && cell.slope_type == 0
@@ -263,11 +264,11 @@ pub(crate) fn live_cell_rejects_tiberium(
     let Some(occupancy) = context.occupancy.get(cell.0, cell.1) else {
         return false;
     };
-    for occupant in &occupancy.occupants {
-        let Some(entity) = context.entities.get(occupant.entity_id) else {
+    for occupant in occupancy.iter() {
+        let Some((entity, core)) = context.entities.get_with_core(occupant.entity_id) else {
             continue;
         };
-        if entity.category() != EntityCategory::Structure || !entity.is_alive() {
+        if entity.category() != EntityCategory::Structure || !core.is_alive() {
             continue;
         }
         let type_name = context.interner.resolve(entity.type_ref());
@@ -290,7 +291,7 @@ pub(crate) fn live_cell_rejects_tiberium(
 /// Cell's coordinate. A valid loaded map allocates every admitted diamond
 /// cell, so a dummy cannot become a new resource target. Original edge
 /// refusal controls: tools/spatial_oracle/ore_queue.md.
-pub(crate) fn admit_new_tiberium_target(
+pub fn admit_new_tiberium_target(
     overlay_grid: &OverlayGrid,
     source_object_cells: &std::collections::BTreeSet<(u16, u16)>,
     admission: NewTiberiumAdmission<'_>,
@@ -410,7 +411,6 @@ pub(crate) fn place_tiberium(
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -454,7 +454,6 @@ pub(crate) fn place_tiberium(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -528,7 +527,6 @@ pub(crate) fn place_new_tiberium(
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -598,7 +596,6 @@ pub(crate) fn place_new_tiberium(
         sounds,
         lighting_sources,
         projectiles,
-        waves,
         houses,
         map,
         dirty_cells,
@@ -660,7 +657,6 @@ pub(crate) fn spread_tiberium(
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -702,7 +698,6 @@ pub(crate) fn spread_tiberium(
                 sounds,
                 lighting_sources,
                 projectiles,
-                waves,
                 houses,
                 map,
                 dirty_cells,
@@ -787,7 +782,6 @@ pub(crate) fn spread_tiberium(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -804,7 +798,7 @@ pub(crate) fn spread_tiberium(
 
 /// Phobos `TerrainTypeExt`'s live `SpawnsTiberium.*` context for one forced
 /// spread: the fields `CellClass_SpreadTiberium_CellSpread @ 0x48381D` reads.
-/// Only a Phobos build ever builds one; the stock scan keeps `None`.
+/// Only the Phobos switch builds one; the stock scan keeps `None`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SpawnerSpread {
     /// `SpawnsTiberium.Type=`: the `[Tiberiums]` index used as the fallback.
@@ -843,7 +837,6 @@ fn spawner_cell_spread(
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -921,7 +914,6 @@ fn spawner_cell_spread(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -957,26 +949,6 @@ fn spawner_cell_spread(
 
 fn adjacent_cells_in_range(range: i32) -> Vec<(i16, i16)> {
     crate::sim::cell_rect::cell_spread_offsets(range as u32 as usize).collect()
-}
-
-/// Result of one `Reduce_Tiberium` call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReduceTiberiumOutcome {
-    pub tiberium_type: Option<TiberiumTypeId>,
-    pub removed_amount: u16,
-    pub resource_type: Option<ResourceType>,
-    pub fully_removed: bool,
-}
-
-impl ReduceTiberiumOutcome {
-    fn none() -> Self {
-        Self {
-            removed_amount: 0,
-            tiberium_type: None,
-            resource_type: None,
-            fully_removed: false,
-        }
-    }
 }
 
 /// Apply gamemd-shaped tiberium reduction to one cell.
@@ -1147,7 +1119,6 @@ mod tests {
                 &mut sim.sound_events,
                 &mut sim.lighting_sources,
                 &mut sim.projectiles,
-                &mut sim.waves,
                 &sim.houses,
                 &mut sim.map,
                 &mut sim.dirty_cells,
@@ -1186,7 +1157,6 @@ mod tests {
                 &mut sim.sound_events,
                 &mut sim.lighting_sources,
                 &mut sim.projectiles,
-                &mut sim.waves,
                 &sim.houses,
                 &mut sim.map,
                 &mut sim.dirty_cells,
@@ -1640,10 +1610,10 @@ SpreadPercentage=.06
         );
 
         let mut sim = Simulation::new();
-        *sim.map.overlay_grid = Some(grid);
+        sim.map.overlay_grid = Some(grid);
         // Native in-scenario load restarts Scenario RNG from Seed0; isolate
         // packed-overlay persistence on that same post-load cursor.
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let expected_hash = sim.state_hash();
         let bytes = GameSnapshot::save(&sim, 0, 0, "gsi_04_09_packed.map", 0);
         let restored = GameSnapshot::load(&bytes)
@@ -1663,7 +1633,7 @@ SpreadPercentage=.06
         }
 
         let mut raw_changed = restored;
-        *raw_changed.map.overlay_grid = Some(build_grid(0xA6));
+        raw_changed.map.overlay_grid = Some(build_grid(0xA6));
         assert_ne!(
             raw_changed.state_hash(),
             expected_hash,

@@ -1,10 +1,8 @@
 use super::*;
 use crate::rules::ini_parser::IniFile;
 use crate::sim::snapshot::GameSnapshot;
-use crate::sim::world::lifecycle::classify_object;
 use crate::sim::world::sim_construction::intern_rule_type_ids;
 use crate::sim::world::sim_construction::resolve_type_handles;
-use crate::sim::world::sim_object_admission::debug_assert_logic_membership_consistent;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_state_access::set_next_stable_object_id_for_test;
 use crate::sim::{combat::Health, game_entity::GameEntity};
@@ -23,15 +21,11 @@ fn a_fogged_building_draws_no_spotlight() {
     construct_spotlight(
         &mut sim.substrate,
         &sim.interner,
-        &mut sim.terrain_objects,
         sim.object_placement_scope.depth(),
         &mut sim.native_unique_ids,
         &mut sim.lifecycle_test_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
         sim.map.resolved_terrain.as_ref(),
         &sim.map.shared_cell_dummy,
-        sim.map.smudge_grid.as_ref(),
         sim.session.binary_frame(),
         p,
         &rules,
@@ -119,7 +113,7 @@ fn parent_id(sim: &mut Simulation, category: EntityCategory, id: u64) -> u64 {
         } else {
             "TANK"
         });
-    let mut e = GameEntity::new_at_frame_zero_for_test(
+    let (mut e, e_hot) = GameEntity::new_at_frame_zero_for_test(
         id,
         12,
         16,
@@ -142,8 +136,13 @@ fn parent_id(sim: &mut Simulation, category: EntityCategory, id: u64) -> u64 {
         crate::util::fixed_math::SimFixed::ZERO,
     );
     e.building.building_light.stamp(true);
-    e.lifecycle.set_in_limbo_for_test(false);
-    sim.substrate.entities.insert(e);
+    sim.substrate.entities.insert_with_hot_for_test(e, e_hot);
+    sim.substrate
+        .entities
+        .status_mut_for_test(id)
+        .unwrap()
+        .lifecycle_mut_for_test()
+        .set_in_limbo_for_test(false);
     sim.set_next_stable_object_id_for_test(sim.next_stable_object_id().max(id + 1));
     id
 }
@@ -188,7 +187,6 @@ fn original_constructor_endpoints_and_full_ai_motion_controls() {
                 target: None,
                 parent: Some(parent),
                 alive: true,
-                in_logic_vector: false,
             },
         );
         for frame in 1..=160 {
@@ -227,15 +225,11 @@ fn shared_ids_logic_snapshot_and_parent_limbo_retire_the_independent_child() {
     construct_spotlight(
         &mut sim.substrate,
         &sim.interner,
-        &mut sim.terrain_objects,
         sim.object_placement_scope.depth(),
         &mut sim.native_unique_ids,
         &mut sim.lifecycle_test_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
         sim.map.resolved_terrain.as_ref(),
         &sim.map.shared_cell_dummy,
-        sim.map.smudge_grid.as_ref(),
         sim.session.binary_frame(),
         p,
         &rules,
@@ -251,34 +245,11 @@ fn shared_ids_logic_snapshot_and_parent_limbo_retire_the_independent_child() {
         .unwrap();
     assert!(id > p);
     assert_eq!(
-        classify_object(
-            &sim.substrate.logic,
-            &sim.substrate.entities,
-            &sim.substrate.anims,
-            &sim.substrate.voxel_anims,
-            &sim.substrate.spotlights,
-            &sim.substrate.particle_systems,
-            &sim.terrain_objects,
-            &sim.projectiles,
-            &sim.waves,
-            sim.map.smudge_grid.as_ref(),
-            id
-        ),
+        sim.object_stores_for_test().kind_of(id),
         Some(super::super::substrate::ObjectKind::Spotlight)
     );
     assert!(sim.substrate.logic.as_slice().contains(&id));
-    debug_assert_logic_membership_consistent(
-        &sim.substrate.logic,
-        &sim.substrate.entities,
-        &sim.substrate.anims,
-        &sim.substrate.voxel_anims,
-        &sim.substrate.spotlights,
-        &sim.substrate.particle_systems,
-        &sim.terrain_objects,
-        &sim.projectiles,
-        &sim.waves,
-        sim.map.smudge_grid.as_ref(),
-    );
+    sim.object_stores_for_test().debug_assert_membership();
     set_spotlight_behavior(
         &sim.substrate.occupancy,
         &sim.substrate.entities,
@@ -295,18 +266,7 @@ fn shared_ids_logic_snapshot_and_parent_limbo_retire_the_independent_child() {
     let mut loaded = GameSnapshot::load(&bytes).unwrap().sim;
     loaded.restore_after_snapshot_load().unwrap();
     assert_eq!(loaded.substrate.spotlights.get(id), Some(&state));
-    debug_assert_logic_membership_consistent(
-        &loaded.substrate.logic,
-        &loaded.substrate.entities,
-        &loaded.substrate.anims,
-        &loaded.substrate.voxel_anims,
-        &loaded.substrate.spotlights,
-        &loaded.substrate.particle_systems,
-        &loaded.terrain_objects,
-        &loaded.projectiles,
-        &loaded.waves,
-        loaded.map.smudge_grid.as_ref(),
-    );
+    loaded.object_stores_for_test().debug_assert_membership();
     loaded.destroy_spotlight_for_parent(p, UninitContext::new(&rules));
     assert!(!loaded.substrate.spotlights.contains_key(id));
     assert!(!loaded.substrate.logic.as_slice().contains(&id));
@@ -333,15 +293,11 @@ fn spotlight_cone_geometry_matches_original_before_projection() {
         construct_spotlight(
             &mut sim.substrate,
             &sim.interner,
-            &mut sim.terrain_objects,
             sim.object_placement_scope.depth(),
             &mut sim.native_unique_ids,
             &mut sim.lifecycle_test_events,
-            &mut sim.projectiles,
-            &mut sim.waves,
             sim.map.resolved_terrain.as_ref(),
             &sim.map.shared_cell_dummy,
-            sim.map.smudge_grid.as_ref(),
             sim.session.binary_frame(),
             p,
             &rules,
@@ -389,15 +345,11 @@ fn spotlight_tracking_selects_first_nearest_enemy_and_expiry_clears_the_pointer(
     construct_spotlight(
         &mut sim.substrate,
         &sim.interner,
-        &mut sim.terrain_objects,
         sim.object_placement_scope.depth(),
         &mut sim.native_unique_ids,
         &mut sim.lifecycle_test_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
         sim.map.resolved_terrain.as_ref(),
         &sim.map.shared_cell_dummy,
-        sim.map.smudge_grid.as_ref(),
         sim.session.binary_frame(),
         p,
         &rules,
@@ -415,7 +367,7 @@ fn spotlight_tracking_selects_first_nearest_enemy_and_expiry_clears_the_pointer(
     for (unit_id, house) in [(3, "Enemy"), (4, "Enemy"), (5, "Americans")] {
         let owner = sim.interner.intern(house);
         let ty = sim.interner.intern("TANK");
-        let mut e = GameEntity::new_at_frame_zero_for_test(
+        let (mut e, e_hot) = GameEntity::new_at_frame_zero_for_test(
             unit_id,
             0,
             0,
@@ -434,7 +386,7 @@ fn spotlight_tracking_selects_first_nearest_enemy_and_expiry_clears_the_pointer(
             y: c[1],
             z: c[2],
         });
-        sim.substrate.entities.insert(e);
+        sim.substrate.entities.insert_with_hot_for_test(e, e_hot);
         sim.substrate.occupancy.add(
             (c[0] / 256) as u16,
             (c[1] / 256) as u16,
@@ -545,7 +497,6 @@ fn an_infinite_spotlight_acceleration_sweeps_as_the_masked_fpu_does() {
         target: None,
         parent: None,
         alive: true,
-        in_logic_vector: false,
     };
     advance_angle(&mut light, rules.general.spotlight);
     assert_eq!(light.rate.bits(), f64::INFINITY.to_bits());

@@ -100,12 +100,12 @@ fn run(
 ) -> bool {
     let typ = sim
         .trigger_runtime
-        .definitions
+        .tables()
         .trigger_types
         .iter()
         .position(|t| t.id == "CONTROL")
         .unwrap();
-    let action = sim.trigger_runtime.definitions.trigger_types[typ].actions[0].clone();
+    let action = sim.trigger_runtime.tables().trigger_types[typ].actions[0].clone();
     sim.apply_live_trigger_action(
         &action,
         TriggerActionContext {
@@ -176,11 +176,7 @@ fn go_berzerk_admission_uses_live_trigger_identity_and_the_infantry_array() {
                 }),
             );
         }
-        let control = sim
-            .trigger_runtime
-            .definitions
-            .tag_type("CONTROLTAG")
-            .unwrap();
+        let control = sim.trigger_runtime.tag_type_for_test("CONTROLTAG").unwrap();
         let tag = shared_trigger_tag(
             &sim.session,
             &mut sim.scenario_rng,
@@ -188,15 +184,24 @@ fn go_berzerk_admission_uses_live_trigger_identity_and_the_infantry_array() {
             control,
         );
         let live = sim.trigger_runtime.tag(tag).unwrap().triggers[0];
-        let entity = sim.substrate.entities.get_mut(actor).unwrap();
+        let (_, mut hot) = sim.substrate.entities.hot_slot_mut_for_test(actor).unwrap();
         match variant {
-            "dead" => entity.lifecycle.set_object_alive_for_test(false),
-            "unmarked" => entity.lifecycle.set_cell_marked_for_test(false),
-            "limbo" => entity.lifecycle.set_in_limbo_for_test(true),
-            "zero_health" => entity.health.set_for_test(0),
+            "dead" => hot
+                .status_mut()
+                .lifecycle_mut_for_test()
+                .set_object_alive_for_test(false),
+            "unmarked" => hot
+                .status_mut()
+                .lifecycle_mut_for_test()
+                .set_cell_marked_for_test(false),
+            "limbo" => hot
+                .status_mut()
+                .lifecycle_mut_for_test()
+                .set_in_limbo_for_test(true),
+            "zero_health" => hot.health_mut().set_for_test(0),
             _ => {}
         }
-        let mission = entity.mission.current();
+        let mission = hot.mission().current();
         let before = rng(&sim);
         let hash = sim.state_hash();
         let admitted = matches!(variant, "matching" | "zero_health");
@@ -212,7 +217,7 @@ fn go_berzerk_admission_uses_live_trigger_identity_and_the_infantry_array() {
         );
         assert_eq!(psycho(&sim, actor), admitted, "{variant}");
         assert_eq!(
-            sim.substrate.entities.get(actor).unwrap().mission.current(),
+            sim.substrate.entities.mission(actor).unwrap().current(),
             mission
         );
         assert!(
@@ -220,7 +225,7 @@ fn go_berzerk_admission_uses_live_trigger_identity_and_the_infantry_array() {
                 .entities
                 .get(actor)
                 .unwrap()
-                .berserk
+                .berserk()
                 .is_active()
         );
         assert_eq!(rng(&sim), before);
@@ -281,7 +286,7 @@ fn ordered_go_berzerk_survives_snapshot_tag_removal_and_reconstruction_starts_cl
             .entities
             .get(actor)
             .unwrap()
-            .berserk
+            .berserk()
             .is_active()
     );
     loaded.bind_shared_cell_dummy(crate::map::resolved_terrain::SharedCellDummy::fresh());
@@ -348,6 +353,7 @@ fn psycho_stops_the_cell_on_an_ally_while_hunt_still_sees_the_enemy_behind_it() 
             crate::sim::combat::line_of_fire::LineOfFireInputs::terrain_only(),
             None,
             None,
+            None,
         )
         .object()
     };
@@ -359,11 +365,7 @@ fn psycho_stops_the_cell_on_an_ally_while_hunt_still_sees_the_enemy_behind_it() 
         actor,
         Some("CONTROLTAG"),
     );
-    let typ = sim
-        .trigger_runtime
-        .definitions
-        .tag_type("CONTROLTAG")
-        .unwrap();
+    let typ = sim.trigger_runtime.tag_type_for_test("CONTROLTAG").unwrap();
     let tag = shared_trigger_tag(
         &sim.session,
         &mut sim.scenario_rng,
@@ -409,6 +411,7 @@ fn attack_friendlies_is_consumed_by_the_shared_ground_and_flat_scans() {
                 mask,
                 None,
                 crate::sim::combat::line_of_fire::LineOfFireInputs::terrain_only(),
+                None,
                 None,
                 None,
             )

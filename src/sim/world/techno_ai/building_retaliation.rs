@@ -168,6 +168,7 @@ impl Simulation {
         source: Option<u64>,
         result: DamageState,
         malicious: bool,
+        notify: bool,
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Option<UnderAttackEvent> {
@@ -187,6 +188,7 @@ impl Simulation {
             source,
             result,
             malicious,
+            notify,
             rules,
             effects,
         )
@@ -222,6 +224,7 @@ pub(crate) fn building_hit_response(
     source: Option<u64>,
     result: DamageState,
     malicious: bool,
+    notify: bool,
     rules: &RuleSet,
     effects: &mut FrameEffects<'_>,
 ) -> Option<UnderAttackEvent> {
@@ -236,14 +239,15 @@ pub(crate) fn building_hit_response(
     // the foundation centre; `0x004F94AE`, `0x004F950E`, `0x004F956A`).
     let (rx, ry, _, _) =
         resolve_target_coords(&TargetKind::Entity(id), entities, terrain_objects, terrain)?;
-    let ping = (!obj.insignificant && !obj.is_1x1_with_undeploy()).then(|| UnderAttackEvent {
-        rx,
-        ry,
-        owner: building.owner(),
-        victim_type: building.type_ref(),
-        own_alert: malicious,
-        line: crate::sim::combat::UnderAttackLine::House { allies: true },
-    });
+    let ping =
+        (notify && !obj.insignificant && !obj.is_1x1_with_undeploy()).then(|| UnderAttackEvent {
+            rx,
+            ry,
+            owner: building.owner(),
+            victim_type: building.type_ref(),
+            own_alert: malicious,
+            line: crate::sim::combat::UnderAttackLine::House { allies: true },
+        });
     // NotifyUnderAttack (`0x0044297B`) ends with its House Tag raise
     // before `0x00442980` asks the source for its House.
     if let Some(ping) = ping {
@@ -274,6 +278,8 @@ pub(crate) fn building_hit_response(
 pub(crate) fn building_hit_retaliation(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
+    bombs: &crate::sim::bomb::BombList,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -304,13 +310,13 @@ pub(crate) fn building_hit_retaliation(
     {
         building.record_building_damage_house_index(index as i32);
     }
-    let Some(building) = entities.get(id) else {
+    let Some((building, building_hot)) = entities.get_with_hot(id) else {
         return;
     };
-    if building.mission.current().known() == Some(MissionType::Selling)
+    if building_hot.mission().current().known() == Some(MissionType::Selling)
         || is_ally_by_object(Some(alliances), interner, building.owner(), source_owner)
         || !building_weapon0_aims(&*entities, interner, rules, id)
-        || building.attack_target.target().is_some_and(|attack| {
+        || entities.attack_target_of(id).is_some_and(|attack| {
             let weapon = select_weapon(
                 &*entities,
                 interner,
@@ -326,6 +332,8 @@ pub(crate) fn building_hit_retaliation(
             can_fire_at(
                 occupancy,
                 &*entities,
+                &*spawn_managers,
+                bombs,
                 voxel_anims,
                 interner,
                 terrain_objects,
@@ -349,7 +357,9 @@ pub(crate) fn building_hit_retaliation(
     let human = owner_is_human(session, houses, building.owner());
     if source_category == EntityCategory::Aircraft || (human && !rules.general.player_return_fire) {
         let frame = session.binary_frame();
-        let rotating = building.body_facing.is_rotating(frame);
+        let rotating = entities
+            .body_facing(id)
+            .is_some_and(|facing| facing.is_rotating(frame));
         if !rotating
             && building_operational_state(
                 &*entities,
@@ -361,8 +371,8 @@ pub(crate) fn building_hit_retaliation(
             ) == Some(true)
         {
             let direction = ((rng.next_u32() & 0xFF) as u16) << 8;
-            if let Some(building) = entities.get_mut(id) {
-                building.body_facing.set(direction, frame);
+            if let Some(body_facing) = entities.body_facing_mut(id) {
+                body_facing.set(direction, frame);
             }
         }
     } else {

@@ -13,37 +13,31 @@ use crate::sim::world::FrameEffects;
 use crate::sim::world::cell_content::cell_overlay;
 use crate::sim::world::sim_map_services::map_size_diamond;
 
-/// Already-admitted57BAA0/57CCF0 receiver. The area-damage caller owns strength RNG
-/// and detaches the original impact cell only when this driver returns true.
-pub(crate) fn damage_ordinary(
-    sim: &mut Simulation,
-    rules: &RuleSet,
-    input: CellCoord,
-    family: Family,
-    frame_effects: &mut FrameEffects<'_>,
-) -> Result<BodyResult, String> {
-    let mut live = LivePublication {
-        sim,
-        rules,
-        collapsed: false,
-        frame_effects: frame_effects.reborrow(),
-    };
-    let returned = ordinary_damage::damage(
-        &mut LiveOrdinary {
-            live: &mut live,
-            changed: false,
-        },
-        input,
-        family,
-    )?;
-    Ok(BodyResult {
-        returned,
-        collapsed: live.collapsed,
-    })
+impl LivePublication<'_> {
+    /// Already-admitted57BAA0/57CCF0 receiver. The area-damage caller owns strength RNG
+    /// and detaches the original impact cell only when this driver returns true.
+    pub fn damage_ordinary(
+        mut self,
+        input: CellCoord,
+        family: Family,
+    ) -> Result<BodyResult, String> {
+        let returned = ordinary_damage::damage(
+            &mut LiveOrdinary {
+                live: &mut self,
+                changed: false,
+            },
+            input,
+            family,
+        )?;
+        Ok(BodyResult {
+            returned,
+            collapsed: self.collapsed,
+        })
+    }
 }
 
 /// The caller has admitted Infantry PerCell2's live engineer/hut receiver.
-pub(crate) fn repair_from_engineer(
+pub fn repair_from_engineer(
     sim: &mut Simulation,
     rules: &RuleSet,
     engineer: u64,
@@ -116,9 +110,9 @@ fn engineer_repair_family(
 #[path = "bridge_engineer_family_tests.rs"]
 mod engineer_family_tests;
 
-struct LiveOrdinary<'a, 'world> {
-    live: &'a mut LivePublication<'world>,
-    changed: bool,
+pub struct LiveOrdinary<'a, 'world> {
+    pub live: &'a mut LivePublication<'world>,
+    pub changed: bool,
 }
 
 impl LiveOrdinary<'_, '_> {
@@ -175,9 +169,11 @@ impl RepairHost for LiveOrdinary<'_, '_> {
     fn search_in_bounds(&self, p: CellCoord, family: Family) -> bool {
         let sim = &*self.live.sim;
         match family {
-            Family::High => {
-                NativeStartBounds::from_session(sim.session(), self.live.terrain()).contains(p)
-            }
+            Family::High => crate::sim::cell_rect::native_start_bounds_from_session(
+                sim.session(),
+                self.live.terrain(),
+            )
+            .contains(p),
             Family::Low => {
                 let Some((w, h)) =
                     map_size_diamond(sim.playfield_bounds(), sim.playfield_size_height())
@@ -215,7 +211,7 @@ impl RepairHost for LiveOrdinary<'_, '_> {
             .map(|_| ())
     }
     fn connectivity(&mut self) -> Result<(), String> {
-        self.live.rebuild_bridge_connectivity()
+        self.live.update_bridge_connectivity(true)
     }
     fn rebuild(&mut self, cells: &[CellCoord]) -> Result<(), String> {
         self.live.recalculate_bridge_zones(cells)
@@ -279,7 +275,7 @@ impl OrdinaryBridgeHost for LiveOrdinary<'_, '_> {
         occupants::apply(self.live, cell, mode)
     }
     fn connectivity(&mut self) -> Result<(), String> {
-        self.live.rebuild_bridge_connectivity()
+        self.live.update_bridge_connectivity(true)
     }
     fn rebuild_rectangle(&mut self, rect: Rect) -> Result<(), String> {
         crate::sim::pathfinding::zone_incremental::recalculate_zone_rectangle(self.live, rect)
@@ -293,6 +289,10 @@ impl OrdinaryRepairHost for LiveOrdinary<'_, '_> {
 }
 
 impl OrdinaryDamageHost for LiveOrdinary<'_, '_> {
+    fn collapse_detached_spans(&self) -> bool {
+        self.live.rules.general.collapse_detached_bridges
+    }
+
     fn notify_span(&mut self, first: CellCoord, end: CellCoord) -> Result<(), String> {
         crate::sim::bridge_state::rim::visit_span_cells(first, end, |point| {
             let cell = self.live.lookup(point);
@@ -310,18 +310,6 @@ impl OrdinaryDamageHost for LiveOrdinary<'_, '_> {
     }
 }
 
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_concrete_damage_tests.rs"]
-mod concrete_tests;
-
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_fv_pursuit_tests.rs"]
-mod fv_pursuit_tests;
-
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_wood_damage_tests.rs"]
-mod wood_tests;
-
 #[cfg(test)] // shared by test groups
 #[path = "bridge_repair_publication_tests.rs"]
 pub(super) mod tests;
@@ -338,7 +326,3 @@ mod walk_failed_path_tests;
 #[cfg(all(test, tests_sim_world_a_b))]
 #[path = "walk_prehead_response_tests.rs"]
 mod walk_prehead_response_tests;
-
-#[cfg(all(test, tests_sim_world_a_b))]
-#[path = "bridge_wood_occupant_tests.rs"]
-mod wood_occupant_tests;

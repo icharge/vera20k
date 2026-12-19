@@ -31,6 +31,8 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::world::world_orders::control_projection;
 
+pub use vera20k_sim_world::sim::world::selection_voice_state::DeployVoiceSuppression;
+
 #[cfg(all(test, tests_sim_world_p_s))]
 #[path = "selection_voice_tests.rs"]
 mod tests;
@@ -38,35 +40,6 @@ mod tests;
 #[cfg(all(test, tests_sim_world_p_s))]
 #[path = "order_voice_tests.rs"]
 mod order_tests;
-
-/// Techno `+0x4F8`: the next ordinary VoiceDeploy attempt is silenced. The
-/// constructor clears it (`0x006F30FA`). A SlaveManager relocation sets it
-/// ([`Self::suppress`], `0x006B01C4`) before the refinery's undeploy voice,
-/// and the common `TechnoClass::VoiceDeploy @ 0x00708E00` clears it after
-/// its attempt ([`Self::clear`], `0x00708E6A`/`0x00708EA0`), even when the
-/// type has no voice. The Building resource-Archive voice (`0x00459C20`)
-/// bypasses both the test and the clear. This control history is distinct
-/// from the audio pending line.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct DeployVoiceSuppression(bool);
-
-impl DeployVoiceSuppression {
-    /// Whether the next VoiceDeploy is silenced.
-    pub(crate) const fn get(self) -> bool {
-        self.0
-    }
-
-    /// The SlaveManager relocation's store (`0x006B01C4`).
-    pub fn suppress(&mut self) {
-        self.0 = true;
-    }
-
-    /// VoiceDeploy's clear after its attempt (`0x00708E6A`, `0x00708EA0`).
-    pub(crate) fn clear(&mut self) {
-        self.0 = false;
-    }
-}
 
 impl Simulation {
     /// TechnoSelect6FBFA0 admits VoiceSelect only for House50B6F0 or
@@ -110,7 +83,7 @@ pub fn selection_voice_request<'a>(
     entity_id: u64,
     voices_enabled: bool,
 ) -> Option<&'a str> {
-    let entity = entities.get(entity_id)?;
+    let (entity, status) = entities.get_with_status(entity_id)?;
     let audible_owner = control_projection(session, houses).can_order(entity.owner());
     let passive = houses
         .get(&entity.owner())
@@ -121,7 +94,7 @@ pub fn selection_voice_request<'a>(
     let object = interner.object_type(entity.type_ref(), rules)?;
     let voices = if entity.seldom.slave.owner().is_some() {
         &object.voice_select_enslaved
-    } else if entity.deactivated.is_offline() {
+    } else if status.is_offline() {
         &object.voice_select_deactivated
     } else {
         &object.voice_select
@@ -148,6 +121,37 @@ impl Simulation {
         target: Option<crate::sim::combat::TargetKind>,
         voices_enabled: bool,
     ) -> Option<&'a str> {
+        // Phobos `AircraftTypeExt::VoicePickup`: a Carryall ordered onto a
+        // vehicle queues this single cue instead of VoiceMove708FC0's list
+        // draw (hook 0x708FC0 skips to 0x709015). The accepted Tote action
+        // owns the Ares/factory gates; QueueVoice's gates still apply.
+        if voice_field == "VoiceMove"
+            && rules.phobos()
+            && let Some(entity) = self.substrate.entities.get(entity_id)
+            && let Some(crate::sim::combat::TargetKind::Entity(target_id)) = target
+            && matches!(
+                crate::sim::aircraft::carryall::carryall_tote_action(
+                    &self.substrate.occupancy,
+                    &self.substrate.entities,
+                    &self.interner,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    entity_id,
+                    target_id,
+                    rules,
+                ),
+                Some(crate::sim::aircraft::carryall::CarryallTote::Tote)
+            )
+            && let Some(sound) = self
+                .interner
+                .object_type(entity.type_ref(), rules)
+                .and_then(|object| object.voice_pickup())
+        {
+            let audible_owner =
+                control_projection(&self.session, &self.houses).can_order(entity.owner());
+            return Simulation::queue_voice_request(Some(sound), voices_enabled, audible_owner);
+        }
         order_voice_request(
             &self.substrate.entities,
             &self.interner,
@@ -270,7 +274,7 @@ fn attack_voice_request<'a>(
     use crate::map::resolved_terrain::NativeCellQuery;
     use crate::sim::combat::{combat_weapon, veterancy};
 
-    let entity = entities.get(entity_id)?;
+    let (slot, entity) = entities.get_in_hot_slot(entity_id)?;
     let audible_owner = control_projection(session, houses).can_order(entity.owner());
     let object = interner.object_type(entity.type_ref(), rules)?;
     // Input-time selection keeps the shared fallback Cell unchanged.
@@ -279,7 +283,7 @@ fn attack_voice_request<'a>(
         rules,
         entity,
         object,
-        &combat_weapon::attacker_facts(entity, object),
+        &combat_weapon::attacker_facts(entity, entities.mission_at(slot), object),
         target.as_ref(),
         entities,
         terrain_objects,
@@ -297,7 +301,9 @@ fn attack_voice_request<'a>(
     if index == -1 {
         return None;
     }
-    let weapon = combat_weapon::get_weapon(entity, object, index, &*entities, rules, interner);
+    let weapon = combat_weapon::get_weapon_against(
+        entity, object, index, &*entities, rules, interner, target,
+    );
     // Ares 3.0 TechnoClass_SelectFiringVoice (1004B1D0, hook 0x7090A8):
     // a repairing weapon takes `VoiceRepair`, else the case-sensitive
     // `FV` VoiceIFVRepair; then the rank's slot override, an elite one

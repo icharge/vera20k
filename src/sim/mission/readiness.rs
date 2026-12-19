@@ -9,14 +9,17 @@ use super::leaf::{
     UnitMissionLeaf,
 };
 use super::{MissionCom, MissionId};
-use crate::sim::movement::locomotor_ready::LocomotorReadyState;
 
 const MISSION_ATTACK: MissionId = MissionId::from_raw(1);
 const MISSION_MOVE: MissionId = MissionId::from_raw(2);
 const MISSION_GUARD: MissionId = MissionId::from_raw(5);
 const MISSION_STICKY: MissionId = MissionId::from_raw(6);
 const MISSION_ENTER: MissionId = MissionId::from_raw(7);
+const MISSION_CAPTURE: MissionId = MissionId::from_raw(8);
+const MISSION_EATEN: MissionId = MissionId::from_raw(9);
 const MISSION_HUNT: MissionId = MissionId::from_raw(15);
+const MISSION_UNLOAD: MissionId = MissionId::from_raw(16);
+const MISSION_SABOTAGE: MissionId = MissionId::from_raw(17);
 const MISSION_RESCUE: MissionId = MissionId::from_raw(21);
 const MISSION_AIRCRAFT_ACTION_EXCEPTION: MissionId = MissionId::from_raw(0x1e);
 
@@ -98,7 +101,10 @@ pub(crate) struct UnitReadyView<'a, W: UnitReadyWorld + ?Sized> {
     pub(crate) mission: &'a MissionCom,
     pub(crate) leaf: &'a UnitMissionLeaf,
     pub(crate) unload_active: bool,
-    pub(crate) locomotor: Option<LocomotorReadyState>,
+    /// Effective `[General] ReadyToNextMission.MovingCheck` (retail when
+    /// Phobos is off; Phobos's key value when it plays).
+    pub(crate) moving_check: bool,
+    pub(crate) moving_now: Option<bool>,
     pub(crate) attack_target_present: bool,
     pub(crate) position: ReadyLeptonPoint,
     pub(crate) world: &'a W,
@@ -109,7 +115,9 @@ pub(crate) struct InfantryReadyView<'a> {
     pub(crate) mission: &'a MissionCom,
     pub(crate) leaf: &'a InfantryMissionLeaf,
     pub(crate) object_is_falling_down: u8,
-    pub(crate) locomotor: Option<LocomotorReadyState>,
+    /// Effective `[General] ReadyToNextMission.MovingCheck`.
+    pub(crate) moving_check: bool,
+    pub(crate) moving_now: Option<bool>,
     pub(crate) attack_target_present: bool,
 }
 
@@ -129,6 +137,24 @@ pub(crate) struct BuildingReadyView<'a> {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) const fn base_ready_to_commence() -> ReadyResult {
     Ok(true)
+}
+
+/// Phobos `ReadyToNextMission.MovingCheck` at original `0x007442D6` (Unit)
+/// and `0x00521BA7` (Infantry): the hook answers `false` without asking the
+/// locomotor unless the switch keeps the retail read, the object queued
+/// `Unload`, or its current mission is `Enter`, `Capture`, `Eaten` or
+/// `Sabotage`. The queued-mission check and the current one are raw values,
+/// as the native fields are.
+fn moving_check_applies(moving_check: bool, mission: &MissionCom) -> bool {
+    if moving_check {
+        return true;
+    }
+    let current = mission.current();
+    mission.queued() == MISSION_UNLOAD
+        || current == MISSION_ENTER
+        || current == MISSION_CAPTURE
+        || current == MISSION_EATEN
+        || current == MISSION_SABOTAGE
 }
 
 /// Evaluate Unit readiness in active-gamemd branch order.
@@ -151,10 +177,11 @@ pub(crate) fn unit_ready_to_commence<W: UnitReadyWorld + ?Sized>(
 
     let queued = view.mission.queued();
     if queued != MISSION_ENTER {
-        let moving = view
-            .locomotor
-            .ok_or(ReadyUnavailable::Locomotor)?
-            .is_moving_now();
+        let moving = if moving_check_applies(view.moving_check, view.mission) {
+            view.moving_now.ok_or(ReadyUnavailable::Locomotor)?
+        } else {
+            false
+        };
         if moving {
             if view.world.signed_height() >= 0 {
                 let effective = view.mission.effective();
@@ -210,10 +237,11 @@ pub(crate) fn infantry_ready_to_commence(view: InfantryReadyView<'_>) -> ReadyRe
         return Ok(false);
     }
 
-    let moving = view
-        .locomotor
-        .ok_or(ReadyUnavailable::Locomotor)?
-        .is_moving_now();
+    let moving = if moving_check_applies(view.moving_check, view.mission) {
+        view.moving_now.ok_or(ReadyUnavailable::Locomotor)?
+    } else {
+        false
+    };
     let effective = view.mission.effective();
     if moving && effective != MISSION_GUARD && effective != MISSION_HUNT {
         if effective != MISSION_ATTACK {
@@ -323,24 +351,6 @@ mod tests {
         mission
     }
 
-    fn stopped() -> LocomotorReadyState {
-        LocomotorReadyState::Drive {
-            turning_active: false,
-            slot_moving: false,
-            head_to_nonnull: false,
-            owner_speed: 0,
-        }
-    }
-
-    fn moving() -> LocomotorReadyState {
-        LocomotorReadyState::Drive {
-            turning_active: true,
-            slot_moving: false,
-            head_to_nonnull: false,
-            owner_speed: 0,
-        }
-    }
-
     fn unit_view<'a>(
         mission: &'a MissionCom,
         leaf: &'a UnitMissionLeaf,
@@ -350,7 +360,8 @@ mod tests {
             mission,
             leaf,
             unload_active: false,
-            locomotor: Some(stopped()),
+            moving_check: true,
+            moving_now: Some(false),
             attack_target_present: false,
             position: ReadyLeptonPoint::new(40 * 256, 51 * 256),
             world,
@@ -365,7 +376,8 @@ mod tests {
             mission,
             leaf,
             object_is_falling_down: 0,
-            locomotor: Some(stopped()),
+            moving_check: true,
+            moving_now: Some(false),
             attack_target_present: false,
         }
     }
@@ -395,7 +407,7 @@ mod tests {
                 ..TestWorld::default()
             };
             let mut view = unit_view(&mission, leaf_state.as_unit().expect("Unit leaf"), &world);
-            view.locomotor = None;
+            view.moving_now = None;
             assert_eq!(unit_ready_to_commence(view), Ok(false));
             assert!(world.calls.borrow().is_empty());
         }
@@ -404,7 +416,7 @@ mod tests {
             let mission = mission_fixture(MISSION_MOVE.raw(), MissionId::NONE.raw(), 0);
             let world = TestWorld::default();
             let mut view = unit_view(&mission, leaf_state.as_unit().expect("Unit leaf"), &world);
-            view.locomotor = None;
+            view.moving_now = None;
             assert_eq!(unit_ready_to_commence(view), Ok(false));
             assert!(world.calls.borrow().is_empty());
         }
@@ -414,7 +426,7 @@ mod tests {
         let world = TestWorld::default();
         let mut view = unit_view(&mission, leaf_state.as_unit().expect("Unit leaf"), &world);
         view.unload_active = true;
-        view.locomotor = None;
+        view.moving_now = None;
         assert_eq!(unit_ready_to_commence(view), Ok(false));
         assert!(world.calls.borrow().is_empty());
     }
@@ -425,7 +437,7 @@ mod tests {
         let leaf_state = unit_leaf(0, 0, 0, 0);
         let world = TestWorld::default();
         let mut view = unit_view(&mission, leaf_state.as_unit().expect("Unit leaf"), &world);
-        view.locomotor = None;
+        view.moving_now = None;
         let position = view.position;
         assert_eq!(unit_ready_to_commence(view), Ok(true));
         assert_eq!(
@@ -436,7 +448,7 @@ mod tests {
         for leaf_state in [unit_leaf(0, 0, 1, 0), unit_leaf(0, 0, 0, 1)] {
             let world = TestWorld::default();
             let mut view = unit_view(&mission, leaf_state.as_unit().expect("Unit leaf"), &world);
-            view.locomotor = None;
+            view.moving_now = None;
             assert_eq!(unit_ready_to_commence(view), Ok(false));
             assert!(world.calls.borrow().is_empty());
         }
@@ -449,7 +461,7 @@ mod tests {
             let leaf_state = MissionLeafState::infantry_raw_for_test(0, 42);
             let mut view =
                 infantry_view(&mission, leaf_state.as_infantry().expect("Infantry leaf"));
-            view.locomotor = None;
+            view.moving_now = None;
             assert_eq!(infantry_ready_to_commence(view), Ok(false));
         }
 
@@ -459,13 +471,13 @@ mod tests {
             let mut view =
                 infantry_view(&mission, leaf_state.as_infantry().expect("Infantry leaf"));
             view.object_is_falling_down = falling;
-            view.locomotor = None;
+            view.moving_now = None;
             assert_eq!(infantry_ready_to_commence(view), Ok(false));
         }
 
         let leaf_state = MissionLeafState::infantry_raw_for_test(0, 42);
         let mut view = infantry_view(&mission, leaf_state.as_infantry().expect("Infantry leaf"));
-        view.locomotor = None;
+        view.moving_now = None;
         assert_eq!(
             infantry_ready_to_commence(view),
             Err(ReadyUnavailable::Locomotor)
@@ -476,7 +488,7 @@ mod tests {
             &queued_sticky,
             leaf_state.as_infantry().expect("Infantry leaf"),
         );
-        view.locomotor = None;
+        view.moving_now = None;
         assert_eq!(
             infantry_ready_to_commence(view),
             Err(ReadyUnavailable::Locomotor),
@@ -496,18 +508,18 @@ mod tests {
         ] {
             let mission = mission_fixture(current, MissionId::NONE.raw(), 0);
             let mut view = infantry_view(&mission, leaf);
-            view.locomotor = Some(moving());
+            view.moving_now = Some(true);
             assert_eq!(infantry_ready_to_commence(view), Ok(true));
         }
 
         let mission = mission_fixture(MISSION_MOVE.raw(), MissionId::NONE.raw(), 0);
         let mut view = infantry_view(&mission, leaf);
-        view.locomotor = Some(moving());
+        view.moving_now = Some(true);
         assert_eq!(infantry_ready_to_commence(view), Ok(false));
 
         let mission = mission_fixture(MISSION_ATTACK.raw(), MissionId::NONE.raw(), 0);
         let mut view = infantry_view(&mission, leaf);
-        view.locomotor = Some(moving());
+        view.moving_now = Some(true);
         view.attack_target_present = true;
         assert_eq!(infantry_ready_to_commence(view), Ok(false));
     }
@@ -541,8 +553,86 @@ mod tests {
         let mission = mission_fixture(MISSION_GUARD.raw(), MissionId::NONE.raw(), 0);
         let leaf_state = MissionLeafState::infantry_raw_for_test(0, 5);
         let mut view = infantry_view(&mission, leaf_state.as_infantry().expect("Infantry leaf"));
-        view.locomotor = Some(moving());
+        view.moving_now = Some(true);
         assert_eq!(infantry_ready_to_commence(view), Ok(false));
+    }
+
+    #[test]
+    fn unit_moving_check_off_commences_in_motion_without_reading_the_locomotor() {
+        let mission = mission_fixture(MISSION_MOVE.raw(), MissionId::NONE.raw(), 0);
+        let leaf_state = unit_leaf(0, 0, 0, 0);
+        let leaf = leaf_state.as_unit().expect("Unit leaf");
+
+        let world = TestWorld::default();
+        let mut view = unit_view(&mission, leaf, &world);
+        view.moving_now = Some(true);
+        assert_eq!(unit_ready_to_commence(view), Ok(false), "retail defers");
+
+        let world = TestWorld::default();
+        let mut view = unit_view(&mission, leaf, &world);
+        view.moving_check = false;
+        view.moving_now = Some(true);
+        assert_eq!(unit_ready_to_commence(view), Ok(true));
+
+        let world = TestWorld::default();
+        let mut view = unit_view(&mission, leaf, &world);
+        view.moving_check = false;
+        view.moving_now = None;
+        assert_eq!(
+            unit_ready_to_commence(view),
+            Ok(true),
+            "the skipped read needs no locomotor answer"
+        );
+    }
+
+    #[test]
+    fn unit_moving_check_off_still_reads_for_the_hook_exceptions() {
+        for (queued, current) in [
+            (MISSION_UNLOAD.raw(), MISSION_MOVE.raw()),
+            (MissionId::NONE.raw(), MISSION_ENTER.raw()),
+            (MissionId::NONE.raw(), MISSION_CAPTURE.raw()),
+            (MissionId::NONE.raw(), MISSION_EATEN.raw()),
+            (MissionId::NONE.raw(), MISSION_SABOTAGE.raw()),
+        ] {
+            let mission = mission_fixture(current, queued, 0);
+            let leaf_state = unit_leaf(0, 0, 0, 0);
+            let world = TestWorld::default();
+            let mut view = unit_view(&mission, leaf_state.as_unit().expect("Unit leaf"), &world);
+            view.moving_check = false;
+            view.moving_now = Some(true);
+            assert_eq!(unit_ready_to_commence(view), Ok(false), "{current:#x}");
+        }
+    }
+
+    #[test]
+    fn infantry_moving_check_off_commences_in_motion() {
+        let mission = mission_fixture(MISSION_MOVE.raw(), MissionId::NONE.raw(), 0);
+        let leaf_state = MissionLeafState::infantry_raw_for_test(0, -1);
+        let leaf = leaf_state.as_infantry().expect("Infantry leaf");
+
+        let mut view = infantry_view(&mission, leaf);
+        view.moving_now = Some(true);
+        assert_eq!(infantry_ready_to_commence(view), Ok(false), "retail defers");
+
+        let mut view = infantry_view(&mission, leaf);
+        view.moving_check = false;
+        view.moving_now = Some(true);
+        assert_eq!(infantry_ready_to_commence(view), Ok(true));
+
+        let mut view = infantry_view(&mission, leaf);
+        view.moving_check = false;
+        view.moving_now = None;
+        assert_eq!(infantry_ready_to_commence(view), Ok(true));
+
+        let mission = mission_fixture(MISSION_MOVE.raw(), MISSION_UNLOAD.raw(), 0);
+        let mut view = infantry_view(&mission, leaf);
+        view.moving_check = false;
+        view.moving_now = Some(true);
+        assert_eq!(
+            infantry_ready_to_commence(view),
+            Ok(false),
+            "a queued Unload still defers while moving"
+        );
     }
 
     #[test]

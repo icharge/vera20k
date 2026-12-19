@@ -29,10 +29,12 @@ password or delete it ([Accounts](lobby-protocol.md#accounts)). Players then cre
 or join a game. A host can select Easy, Normal or Hard AI from an open player slot in
 Battle or Free For All.
 
-In a desktop online room, **Choose Map → Online Maps** lets the host browse the
-same categories as the website. A map may appear in several categories, including
-after the host downloads it. A public, optional [category feed](lobby-protocol.md#map-library)
-only filters the host's picker. Mixed rooms, releases without category support and
+In Skirmish or as host of an online room, **Choose Map → Online Maps** shows
+the website's categories on native builds. Skirmish fetches the library only
+when you select Online Maps. Choose **Use Map**, then **Download** to save
+a map without signing in. A standard installation lists saved maps for offline
+play. Imported clients use their own map lists on restart.
+The optional [category feed](lobby-protocol.md#map-library) only filters the picker. Mixed rooms, releases without category support and
 rollbacks use the existing room map selection and transfer messages.
 
 The HTTPS service supplies match-specific relay credentials before the same loading
@@ -96,9 +98,36 @@ build check. A rollback restores that build's earlier selection and INI reading.
 Ares needs no build feature; the retired `ares` feature's `false` is kept only in the
 replay and save rules hash (`RuleSet::simulation_config_hash`).
 Whether Phobos plays is decided from the same rules, mode and map
-([the Phobos switch](phobos.md#the-phobos-switch)) and adds nothing to the
-digest, so players on one build reach the same answer; older builds are refused
-by the build check.
+([the Phobos switch](phobos.md#the-phobos-switch)); the rules parts name the answer
+and the player's launch setting (`settings.phobos`, `settings.ini.VERA.Phobos`), so
+two games of one build either agree or are refused for their rules. Older builds
+are refused by the build check.
+
+Online rooms use a maintainer-published gameplay INI release. Everyone,
+including the host, loads the lobby's pinned version and SHA-256 before Start.
+A matching retail installation supplies the files locally. Cloudflare serves
+the official snapshot to games that need it. Starting credits, game speed
+and the selected map remain room settings. Maps can override gameplay values
+after the official base is loaded. The effective map digest also has to agree.
+See [Official online rulesets](lobby-protocol.md#official-online-rulesets).
+
+Custom LAN rooms instead load a snapshot of the host's Rules, Art, match AI,
+mode and applicable LANGRULE INIs. Resolved INI dependencies travel with the
+snapshot. Other included resources must match locally. Required game and mod
+assets still have to be installed. The game restores local INIs when leaving.
+Direct launcher sessions and authored LAN campaigns retain their own selection.
+
+Phobos `[$Include]` dependencies travel the same way in every build, and a
+`$Inherits=` expansion enters the snapshot's effective digest. A released build
+that expanded neither computes a different digest from the same mod, so a mixed
+room refuses Start as a rules difference, and a rollback plays that build's own
+expansion. Retail data carries neither key, so a retail room is unchanged.
+
+A recording of a room match keeps its verified INI snapshot, compressed, in
+the replay startup. Playback verifies and binds it before loading the map,
+including on an offline installation whose personal files have been restored.
+The recording also retains the official release pin for an online match.
+Recordings made before room INI sharing keep their original startup behavior.
 
 The rules agreement is one digest of the process's rules sources
 (`ProcessAssets::multiplayer_rules_digest`). With **No mod** selected, the
@@ -107,7 +136,7 @@ checks, even when it comes from a language archive. Selected mods retain that
 layer and compare it. Translated `.csf` text still loads. Mixed builds are refused
 by the existing build check; a rollback restores that build's LANGRULE selection.
 The agreement also covers each theater's INI (`map::theater::theater_ini_names`: the file
-[`theater_suffix`](ini-roots.md) selects, else the stock name such as `snowmd.ini`),
+[`TheaterSuffix`](ini-roots.md) selects, else the stock name such as `snowmd.ini`),
 whose tilesets decide each cell's land and height. With a mod in use it is the INI the
 theater loader reads, and the agreement also covers the theater tiles the
 game folder changes (`map::theater::changed_tiles`, found once per process): by name and
@@ -126,27 +155,16 @@ whose terrain files differ are refused at that start, each game naming the terra
 it read, and not before. Skirmish and campaign read the game folder's terrain as before.
 A game from before this rule is another version and is refused by the build check first;
 a rollback compares the terrain files as that build did.
-The AI INI (`aimd.ini`) is read by a like rule. A network match of the original game
-that seats no computer (`SkirmishLaunchSession::seats_computers`: no computer player and
-not Cooperative; a campaign room always seats one) reads the AI INI a retail install
-ships, whatever the game folder holds (`retail_sources::match_ai_file`): no house in it
-runs the computer's teams, and a team a map's trigger creates is the original game's for
-every player. Its rules agreement compares that copy
-(`ProcessAssets::multiplayer_match_rules_digest`), and so does the join, which is made
-before a room knows whom it seats. So a player whose game folder changes only the AI INI
-joins any room and plays its matches of human players. When the host seats a computer the
-room's settings change, every game sends its agreement again, now with the AI INI its
-folder supplies, and the player whose file differs is named and refused as on any rules
-difference, before the match loads. A match that seats a computer, a selected mod's game,
-a game whose AI root is not YR's, skirmish and campaign read the game folder's AI INI as
-before. A launcher's digest and parts (`--probe`, `ExpectedRulesDigest`) are taken before
-anyone is seated and still compare the folder's; its match reads by the same rule as a
-room's. Quick Match still ends a search for a changed AI INI before it queues. Nothing
-new is exchanged: a game from before this rule is another version and is refused by the
-build check first, and a rollback reads and compares the folder's AI INI as that build
-did. With a
+Online matches read the AI INI in the official release, including when a
+computer is seated. For a LAN snapshot the host selects the AI file its match
+would play. In unmodified Yuri's Revenge with no computer that is the retail
+AI file. With a computer or a selected mod the host supplies its game-folder AI.
+A new roster is checked again. Skirmish, local campaign and launcher sessions
+continue to use their existing AI selection.
+
+With a
 mod in use ([modding guide](modding.md#the-mods-folder)) it also covers every file in the mod's
-folder but `mod.ini`, `veraui.ini` and `mod-files.txt`, by path and content, so players whose copies of a mod differ are
+folder but `mod.ini`, `veraui.ini` and `mod-files.txt`, by path and content. For a room snapshot, its shared INIs are compared through that snapshot. Players whose remaining mod files differ are
 refused as on any rules difference. A file that only shows, plays or tells one player
 something is left out by the ending of its name (`mod_files::SHOWN_KINDS`): text tables
 (`.csf`), fonts (`.fnt`), movies (`.bik`, `.vqa`), pictures only screens draw (`.pcx`, `.png`,
@@ -165,7 +183,7 @@ select what a match plays and the modes and maps a game offers also take part in
 agreement: the Rules, Art, AI, mode roster and map catalog files
 (`IniRoots::agreed_files`), every archive name and the Ares requirement. Its display
 metadata does not, and neither do the names of the sound, EVA, theme, campaign, mission
-and map-selection files, in `mod.ini` or in config.toml's `[ini]`: they name what a game
+and map-selection files, in `mod.ini` or in VERA.INI's `[INI]`: they name what a game
 plays aloud or shows, and two games that differ only in those names play together. An
 archive name stays whatever the archive is for, since it mounts into the search order
 and can supply any file. A classic RA2 folder mod's detected rules, art, AI, mode and
@@ -184,19 +202,13 @@ the build check, and a rollback plays them as an ordinary mod's files. The files
 opens Network or Internet, and nothing more is exchanged. A game from before the mod
 files, the theater INIs or their tiles were compared is another version and is
 refused by the build check first; a rollback returns to the earlier digest for everyone
-on that build. Quick Match plays the original game, and the matchbot pairs without the
-rules hash, so a client ends its search before it queues with a message saying what to
-turn off, for the first of what it changes from the original game
-(`agreement::original_game_changes`): a mod in use; Rules, Art, AI, mode roster or map
-catalog `[ini]` roots or a `theater_suffix` in config.toml other than YR's; the
-[Ares setting](ares.md#the-ares-setting) On (Off opens the game Auto opens and is no
-change); game-folder files that change a compared INI (Rules, Art, AI, MPModesMD and the mode INIs, CoopCampMD)
-from the retail copy; a copy from a retail
-archive (`langmd.mix`, `language.mix`, `expandmd01.mix`, `ra2md.mix`, `ra2.mix`) counts as
-the original, and another INI is compared with the retail archives' own entry, else
-`ra2md.mix`'s `localmd.mix` (`retail_sources::files_changing_shipped_inis`), found at
-startup; the message names three and counts the rest, which the log lists; and last the
-retail archives themselves where they are not the original game's. Each INI the join's
+on that build. Quick Match checks the parts of an installation that the official
+release does not supply. Loose Rules, Art, AI and stock mode edits, including
+personal filenames configured for those three roots, can be replaced by the
+official files. An active mod, incompatible engine extensions, a different
+mode/map catalog or theater suffix, or an independently changed archive can
+still prevent queueing. The first reason is shown before the search
+(`agreement::online_original_game_changes`). Each INI the join's
 rules hash reads is held against the CRC of Yuri's Revenge with patch 1.001
 (`NativeIniCrcs::not_original`), and one that differs though no game-folder file changes
 it (nor, for a mode INI, the mode roster that names it) comes from a retail archive
@@ -206,8 +218,8 @@ and any other names its archive, such as `expandmd01.mix`, as holding other rule
 (`VERA:QuickMatchEditedFiles`). Neither is looked for with a mod, RA2 Mode, other INI
 roots or the Ares reader, whose hashes are not the original game's anyway. Terrain files
 in the game folder do not count: Quick Match's matches read the original terrain (above). Personal
-rules, Terrain Deformation, the Superweapon Limit, the Building Production Queue and
-Original AI need nothing: Quick Match's room has no
+rules, Terrain Deformation, the Superweapon Limit, the Building Production Queue,
+Fix Original Gameplay Bugs and Original AI need nothing: Quick Match's room has no
 [room rules](#room-rules), so its match plays without them. A difference none of
 these catches still meets the guest's admission: after `WOL:MatchErrorJoiningGame` its
 status page says the games differ (`VERA:MatchStartMismatch`), the log records both
@@ -750,7 +762,8 @@ collide, the loader chooses an installed copy by the recorded digest. For
 recordings with a bare map filename, the launcher can use an exact SHA-256
 match from the replay directory or its parent. Generated maps, solo campaigns and
 restored mid-match segments lack standalone diagnostic startup.
-`--replay-verify` uses retail rules.
+`--replay-verify` uses the recorded room rules when present. Older recordings
+use the installation’s rules and still check the recorded simulation hash.
 
 Diagnostic JSON checks the log and startup versions before decoding the body.
 Save a new recording after upgrading from an incompatible version. The
@@ -883,7 +896,8 @@ Join; a guest who picks no team watches instead, and with no spectator seat open
 host seats a newcomer on the team with the fewest players. With Teams Off the room is
 one box without a caption, free-for-all, and seats newcomers as gamemd does: turning
 Teams Off takes every player and AI off their team, the Team lists close and the host
-keeps a guest's team pick off a team. Nothing new travels: guests send their picks as before, and a released guest, whose
+keeps a guest's team pick off a team. People who still play keep a start they share, and
+an AI on a start someone else holds goes back to Random. Nothing new travels: guests send their picks as before, and a released guest, whose
 team headers have Join too, takes a seat the same way. An older host still seats a
 newcomer on no team; a newer guest lists that player under a No team header without
 Join. A rollback seats newcomers as before.
@@ -898,8 +912,16 @@ each team a start and the spare starts to the teams with the most players for ea
 team's people on one start share its House, as players who pick the same start do, and
 each AI there starts in its own House beside them, its units on the cells nearby
 (`SkirmishLaunchSession::shares_bases`). The map then needs a start for each team.
-Turning Teams Off, or picking a map or mode with fewer seats, makes the people past the
-seats watch rather than leave the room, and the AI there leave. Nothing new travels: the
+Start Game keeps the start each person picked, whatever their team: the people on one
+start play for its leader's team, and Team Starts seats the rest around them. Where the
+picks would leave a team no start, a team that picked several gives up the one the fewest
+people picked, until every team has one: the players there move together to another of
+their team's starts, so people who share a start still share one. An AI keeps a start it
+shares only with its own team. Turning Teams Off keeps people who share a
+numbered start together. A map change keeps that group if the new map has
+the same numbered start. Each shared army leaves room for another opponent.
+Any players who no longer fit watch, and AI without a start leave.
+Anyone who comes to watch holds no start. Nothing new travels: the
 host's options carry each player's row and start as before, and a room of mixed versions
 cannot start. Online the lobby checks the map's starts against the bases the room needs,
 and the host's game checks the same count before it publishes and says the map is too
@@ -935,6 +957,30 @@ games that can watch it (`Vera-Watch-AI: 1`). Nothing new travels. A lobby from
 before this refuses to start it, and the host's game says the match could not start; an
 older game keeps its rule that someone plays, and a rollback does again.
 
+Offline Skirmish starts the same match (VERA's; gamemd's Skirmish page has no observer):
+the player's own Side list ends with Observer. An observing player holds no colour, start or
+team, and the page shows one more computer row, so the map seats a computer in each of its
+starts. Start Game asks for two computer players or more, not all on one team, and the
+match runs as a room's does until one AI, or one team of them, is left. The last setup
+(`SkirmishSetups.ini`, `Player=-3,...`) remembers that the player watched; the profile keeps
+the side and colour they last played. A single-player `spawn.ini` starts it too
+([external launches](spawn.md#spectators)).
+
+Bot modules can play the computers ([bot seats](rfcs/0001-wasm-extension-modules.md#6j-bot-seats)):
+a Skirmish computer row can pick a `.wasm` file from the Bots folder, and a launcher seats one with
+`spawn.ini`'s `[HouseBots]` ([external launches](spawn.md#bot-seats)), offline or in a network
+launch. The launch carries each seat's file name and SHA-256. Every game reads the file from its own
+Bots folder and refuses the match when the file is missing or differs, saying which seat and file.
+The bots' module slots and seat claims are part of the world state each network start compares, so
+games that seat different bots do not start together. A released game without bot seats does not
+read `[HouseBots]` and seats the game's own AI. Its start state differs from a newer game's, so a
+mixed match is refused at the start, and a rollback leaves bot seats unread again. No bytes travel.
+A launch file's `[Relay] Room` plays the room's `bot_seats` (the launch JSON names them only when
+there are some). v0.4.7 and older read no `[Relay] Room`: they play `spawn.ini`'s own seats with the
+game's AI, so the start refuses them as above. A build that reads rooms but has no bot seats refuses
+such a room file as invalid, and the launcher reports the failed start. No lobby or relay message changes. VERA's LAN and online room pages do not offer bot
+seats yet.
+
 A VERA room whose host leaves stays open when every game left in it said at sign-in that
 it can take over (`Vera-Host-Handover: 1`, sent by every game built with this): the
 lobby makes the player who has been in it longest its host and sends `host_changed`
@@ -950,6 +996,12 @@ way, through `room_reopened`. In a room with an older game in it, or a Quick Mat
 room, the guests receive `channel_left` when the host leaves. Released games already
 close the room on that event. Rolling the lobby back can also show the old generic
 refusal before the close. A lobby from before host handover closes every such room.
+
+A host's Auto-ready (docs/en/lobby-protocol.md "Auto-ready") rides in its options as
+`auto_ready`, sent only while it is off and only to a lobby that lists
+`auto_ready_option`; LAN rooms carry it the same way. Missing is on: a released game ignores
+the field and accepts by itself, and the lobby's start still needs every player's `ready`,
+so a mixed room starts the same way.
 
 In a VERA room before its start, the host and every guest can press Lobby to look round
 the public lobby while staying in the room, and Back to Room shows the room again
@@ -1041,24 +1093,24 @@ lobby's typed room data, not as these words, so the online wire is unchanged.
 
 ### Build check
 
-Two games play together only on one build: their `shell_network_setup::agreement::version()`,
-the package version and `VERA20K_NETWORK_BUILD` joined by `:`, must be equal. build.rs hashes
-into `VERA20K_NETWORK_BUILD` the files under `src/` and `services/relay-protocol/src`, the
-manifests, `Cargo.lock` and `build.rs`, by path and content with CRLF line endings counted as
-LF, and every enabled Cargo feature but the test groups, the browser's thread pool
-(`wasm-threads`) and the Android app library's `ui-fonts`, which do not change how the game
-plays (`network_build::add_features`): every other build has the fallback fonts whatever its
-features, and only the Android map-picture helper, which never plays, goes without
-([Android](android.md#hd-map-previews)). One
-commit built with the same features therefore matches on every platform, and any other
-difference keeps games apart: a default build (`dev-overlays`) never meets a
-`--no-default-features` release, APK or browser package, and a `--lan` browser package does
-not meet a `--network` one. A browser package built with `--threads` matches the same package
-built without it, and the desktop build with the package's other features
-(`--no-default-features --features wasm-net`), which is how a launcher seats desktop and
-browser players in one room. After a rollback to a build that counts `wasm-threads` and
-compares the build at a start, such a room is refused at its start. Earlier builds add `:0` and their Phobos, NPatch and NPBUG flags (`:0000`
-in a release), which the hash already covers; they are refused as any other build is.
+VERA Online compares the package version and `VERA20K_NETWORK_BUILD` joined by
+`:`. Matching version labels alone do not guarantee a match. The build script
+hashes the relative paths and contents under `src/` and
+`services/relay-protocol/src`, the manifests, `Cargo.lock`, `build.rs` and the
+release terrain identities. It treats CRLF and LF line endings alike.
+
+A standard desktop release (`--no-default-features`) and an online browser
+package built from the same source can play together. `network_build::add_features`
+counts every enabled feature except the test groups, the browser thread pool
+(`wasm-threads`), [Android fallback fonts](android.md#hd-map-previews) and,
+for an online browser build, `wasm`, `wasm-net` and `wasm-lan`. These last three
+select the web host and transports. WebRTC handles browser LAN traffic only.
+Both online browser packages use the same gateway and relay protocol.
+
+The offline browser package stays distinct. Development builds with
+`dev-overlays`, builds with different gameplay features and older builds
+with a different hash remain incompatible. Map, rules and startup agreement
+checks still apply.
 
 - LAN: the host denies a join from another build (reason 8), and the guest sees Request
   denied and "VERA20k build or enabled gameplay features differ." (`VERA:LanBuildDiffers`).
@@ -1085,10 +1137,13 @@ the guest's live OptionsClass (`0x005E4DE1`). `game_speed` supplies the setup tr
 stock body omits the speed, so neither value acquires a second wire owner.
 
 A network room plays its host's rules (`skirmish_launch::HostRules`): the host's
-Terrain Deformation box, [Superweapon Limit](superweapon-limit.md) and
-[Building Production Queue](phobos-building-queue.md). They open as the
+Terrain Deformation box, [Superweapon Limit](superweapon-limit.md),
+[Building Production Queue](phobos-building-queue.md) and
+[Fix Original Gameplay Bugs](original-bug-fixes.md). They open as the
 host's skirmish Game Options and Options page have them, and the host can change them in
-the room's Game Options. They travel with the host's options, online as
+the room's Game Options. The **VERA20K Pathfinding** checkbox applies to the whole room.
+Each room starts on VERA20K, independent of the last skirmish.
+These choices travel with the host's options, online as
 `launch.options.host_rules` ([lobby protocol](lobby-protocol.md)) and on LAN as
 `body.room.options.host_rules`. Every player's game, the host's too, plays
 them in place of its own from the next scenario (`ProcessAssets::use_personal_rules`).
@@ -1099,7 +1154,9 @@ replay the room's it recorded. A Quick Match room has none: the guest's game dro
 any its host sends, and the lobby refuses them there. A
 [campaign room](#multiplayer-campaign-rooms) plays none either, whatever its host's
 are (`MatchSession::network_personal_rules`). A launcher's network game
-(`tools/spawn`) has no host to share them, so each player plays their own, which its
+(`tools/spawn`) plays them too when its `[Relay] Room` names the online room it plays, with that
+room's official ruleset ([external launches](spawn.md#online-rooms)). Without one it has no host
+to share them, so each player plays their own, which its
 `ExpectedRulesDigest` compares, and the start barrier compares again; it plays
 without the Building Production Queue, which its probe leaves out too, so a player's
 Options page cannot keep a launch from starting. The Options page's Original AI is
@@ -1113,7 +1170,7 @@ launchers can ignore this field. The room's
 door, the native rules hash (LAN's join check, online the room's `ex_info`), leaves
 the switches out, while the rules
 digest compares the ones each game plays.
-The two checks also read different files, so they can disagree either way. The door
+For LAN rooms with shared INIs and online rooms with an official ruleset, the build check runs at the door and the effective rules check runs after synchronization. In rooms that retain the original INI admission check, the two checks read different files. The door
 (`rules::native_ini_hash`, `0x00679D90`/`0x00679ED0`/`0x00679EC0`, compared on LAN at
 `0x005E1711..0x005E174D` and online at `0x0079BB16..0x0079BBAE`) hashes the rules root,
 every mode's INI, CoopCampMD, AIMD and ARTMD whatever mode the room plays, but no
@@ -1124,12 +1181,11 @@ GetCRC's. The digest
 (`ProcessAssets::multiplayer_rules_digest`) covers only the mode played, and adds
 LANGRULE, the theater INIs (a mod's with its changed tiles, else the retail copies), the
 switches and a mod's other files.
-So a player whose only change is another mode's INI is refused at the join though the
-match would agree, and one whose mod's theater INI or tiles differ is let in and refused at
-the start. This is kept on purpose: the door is gamemd's admission check, which
-released games rely on. When the door
+A legacy admission check can refuse a player for a changed unused mode file.
+Official online rooms compare the pinned files after loading. The effective
+start comparison also covers the map and its required assets. When the door
 still refuses a join because the rules files differ, or the digest a start, each game
-says what it changes from the original game, its mod, `config.toml`'s INI roots, its
+says what it changes from the original game, its mod, `VERA.INI`'s INI roots, its
 Ares setting where it decides which game opens, changed game files, and a missing patch
 1.001 or retail archives that hold other rules, with what to do about those two
 (`agreement::original_game_changes`),
@@ -1157,6 +1213,24 @@ that carry it, says so and sends its options again with its other rules
 (`shell_network_setup::lobby_refused_newest_option`). A rollback of the game plays
 every room without it; a rollback of the lobby refuses it again, which the host's
 game handles the same way.
+[Fix Original Gameplay Bugs](original-bug-fixes.md) came next, as
+`host_rules.fix_original_bugs` (`true`, left out while off). Its rules data fixes and its
+`[General] FixOriginalBugs=yes` land in the scenario root, so the network rules digest
+covers it. An older guest cannot read options that carry it, and an older LAN guest is
+refused at the build check.
+
+Unit Rebalance came after that, as `host_rules.unit_rebalance` (`true`, left out while off).
+It merges optional unit balance tweaks onto unmodified retail unit/weapon sections in the
+scenario root (leaving custom mod and map overrides intact), so the network rules digest
+covers it. On refusal from an older lobby, the host drops `unit_rebalance` first and then
+`fix_original_bugs`, so a lobby that supports Retail can keep the selected pathfinder.
+
+Clearing **VERA20K Pathfinding** sends `host_rules.retail_pathfinding=true`. Every peer applies
+`[General] AStarCorridor=no` to the scenario root and includes the override in the
+rules digest. The room choice takes precedence over map and mode settings. Changing it
+clears guest readiness. Replays record the match choice. A lobby that refuses the
+option triggers a notice and a retry with VERA20K. Retail games do not count toward
+the ladder or survival scores. Quick Match uses VERA20K.
 
 [No Harvester Auto-Attack](no-harvester-auto-attack.md) is a match option beside
 Harvester Truce, not one of these rules: the host ticks it on the first page of the
@@ -1212,6 +1286,18 @@ play; a map or mode that changes the answer is compared at the loaded match's
 start. A mixed room with a build that has no NPatch setting is refused by the
 build check, and a rollback reads its old data-only answer.
 
+Phobos follows the same rule, with its launch setting as well as its data answer.
+The rules part is `settings.phobos` (Phobos plays in the startup rules), and
+`settings.ini.VERA.Phobos` carries the VERA.INI value a launcher copies. The part
+leaves `settings.phobos` out while Phobos is off, as for a game that had no
+switch; the agreed INI always names the setting. The startup changes header
+names `phobos: true` when the startup rules play it, and a mode or map that turns
+it on is named at the loaded match's start like Kratos. The answer itself comes
+from the same rules, mode and map every player loads, so one build reaches one
+answer without a new start field. A mixed room with a build that has no Phobos
+setting is refused by the build check, and a rollback reads its old data-only
+answer.
+
 [RA2 Mode](ra2-mode.md) (`[VERA] RA2Mode=` or `-ra2`) is not a room rule either: each
 game reads it at start, and it adds its own words to the rules digest
 (`ProcessAssets::multiplayer_rules_digest`) and `ra2: true` to the rules parts, so a
@@ -1264,9 +1350,11 @@ start, the game releases the watch grant with
 `unwatch` and shows the failure in the lobby. A watcher only reads the stream
 (relay README, "Watchers"). It loads the world as a returning player does, with no
 progress reports and nobody waiting for it, and then plays the stream's frames. Until
-it reaches the match's delayed present it runs them at speed, in passes of up to 50 ms
-a picture where a returning player's stop at 8 frames or 8 ms, says Catching up, and
-keeps its sounds off. It keeps every frame it has read rather than a returning player's
+it reaches the match's delayed present it catches up at full fast-forward speed: it
+pulls archive batches back-to-back as replies arrive within the relay's archive-pull
+budget, advances simulation ticks inline in passes of up to 200 ms per picture while
+deferring per-tick visual/audio/replay-hash overhead, says Catching up, and keeps its
+sounds off. It keeps every frame it has read rather than a returning player's
 64, so a long match is read to its end before the relay forgets it, 300 seconds after
 the end. It checks its world against the checksums all players reported
 alike and stops with the usual message when they differ.
@@ -1275,37 +1363,37 @@ A relay watcher has a separate connection entry in the session roster. The roste
 of playing sources still follows the admitted native nodes. Direct LAN observes
 through the classic Observer House, as do classic WOL and Skirmish. A connection
 watcher has no node, command source, or House and
-contributes no progress, readiness, or retry vote. It borrows a player's sight,
-sidebar, credits and sounds. Every House keeps its own fog in the shared world, so the watcher's map and
-radar show that House's, as the player sees them. Where only AI play, it stands in the
-first observer's seat (`live_service::followed_user`) and sees what that observer sees:
-the observer's sidebar and the whole map; Tab then has no player to follow and changes
-nothing. It sends nothing in that seat either
+contributes no progress, readiness, or retry vote. Every watched match starts in
+Observer Mode (`Simulation::observe`): it shows the observer's sidebar (each player's
+name, kills, units and money, and the time played on the credits counter), the whole
+map on the battlefield, and an active tactical radar. Where only AI play, it stands in
+the first observer's seat (`live_service::followed_user`) and sees the observer's
+sidebar and the whole map; Tab then has no human player to follow and stays in
+Observer Mode. It sends nothing in that seat either
 (`Simulation::install_watcher`): the
-followed player's records are another game's to it, so their Options opens nothing and
-their leaving ends the watch no more than it ends the other players' match. Tab follows
-the next player still in the match, in House order, also while a frame waits on the
+underlying player's records are another game's to it, so their Options opens nothing and
+their leaving ends the watch no more than it ends the other players' match. Tab cycles
+from Observer Mode through each player still in the match, in House order, and back to
+Observer Mode, also while a frame waits on the
 stream (`match_runtime::watching`): online the current House only chooses this game's
 view and result, so following rebuilds just the objects' owner and discovery bytes from
-the history every player's game keeps (`Simulation::follow_house`). After the last
-player, Tab shows the observer's sidebar as an observer in the room sees it: each
-player's name, kills, units and money, and the time played on the credits counter
-(`Simulation::observe`), with the whole map on the battlefield and the radar. The world
-keeps the last player's House for sounds and radar power. The next Tab follows the first player again, with their
-sight. A watcher gives no orders: its input is the camera (the arrow keys, the screen's
-edges, a right drag over the battlefield and a press on the radar), zoom, Tab and
-Escape, and it has no chat. Escape leaves at once; the returned transport's relay
-Leave ends the watcher's session. Defeat or departure of the followed player
-leaves the watch active. The shared elimination result leads to the score page
-and the online lobby. When every player's departure reaches the relay stream
+the history every player's game keeps (`Simulation::follow_house`), and every House
+keeps its own fog in the shared world so each player view shows that player's sight,
+sidebar, credits, radar, and sounds. After the last player, Tab returns to Observer Mode
+with the whole map and tactical radar again. A watcher gives no orders: its input is the
+camera (the arrow keys, the screen's edges, a right drag over the battlefield and a press
+on the radar), zoom, Tab and Escape, and it has no chat. Escape leaves at once; the
+returned transport's relay Leave ends the watcher's session. Defeat or departure of the
+followed player leaves the watch active. The shared elimination result leads to the score
+page and the online lobby. When every player's departure reaches the relay stream
 without that result, the watcher returns to the lobby with the match-ended line.
 The lobby renews a watcher's relay pass as it does a player's (`renew_watch`).
 
 A launcher's room watches the same way, outside the game's lobby: the launcher's lobby grants
 a watch ticket once the match plays and hands the game the spawn.ini of the match's source 0
 with that ticket in `[Relay]` ([external launches](spawn.md#watching)). Its world stands in
-source 0's seat, but the game starts on the observer's sidebar with the whole map (Tab follows the
-players as a lobby watcher's does), hears no House's verdict there, leaves without a score page
+source 0's seat, starts in Observer Mode with the whole map and radar (and Tab cycles
+through the players and back, just like a lobby watcher), hears no House's verdict there, leaves without a score page
 once the match is decided, reads the stream from its first frame, and renews its ticket by polling the launcher's match service with its watch token, which
 the service answers with `watch_renewed` and nothing else; it sends that service no command. A
 watcher whose connections hold every source of the match, rather than all but its own seat,
@@ -1358,15 +1446,19 @@ by the room agreement before either side can enter a continuation.
 
 ### Multiplayer Campaign rooms
 
-Choose an installed series and stage in the room’s mode and map controls. The
-host sets the difficulty and assigns a distinct role to every playing
-connection. Clients check the stage’s minimum and effective maximum player
-counts, then compile the same House bindings, rule policy and control grants.
-The effective maximum also respects the number of roles and the room
-capacity. With no roles, the map’s `[Basic] Player` supplies one playing House.
-The game numbers playing sources in canonical player-name order. Roles that
-share a House keep separate source numbers and grants. A watcher has no role
-and does not occupy a House. [Campaign authoring, local checks and setup](campaign-manifest.md)
+In a regular multiplayer room, choose another player's numbered start
+(marked `+`) to share their army and credits. This also works for both
+partners in Cooperative. Choosing the same country alone leaves two armies.
+
+The campaign picker lists installed game and mod campaigns alongside
+custom series. Choose the campaign, stage and difficulty. Without roles,
+all players control the House named by the map’s `[Basic] Player`. On stages
+with roles, the host can assign the same role to several players. They
+share the role’s House and grants. Every player keeps a separate command
+source, numbered in canonical player-name order. Empty seats and watchers
+get no command source. Clients check the stage limits, available roles and
+room capacity before building the same House bindings, rules and grants.
+[Campaign authoring, local checks and setup](campaign-manifest.md)
 
 #### Options and admission
 
@@ -1387,14 +1479,14 @@ The campaign room carries `series`, `stage`, `manifest_sha256`, `map_sha256`,
 `effective_map_digest`, `attempt`, `player_limit`, `difficulty`,
 `playing_sources` and `carry_over`. A playing row contains `player` and `role`.
 Players and watchers reconstruct from installed content. The manifest digest
-covers the exact `campaign.ini` bytes, the map digest covers the exact map
+covers the exact `campaign.ini` bytes or the mission list and routes built
+locally for an installed series. The map digest covers the exact map
 file, and the effective map digest covers the parsed map after INI includes.
 The launcher compares those proofs before admitting the start.
 
 Online, a campaign room needs a lobby that offers `campaign_rooms` (HostOptions
-`campaign` in [the lobby protocol](lobby-protocol.md)). VERA's lobby does not, so the
-game says there that online campaign rooms are unavailable. LAN remains available for
-the same installed series and matching builds.
+`campaign` in [the lobby protocol](lobby-protocol.md)). If the lobby does not advertise
+this feature, host on LAN with the same installed series and matching builds.
 
 #### Cutscenes and stage changes
 
@@ -1537,14 +1629,14 @@ App processes through the ordinary LAN service and gameplay frame boundary.
 They require isolated mutable copies of the retail game directory, each with a
 `.vera20k-lan-capture-root` containing `VERA20k isolated shell capture fixture`
 followed by a newline. Set each process's `RA2_DIR` to its own copy and keep its
-own `config.toml`.
+own `VERA.INI`.
 
 The single-process `lan-*` targets (listed in
 `src/app/diagnostics/shell_capture/movies/lan.rs`) enter Main Menu Network and the
 real BB/BC/BD handlers; declared service events stand in for the remote side:
 discovery, admission, host options, readiness, map reports and completion. They
 write LAN and MultiPlayer preferences, so give them an isolated `RA2_DIR` and a
-`[paths] settings_dir` outside it, never a player's profile. The WOL persona
+`[Paths] SettingsDir` outside it, never a player's profile. The WOL persona
 targets (`wolinfoMD.ini`) write into that settings directory only when it holds the
 same marker. The `lan-*-loading-first` targets stop at the network
 loading boundary, while `lan-host-abort-return` and `lan-guest-abort-return` go on
@@ -1644,12 +1736,11 @@ refuses every other online option: the host's match sets the rest. From the sett
 online lobby it waits, with only the game's own 5-second list poll, until the watch
 list shows a running match whose players include the host, then selects that row and
 presses Join. The grant, the map and the relay's stream must bring it into the match
-as a watcher with its followed player's sight, not the whole map. It records whether
+as a watcher in Observer Mode with the whole map revealed. It records whether
 the game was catching up and the frame where it reached the delayed present, then
 requires 300 more frames without a stop: a desync's "Scenarios do not match." or a lost
-relay's message fails it. It presses Tab until it is back on the player it started
-with, which must pass another player and the observer's sidebar; only the observer's
-sidebar may show the whole map. A right drag from the battlefield's middle must then
+relay's message fails it. It presses Tab until it is back on the observer's sidebar,
+which must pass at least two players; only the observer's sidebar may show the whole map. A right drag from the battlefield's middle must then
 move the view within 10 seconds (it turns left halfway, for a view already at the
 map's right edge), then Escape must return it to the online lobby, and it leaves for
 the Main Menu.

@@ -6,23 +6,22 @@
 
 use anyhow::Result;
 
-use crate::app::frontend::fullscreen_movie::MoviePlayer;
+use crate::app::frontend::frontend_owners::CampaignShellOwner;
 use crate::app::frontend::main_menu_shell_render::{self as main_menu, push_list_backing};
 use crate::app::frontend::menu_page_render::{
     FamilyFrame, FamilyPage, encode_family_page, family_art_ready, page_panel_state,
 };
-use crate::app::frontend::movies_page::MoviesPage;
 use crate::app::frontend::shell_art::ShellArt;
+use crate::app::frontend::shell_chrome::{ShellChromeOwner, ShellSlideKind};
+use crate::app::frontend::shell_cursor::ShellCursorContext;
 use crate::app::frontend::shell_layout;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::frontend::shell_pass::TexturedDraw;
-use crate::app::frontend::shell_transition::ShellSlideKind;
-use crate::app::frontend::state::FrontendState;
-use crate::app::match_runtime::state::MatchState;
+use crate::app::input::state::MatchInputState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
+use crate::app::presentation::state::MatchPresentationState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
-use crate::app::saved_games_page::SavedGamesPage;
 use crate::app::state::PlatformState;
 use crate::app::strings::Strings;
 use crate::render::batch::SpriteInstance;
@@ -35,18 +34,18 @@ use crate::render::shell_paint::{
 };
 use crate::ui::campaign_shell::{
     CAMPAIGN_LIST, CAMPAIGN_PAGE, CampaignLayout, CampaignMenu, CampaignShellState, DIFFICULTY_MAX,
-    EMBLEMS,
+    EMBLEMS, LOAD_BUTTON, ares_list,
 };
 use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::geom::ShellAlign;
 use crate::ui::shell::geom::{RectPx, ShellScale, centred_in_window};
+use crate::ui::shell::slide::ShellFrameWave;
+use crate::ui::single_player_shell::SinglePlayerShellState;
 use vera20k_gui::shell::trackbar::TrackbarRange;
 
 /// Frame counts of the emblems by slot; 0 where no emblem shows.
-pub(crate) fn emblem_frame_counts(campaign_art: &Option<CampaignShellArt>) -> [usize; 4] {
-    campaign_art
-        .as_ref()
-        .map_or([0; 4], |art| art.emblems.each_ref().map(Vec::len))
+pub fn emblem_frame_counts(campaign_art: Option<&CampaignShellArt>) -> [usize; 4] {
+    campaign_art.map_or([0; 4], |art| art.emblems.each_ref().map(Vec::len))
 }
 
 /// An emblem frame as its kind-4 static paints it in `window`, authored
@@ -123,7 +122,7 @@ fn push_slider(
 /// The dialog's own paint and the children it shows: on Ares's list, the
 /// list's backing in its `window`, with its scrollbar's when it shows one.
 fn campaign_sprites(
-    campaign: &Option<CampaignShellState>,
+    campaign: Option<&CampaignShellState>,
     art: &CampaignShellArt,
     layout: &CampaignLayout,
     children: bool,
@@ -153,7 +152,7 @@ fn campaign_sprites(
             PARENT_BACKGROUND_DEPTH,
         );
     }
-    let Some(campaign) = campaign.as_ref().filter(|_| children) else {
+    let Some(campaign) = campaign.filter(|_| children) else {
         return out;
     };
     push_slider(
@@ -183,14 +182,14 @@ fn campaign_sprites(
 }
 
 fn campaign_labels<'a>(
-    campaign: &'a Option<CampaignShellState>,
+    campaign: Option<&'a CampaignShellState>,
     process_assets: &'a ProcessAssets,
     strings: &'a Strings,
     layout: &CampaignLayout,
     children: bool,
     ra2_mode: bool,
 ) -> Vec<PaintLabel<'a>> {
-    let Some(campaign) = campaign.as_ref().filter(|_| children) else {
+    let Some(campaign) = campaign.filter(|_| children) else {
         return Vec::new();
     };
     let label = |key, rect, align| PaintLabel {
@@ -286,23 +285,38 @@ fn wide_grounds(
     grounds
 }
 
+/// Ares supplies the Play Mission label. If only the list settings are
+/// installed, use the same localized Start Game caption as the client catalog.
+fn play_mission_fallback(strings: &Strings, id: i32) -> Option<String> {
+    if id != i32::from(LOAD_BUTTON) || crate::i18n::show_string_keys() {
+        return None;
+    }
+    let table = strings.table()?;
+    let label = ares_list::PAGE.button(LOAD_BUTTON)?.csf_key;
+    if table.get(label).is_some() {
+        return None;
+    }
+    table.get("GUI:StartGame").map(str::to_owned)
+}
+
 /// Paint dialog `0x94`. Returns `false` when its art is missing.
-pub(crate) fn render_campaign_page<R>(
+pub fn render_campaign_page(
     platform: &mut PlatformState,
     renderer: &RendererState,
     shell_art: &mut ShellArt,
-    frontend: &mut FrontendState,
-    movie_player: &MoviePlayer<R>,
-    movies: &MoviesPage,
+    chrome: &mut ShellChromeOwner,
+    single_player_shell_state: &SinglePlayerShellState,
+    campaign_shell: &mut CampaignShellOwner,
+    exit_wave: Option<&ShellFrameWave>,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
+    input: &mut MatchInputState,
+    match_presentation: &MatchPresentationState,
+    cursor_ctx: ShellCursorContext,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
     strings: &Strings,
     settings: &RetailOptionsProfile,
-    saved_games: &SavedGamesPage,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
 ) -> Result<bool> {
@@ -314,44 +328,50 @@ pub(crate) fn render_campaign_page<R>(
             platform,
             renderer,
             shell_art,
-            frontend,
-            movie_player,
-            movies,
+            chrome,
+            campaign_shell,
+            exit_wave,
             dialogs,
             shell_layout,
-            match_state,
-            rules_source,
-            shell_rules,
+            input,
+            match_presentation,
+            cursor_ctx,
+            rules,
             strings,
-            settings,
-            saved_games,
             encoder,
             destination,
             rows,
         ));
     }
-    if !crate::app::App::ensure_campaign_art(renderer, frontend, shell_layout, process_assets) {
+    if !crate::app::shell_campaign::ensure_campaign_art(renderer, campaign_shell, shell_layout, process_assets) {
         return Ok(false);
     }
     let wide = shell_layout.wide();
     let layout = shell_layout::campaign_layout(&renderer.gpu, wide);
     let page = FamilyPage::Campaign;
-    let tree = page.tree(&renderer.gpu, frontend, dialogs, wide);
+    let tree = page.tree(
+        &renderer.gpu,
+        single_player_shell_state,
+        campaign_shell.state(),
+        dialogs,
+        wide,
+    );
+    let status_key = page.status_key(dialogs);
     let panel = page_panel_state(
         shell_art,
-        frontend,
+        chrome,
+        exit_wave,
         strings,
         ShellSlideKind::Campaign,
         true,
-        |_| page.status_key(dialogs),
+        status_key.as_deref(),
         layout.page.status_help,
+        None,
+        None,
     );
     // The teardown slide's repaint leaves every child blank.
     let children = !panel.leaving;
-    let art = frontend
-        .campaign_art
-        .as_ref()
-        .expect("ensured before render");
+    let art = campaign_shell.art().expect("ensured before render");
     let ra2_mode = crate::util::ra2_launch::enabled();
     let ra2_picture = if ra2_mode && layout.page.is_wide() {
         let background = layout.page.wide_content(RectPx::new(0, 0, 632, 568));
@@ -363,12 +383,14 @@ pub(crate) fn render_campaign_page<R>(
     let own_background = own_background(&layout, ra2_mode, ra2_picture.is_some());
     let title = CAMPAIGN_PAGE.title_key;
     let stock = CampaignMenu::Stock;
-    let menu = (frontend.campaign.as_ref()).map_or(&stock, CampaignShellState::menu);
+    let menu = campaign_shell.state().map_or(&stock, CampaignShellState::menu);
     let mut frame = FamilyFrame::new("Campaign Shell", layout.page(menu), panel, title).on(
         dialogs,
         page.dialog(),
         &tree,
     );
+    let text_of = |id| play_mission_fallback(strings, id);
+    frame.style.text_of = Some(&text_of);
     // Ares's list and its node, which the teardown slide leaves blank.
     let list = menu.list().filter(|_| children).and_then(|list| {
         let (gui, root) = frame.buttons?;
@@ -385,10 +407,18 @@ pub(crate) fn render_campaign_page<R>(
         false => WidePage::Campaign,
     };
     frame.wide = ra2_picture.or_else(|| {
-        main_menu::wide_still_draws(renderer, shell_art, frontend, layout.page(menu), picture)
+        main_menu::wide_still_draws(
+            renderer,
+            shell_art,
+            campaign_shell
+                .art()
+                .and_then(|art| art.wide_background.as_ref()),
+            layout.page(menu),
+            picture,
+        )
     });
     frame.labels = campaign_labels(
-        &frontend.campaign,
+        campaign_shell.state(),
         process_assets,
         strings,
         &layout,
@@ -409,7 +439,7 @@ pub(crate) fn render_campaign_page<R>(
     frame.under.push(TexturedDraw {
         texture: &art.texture,
         instances: campaign_sprites(
-            &frontend.campaign,
+            campaign_shell.state(),
             art,
             &layout,
             children,
@@ -449,11 +479,7 @@ pub(crate) fn render_campaign_page<R>(
             &renderer.bit_font,
             shell_art,
             dialogs,
-            crate::app::shell_rules::active_rules(
-                rules_source,
-                shell_rules,
-                &match_state.sim_runtime,
-            ),
+            rules,
             strings,
             gui,
             root,
@@ -466,17 +492,13 @@ pub(crate) fn render_campaign_page<R>(
         platform,
         renderer,
         shell_art,
-        frontend,
-        movie_player,
-        movies,
+        chrome,
         dialogs,
-        shell_layout,
-        match_state,
-        rules_source,
-        shell_rules,
+        input,
+        match_presentation,
+        cursor_ctx,
+        rules,
         strings,
-        settings,
-        saved_games,
         encoder,
         destination,
         frame,
@@ -486,21 +508,20 @@ pub(crate) fn render_campaign_page<R>(
 
 /// Launcher mission catalogs use the same list, trackbar, buttons and panel
 /// art as the other family pages. The chapter and group follow the selected row.
-fn render_catalog<R>(
+fn render_catalog(
     platform: &mut PlatformState,
     renderer: &RendererState,
     shell_art: &ShellArt,
-    frontend: &mut FrontendState,
-    movie_player: &MoviePlayer<R>,
-    movies: &MoviesPage,
+    chrome: &mut ShellChromeOwner,
+    campaign_shell: &CampaignShellOwner,
+    exit_wave: Option<&ShellFrameWave>,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
-    match_state: &mut MatchState,
-    rules_source: crate::app::shell_rules::RulesSource,
-    shell_rules: &crate::app::shell_rules::ShellRules,
+    input: &mut MatchInputState,
+    match_presentation: &MatchPresentationState,
+    cursor_ctx: ShellCursorContext,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     strings: &Strings,
-    settings: &RetailOptionsProfile,
-    saved_games: &SavedGamesPage,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
     rows: &[crate::assets::client_install::ClientCampaign],
@@ -508,21 +529,25 @@ fn render_catalog<R>(
     use crate::app::frontend::movies_credits_render::family_list_view;
     use crate::app::frontend::skirmish_shell_render::gui_paint::{GuiStyle, paint_gui_ids_into};
     use crate::ui::campaign_shell::{CAMPAIGN_DIALOG, DIFFICULTY_SLIDER, catalog};
-    let Some(campaign) = frontend.campaign.as_ref() else {
+    let Some(campaign) = campaign_shell.state() else {
         return false;
     };
     let difficulty = campaign.difficulty();
     let difficulty_key = campaign.difficulty_label_key();
     let layout = shell_layout::campaign_catalog_layout(&renderer.gpu, shell_layout.wide());
     catalog::sync(dialogs, &layout, rows, difficulty);
+    let status_key = FamilyPage::Campaign.status_key(dialogs);
     let panel = page_panel_state(
         shell_art,
-        frontend,
+        chrome,
+        exit_wave,
         strings,
         ShellSlideKind::Campaign,
         true,
-        |_| FamilyPage::Campaign.status_key(dialogs),
+        status_key.as_deref(),
         layout.page.status_help,
+        None,
+        None,
     );
     let leaving = panel.leaving;
     let mut frame = FamilyFrame::new(
@@ -536,7 +561,9 @@ fn render_catalog<R>(
     frame.wide = main_menu::wide_still_draws(
         renderer,
         shell_art,
-        frontend,
+        campaign_shell
+            .art()
+            .and_then(|art| art.wide_background.as_ref()),
         &layout.page,
         WidePage::Campaign,
     );
@@ -630,11 +657,7 @@ fn render_catalog<R>(
             &renderer.bit_font,
             shell_art,
             dialogs,
-            crate::app::shell_rules::active_rules(
-                rules_source,
-                shell_rules,
-                &match_state.sim_runtime,
-            ),
+            rules,
             strings,
             gui,
             root,
@@ -652,17 +675,13 @@ fn render_catalog<R>(
         platform,
         renderer,
         shell_art,
-        frontend,
-        movie_player,
-        movies,
+        chrome,
         dialogs,
-        shell_layout,
-        match_state,
-        rules_source,
-        shell_rules,
+        input,
+        match_presentation,
+        cursor_ctx,
+        rules,
         strings,
-        settings,
-        saved_games,
         encoder,
         destination,
         frame,
@@ -670,7 +689,7 @@ fn render_catalog<R>(
     true
 }
 
-#[cfg(all(test, tests_app_frontend))]
+#[cfg(all(test, tests_app_frontend_render))]
 mod tests {
     use super::*;
     use crate::assets::asset_manager::MediaArchiveMode;
@@ -690,6 +709,22 @@ mod tests {
     }
 
     #[test]
+    fn play_mission_falls_back_only_when_the_mod_has_no_label() {
+        use crate::assets::csf_file::test_csf;
+
+        let load = i32::from(LOAD_BUTTON);
+        let mut table = test_csf(&[("GUI:StartGame", "Spiel starten")]);
+        let stock = Strings::new(Some(table.clone()));
+        assert_eq!(
+            play_mission_fallback(&stock, load).as_deref(),
+            Some("Spiel starten")
+        );
+        table.set_override("GUI:PlayMission", "Mission spielen");
+        let custom = Strings::new(Some(table));
+        assert_eq!(play_mission_fallback(&custom, load), None);
+    }
+
+    #[test]
     fn campaign_labels_follow_the_launch_mode() {
         let menu = crate::ui::campaign_shell::CampaignMenu::Stock;
         let campaign = Some(CampaignShellState::open(1, menu));
@@ -697,8 +732,8 @@ mod tests {
         let strings = Strings::new(None);
 
         let layout = crate::ui::campaign_shell::compute_layout(800, 600);
-        let ra2_labels = campaign_labels(&campaign, &assets, &strings, &layout, true, true);
-        let yr_labels = campaign_labels(&campaign, &assets, &strings, &layout, true, false);
+        let ra2_labels = campaign_labels(campaign.as_ref(), &assets, &strings, &layout, true, true);
+        let yr_labels = campaign_labels(campaign.as_ref(), &assets, &strings, &layout, true, false);
 
         assert_eq!(
             ra2_labels

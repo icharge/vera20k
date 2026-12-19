@@ -13,25 +13,14 @@ use crate::map::cell_index::NativeCellIdentity;
 use crate::map::resolved_terrain::NativeCellQuery;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ini_value::crt_atoi;
-use crate::sim::anim_class::AnimStore;
-use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
-use crate::sim::particles::ParticleSystemStore;
-use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::smudge_grid::SmudgeGrid;
-use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::timer::CdTimer;
-use crate::sim::voxel_anim::VoxelAnimStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::DeferredDeleteQueue;
-use crate::sim::world::LogicVector;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
-use crate::sim::world::SpotlightStore;
-use crate::sim::world::classify_object;
 use std::collections::BTreeSet;
 
 /// Validate this owner's retained identities before the restore coordinator
@@ -41,25 +30,16 @@ use std::collections::BTreeSet;
 /// `ares` is the loading game's `RuleSet::ares_form`, which decides the
 /// Tag flags a registration is checked against.
 pub(crate) fn validate_restored_trigger_runtime(
-    logic: &LogicVector,
-    entities: &EntityStore,
-    anims: &AnimStore,
-    voxel_anims: &VoxelAnimStore,
-    spotlights: &SpotlightStore,
-    particle_systems: &ParticleSystemStore,
+    objects: &crate::sim::world::object_lookup::ObjectStores<'_>,
     pending_delete: &DeferredDeleteQueue,
-    terrain_objects: &TerrainObjectStore,
-    projectiles: &ProjectileStore,
-    waves: &WaveStore,
-    teams: &crate::sim::team_script_vm::TeamScriptVm,
+    teams: &dyn crate::sim::teams::TeamRoster,
     houses: &Houses,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     triggers: &crate::sim::trigger_runtime::TriggerRuntime,
     ares: bool,
 ) -> Result<(), String> {
     let runtime = triggers;
-    let definitions = &runtime.definitions;
+    let definitions = runtime.tables();
     runtime.module.validate()?;
     if definitions.team_tags.len() != definitions.team_types.len()
         || definitions
@@ -222,20 +202,7 @@ pub(crate) fn validate_restored_trigger_runtime(
             return Err(format!("{attachment:?} references unresolved Tag {index}"));
         }
         let resolves = match attachment {
-            TagAttachment::Object(id) => classify_object(
-                logic,
-                entities,
-                anims,
-                voxel_anims,
-                spotlights,
-                particle_systems,
-                terrain_objects,
-                projectiles,
-                waves,
-                smudge_grid,
-                id,
-            )
-            .is_some(),
+            TagAttachment::Object(id) => objects.get(id).is_some(),
             TagAttachment::Team(id) => teams.team(id).is_some(),
         };
         if !resolves {
@@ -283,10 +250,10 @@ impl Simulation {
         &mut self,
         registry: &crate::rules::team_ai_ini::TeamAiIniRegistry,
         rules: &crate::rules::ruleset::RuleSet,
-    ) -> Vec<crate::sim::team_script_vm::TeamAiInstallDiagnostic> {
+    ) -> Vec<crate::sim::teams::TeamAiInstallDiagnostic> {
         install_team_ai_registry(
             &mut self.interner,
-            &mut self.team_script_vm,
+            &mut *self.team_script_vm,
             &mut self.trigger_runtime,
             registry,
             rules,
@@ -307,26 +274,27 @@ impl Simulation {
 /// (`nOwnerMode` stays 0) or condition object (null) did not resolve.
 pub fn install_team_ai_registry(
     interner: &mut StringInterner,
-    teams: &mut crate::sim::team_script_vm::TeamScriptVm,
+    teams: &mut dyn crate::sim::teams::TeamRoster,
     triggers: &mut crate::sim::trigger_runtime::TriggerRuntime,
     registry: &crate::rules::team_ai_ini::TeamAiIniRegistry,
     rules: &crate::rules::ruleset::RuleSet,
-) -> Vec<crate::sim::team_script_vm::TeamAiInstallDiagnostic> {
+) -> Vec<crate::sim::teams::TeamAiInstallDiagnostic> {
     // Cold callers stage the same physical Team prefix. Ordinary loaders
     // already prepared the map and its action-created identities; never
     // replay those reads or replace that tail during AI installation.
     let staged = (!triggers.definitions_prepared).then(|| RuntimeDefinitions::read_teams(registry));
-    let definitions = staged.as_ref().unwrap_or(&triggers.definitions);
-    let (vm, diagnostics) = crate::sim::team_script_vm::TeamScriptVm::from_prepared_ini_registry(
-        registry,
-        definitions,
-        &mut *interner,
-        rules,
-    );
+    let definitions = staged.as_ref().unwrap_or(triggers.tables());
+    let (team_definitions, diagnostics) =
+        crate::sim::teams::TeamDefinitions::from_prepared_ini_registry(
+            registry,
+            definitions,
+            &mut *interner,
+            rules,
+        );
+    teams.install_definitions(team_definitions);
     if let Some(definitions) = staged {
-        triggers.definitions = definitions;
+        triggers.definitions = definitions.into();
     }
-    *teams = vm;
     for diagnostic in &diagnostics {
         log::warn!("Team AI install diagnostic: {diagnostic:?}");
     }
@@ -434,14 +402,16 @@ pub fn initialize_trigger_definitions(
         }
     }
     *triggers = TriggerRuntime {
-        definitions,
+        definitions: definitions.into(),
         definitions_prepared: true,
         locals_set,
         ..TriggerRuntime::default()
     };
 }
 
-pub(crate) fn trigger_difficulty(
+/// The difficulty triggers admit by: the player's campaign difficulty,
+/// Normal (1) outside a campaign.
+pub fn trigger_difficulty(
     session: &ScenarioSession,
     triggers: &crate::sim::trigger_runtime::TriggerRuntime,
 ) -> i32 {
@@ -479,6 +449,7 @@ pub(super) fn construct_trigger_tag(
     triggers: &mut crate::sim::trigger_runtime::TriggerRuntime,
     type_index: usize,
 ) -> usize {
+    triggers.ensure_indexes();
     //6E4DE0/725FA0 call Abstract410170, whose ID remains-1: no
     // Create_ID410230 call and no Scenario numeric-ID draw occurs here.
     let tag_index = triggers.tags.len();
@@ -490,13 +461,29 @@ pub(super) fn construct_trigger_tag(
         pending: false,
         dispatch_guard: false,
     }));
+    triggers.indexes.tag_attachments.push(Vec::new());
     triggers.tag_order.push(tag_index);
-    let mut next = triggers.definitions.tag_types[type_index].trigger;
-    let mut visited = BTreeSet::new();
+    let mut next = triggers.tables().tag_types[type_index].trigger;
+    let mut first_visited: Option<usize> = None;
+    let mut visited_overflow: Option<BTreeSet<usize>> = None;
     let difficulty = trigger_difficulty(session, &*triggers);
     while let Some(type_index) = next {
-        if !visited.insert(type_index) {
-            break;
+        match first_visited {
+            None => first_visited = Some(type_index),
+            Some(first) if visited_overflow.is_none() => {
+                if first == type_index {
+                    break;
+                }
+                let mut set = BTreeSet::new();
+                set.insert(first);
+                set.insert(type_index);
+                visited_overflow = Some(set);
+            }
+            Some(_) => {
+                if !visited_overflow.as_mut().unwrap().insert(type_index) {
+                    break;
+                }
+            }
         }
         let index = triggers.triggers.len();
         triggers.triggers.push(Some(LiveTrigger {
@@ -507,10 +494,11 @@ pub(super) fn construct_trigger_tag(
             enabled: true,
             pending: false,
         }));
+        triggers.indexes.trigger_parent_tag.push(Some(tag_index));
         triggers.trigger_order.push(index);
         // Reset726400 runs BEFORE enabled/difficulty admission.
         Simulation::reset_trigger_timers(session, &mut *rng, &mut *triggers, index);
-        let typ = &triggers.definitions.trigger_types[type_index];
+        let typ = &triggers.tables().trigger_types[type_index];
         let enabled = typ.enabled && typ.admits_difficulty(difficulty);
         next = typ.linked;
         triggers.triggers[index]
@@ -551,12 +539,14 @@ impl Simulation {
             return;
         };
         let type_index = trigger.type_index;
-        let event_count = trigger_runtime.definitions.trigger_types[type_index]
+        let event_count = trigger_runtime.tables().trigger_types[type_index]
             .events
             .len();
         for ordinal in 0..event_count {
-            let event =
-                &trigger_runtime.definitions.trigger_types[type_index].events[ordinal].condition;
+            let event = &trigger_runtime
+                .definitions
+                .event(type_index, ordinal)
+                .condition;
             let duration = match event.kind {
                 13 => event.value.wrapping_mul(LOGICAL_FRAMES_PER_SECOND),
                 51 => {
@@ -580,7 +570,7 @@ impl Simulation {
 /// Native4AD1B3 ordered CellTags reader. Run after Cell storage is installed
 /// and before authored Techno attachments/Fill. Reads through shared INI
 /// readers; registry/instance order is never taken from a HashMap scan.
-pub(crate) fn install_authored_cell_trigger_tags(
+pub fn install_authored_cell_trigger_tags(
     session: &ScenarioSession,
     rng: &mut SimRng,
     resolved_terrain: &Option<ResolvedTerrainGrid>,
@@ -597,7 +587,7 @@ pub(crate) fn install_authored_cell_trigger_tags(
             continue;
         };
         //4AD20C resolves the allocating TagType factory before admission.
-        let Some(type_index) = triggers.definitions.tag_type(name) else {
+        let Some(type_index) = triggers.definitions.change(|tables| tables.tag_type(name)) else {
             continue;
         };
         let packed = crt_atoi(key);
@@ -648,8 +638,8 @@ pub fn classify_map_triggers(
         return;
     }
     let ares = rules.ares_form();
-    for type_index in 0..triggers.definitions.tag_types.len() {
-        let flags = triggers.definitions.classification(type_index, ares);
+    for type_index in 0..triggers.tables().tag_types.len() {
+        let flags = triggers.tables().classification(type_index, ares);
         if flags & 4 != 0 {
             let tag = shared_trigger_tag(session, rng, triggers, type_index);
             triggers.map_tags.push(tag);
@@ -660,9 +650,9 @@ pub fn classify_map_triggers(
         }
         if flags & 8 != 0 {
             let tag = shared_trigger_tag(session, rng, triggers, type_index);
-            let owner = triggers.definitions.tag_types[type_index]
+            let owner = triggers.tables().tag_types[type_index]
                 .trigger
-                .and_then(|t| triggers.definitions.trigger_types[t].owner.as_deref());
+                .and_then(|t| triggers.tables().trigger_types[t].owner.as_deref());
             if let Some(house) = resolve_trigger_house(interner, &*houses, owner, rules) {
                 triggers.house_tags.entry(house).or_default().push(tag);
             }
@@ -670,13 +660,13 @@ pub fn classify_map_triggers(
     }
     // Fill684EC3 counts each AllowWin TagType after registration, even
     // disabled ones. It counts definition families, not attached refs.
-    for type_index in 0..triggers.definitions.tag_types.len() {
-        if !triggers.definitions.has_action(type_index, 15) {
+    for type_index in 0..triggers.tables().tag_types.len() {
+        if !triggers.tables().has_action(type_index, 15) {
             continue;
         }
-        let owner = triggers.definitions.tag_types[type_index]
+        let owner = triggers.tables().tag_types[type_index]
             .trigger
-            .and_then(|t| triggers.definitions.trigger_types[t].owner.as_deref());
+            .and_then(|t| triggers.tables().trigger_types[t].owner.as_deref());
         if let Some(house) = resolve_trigger_house(interner, &*houses, owner, rules)
             && let Some(house) = houses.get_mut(&house)
         {
@@ -698,20 +688,19 @@ impl Simulation {
     }
 
     /// Object+34 nonnull gate; dispatch itself owns Tag liveness.
-    #[cfg(test)]
-    pub(crate) fn object_has_trigger_tag(&self, object: u64) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn object_has_trigger_tag(&self, object: u64) -> bool {
         object_has_trigger_tag(&self.trigger_runtime, object)
     }
 }
 
 /// Object+34 nonnull gate; dispatch itself owns Tag liveness.
-pub(crate) fn object_has_trigger_tag(
+#[inline]
+pub fn object_has_trigger_tag(
     triggers: &crate::sim::trigger_runtime::TriggerRuntime,
     object: u64,
 ) -> bool {
-    triggers
-        .attachments
-        .contains_key(&TagAttachment::Object(object))
+    triggers.object_tag(object).is_some()
 }
 
 /// Object5F5B50 attachment funnel. An absent/null authored reference clears
@@ -724,7 +713,7 @@ pub(crate) fn attach_object_trigger_tag(
     name: Option<&str>,
 ) {
     let type_index = name.and_then(|name| {
-        triggers.definitions.tag_types.iter().position(|typ| {
+        triggers.tables().tag_types.iter().position(|typ| {
             typ.id.eq_ignore_ascii_case(name) || typ.name.eq_ignore_ascii_case(name)
         })
     });
@@ -735,7 +724,7 @@ pub(crate) fn attach_object_trigger_tag(
 /// Team constructor6E8D76..6E8D99 allocates an independent Tag rather
 /// than sharing the map TagType instance. Team+70 itself is uncounted;
 /// members enter the ordinary Object5F5B50 reference-count funnel.
-pub(crate) fn attach_team_trigger_tag(
+pub fn attach_team_trigger_tag(
     interner: &StringInterner,
     session: &ScenarioSession,
     rng: &mut SimRng,
@@ -743,13 +732,46 @@ pub(crate) fn attach_team_trigger_tag(
     team: u64,
     team_type: crate::sim::intern::InternedId,
 ) {
-    let definitions = &triggers.definitions;
-    let name = interner.resolve(team_type);
-    let type_index = definitions
-        .team_types
-        .iter()
-        .position(|id| id.eq_ignore_ascii_case(name))
-        .and_then(|index| definitions.team_tags[index]);
+    let team_types_len = triggers.tables().team_types.len();
+    if triggers.indexes.team_type_tag_cache.0 != team_types_len {
+        triggers.indexes.team_type_tag_cache.0 = team_types_len;
+        triggers.indexes.team_type_tag_cache.1.clear();
+    }
+    let type_index = if let Some(&cached) = triggers.indexes.team_type_tag_cache.1.get(&team_type) {
+        cached
+    } else {
+        if triggers.indexes.team_type_tag_by_name.0 != team_types_len {
+            let built = {
+                // The linear scan took the first ASCII-case-insensitive match;
+                // keep that order when building the transient name index.
+                let definitions = triggers.tables();
+                let mut by_name = crate::util::lookup_hash::LookupMap::default();
+                for (index, id) in definitions.team_types.iter().enumerate() {
+                    let key = id.to_ascii_lowercase();
+                    by_name
+                        .entry(key)
+                        .or_insert(definitions.team_tags.get(index).copied().flatten());
+                }
+                by_name
+            };
+            triggers.indexes.team_type_tag_by_name = (team_types_len, built);
+        }
+        let name = interner.resolve(team_type);
+        let key = name.to_ascii_lowercase();
+        let resolved = triggers
+            .indexes
+            .team_type_tag_by_name
+            .1
+            .get(&key)
+            .copied()
+            .flatten();
+        triggers
+            .indexes
+            .team_type_tag_cache
+            .1
+            .insert(team_type, resolved);
+        resolved
+    };
     let tag = type_index.map(|typ| construct_trigger_tag(session, rng, triggers, typ));
     triggers.replace_trigger_tag_attachment(TagAttachment::Team(team), tag);
 }
@@ -757,12 +779,12 @@ pub(crate) fn attach_team_trigger_tag(
 impl Simulation {
     /// Destructor6E8E75..6E8EAB follows member removal. Only a zero-reference
     /// Tag is queued, then the direct Team pointer is cleared without a draw.
-    pub(crate) fn clear_team_trigger_tag(
+    pub fn clear_team_trigger_tag(
         substrate: &mut ObjectSubstrate,
         trigger_runtime: &mut TriggerRuntime,
         team: u64,
     ) {
-        if let Some(&tag) = trigger_runtime.attachments.get(&TagAttachment::Team(team))
+        if let Some(tag) = trigger_runtime.team_tag(team)
             && trigger_runtime.tag(tag).is_some_and(|tag| tag.refs == 0)
         {
             Self::mark_live_tag_for_delete(substrate, trigger_runtime, tag);
@@ -842,16 +864,16 @@ pub(crate) fn delete_live_tag(
     // Active-start destructor6E4F60 searches AFTER detach:
     // Find=-1 therefore still decrements the signed cursor.
     let flags = trigger_runtime
-        .definitions
+        .tables()
         .classification(typ, rules.ares_form());
     trigger_runtime.adjust_tag_destructor_cursors(flags, game_state, started);
-    if (game_state as u8) != 0 && started && trigger_runtime.definitions.has_action(typ, 15) {
+    if (game_state as u8) != 0 && started && trigger_runtime.tables().has_action(typ, 15) {
         // Destructor uses the live reversed-chain head's owner.
         let owner = triggers
             .first()
             .and_then(|&t| trigger_runtime.trigger(t))
             .and_then(|t| {
-                trigger_runtime.definitions.trigger_types[t.type_index]
+                trigger_runtime.tables().trigger_types[t.type_index]
                     .owner
                     .as_deref()
             });
@@ -862,10 +884,43 @@ pub(crate) fn delete_live_tag(
         }
     }
     for trigger in triggers {
+        if trigger_runtime.indexes.ready
+            && let Some(slot) = trigger_runtime.indexes.trigger_parent_tag.get_mut(trigger)
+        {
+            *slot = None;
+        }
         pending_delete.queue_trigger(trigger);
     }
-    trigger_runtime.tag_order.retain(|&t| t != index);
+    if let Ok(pos) = trigger_runtime.tag_order.binary_search(&index) {
+        trigger_runtime.tag_order.remove(pos);
+    } else {
+        trigger_runtime.tag_order.retain(|&t| t != index);
+    }
     trigger_runtime.tags[index] = None;
     #[cfg(any(test, feature = "test-support"))]
     trigger_runtime.freed_trace.push("tag");
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Simulation {
+    /// The live Tag of TagType `type_index` the world shares, constructed
+    /// on first ask ([`shared_trigger_tag`]).
+    pub fn shared_trigger_tag_for_test(&mut self, type_index: usize) -> usize {
+        shared_trigger_tag(
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.trigger_runtime,
+            type_index,
+        )
+    }
+
+    /// A new live Tag of TagType `type_index` ([`construct_trigger_tag`]).
+    pub fn construct_trigger_tag_for_test(&mut self, type_index: usize) -> usize {
+        construct_trigger_tag(
+            &self.session,
+            &mut self.scenario_rng,
+            &mut self.trigger_runtime,
+            type_index,
+        )
+    }
 }

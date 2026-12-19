@@ -6,7 +6,7 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::components::NavTargetRef;
 use crate::sim::mission::MissionType;
 use crate::sim::movement::ground_pose::object_center_xy;
-use crate::sim::world::edge_cell::Edge;
+use crate::sim::world::edge_cell::{Edge, pick_retreat_edge_cell};
 use crate::sim::world::{FrameEffects, Simulation, entity_object_type};
 
 pub(crate) fn mission_retreat(
@@ -21,7 +21,13 @@ pub(crate) fn mission_retreat(
         .get(id)
         .expect("live Foot mission receiver");
     let has_destination = actor.navigation.nav_com().is_some();
-    let next_state = match actor.mission.handler_state() {
+    let next_state = match sim
+        .substrate
+        .entities
+        .mission(id)
+        .expect("live Foot mission receiver")
+        .handler_state()
+    {
         0 => {
             if !has_destination
                 && let Some(object) = entity_object_type(&sim.interner, actor, rules)
@@ -44,10 +50,22 @@ pub(crate) fn mission_retreat(
                             .waypoint_cell(sim.team_script_vm.team_type_waypoint(team.id))
                     })
                     .filter(|&cell| cell != (0, 0));
+                let bounds = sim.playfield_bounds();
+                let mut pick_edge = |reference| {
+                    pick_retreat_edge_cell(
+                        bounds,
+                        &sim.map,
+                        &sim.substrate,
+                        &mut sim.scenario_rng,
+                        edge,
+                        reference,
+                        speed,
+                    )
+                };
                 let destination = team_origin
-                    .and_then(|origin| sim.pick_retreat_edge_cell(edge, origin, speed))
+                    .and_then(&mut pick_edge)
                     .filter(|&cell| cell != (0, 0))
-                    .or_else(|| sim.pick_retreat_edge_cell(edge, current, speed));
+                    .or_else(|| pick_edge(current));
                 if let Some((rx, ry)) = destination
                     && let Some(terrain) = sim.map.resolved_terrain.as_ref()
                 {
@@ -69,9 +87,9 @@ pub(crate) fn mission_retreat(
         _ => None,
     };
     if let Some(state) = next_state
-        && let Some(actor) = sim.substrate.entities.get_mut(id)
+        && let Some(mission) = sim.substrate.entities.mission_mut(id)
     {
-        actor.mission.set_handler_state(state);
+        mission.set_handler_state(state);
     }
     Simulation::mission_rate_epilogue_for(
         &mut sim.scenario_rng,
@@ -116,7 +134,7 @@ mod tests {
             ..Default::default()
         };
         let mut sim = Simulation::from_descriptor(&descriptor);
-        *sim.native_unique_ids =
+        sim.native_unique_ids =
             Some(crate::sim::native_identity::NativeUniqueIdCursor::for_synthetic_simulation());
         populate_staged_fixture(
             &mut sim,
@@ -163,9 +181,10 @@ mod tests {
                 .values()
                 .find(|actor| actor.category() == category)
                 .expect("placed Foot");
-            assert_eq!(actor.mission.current().known(), Some(MissionType::Retreat));
-            assert_eq!(actor.mission.handler_state(), 1);
-            let timer: MissionDispatchTimer = actor.mission.dispatch_timer();
+            let mission = sim.substrate.entities.mission(actor.stable_id()).unwrap();
+            assert_eq!(mission.current().known(), Some(MissionType::Retreat));
+            assert_eq!(mission.handler_state(), 1);
+            let timer: MissionDispatchTimer = mission.dispatch_timer();
             assert_eq!(timer.start_frame(), before as i32);
             assert!((90..=92).contains(&timer.delay()));
             assert!(matches!(
@@ -182,7 +201,7 @@ mod tests {
         let sim = &mut runtime.simulation;
         // Isolate the land and occupancy gates as in the supplied-cell
         // native controls. The first north pair admits only foot traffic.
-        *sim.map.zone_grid = None;
+        sim.map.zone_grid = None;
         let entry = sim
             .map
             .resolved_terrain

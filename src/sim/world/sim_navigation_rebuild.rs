@@ -14,7 +14,6 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::terrain_speed;
 use crate::sim::pathfinding::zone_incremental::ZoneRepairKind;
 
-use super::ObjectKind;
 use super::Simulation;
 use super::SimulationWallRuntimeHost;
 use super::navigation;
@@ -28,13 +27,8 @@ use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
-use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
-use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
-use crate::sim::world::ObjectSubstrate;
-use crate::sim::world::lifecycle::classify_object;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::sim_construction::resolve_rule_animation_lists;
 
@@ -45,7 +39,7 @@ use crate::sim::world::sim_construction::resolve_rule_animation_lists;
 /// Frame-end structure publication reconciles the union of this set and
 /// the current one, skipping cells already current.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct StructureNavigationCells(BTreeSet<(u16, u16)>);
+pub struct StructureNavigationCells(BTreeSet<(u16, u16)>);
 
 impl StructureNavigationCells {
     /// A full navigation rebuild's cells.
@@ -81,18 +75,23 @@ impl Simulation {
     /// the original simulation. Cache fields were `#[serde(skip)]`'d and are at
     /// their Default values after deserialization. The caller must first run
     /// `restore_after_snapshot_load`, which resolves stable-ID references and
-    /// rebuilds registry, LogicVector-membership, and CellClass-list caches.
+    /// rebinds turn kinds and restores the cell lists.
     ///
     /// Overlay, bridge, and navigation authority are restored separately by
     /// `restore_map_authority_after_snapshot_load` once rules and the overlay
     /// registry are bound. Rule animation lists are re-interned from names:
     /// an outgoing simulation's numeric IDs do not belong to this saved world.
-    pub(crate) fn rebuild_caches_after_load(
+    /// The Phobos limbo hooks are on again only if the saved rules play Phobos.
+    pub fn rebuild_caches_after_load(
         &mut self,
         resolved_terrain: ResolvedTerrainGrid,
         terrain_speed_config: terrain_speed::TerrainSpeedConfig,
         rules: &RuleSet,
     ) {
+        crate::sim::house_tracking::settle_phobos_limbo_control(
+            &mut self.substrate.phobos_limbo_control,
+            rules.phobos(),
+        );
         rebuild_caches_after_load(
             &mut self.interner,
             &self.terrain_objects,
@@ -115,13 +114,13 @@ impl Simulation {
 /// the original simulation. Cache fields were `#[serde(skip)]`'d and are at
 /// their Default values after deserialization. The caller must first run
 /// `restore_after_snapshot_load`, which resolves stable-ID references and
-/// rebuilds registry, LogicVector-membership, and CellClass-list caches.
+/// rebinds turn kinds and restores the cell lists.
 ///
 /// Overlay, bridge, and navigation authority are restored separately by
 /// `restore_map_authority_after_snapshot_load` once rules and the overlay
 /// registry are bound. Rule animation lists are re-interned from names:
 /// an outgoing simulation's numeric IDs do not belong to this saved world.
-pub(crate) fn rebuild_caches_after_load(
+pub fn rebuild_caches_after_load(
     interner: &mut StringInterner,
     terrain_objects: &TerrainObjectStore,
     resolved_terrain_grid: &mut Option<ResolvedTerrainGrid>,
@@ -160,112 +159,6 @@ pub(crate) fn rebuild_caches_after_load(
     *resolved_terrain_grid = Some(resolved_terrain);
     *terrain_speed_config_owner = terrain_speed_config;
     resolve_rule_animation_lists(interner, bridge_explosions, metallic_debris, rules);
-}
-
-impl Simulation {
-    /// Rebuild LogicClass membership flags from the restored active order.
-    ///
-    /// `+0x98` is not serialized (native does not round-trip it); vector presence
-    /// is authoritative: RegisterObject sets it after its insert (`0x0055BAC6`)
-    /// and UnregisterObject clears it after its removal (`0x0055BB27`), so the
-    /// saved order determines it. Idempotent — safe to call after any load.
-    /// It takes no load arguments, so save/load membership is unit-testable.
-    pub fn rebuild_logic_membership(&mut self) {
-        rebuild_logic_membership(
-            &mut self.substrate,
-            &mut self.terrain_objects,
-            &mut self.projectiles,
-            &mut self.waves,
-            self.map.smudge_grid.as_ref(),
-        )
-    }
-}
-
-/// Rebuild LogicClass membership flags from the restored active order.
-///
-/// `+0x98` is not serialized (native does not round-trip it); vector presence
-/// is authoritative: RegisterObject sets it after its insert (`0x0055BAC6`)
-/// and UnregisterObject clears it after its removal (`0x0055BB27`), so the
-/// saved order determines it. Idempotent — safe to call after any load.
-/// It takes no load arguments, so save/load membership is unit-testable.
-pub fn rebuild_logic_membership(
-    substrate: &mut ObjectSubstrate,
-    terrain_objects: &mut TerrainObjectStore,
-    projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
-    smudge_grid: Option<&SmudgeGrid>,
-) {
-    for kind in ObjectKind::ALL {
-        match kind {
-            ObjectKind::Entity => {
-                for entity in substrate.entities.values_mut() {
-                    entity.seldom.in_logic_vector.mark(false);
-                }
-            }
-            ObjectKind::Anim => {
-                for anim in substrate.anims.values_mut() {
-                    anim.mark_logic_membership(false);
-                }
-            }
-            ObjectKind::VoxelAnim => {
-                for debris in substrate.voxel_anims.values_mut() {
-                    debris.mark_logic_membership(false);
-                }
-            }
-            ObjectKind::Spotlight => {
-                for light in substrate.spotlights.values_mut() {
-                    light.mark_logic_membership(false);
-                }
-            }
-            ObjectKind::ParticleSystem => {
-                for (_, system) in substrate.particle_systems.iter_mut() {
-                    system.mark_logic_membership(false);
-                }
-            }
-            ObjectKind::Terrain => terrain_objects.clear_logic_memberships(),
-            ObjectKind::Projectile => {
-                for (_, projectile) in projectiles.iter_mut() {
-                    projectile.mark_logic_membership(false);
-                }
-            }
-            ObjectKind::Wave => {
-                for (_, wave) in waves.iter_mut() {
-                    wave.mark_logic_membership(false);
-                }
-            }
-            ObjectKind::Smudge | ObjectKind::Particle => {}
-        }
-    }
-    for id in substrate.logic.snapshot() {
-        if let Some(kind) = classify_object(
-            &substrate.logic,
-            &substrate.entities,
-            &substrate.anims,
-            &substrate.voxel_anims,
-            &substrate.spotlights,
-            &substrate.particle_systems,
-            &*terrain_objects,
-            &*projectiles,
-            &*waves,
-            smudge_grid,
-            id,
-        )
-        .filter(|kind| kind.joins_logic())
-        {
-            substrate.logic.note_kind(id, kind);
-            crate::sim::world::Simulation::set_logic_membership_flag(
-                &mut *terrain_objects,
-                &mut *substrate,
-                &mut *projectiles,
-                &mut *waves,
-                id,
-                kind,
-                true,
-            );
-        }
-    }
-    // Alive, limbo, cell Mark, and death-sequence state are independent
-    // serialized facts. Load repair must never derive them from this vector.
 }
 
 impl Simulation {
@@ -324,16 +217,78 @@ pub fn rebuild_dynamic_navigation(
     overlays: Option<&OverlayGrid>,
     rules: &RuleSet,
 ) -> bool {
+    rebuild_dynamic_navigation_with_mode(
+        playfield_bounds,
+        entities,
+        interner,
+        zone_grid_slot,
+        path_grid_slot,
+        structure_navigation_cells,
+        resolved_terrain,
+        bridge_state,
+        overlays,
+        rules,
+        false,
+    )
+}
+
+/// Like [`rebuild_dynamic_navigation`], but bypasses the unchanged-`PathGrid`
+/// zone reuse path after cell movement classes changed earlier in the frame.
+pub(crate) fn rebuild_dynamic_navigation_full(
+    playfield_bounds: Option<PlayfieldBounds>,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    zone_grid_slot: &mut Option<ZoneGrid>,
+    path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    bridge_state: Option<&BridgeRuntimeState>,
+    overlays: Option<&OverlayGrid>,
+    rules: &RuleSet,
+) -> bool {
+    rebuild_dynamic_navigation_with_mode(
+        playfield_bounds,
+        entities,
+        interner,
+        zone_grid_slot,
+        path_grid_slot,
+        structure_navigation_cells,
+        resolved_terrain,
+        bridge_state,
+        overlays,
+        rules,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rebuild_dynamic_navigation_with_mode(
+    playfield_bounds: Option<PlayfieldBounds>,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    zone_grid_slot: &mut Option<ZoneGrid>,
+    path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
+    structure_navigation_cells: &mut crate::sim::world::StructureNavigationCells,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    bridge_state: Option<&BridgeRuntimeState>,
+    overlays: Option<&OverlayGrid>,
+    rules: &RuleSet,
+    force_full_zones: bool,
+) -> bool {
     let Some(terrain) = resolved_terrain else {
         return false;
     };
-    let result = navigation::NavigationCaches {
+    let mut caches = navigation::NavigationCaches {
         zones: &mut *zone_grid_slot,
         path: &mut *path_grid_slot,
         overlays,
         playfield_bounds,
-    }
-    .rebuild_dynamic(terrain, bridge_state, entities, interner, rules);
+    };
+    let result = if force_full_zones {
+        caches.rebuild_dynamic_full(terrain, bridge_state, entities, interner, rules)
+    } else {
+        caches.rebuild_dynamic(terrain, bridge_state, entities, interner, rules)
+    };
     match result {
         Ok(cells) => structure_navigation_cells.reset(cells),
         Err(error) => {
@@ -393,7 +348,7 @@ fn publish_structure_navigation(
 /// completes, which also reports the bridge and structure changes in the
 /// tick's result. Derived frame output, never saved or hashed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct NavigationRequests {
+pub struct NavigationRequests {
     pub(super) land: bool,
     pub(super) bridges: bool,
     pub(super) structures: bool,
@@ -430,7 +385,7 @@ impl NavigationRequests {
 /// *without* a recalc arrive separately through `take_removed_render_cells`
 /// and cross the boundary as removals, since an upsert list cannot express
 /// one.
-pub(super) fn finalize_frame_overlays_and_navigation(
+pub fn finalize_frame_overlays_and_navigation(
     playfield_bounds: Option<PlayfieldBounds>,
     entities: &EntityStore,
     interner: &StringInterner,
@@ -443,7 +398,8 @@ pub(super) fn finalize_frame_overlays_and_navigation(
     overlay_grid: &mut Option<OverlayGrid>,
     rules: &RuleSet,
     overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-    navigation_rebuild_requested: bool,
+    land_changed: bool,
+    bridge_state_changed: bool,
     structures_changed: bool,
 ) -> Vec<OverlayEntry> {
     let mut overlay_updates = Vec::new();
@@ -476,19 +432,51 @@ pub(super) fn finalize_frame_overlays_and_navigation(
         }
     }
 
-    if navigation_rebuild_requested {
-        let _ = rebuild_dynamic_navigation(
-            playfield_bounds,
-            entities,
-            interner,
-            zone_grid_slot,
-            path_grid_slot,
-            structure_navigation_cells,
-            resolved_terrain.as_ref(),
-            bridge_state,
-            overlay_grid.as_ref(),
-            rules,
-        );
+    if land_changed || bridge_state_changed {
+        // Overlay passability changes on the same frame must also refresh
+        // `ZoneGrid`'s retained classes before a post-user-load rebuild reads
+        // them instead of cleared `Cell+0x4C` bytes.
+        let overlays_changed = !navigation_cells.is_empty();
+        if overlays_changed
+            && let (Some(zones), Some(terrain)) =
+                (zone_grid_slot.as_mut(), resolved_terrain.as_ref())
+        {
+            for &(rx, ry) in &navigation_cells {
+                let _ = zones.refresh_base_cell_attributes_at(terrain, rx, ry);
+            }
+        }
+        // Ice (`land_changed`) and same-frame overlay passability changes
+        // already updated `PathGrid` / retained `ZoneGrid` movement classes
+        // earlier in the frame, so they must force a full zone rebuild rather
+        // than reusing stale labels. Pure `bridge_state_changed` frames keep
+        // the incremental reuse path when `PathGrid` and bridge inputs match.
+        let _ = if land_changed || overlays_changed {
+            rebuild_dynamic_navigation_full(
+                playfield_bounds,
+                entities,
+                interner,
+                zone_grid_slot,
+                path_grid_slot,
+                structure_navigation_cells,
+                resolved_terrain.as_ref(),
+                bridge_state,
+                overlay_grid.as_ref(),
+                rules,
+            )
+        } else {
+            rebuild_dynamic_navigation(
+                playfield_bounds,
+                entities,
+                interner,
+                zone_grid_slot,
+                path_grid_slot,
+                structure_navigation_cells,
+                resolved_terrain.as_ref(),
+                bridge_state,
+                overlay_grid.as_ref(),
+                rules,
+            )
+        };
     } else {
         if structures_changed {
             publish_structure_navigation(
@@ -694,7 +682,7 @@ pub fn rebuild_zone_grid(
 /// live OccupationBits=0 terrain object changing Building to Ground).
 ///
 /// Publishes `path_grid` as it is.
-pub(super) fn rebuild_zone_grid_full(
+pub fn rebuild_zone_grid_full(
     playfield_bounds: Option<PlayfieldBounds>,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
@@ -898,15 +886,17 @@ impl Simulation {
     /// Direct Cell480CB0 caller, retaining its receiver across synchronous
     /// callbacks. Unit73B056 uses the same transaction host as AreaDamage;
     /// the latter's additional outer detach belongs to its own caller.
-    #[cfg(test)]
-    pub(crate) fn apply_wall_damage(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_wall_damage(
         &mut self,
         target: crate::sim::overlay_grid::WallPointerTarget,
         damage: i32,
+        rules: &RuleSet,
         overlay_registry: &crate::rules::overlay_types::OverlayTypeRegistry,
-    ) {
+    ) -> Vec<(u16, u16)> {
         apply_wall_damage(
             self.playfield_bounds(),
+            self.substrate.wall_buildings(&self.interner, rules),
             &mut self.scenario_rng,
             &mut self.map.zone_grid,
             &mut self.map.path_grid,
@@ -923,9 +913,12 @@ impl Simulation {
 
 /// Direct Cell480CB0 caller, retaining its receiver across synchronous
 /// callbacks. Unit73B056 uses the same transaction host as AreaDamage;
-/// the latter's additional outer detach belongs to its own caller.
+/// the latter's additional outer detach belongs to its own caller. Returns
+/// the wall cells the call destroyed, for the caller's detach sweep under
+/// `RuleSet::detaches_destroyed_wall_targets`.
 pub(crate) fn apply_wall_damage(
     playfield_bounds: Option<PlayfieldBounds>,
+    buildings: crate::sim::cell_kernel::WallBuildings<'_>,
     rng: &mut SimRng,
     zone_grid_slot: &mut Option<ZoneGrid>,
     path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
@@ -936,24 +929,29 @@ pub(crate) fn apply_wall_damage(
     target: crate::sim::overlay_grid::WallPointerTarget,
     damage: i32,
     overlay_registry: &crate::rules::overlay_types::OverlayTypeRegistry,
-) {
+) -> Vec<(u16, u16)> {
     let Some(grid) = overlay_grid_owner.as_mut() else {
-        return;
+        return Vec::new();
     };
+    let collapse_isolated_fences = buildings.rules.general.collapse_isolated_fences;
     let mut host = SimulationWallRuntimeHost {
+        buildings,
         dirty_cells: &mut *dirty_cells,
         zone_grid: &mut *zone_grid_slot,
         path_grid: &mut *path_grid_slot,
         bridge_state,
         playfield_bounds,
     };
-    let _ = damage_wall_overlay_with_runtime_host(
+    damage_wall_overlay_with_runtime_host(
         grid,
         overlay_registry,
         resolved_terrain.as_mut(),
         target,
         damage,
+        buildings.rules.adjacent_wall_damage(),
         &mut *rng,
         Some(&mut host),
-    );
+        collapse_isolated_fences,
+    )
+    .destroyed_cells
 }

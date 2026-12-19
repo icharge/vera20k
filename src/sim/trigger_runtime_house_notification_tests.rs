@@ -18,7 +18,7 @@ fn install(sim: &mut Simulation, rules: &RuleSet, kind: i32, country: i32) -> (u
              [Actions]\nNOTIFY=1,28,0,7,0,0,0,0,A\n[Tags]\nTAG=2,Notify,NOTIFY\n"
         ),
     );
-    let typ = sim.trigger_runtime.definitions.tag_type("TAG").unwrap();
+    let typ = sim.trigger_runtime.tag_type_for_test("TAG").unwrap();
     let tag = shared_trigger_tag(
         &sim.session,
         &mut sim.scenario_rng,
@@ -164,8 +164,9 @@ fn house_notification_predicates_replay_twenty_original_controls() {
                 .reorder_for_test(&order.map(|i| houses[i]).to_vec());
             let (_, live) = install(&mut sim, &rules, kind, country);
             let type_index = sim.trigger_runtime.trigger(live).unwrap().type_index;
-            sim.trigger_runtime.definitions.trigger_types[type_index].events[0].retained_house =
-                Some(houses[1]);
+            sim.trigger_runtime
+                .definitions
+                .retain_house(type_index, 0, Some(houses[1]));
             let timer = sim.trigger_runtime.trigger(live).unwrap().timer;
             let before = sim.state_hash();
             let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
@@ -176,7 +177,7 @@ fn house_notification_predicates_replay_twenty_original_controls() {
                     &sim.substrate.entities,
                     &sim.interner,
                     &sim.session,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.resolved_terrain.as_ref(),
                     &sim.power_states,
@@ -201,7 +202,7 @@ fn house_notification_predicates_replay_twenty_original_controls() {
             assert_eq!(persistence, prior, "event{kind}/{name}");
             assert_eq!(sim.trigger_runtime.trigger(live).unwrap().timer, timer);
             assert_eq!(
-                sim.trigger_runtime.definitions.trigger_types[type_index].events[0].retained_house,
+                sim.trigger_runtime.tables().trigger_types[type_index].events[0].retained_house,
                 Some(houses[1])
             );
             assert_eq!(sim.state_hash(), before);
@@ -238,7 +239,7 @@ fn discovered_house_event_runs_from_real_discovery_poll_and_saved_notification()
 
     // TechnoDiscovered6F4A25 writes the object's owner, independently of
     // the Trigger's incoming House0. No new discovery writer is introduced.
-    assert!(sim.discover_techno(
+    assert!(sim.discover_techno_for_test(
         building,
         houses[0],
         crate::sim::world::UninitContext::new(&rules)
@@ -372,7 +373,7 @@ fn captured_house_event_uses_engineer_notification_and_keeps_the_original_raise_
         &sim.substrate.entities,
         &sim.interner,
         &sim.session,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.resolved_terrain.as_ref(),
         &sim.power_states,
@@ -418,7 +419,7 @@ fn captured_house_event_uses_engineer_notification_and_keeps_the_original_raise_
         &restored.substrate.entities,
         &restored.interner,
         &restored.session,
-        &restored.team_script_vm,
+        &*restored.team_script_vm,
         &restored.houses,
         restored.map.resolved_terrain.as_ref(),
         &restored.power_states,

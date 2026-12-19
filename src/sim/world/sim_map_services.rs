@@ -50,7 +50,6 @@ use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
 use crate::sim::vision::RevealViewers;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::DiscoveryFollowUps;
@@ -353,6 +352,7 @@ impl Simulation {
     ) -> Option<crate::sim::anim_class::AnimWorldCoord> {
         looping_sound_owner_coord(
             &self.substrate.entities,
+            &self.bombs,
             &self.substrate.anims,
             self.map.resolved_terrain.as_ref(),
             id,
@@ -372,12 +372,13 @@ impl Simulation {
 /// collision against both maps — so one id names at most one object.
 pub fn looping_sound_owner_coord(
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     anims: &AnimStore,
     terrain: Option<&ResolvedTerrainGrid>,
     id: crate::sim::anim_class::AnimId,
 ) -> Option<crate::sim::anim_class::AnimWorldCoord> {
     if let Some(carrier) = crate::sim::bomb::ticking_sound_carrier(id) {
-        return bomb_ticking_coord(entities, carrier);
+        return bomb_ticking_coord(entities, bombs, carrier);
     }
     // `TechnoClass::AI_Update` re-drives a gattling type's loop at its
     // Location every frame (`0x006F9E76..0x006F9EA8`).
@@ -410,14 +411,14 @@ impl Simulation {
     /// The object's coordinate for its sounds. Sound owners hold no terrain,
     /// so an object without an exact coordinate uses its stored level.
     /// The object's Location (`Object+0x9C`), where its sounds play.
-    pub(crate) fn movement_sound_world(
+    pub fn movement_sound_world(
         entity: &crate::sim::game_entity::GameEntity,
     ) -> crate::sim::anim_class::AnimWorldCoord {
         let [x, y] = crate::sim::movement::ground_pose::position_world_xy(&entity.position);
         crate::sim::anim_class::AnimWorldCoord {
             x,
             y,
-            z: crate::sim::movement::ground_pose::object_world_z_leptons(entity, None),
+            z: crate::sim::movement::ground_pose::object_world_z_leptons(entity, false, None),
         }
     }
 
@@ -518,7 +519,7 @@ pub(crate) fn tick_scenario_lighting_transition(
     }
 }
 
-pub(super) fn tick_ore_growth_rungs(
+pub fn tick_ore_growth_rungs(
     playfield_bounds: Option<crate::sim::cell_rect::PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     object_placement_scope_depth: u32,
@@ -536,7 +537,6 @@ pub(super) fn tick_ore_growth_rungs(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
@@ -572,7 +572,6 @@ pub(super) fn tick_ore_growth_rungs(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -601,7 +600,6 @@ pub(super) fn tick_ore_growth_rungs(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -649,8 +647,8 @@ impl Simulation {
     /// the path view before the next object; retain render dirty receipts.
     /// The Recalc's neighbour reads stayed inside each Mark
     /// (`OverlayRecalc::DeferOrdinary`), so the batch makes none.
-    #[cfg(test)]
-    pub(crate) fn publish_tiberium_cells(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publish_tiberium_cells(
         &mut self,
         rules: &RuleSet,
         registry: &crate::rules::overlay_types::OverlayTypeRegistry,
@@ -925,8 +923,8 @@ pub fn change_visible_map_area(
     // springs a Tag that changes a later object's owner, IsAlive or Limbo
     // within the same action.
     let membership_updates = entities
-        .iter_sorted()
-        .map(|(stable_id, entity)| {
+        .iter_with_status()
+        .map(|(stable_id, entity, status)| {
             let member = crate::sim::cell_rect::cell_is_in_playfield_height_aware(
                 (
                     i32::from(entity.position.rx()),
@@ -941,11 +939,11 @@ pub fn change_visible_map_area(
             // corpse still Sees; a dying SHP wreck does not, since its
             // native UnInit already cleared IsAlive (`is_active`). The
             // clients are those on which 0x0050B6F0 passes.
-            let see = !entity.in_playfield()
+            let see = !status.in_playfield()
                 && member
                 && entity.category() != EntityCategory::Structure
-                && entity.is_active()
-                && !entity.lifecycle.in_limbo();
+                && status.is_active()
+                && !status.in_limbo();
             let clients = if see {
                 human_player_client_set(session, &*houses, &*reveal_viewers, entity.owner())
             } else {
@@ -956,8 +954,8 @@ pub fn change_visible_map_area(
         .collect::<Vec<_>>();
     // Set_Clipped_LocalSize's exact store (`0x0056730E`).
     for &(stable_id, member, _) in &membership_updates {
-        if let Some(entity) = entities.get_mut(stable_id) {
-            entity.in_playfield.store(member);
+        if let Some(status) = entities.status_mut(stable_id) {
+            status.in_playfield_mut().store(member);
         }
     }
     // The false->true callback is Object See(0, 0) (vt+0x120 at
@@ -996,6 +994,16 @@ pub fn change_visible_map_area(
                 );
             }
         } else if !clients.is_empty() {
+            // VERA-only: a Wasm module seat's object Sees on the seat's own
+            // map alone, which no player's client shares.
+            let seat = match &clients {
+                super::HumanPlayerClients::Own(house)
+                    if super::computer_seat_map(session, houses, *house) =>
+                {
+                    Some(*house)
+                }
+                _ => None,
+            };
             reveal_uncached_object_sight(
                 *playfield_bounds,
                 playfield_size_height,
@@ -1017,7 +1025,7 @@ pub fn change_visible_map_area(
                 stable_id,
                 false,
                 false,
-                None,
+                seat,
                 context.reborrow(),
             );
         }
@@ -1079,10 +1087,7 @@ impl Simulation {
     /// Commit synchronous Tag outcomes to the existing frame-output boundary.
     /// Object callbacks and the master-frame poll share this single queue; a
     /// single effect comes as a one-element array.
-    pub(crate) fn publish_trigger_effects(
-        &mut self,
-        effects: impl IntoIterator<Item = TriggerEffect>,
-    ) {
+    pub fn publish_trigger_effects(&mut self, effects: impl IntoIterator<Item = TriggerEffect>) {
         self.trigger_effects.emit_all(effects)
     }
 }
@@ -1092,7 +1097,7 @@ impl Simulation {
     /// Production consumes trigger effects through `SimFrameOutput`; only
     /// fixture replay and trigger tests drain them directly.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn drain_trigger_effects(&mut self) -> Vec<TriggerEffect> {
+    pub fn drain_trigger_effects(&mut self) -> Vec<TriggerEffect> {
         self.trigger_effects.take_for_test()
     }
 }

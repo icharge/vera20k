@@ -58,7 +58,7 @@ impl SoundReference {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn name(&self) -> Option<&str> {
+    pub fn name(&self) -> Option<&str> {
         match self {
             Self::Name(name) => Some(name),
             Self::Index(_) => None,
@@ -379,7 +379,7 @@ pub struct SoundRegistry {
 /// skip it): deterministic silence until a successful binding is a safety
 /// deviation for invalid custom inputs, not a claimed native default.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct GlobalSoundReferences {
+pub struct GlobalSoundReferences {
     /// RulesCtor665886/66588C: +18C/+190 start at -1.
     gui_build: Option<String>,
     gui_tab: Option<String>,
@@ -391,14 +391,17 @@ pub(crate) struct GlobalSoundReferences {
     mastermind_overload: Option<String>,
     /// RulesCtor666009: +6EC starts at -1.
     building_slam: Option<String>,
+    /// RA2 Rules+6E8, constructor 6415A7. Kept across TypeReset with the other Voc IDs.
+    pub building_drop: Option<String>,
 }
 
 impl GlobalSoundReferences {
-    pub(crate) fn ui_sounds(&self) -> [Option<&str>; 3] {
+    pub(crate) fn ui_sounds(&self) -> [Option<&str>; 4] {
         [
             self.gui_build.as_deref(),
             self.gui_tab.as_deref(),
             self.building_slam.as_deref(),
+            self.building_drop.as_deref(),
         ]
     }
 
@@ -406,15 +409,15 @@ impl GlobalSoundReferences {
         self.bomb_ticking.as_deref()
     }
 
-    pub(crate) fn bomb_attach(&self) -> Option<&str> {
+    pub fn bomb_attach(&self) -> Option<&str> {
         self.bomb_attach.as_deref()
     }
 
-    pub(crate) fn psychic_reveal(&self) -> Option<&str> {
+    pub fn psychic_reveal(&self) -> Option<&str> {
         self.psychic_reveal.as_deref()
     }
 
-    pub(crate) fn mind_control(&self) -> Option<&str> {
+    pub fn mind_control(&self) -> Option<&str> {
         self.mind_control.as_deref()
     }
 
@@ -426,7 +429,7 @@ impl GlobalSoundReferences {
         self.mastermind_overload.as_deref()
     }
 
-    pub(crate) fn read_pass(&mut self, pass: &IniFile, sounds: &SoundRegistry) {
+    pub fn read_pass(&mut self, pass: &IniFile, sounds: &SoundRegistry) {
         let Some(section) = pass.section("AudioVisual") else {
             return;
         };
@@ -460,6 +463,11 @@ impl GlobalSoundReferences {
         // ReadAudioVisual66AA93..66AAC9, after the earlier AV sound reads.
         self.building_slam =
             sounds.read_rules_reference(section, "BuildingSlam", self.building_slam.take());
+        if crate::util::ra2_launch::enabled() {
+            // game.exe 645A51..645A7E retains the current fixed Voc ID on a miss.
+            self.building_drop =
+                sounds.read_rules_reference(section, "BuildingDrop", self.building_drop.take());
+        }
     }
 }
 
@@ -591,6 +599,29 @@ impl SoundRegistry {
         })
     }
 
+    /// Phobos `ValueableIdx<VocClass>::Read` (`Utilities/TemplateDef.h`):
+    /// ReadString2048 then `VocClass::FindIndex @ 0x007514D0`. A registered
+    /// name sets the current ID; `none`/`<none>` clears it unless the catalog
+    /// registers that literal name; missing, empty and unknown names retain
+    /// the current signed ID (constructor -1).
+    pub(crate) fn read_phobos_reference(
+        &self,
+        section: &IniSection,
+        key: &str,
+        current: Option<String>,
+    ) -> Option<String> {
+        let _phobos = crate::rules::ares_switch::phobos_reads();
+        section.read_string_with(key, 2048, current, |current, name| {
+            if let Some(entry) = self.get(name) {
+                Some(entry.id.clone())
+            } else if crate::rules::ini_parser::is_native_none_type_name(name) {
+                None
+            } else {
+                current
+            }
+        })
+    }
+
     /// Ares NullableIdx<Voc>1000E9D0: ReadString2048, FindIndex7514D0
     /// through1000D520, then none only if lookup failed. A registered name
     /// spelled `none` is still a cue. Unset and explicit -1 stay distinct.
@@ -600,11 +631,24 @@ impl SoundRegistry {
         key: &str,
     ) -> Option<Option<String>> {
         let _ares = crate::rules::ares_switch::ares_reads();
+        Self::read_nullable_reference(Some(self), section, key)
+    }
+
+    /// The outer option records an override, the inner one a playable cue.
+    /// Before catalog binding, retain names for rules-only callers. Binding
+    /// replays the section so an unknown name preserves the last valid cue.
+    pub(crate) fn read_nullable_reference(
+        registry: Option<&Self>,
+        section: &IniSection,
+        key: &str,
+    ) -> Option<Option<String>> {
         section.read_string_with(key, 2048, None, |current, name| {
-            if let Some(entry) = self.get(name) {
+            if let Some(entry) = registry.and_then(|sounds| sounds.get(name)) {
                 Some(Some(entry.id.clone()))
             } else if crate::rules::ini_parser::is_native_none_type_name(name) {
                 Some(None)
+            } else if registry.is_none() && !name.eq_ignore_ascii_case("<default>") {
+                Some(Some(name.to_owned()))
             } else {
                 current
             }
@@ -1437,6 +1481,58 @@ mod tests {
         let reg: SoundRegistry = SoundRegistry::from_ini(&ini);
         let entry: &SoundEntry = reg.get("HashTest").expect("should find entry");
         assert_eq!(entry.sounds, vec!["sound1", "sound2"]);
+    }
+
+    #[test]
+    fn phobos_valueable_idx_clears_blank_and_keeps_unknown() {
+        let reg = registry("[CUE]\nSounds=cue.wav\n");
+        let read = |value: &str, current: Option<&str>| {
+            let ini = IniFile::from_str(&format!("[Anim]\nDetachedReport={value}\n"));
+            reg.read_phobos_reference(
+                ini.section("Anim").unwrap(),
+                "DetachedReport",
+                current.map(str::to_owned),
+            )
+            .map(|id| id.to_ascii_uppercase())
+        };
+        assert_eq!(read("cue", Some("KEEP")).as_deref(), Some("CUE"));
+        assert_eq!(
+            read("none", Some("KEEP")),
+            None,
+            "IsBlank clears the current sound when the catalog has no literal none entry"
+        );
+        assert_eq!(
+            read("<none>", Some("KEEP")),
+            None,
+            "the angle-bracket blank token clears the current sound"
+        );
+        assert_eq!(
+            read("none", None),
+            None,
+            "a missing current sound and a clearing token still leave no cue"
+        );
+        assert_eq!(
+            read("unknown", Some("KEEP")).as_deref(),
+            Some("KEEP"),
+            "an unknown non-blank name keeps the previous resolved sound"
+        );
+        assert_eq!(read("unknown", None), None);
+    }
+
+    #[test]
+    fn phobos_valueable_idx_registered_none_name_wins_over_blank() {
+        let reg = registry("[CUE]\nSounds=cue.wav\n[NONE]\nSounds=none.wav\n");
+        let section = IniFile::from_str("[Anim]\nDetachedReport=none\n");
+        assert_eq!(
+            reg.read_phobos_reference(
+                section.section("Anim").unwrap(),
+                "DetachedReport",
+                Some("KEEP".to_owned()),
+            )
+            .map(|id| id.to_ascii_uppercase()),
+            Some("NONE".to_owned()),
+            "FindIndex runs first, so a registered literal none entry resolves instead of clearing"
+        );
     }
 
     #[test]

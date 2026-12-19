@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
+
 //! Android entry point for the VERA20k client.
 //!
 //! Android never runs `main`. `GameActivity` calls into the cdylib through
@@ -199,6 +203,36 @@ fn launch_entry() -> Option<String> {
     .filter(|entry| !entry.is_empty())
 }
 
+/// The content decoder a launcher handed over (`VeraActivity.takeContentDecoder`,
+/// a `content_crypt::Handoff` as bytes), read once; none when the activity has
+/// none or no such method.
+fn take_content_decoder() -> Option<Vec<u8>> {
+    with_activity(|env, activity| {
+        let value = match env.call_method(activity, "takeContentDecoder", "()[B", &[]) {
+            Ok(value) => value.l().ok()?,
+            Err(_) => {
+                // An activity of an older launcher has no such method.
+                let _ = env.exception_clear();
+                return None;
+            }
+        };
+        if value.is_null() {
+            return None;
+        }
+        env.convert_byte_array(jni::objects::JByteArray::from(value)).ok()
+    })
+    .flatten()
+    .filter(|bytes| !bytes.is_empty())
+}
+
+/// Installs a handed-over content decoder; a failure is logged, and an
+/// encrypted file then does not open.
+fn install_content_decoder(bytes: &[u8]) -> Result<(), String> {
+    let handoff = vera20k::util::content_crypt::Handoff::read_from(&mut &bytes[..])
+        .map_err(|error| format!("content decoder: {error}"))?;
+    vera20k::app::content_decoder::install(handoff)
+}
+
 /// What the launcher that started this activity asked for
 /// (`VeraActivity.takeRunDir`).
 enum RunRequest {
@@ -267,7 +301,7 @@ fn finish_with_exit_code(code: i32) {
     }
 }
 
-/// Enters a launcher's run directory, so `spawn.ini`, `config.toml` and the
+/// Enters a launcher's run directory, so `spawn.ini`, `VERA.INI` and the
 /// scenario file are read from it and `spawn_result.json` and `except.txt` are
 /// written into it, exactly as for a desktop `-SPAWN` launch.
 fn enter_run_dir(dir: &std::path::Path) -> std::io::Result<()> {
@@ -330,7 +364,8 @@ fn apply_app_icon(vera_icon: bool) {
 /// back through [`Java_org_vera20k_VeraActivity_nativeOnLanNetworkChanged`].
 fn bind_lan_network() {
     let bound = with_activity(|env, activity| {
-        env.call_method(activity, "bindLanNetwork", "()V", &[]).is_ok()
+        env.call_method(activity, "bindLanNetwork", "()V", &[])
+            .is_ok()
     });
     if bound != Some(true) {
         log::warn!("Could not bind the LAN visit to the Wi-Fi network");
@@ -435,6 +470,25 @@ fn ime_set_secret(secret: bool) {
     });
 }
 
+/// `VeraHeadless.nativeSetContentDecoder(handoff)`: the content decoder the
+/// launcher hands over (a `content_crypt::Handoff` as bytes) for the headless
+/// commands this process runs next. Throws a `RuntimeException` when it does
+/// not load.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_vera20k_VeraHeadless_nativeSetContentDecoder<'local>(
+    mut env: jni::JNIEnv<'local>,
+    _class: jni::objects::JClass<'local>,
+    handoff: jni::objects::JByteArray<'local>,
+) {
+    let result = env
+        .convert_byte_array(&handoff)
+        .map_err(|error| format!("handoff: {error}"))
+        .and_then(|bytes| install_content_decoder(&bytes));
+    if let Err(message) = result {
+        let _ = env.throw_new("java/lang/RuntimeException", message);
+    }
+}
+
 /// `VeraHeadless.nativeRun(args, workDir)`: one of the launcher's headless
 /// commands (`--version`, `--probe`, `--generate-map`) for a process that never
 /// ran `android_main`. Returns the command's JSON line; on failure throws a
@@ -492,7 +546,249 @@ pub extern "system" fn Java_org_vera20k_VeraHeadless_nativeRun<'local>(
     }
 }
 
-static POINTER_WAKE: std::sync::OnceLock<winit::event_loop::EventLoopProxy<()>> = std::sync::OnceLock::new();
+fn autofill_begin() {
+    let _ = with_activity(|env, activity| {
+        if env
+            .call_method(activity, "jniBeginAutofillFields", "()V", &[])
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+fn autofill_add(
+    id: i32,
+    hint: &str,
+    input_type: i32,
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    visible: bool,
+    text: &str,
+) {
+    let _ = with_activity(|env, activity| {
+        let Ok(hint) = env.new_string(hint) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(text) = env.new_string(text) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        if env
+            .call_method(
+                activity,
+                "jniAddAutofillField",
+                "(ILjava/lang/String;IIIIIZLjava/lang/String;)V",
+                &[
+                    jni::objects::JValue::Int(id),
+                    (&hint).into(),
+                    jni::objects::JValue::Int(input_type),
+                    jni::objects::JValue::Int(left),
+                    jni::objects::JValue::Int(top),
+                    jni::objects::JValue::Int(width),
+                    jni::objects::JValue::Int(height),
+                    jni::objects::JValue::Bool(visible as u8),
+                    (&text).into(),
+                ],
+            )
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+fn autofill_end(focused: i32) {
+    let _ = with_activity(|env, activity| {
+        if env
+            .call_method(
+                activity,
+                "jniEndAutofillFields",
+                "(I)V",
+                &[jni::objects::JValue::Int(focused)],
+            )
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+fn autofill_hold() {
+    let _ = with_activity(|env, activity| {
+        if env
+            .call_method(activity, "jniHoldAutofill", "()V", &[])
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+fn autofill_commit() {
+    let _ = with_activity(|env, activity| {
+        if env
+            .call_method(activity, "jniCommitAutofill", "()V", &[])
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+fn autofill_cancel() {
+    let _ = with_activity(|env, activity| {
+        if env
+            .call_method(activity, "jniCancelAutofill", "()V", &[])
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+/// The system filled one atomic Autofill dataset across virtual fields.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_vera20k_VeraActivity_nativeAutofillBatch(
+    mut env: jni::JNIEnv,
+    _activity: JObject,
+    ids: jni::objects::JIntArray,
+    texts: jni::objects::JObjectArray,
+) {
+    if ids.is_null() || texts.is_null() {
+        return;
+    }
+    let Ok(id_len) = env.get_array_length(&ids) else {
+        let _ = env.exception_clear();
+        return;
+    };
+    let Ok(text_len) = env.get_array_length(&texts) else {
+        let _ = env.exception_clear();
+        return;
+    };
+    let count = id_len.min(text_len).max(0) as usize;
+    if count == 0 {
+        return;
+    }
+    let mut id_buf = vec![0i32; count];
+    if env.get_int_array_region(&ids, 0, &mut id_buf).is_err() {
+        let _ = env.exception_clear();
+        return;
+    }
+    let mut batch = Vec::with_capacity(count);
+    for (index, &id) in id_buf.iter().enumerate() {
+        let Ok(obj) = env.get_object_array_element(&texts, index as i32) else {
+            let _ = env.exception_clear();
+            continue;
+        };
+        if obj.is_null() {
+            continue;
+        }
+        let jstr = JString::from(obj);
+        if let Ok(text) = env.get_string(&jstr) {
+            batch.push((id, text.to_string_lossy().into_owned()));
+        } else {
+            let _ = env.exception_clear();
+        }
+    }
+    if !batch.is_empty() {
+        vera20k::util::android_autofill::push_batch(batch);
+        if let Some(proxy) = POINTER_WAKE.get() {
+            let _ = proxy.send_event(());
+        }
+    }
+}
+
+/// Ask the activity for a saved WOL password.
+fn wol_credential_request(id: i64) {
+    let _ = with_activity(|env, activity| {
+        if env
+            .call_method(
+                activity,
+                "requestWolCredential",
+                "(J)V",
+                &[jni::objects::JValue::Long(id)],
+            )
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+/// Cancel any in-flight WOL password request.
+fn wol_credential_cancel() {
+    let _ = with_activity(|env, activity| {
+        if env
+            .call_method(activity, "cancelWolCredential", "()V", &[])
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+/// Offer a successful WOL sign-in to the system provider.
+fn wol_credential_save(name: &str, password: &str) {
+    let _ = with_activity(|env, activity| {
+        let Ok(name) = env.new_string(name) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        let Ok(password) = env.new_string(password) else {
+            let _ = env.exception_clear();
+            return;
+        };
+        if env
+            .call_method(
+                activity,
+                "saveWolCredential",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[(&name).into(), (&password).into()],
+            )
+            .is_err()
+        {
+            let _ = env.exception_clear();
+        }
+    });
+}
+
+/// The activity's answer from the system credential provider.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_vera20k_VeraActivity_nativeWolCredential(
+    mut env: jni::JNIEnv,
+    _activity: JObject,
+    id: jni::sys::jlong,
+    name: jni::objects::JString,
+    password: jni::objects::JString,
+    error: jni::objects::JString,
+) {
+    let mut text = |value: &jni::objects::JString| {
+        if value.is_null() {
+            return None;
+        }
+        match env.get_string(value) {
+            Ok(text) => Some(text.to_string_lossy().into_owned()),
+            Err(_) => {
+                let _ = env.exception_clear();
+                None
+            }
+        }
+    };
+    let name = text(&name);
+    let password = text(&password);
+    let error = text(&error);
+    vera20k::util::android_credentials::push_result(id, name, password, error);
+    if let Some(proxy) = POINTER_WAKE.get() {
+        let _ = proxy.send_event(());
+    }
+}
+
+static POINTER_WAKE: std::sync::OnceLock<winit::event_loop::EventLoopProxy<()>> =
+    std::sync::OnceLock::new();
 
 /// One hardware mouse or touchpad event the activity consumed.
 #[unsafe(no_mangle)]
@@ -632,7 +928,7 @@ pub extern "system" fn Java_org_vera20k_VeraActivity_nativeOnFolderPicked(
     vera20k::util::folder_picker::deliver(picked);
 }
 
-/// The import finished: `ok:<path>` after the copy and config.toml are written,
+/// The import finished: `ok:<path>` after the copy and VERA.INI are written,
 /// `failed:<reason>` otherwise. Runs on the copy's own thread, so it only
 /// records the outcome.
 #[unsafe(no_mangle)]
@@ -650,8 +946,8 @@ pub extern "system" fn Java_org_vera20k_VeraActivity_nativeImportFinished(
     if text == "cancelled" {
         import_status::note(ImportEvent::Cancelled);
     } else if let Some(path) = text.strip_prefix("ok:") {
-        log::info!("asset import: copied into {path}; config.toml written");
-        import_status::note(ImportEvent::Done(path.to_owned()));
+        log::info!("asset import: copied into {path}; VERA.INI written");
+        import_status::note(ImportEvent::Done);
     } else {
         let reason = text.strip_prefix("failed:").unwrap_or(&text).to_owned();
         log::error!("asset import: {reason}");
@@ -660,33 +956,23 @@ pub extern "system" fn Java_org_vera20k_VeraActivity_nativeImportFinished(
     let _ = env.exception_clear();
 }
 
-/// Prepare the next config using the same editor as the desktop folder picker.
-/// Java atomically publishes it only after the complete copy is ready.
+/// Publish only after Java has renamed the complete copy into place. The
+/// engine resolves the writable profile and atomically updates its raw bytes,
+/// just like the desktop installer.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_org_vera20k_VeraActivity_nativeConfigForImport(
+pub extern "system" fn Java_org_vera20k_VeraActivity_nativeSelectImportedGame(
     mut env: jni::JNIEnv,
     _activity: JObject,
     directory: JString,
-) -> jstring {
-    let result = (|| -> anyhow::Result<jstring> {
+) {
+    let result = (|| -> anyhow::Result<()> {
         let directory: String = env.get_string(&directory)?.into();
-        let config_path = vera20k::util::platform_dir::get()
-            .ok_or_else(|| anyhow::anyhow!("The app data directory is unavailable"))?
-            .join("config.toml");
-        let previous = match std::fs::read_to_string(config_path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error.into()),
-        };
-        let contents = vera20k::util::config::set_paths_key(&previous, "ra2_dir", &directory);
-        Ok(env.new_string(contents)?.into_raw())
+        let data = vera20k::util::platform_dir::get()
+            .ok_or_else(|| anyhow::anyhow!("The app data directory is unavailable"))?;
+        vera20k::util::config::select_game_folder(data, std::path::Path::new(&directory))
     })();
-    match result {
-        Ok(contents) => contents,
-        Err(error) => {
-            let _ = env.throw_new("java/io/IOException", error.to_string());
-            std::ptr::null_mut()
-        }
+    if let Err(error) = result {
+        let _ = env.throw_new("java/io/IOException", error.to_string());
     }
 }
 
@@ -744,9 +1030,9 @@ fn register_folder_picker_native() -> bool {
                 fn_ptr: Java_org_vera20k_VeraActivity_nativeImportProgress as *mut std::ffi::c_void,
             },
             jni::NativeMethod {
-                name: "nativeConfigForImport".into(),
-                sig: "(Ljava/lang/String;)Ljava/lang/String;".into(),
-                fn_ptr: Java_org_vera20k_VeraActivity_nativeConfigForImport
+                name: "nativeSelectImportedGame".into(),
+                sig: "(Ljava/lang/String;)V".into(),
+                fn_ptr: Java_org_vera20k_VeraActivity_nativeSelectImportedGame
                     as *mut std::ffi::c_void,
             },
             jni::NativeMethod {
@@ -863,10 +1149,26 @@ fn android_main(app: AndroidApp) {
         set_state: ime_set_state,
         set_secret: ime_set_secret,
     });
+    // The WOL account form asks the system password provider for saved
+    // credentials; the answer comes back through the JNI callback above.
+    vera20k::util::android_credentials::install(vera20k::util::android_credentials::Hooks {
+        request: wol_credential_request,
+        cancel: wol_credential_cancel,
+        save: wol_credential_save,
+    });
+    // The account form's virtual Autofill nodes live on a transparent View in
+    // the activity; this is the field/geometry side of that bridge.
+    vera20k::util::android_autofill::install(vera20k::util::android_autofill::Hooks {
+        begin: autofill_begin,
+        add: autofill_add,
+        end: autofill_end,
+        hold: autofill_hold,
+        commit: autofill_commit,
+        cancel: autofill_cancel,
+    });
     // Android starts every process in "/" with no writable home. Hand the app's
     // private folder to the engine before anything opens a file: it becomes
-    // both the working directory and the settings folder, so logs, config.toml,
-    // VERA.INI, saves and replays all persist there.
+    // both the working directory and the settings folder, so logs, VERA.INI, saves and replays all persist there.
     let data_dir = app.internal_data_path();
     match app.internal_data_path() {
         Some(dir) => {
@@ -879,6 +1181,12 @@ fn android_main(app: AndroidApp) {
 
     let log_path = vera20k::entry::init_logging();
     vera20k::entry::log_banner(log_path.as_deref());
+    // Before anything reads a mod or a map.
+    if let Some(bytes) = take_content_decoder()
+        && let Err(error) = install_content_decoder(&bytes)
+    {
+        log::error!("{error}");
+    }
     if let Err(error) = install_packaged_map(&app) {
         log::warn!("Could not install the packaged skirmish map: {error:#}");
     }
@@ -966,14 +1274,17 @@ fn android_main(app: AndroidApp) {
         }
     };
 
-    // A pinned shortcut can name the mod this launch plays; `config.toml` keeps
+    // A pinned shortcut can name the mod this launch plays; `VERA.INI` keeps
     // the player's own choice untouched.
     let mut entry = launch_entry();
     if let Some(entry) = entry.as_deref() {
         log::info!("Launch entry: {entry}");
     }
     if let Some(id_entry) = entry.clone().filter(|entry| entry.starts_with("modid:")) {
-        match folder_for_mod_id(data_dir.as_deref().unwrap_or(std::path::Path::new(".")), &id_entry) {
+        match folder_for_mod_id(
+            data_dir.as_deref().unwrap_or(std::path::Path::new(".")),
+            &id_entry,
+        ) {
             Some(folder_entry) => {
                 log::info!("Launch entry {id_entry} is {folder_entry}");
                 entry = Some(folder_entry);
@@ -1069,12 +1380,10 @@ pub unsafe extern "C" fn __wrap_pthread_create(
         // though the caller's allocation stays the same size.
         let mut caller_stack: *mut c_void = std::ptr::null_mut();
         let mut caller_len: usize = 0;
-        let caller_owns = libc::pthread_attr_getstack(
-            attr_copy.as_ptr(),
-            &mut caller_stack,
-            &mut caller_len,
-        ) == 0
-            && !caller_stack.is_null();
+        let caller_owns =
+            libc::pthread_attr_getstack(attr_copy.as_ptr(), &mut caller_stack, &mut caller_len)
+                == 0
+                && !caller_stack.is_null();
         let mut size: usize = 0;
         let read = libc::pthread_attr_getstacksize(attr_copy.as_ptr(), &mut size) == 0;
         let requested = if read { size } else { 0 };

@@ -41,11 +41,13 @@ use crate::sim::world::lifecycle::ObjectPlacementScope;
 use crate::sim::world::set_building_upgrade_art_name;
 use std::collections::BTreeMap;
 
+pub use vera20k_sim_world::sim::building_upgrades_state::BuildingUpgrades;
+
 /// Mutable BuildingType normal animation names changed by Unlimbo44099B.
 /// RuleSet owns the immutable read result; this one runtime owner overlays
 /// those names for every building of the affected type, including later ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BuildingUpgradeArtNames {
+pub struct BuildingUpgradeArtNames {
     names: BTreeMap<(InternedId, u8), String>,
 }
 
@@ -179,8 +181,6 @@ mod tests {
         );
         host.set_type_ref_for_test(host_type);
         host.set_owner_for_test(owner);
-        host.health
-            .set_for_test(inputs["hp"].as_i64().unwrap_or(100) as i32);
         host.set_building_upgrades_for_test(inputs["count"].as_i64().unwrap_or(0) as i8, [None; 3]);
         let mut upgrade = GameEntity::test_default_of_category(
             upgrade_id,
@@ -197,6 +197,11 @@ mod tests {
             owner
         });
         sim.substrate.entities.insert(host);
+        sim.substrate
+            .entities
+            .health_mut_for_test(host_id)
+            .unwrap()
+            .set_for_test(inputs["hp"].as_i64().unwrap_or(100) as i32);
         sim.substrate.entities.insert(upgrade);
         (sim, rules, host_id, upgrade_id)
     }
@@ -223,13 +228,7 @@ mod tests {
             assert_eq!(actual.building_art.wall_tower_variant(), variant);
             assert_eq!(actual.building_upgrades().types()[0].is_some(), count == 1);
             assert!(actual.building_art.anim_slots()[9].is_none());
-            assert!(
-                !sim.substrate
-                    .entities
-                    .get(upgrade)
-                    .unwrap()
-                    .is_object_alive()
-            );
+            assert!(!sim.substrate.entities.is_object_alive(upgrade));
         }
     }
 
@@ -267,7 +266,7 @@ mod tests {
                 row["name"]
             );
             assert_eq!(
-                i64::from(actual.health.current()),
+                i64::from(sim.substrate.entities.health(host).unwrap().current()),
                 row["install"]["hp"].as_i64().unwrap(),
                 "{}",
                 row["name"]
@@ -285,9 +284,8 @@ mod tests {
                     row["name"]
                 );
             }
-            let temporary = sim.substrate.entities.get(upgrade).unwrap();
             assert_eq!(
-                !temporary.lifecycle.object_alive(),
+                !sim.substrate.entities.is_object_alive(upgrade),
                 row["admitted"] == true,
                 "{}",
                 row["name"]
@@ -386,7 +384,6 @@ mod tests {
                     &mut sim.lifecycle_test_events,
                     &mut sim.sound_events,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &mut sim.map.resolved_terrain,
                     &sim.map.shared_cell_dummy,
                     &mut sim.map.overlay_grid,
@@ -437,89 +434,6 @@ mod tests {
                 assert_eq!(sim.anim(anim).is_some(), slot != removed_slot);
             }
         }
-    }
-}
-
-/// Building+702 and the three Building+5EC type pointers. Installed upgrades
-/// are consumed temporary Buildings, not independently live child entities.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct BuildingUpgrades {
-    count: i8,
-    types: [Option<InternedId>; 3],
-}
-
-impl BuildingUpgrades {
-    pub fn count(&self) -> i8 {
-        self.count
-    }
-
-    pub fn types(&self) -> &[Option<InternedId>; 3] {
-        &self.types
-    }
-
-    /// BuildingClass::HasTurret (gamemd.exe 0x004527D0): the host flag,
-    /// then any turret in the signed positive installed prefix, skipping holes.
-    /// Weapon availability is independent; retained types outlive temporaries.
-    pub(crate) fn has_turret(
-        &self,
-        host: &ObjectType,
-        rules: &RuleSet,
-        interner: &StringInterner,
-    ) -> bool {
-        host.has_turret
-            || self
-                .types
-                .iter()
-                .take(usize::try_from(self.count).unwrap_or(0))
-                .flatten()
-                .filter_map(|&id| {
-                    interner.object_type_in_category(id, ObjectCategory::Building, rules)
-                })
-                .any(|upgrade| upgrade.has_turret)
-    }
-
-    /// Native4515E9 checks ordinary capacity equality;4515D1 increments a
-    /// WallTower without that gate. The caller has already admitted a
-    /// three-slot host. Reject unsafe
-    /// configurations instead of emulating native out-of-array writes.
-    pub(crate) fn power_up(&mut self, capacity: i32, wall_tower: bool) -> bool {
-        if (!wall_tower && i32::from(self.count) == capacity) || !(0..3).contains(&self.count) {
-            return false;
-        }
-        self.count += 1;
-        true
-    }
-
-    /// The install caller writes only the final level, even when PowerUp ran
-    /// repeatedly. Explicit-level holes remain holes; native does not compact.
-    pub(crate) fn commit_type(&mut self, type_id: InternedId) {
-        if let Ok(slot) = usize::try_from(i32::from(self.count) - 1)
-            && let Some(entry) = self.types.get_mut(slot)
-        {
-            *entry = Some(type_id);
-        }
-    }
-
-    pub(crate) fn power_down(&mut self, removed_turret: bool) -> Option<usize> {
-        if !(1..=3).contains(&self.count) {
-            return None;
-        }
-        let slot = (self.count - 1) as usize;
-        if removed_turret {
-            // Building4516DC..4516E7 clears only the live top pointer. Earlier
-            // types remain retained even though the counted prefix is empty.
-            self.types[slot] = None;
-            self.count = 0;
-        } else {
-            self.count -= 1;
-            self.types[slot] = None;
-        }
-        Some(slot)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fixture(count: i8, types: [Option<InternedId>; 3]) -> Self {
-        Self { count, types }
     }
 }
 
@@ -764,7 +678,7 @@ fn power_up_building_upgrade(
     id: u64,
     rules: &RuleSet,
 ) -> bool {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, core)) = substrate.entities.get_with_core(id) else {
         return false;
     };
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
@@ -777,8 +691,8 @@ fn power_up_building_upgrade(
         .wall_tower
         .as_deref()
         .is_some_and(|name| name.eq_ignore_ascii_case(&object.id));
-    if entity.health.current() != strength {
-        substrate.entities.get_mut(id).unwrap().health.set(strength);
+    if core.health().current() != strength {
+        substrate.entities.health_mut(id).unwrap().set(strength);
         restore_building_art_after_power_up(
             object_placement_scope_depth,
             substrate,
@@ -836,7 +750,7 @@ fn power_up_building_upgrade(
             rules,
         );
     }
-    let entity = substrate.entities.get_mut(id).unwrap();
+    let (entity, health) = substrate.entities.get_mut_with_health(id).unwrap();
     if !entity.advance_building_upgrade_level(capacity, wall_tower) {
         return false;
     }
@@ -845,7 +759,7 @@ fn power_up_building_upgrade(
     }
     let slot = (entity.building_upgrades().count() - 1) as u8;
     let damaged = crate::sim::building_art::requested_damage_state(
-        entity.health,
+        *health,
         strength,
         rules.general.condition_yellow,
     );
@@ -896,9 +810,7 @@ pub(crate) fn power_down_building_upgrade(
     fog: &mut FogState,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     expiry_listeners: &mut ExpiryListeners,
-    map: &WorldMap,
     alpha_shapes: &mut AlphaShapes,
     id: u64,
     rules: &RuleSet,
@@ -918,9 +830,7 @@ pub(crate) fn power_down_building_upgrade(
         fog,
         sounds,
         projectiles,
-        waves,
         expiry_listeners,
-        map.smudge_grid.as_ref(),
         alpha_shapes,
         id,
         if removed_turret { 9 } else { slot as u8 },
@@ -957,9 +867,7 @@ impl Simulation {
             &mut self.fog,
             &mut self.sound_events,
             &mut self.projectiles,
-            &mut self.waves,
             &mut self.expiry_listeners,
-            &self.map,
             &mut self.alpha_shapes,
             id,
             rules,

@@ -121,9 +121,13 @@ fn original_object_cell_queries_keep_physical_aliases_and_dummy_fields() {
         }
         let rules = rules();
         let mut sim = bridge_scene("TANK");
-        *sim.map.resolved_terrain = Some(terrain);
+        sim.map.resolved_terrain = Some(terrain);
         for id in [1, 2] {
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
+            let (entity, status) = sim
+                .substrate
+                .entities
+                .get_mut_with_status_for_test(id)
+                .unwrap();
             entity.position.set_rx_for_test((x.max(0) / 256) as u16);
             entity.position.set_ry_for_test((y.max(0) / 256) as u16);
             entity.position.set_sub_x_for_test(SimFixed::from_num(
@@ -133,13 +137,15 @@ fn original_object_cell_queries_keep_physical_aliases_and_dummy_fields() {
                 y - i32::from(entity.position.ry()) * 256,
             ));
             entity.position.set_exact_z_leptons_for_test(Some(z));
-            entity
-                .lifecycle
+            status
+                .lifecycle_mut_for_test()
                 .set_cell_marked_for_test(row.input.marked != 0);
         }
         let subject = FireSubject {
             occupancy: &sim.substrate.occupancy,
             entities: &sim.substrate.entities,
+            spawn_managers: &sim.substrate.spawn_managers,
+            bombs: &sim.bombs,
             voxel_anims: &sim.substrate.voxel_anims,
             interner: &sim.interner,
             terrain_objects: &sim.terrain_objects,
@@ -182,7 +188,10 @@ fn original_object_cell_queries_keep_physical_aliases_and_dummy_fields() {
             "{}",
             row.input.name
         );
-        assert_eq!(subject.firer.lifecycle.cell_marked(), row.input.marked != 0);
+        assert_eq!(
+            subject.entities.status(subject.firer.stable_id()).unwrap().cell_marked(),
+            row.input.marked != 0
+        );
     }
 }
 
@@ -263,6 +272,8 @@ fn original_early_fire_error_retains_cell_between_temporal_and_lifted_gates() {
         let subject = FireSubject {
             occupancy: &sim.substrate.occupancy,
             entities: &sim.substrate.entities,
+            spawn_managers: &sim.substrate.spawn_managers,
+            bombs: &sim.bombs,
             voxel_anims: &sim.substrate.voxel_anims,
             interner: &sim.interner,
             terrain_objects: &sim.terrain_objects,
@@ -323,7 +334,7 @@ fn original_cell_center_query_reads_the_retained_receiver_coordinate() {
         cells[20 * 32 + 10].level = 6;
         let mut terrain = ResolvedTerrainGrid::from_cells(32, 32, cells);
         terrain.test_set_native_allocated_cells(&[(10, 20)]);
-        *sim.map.resolved_terrain = Some(terrain);
+        sim.map.resolved_terrain = Some(terrain);
         let terrain = sim.map.resolved_terrain.as_ref().unwrap();
         let dummy = terrain.shared_cell_dummy();
         dummy.stamp_coord(111, -222);
@@ -366,6 +377,8 @@ fn original_cell_center_query_reads_the_retained_receiver_coordinate() {
         let subject = FireSubject {
             occupancy: &sim.substrate.occupancy,
             entities: &sim.substrate.entities,
+            spawn_managers: &sim.substrate.spawn_managers,
+            bombs: &sim.bombs,
             voxel_anims: &sim.substrate.voxel_anims,
             interner: &sim.interner,
             terrain_objects: &sim.terrain_objects,

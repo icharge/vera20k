@@ -33,22 +33,7 @@ use crate::sim::world::WorldMap;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::lifecycle::LifecycleOutput;
 
-/// HasEngineer, `BuildingClass+0x6CC`. The constructor clears it; every
-/// changed-owner Building path sets it (`0x004484AF`), including transfers
-/// without an engineer. An authored `NeedsEngineer=` building without it
-/// starts disabled. Never infer it from the owner.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct HasEngineer {
-    set: bool,
-}
-
-impl HasEngineer {
-    /// The building has had an engineer, or a new owner.
-    pub(crate) const fn is_set(self) -> bool {
-        self.set
-    }
-}
+pub(crate) use vera20k_sim_world::sim::building_art_admission_state::HasEngineer;
 
 /// Building452480 / ChangeOwner4484C6: this differs from Type.Powered
 /// constructor policy. Light614 and powered-slot pause share this owner;
@@ -91,8 +76,8 @@ pub(crate) fn set_building_stuff_enabled(
     let Some(entity) = substrate.entities.get_mut(id) else {
         return;
     };
-    entity.building_art.stuff_enabled = enabled;
-    let slots = entity.building_art.anim_slots;
+    entity.building_art.enable_stuff(enabled);
+    let slots = *entity.building_art.anim_slots();
     let gap = interner
         .object_type(entity.type_ref(), rules)
         .is_some_and(|object| object.gap_generator);
@@ -174,7 +159,7 @@ pub(crate) fn disable_returned_tech_building(
     let Some(entity) = entities.get_mut(id) else {
         return;
     };
-    entity.building.building_has_engineer.set = false;
+    entity.building.building_has_engineer.revoke();
     // Left for the world caller ([`CallFollowUp::BuildingStuff`]), which
     // makes it when its call returns.
     call_follow_ups.push(CallFollowUp::BuildingStuff { id, enabled: false });
@@ -195,7 +180,7 @@ pub(crate) fn enable_building_after_owner_change(
     if entity.category() != crate::map::entities::EntityCategory::Structure {
         return;
     }
-    entity.building.building_has_engineer.set = true;
+    entity.building.building_has_engineer.grant();
     if interner
         .object_type(entity.type_ref(), rules)
         .is_some_and(|o| o.needs_engineer)
@@ -239,7 +224,7 @@ pub(crate) fn update_depot_raise_anim(
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, hot)) = substrate.entities.get_with_hot(id) else {
         return;
     };
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
@@ -248,14 +233,14 @@ pub(crate) fn update_depot_raise_anim(
     let slots = entity.building_art.anim_slots();
     if entity.category() != crate::map::entities::EntityCategory::Structure
         || !object.unit_repair
-        || entity.mission.effective().known() == Some(crate::sim::mission::MissionType::Repair)
+        || hot.mission().effective().known() == Some(crate::sim::mission::MissionType::Repair)
         || (slots[8].is_none() && slots[11].is_none())
         || object.naval
     {
         return;
     }
     let damaged = requested_damage_state(
-        entity.health,
+        hot.health(),
         object.strength,
         rules.general.condition_yellow,
     );
@@ -296,9 +281,7 @@ pub(crate) fn update_depot_raise_anim(
         &mut *fog,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *expiry_listeners,
-        smudge_grid_slot.as_ref(),
         &mut *alpha_shapes,
         id,
         8,
@@ -309,9 +292,7 @@ pub(crate) fn update_depot_raise_anim(
         &mut *fog,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *expiry_listeners,
-        smudge_grid_slot.as_ref(),
         &mut *alpha_shapes,
         id,
         11,
@@ -356,7 +337,7 @@ pub(crate) fn update_building_absorb_anim(
     if entity.category() != crate::map::entities::EntityCategory::Structure
         || !object.infantry_absorb
         || object.extra_power.output() <= 0
-        || !entity.building_art.actually_placed
+        || !entity.building_art.actually_placed()
         || entity.in_construction_bstate()
     {
         return;
@@ -374,20 +355,25 @@ pub(crate) fn update_building_absorb_anim(
         &mut *fog,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *expiry_listeners,
-        smudge_grid_slot.as_ref(),
         &mut *alpha_shapes,
         id,
         remove,
     );
-    if substrate.entities.get(id).unwrap().building_art.anim_slots[usize::from(keep)].is_none() {
+    if substrate
+        .entities
+        .get(id)
+        .unwrap()
+        .building_art
+        .anim_slots()[usize::from(keep)]
+    .is_none()
+    {
         // 450BCC/450C66 read true Occupants+694 after clearing the old
         // slot; both native arms supply it to CreateAnim451890. Damage
         // takes precedence over the garrison variant in that shared owner.
-        let entity = substrate.entities.get(id).unwrap();
+        let (entity, core) = substrate.entities.get_with_core(id).unwrap();
         let damaged = requested_damage_state(
-            entity.health,
+            core.health(),
             object.strength,
             rules.general.condition_yellow,
         );
@@ -500,12 +486,12 @@ mod tests {
     #[test]
     fn authored_tech_slots_pause_then_changed_owner_resumes_and_restore_retains_latch() {
         let (mut sim, rules, id) = fixture("NeedsEngineer=yes\nCapturable=yes\nPowered=no");
-        let anim = sim.entities().get(id).unwrap().building_art.anim_slots[3].unwrap();
+        let anim = sim.entities().get(id).unwrap().building_art.anim_slots()[3].unwrap();
         // Rate=900 produces one frame per native timer tick; Rate=0 freezes.
         assert_eq!(sim.anim(anim).unwrap().runtime().rate_reload, 1);
         assert!(sim.anim(anim).unwrap().effective_end() > 3);
         let frame = sim.anim(anim).unwrap().runtime().current_frame;
-        assert!(!sim.entities().get(id).unwrap().building_art.stuff_enabled);
+        assert!(!sim.entities().get(id).unwrap().building_art.stuff_enabled());
         assert_eq!(
             crate::sim::world::building_operational_state(
                 &sim.substrate.entities,
@@ -554,13 +540,13 @@ mod tests {
                 .building_has_engineer
                 .is_set()
         );
-        assert!(sim.entities().get(id).unwrap().building_art.stuff_enabled);
+        assert!(sim.entities().get(id).unwrap().building_art.stuff_enabled());
         assert!(!sim.anim(anim).unwrap().runtime().paused);
         for _ in 0..3 {
             tick(&mut sim, &rules);
         }
         assert_ne!(sim.anim(anim).unwrap().runtime().current_frame, frame);
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "", 0);
         let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
             .unwrap()
@@ -590,61 +576,110 @@ mod tests {
     #[test]
     fn offline_damage_replacement_uses_constructor_power_gate() {
         let (mut sim, rules, id) = fixture("NeedsEngineer=yes\nCapturable=yes\nPowered=no");
-        let old = sim.entities().get(id).unwrap().building_art.anim_slots[3].unwrap();
+        let old = sim.entities().get(id).unwrap().building_art.anim_slots()[3].unwrap();
         assert!(sim.anim(old).unwrap().runtime().paused);
         sim.substrate
             .entities
-            .get_mut(id)
+            .health_mut_for_test(id)
             .unwrap()
-            .health
+            .set_for_test(25);
+        sim.refresh_building_damage_state(id, &rules);
+        let replaced = sim.entities().get(id).unwrap().building_art.anim_slots()[3].unwrap();
+        // VERA improvement (`[General] PauseUncapturedTechAnims=`, default
+        // true) and Ares 3.0 10014400 (hook 0x451A54) count the unengineered
+        // NeedsEngineer type as Powered, so its damaged replacement starts paused.
+        assert!(
+            sim.anim(replaced).unwrap().runtime().paused,
+            "default PauseUncapturedTechAnims keeps damaged uncaptured replacement paused"
+        );
+        assert!(!sim.entities().get(id).unwrap().building_art.stuff_enabled());
+
+        // Capturing resumes the damaged replacement anim.
+        let americans = sim.interner.intern("Americans");
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                americans, 1, None, true, 0, 10,
+            ));
+        sim.change_owner_with_rules(
+            id,
+            americans,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        assert!(
+            !sim.anim(replaced).unwrap().runtime().paused,
+            "capture resumes the damaged replacement anim"
+        );
+
+        // Explicit `PauseUncapturedTechAnims=no` runs gamemd's path unchanged.
+        let (mut stock_sim, mut stock_rules, stock_id) =
+            fixture("NeedsEngineer=yes\nCapturable=yes\nPowered=no");
+        stock_rules.general.pause_uncaptured_tech_anims = false;
+        stock_sim
+            .substrate
+            .entities
+            .health_mut_for_test(stock_id)
+            .unwrap()
             .set_for_test(25);
         refresh_building_damage_state(
-            sim.object_placement_scope_depth(),
-            &mut sim.substrate,
-            &mut sim.interner,
-            &sim.building_upgrade_art_names,
-            &mut sim.terrain_objects,
-            &sim.ore_growth_config,
-            &mut sim.ore_growth_state,
-            &sim.session,
-            &mut sim.scenario_rng,
-            &mut sim.native_unique_ids,
-            &mut sim.fog,
-            &mut sim.lifecycle_test_events,
-            &mut sim.sound_events,
-            &mut sim.projectiles,
-            &mut sim.waves,
-            &mut sim.expiry_listeners,
-            &mut sim.map.resolved_terrain,
-            &sim.map.shared_cell_dummy,
-            &mut sim.map.overlay_grid,
-            &mut sim.map.smudge_grid,
-            &mut sim.dirty_cells,
-            &sim.power_states,
-            &mut sim.alpha_shapes,
-            id,
-            &rules,
+            stock_sim.object_placement_scope_depth(),
+            &mut stock_sim.substrate,
+            &mut stock_sim.interner,
+            &stock_sim.building_upgrade_art_names,
+            &mut stock_sim.terrain_objects,
+            &stock_sim.ore_growth_config,
+            &mut stock_sim.ore_growth_state,
+            &stock_sim.session,
+            &mut stock_sim.scenario_rng,
+            &mut stock_sim.native_unique_ids,
+            &mut stock_sim.fog,
+            &mut stock_sim.lifecycle_test_events,
+            &mut stock_sim.sound_events,
+            &mut stock_sim.projectiles,
+            &mut stock_sim.waves,
+            &mut stock_sim.expiry_listeners,
+            &mut stock_sim.map.resolved_terrain,
+            &stock_sim.map.shared_cell_dummy,
+            &mut stock_sim.map.overlay_grid,
+            &mut stock_sim.map.smudge_grid,
+            &mut stock_sim.dirty_cells,
+            &stock_sim.power_states,
+            &mut stock_sim.alpha_shapes,
+            stock_id,
+            &stock_rules,
         );
-        let replaced = sim.entities().get(id).unwrap().building_art.anim_slots[3].unwrap();
-        // Ares 3.0 10014400 (hook 0x451A54) counts the unengineered
-        // NeedsEngineer type as Powered, so its replacement starts paused.
+        let stock_replaced = stock_sim
+            .entities()
+            .get(stock_id)
+            .unwrap()
+            .building_art
+            .anim_slots()[3]
+            .unwrap();
         assert_eq!(
-            sim.anim(replaced).unwrap().runtime().paused,
-            rules.ares_form(),
-            "replacement does not copy pause; TypePowered is false"
+            stock_sim.anim(stock_replaced).unwrap().runtime().paused,
+            stock_rules.ares_form(),
+            "PauseUncapturedTechAnims=no runs stock replacement; TypePowered is false"
         );
-        assert!(!sim.entities().get(id).unwrap().building_art.stuff_enabled);
+        assert!(
+            !stock_sim
+                .entities()
+                .get(stock_id)
+                .unwrap()
+                .building_art
+                .stuff_enabled()
+        );
     }
 
     #[test]
     fn absorb_slots_follow_cargo_through_logic_damage_and_restore() {
         let (mut sim, rules, id) = fixture("InfantryAbsorb=yes\nExtraPower=100\nPassengers=5");
         tick(&mut sim, &rules);
-        let empty = sim.entities().get(id).unwrap().building_art.anim_slots[3].unwrap();
-        assert!(sim.entities().get(id).unwrap().building_art.anim_slots[4].is_none());
+        let empty = sim.entities().get(id).unwrap().building_art.anim_slots()[3].unwrap();
+        assert!(sim.entities().get(id).unwrap().building_art.anim_slots()[4].is_none());
         tick(&mut sim, &rules);
         assert_eq!(
-            sim.entities().get(id).unwrap().building_art.anim_slots[3],
+            sim.entities().get(id).unwrap().building_art.anim_slots()[3],
             Some(empty)
         );
         let passenger = sim.spawn_object("E1", "Neutral", 6, 6, 0, &rules).unwrap();
@@ -665,7 +700,7 @@ mod tests {
             .unwrap()
             .board_forced_chain(&[(passenger, 1.0)]);
         tick(&mut sim, &rules);
-        let occupied = sim.entities().get(id).unwrap().building_art.anim_slots[4].unwrap();
+        let occupied = sim.entities().get(id).unwrap().building_art.anim_slots()[4].unwrap();
         assert!(sim.anim(empty).is_none());
         assert_eq!(
             sim.interner.resolve(sim.anim(occupied).unwrap().type_id()),
@@ -673,43 +708,16 @@ mod tests {
         );
         sim.substrate
             .entities
-            .get_mut(id)
+            .health_mut_for_test(id)
             .unwrap()
-            .health
             .set_for_test(25);
-        refresh_building_damage_state(
-            sim.object_placement_scope_depth(),
-            &mut sim.substrate,
-            &mut sim.interner,
-            &sim.building_upgrade_art_names,
-            &mut sim.terrain_objects,
-            &sim.ore_growth_config,
-            &mut sim.ore_growth_state,
-            &sim.session,
-            &mut sim.scenario_rng,
-            &mut sim.native_unique_ids,
-            &mut sim.fog,
-            &mut sim.lifecycle_test_events,
-            &mut sim.sound_events,
-            &mut sim.projectiles,
-            &mut sim.waves,
-            &mut sim.expiry_listeners,
-            &mut sim.map.resolved_terrain,
-            &sim.map.shared_cell_dummy,
-            &mut sim.map.overlay_grid,
-            &mut sim.map.smudge_grid,
-            &mut sim.dirty_cells,
-            &sim.power_states,
-            &mut sim.alpha_shapes,
-            id,
-            &rules,
-        );
-        let damaged = sim.entities().get(id).unwrap().building_art.anim_slots[4].unwrap();
+        sim.refresh_building_damage_state(id, &rules);
+        let damaged = sim.entities().get(id).unwrap().building_art.anim_slots()[4].unwrap();
         assert_eq!(
             sim.interner.resolve(sim.anim(damaged).unwrap().type_id()),
             "MD"
         );
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "", 0);
         let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
             .unwrap()
@@ -725,7 +733,12 @@ mod tests {
         );
         restored.restore_after_snapshot_load().unwrap();
         assert_eq!(
-            restored.entities().get(id).unwrap().building_art.anim_slots[4],
+            restored
+                .entities()
+                .get(id)
+                .unwrap()
+                .building_art
+                .anim_slots()[4],
             Some(damaged)
         );
         // Exercise the empty transition after restoring its actual slot identity.
@@ -739,8 +752,22 @@ mod tests {
             .unwrap();
         cargo.clear_contents();
         tick(&mut restored, &rules);
-        let empty = restored.entities().get(id).unwrap().building_art.anim_slots[3].unwrap();
-        assert!(restored.entities().get(id).unwrap().building_art.anim_slots[4].is_none());
+        let empty = restored
+            .entities()
+            .get(id)
+            .unwrap()
+            .building_art
+            .anim_slots()[3]
+            .unwrap();
+        assert!(
+            restored
+                .entities()
+                .get(id)
+                .unwrap()
+                .building_art
+                .anim_slots()[4]
+                .is_none()
+        );
         assert_eq!(
             restored
                 .interner

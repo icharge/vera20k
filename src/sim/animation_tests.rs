@@ -7,7 +7,6 @@ use crate::rules::ini_parser::IniFile;
 use crate::rules::locomotor_type::LocomotorKind;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::animation::*;
-use crate::sim::combat::TargetKind;
 use crate::sim::components::DriveCoord;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::game_options::GameOptions;
@@ -21,7 +20,10 @@ use crate::util::fixed_math::{SIM_ZERO, SimFixed};
 /// The world's body-frame tick: the predicate answers, then the counter
 /// advances on that answer.
 fn tick_body_frame(
-    entity: &mut GameEntity,
+    entity: &GameEntity,
+    status: crate::sim::entity_store::HotStatus,
+    has_attack_target: bool,
+    counter: &mut BodyFrameCounter,
     rules: SpeedRules<'_>,
     cadence: FootBodyCadence,
     hover_attack: bool,
@@ -32,7 +34,14 @@ fn tick_body_frame(
 ) {
     let due = foot_body_frame_due(
         entity,
-        rules,
+        status,
+        has_attack_target,
+        crate::sim::movement::motion_query::is_moving_now(
+            entity,
+            crate::sim::movement::FacingClass::default(),
+            rules,
+            binary_frame,
+        ),
         cadence,
         hover_attack,
         deploy_to_land,
@@ -40,7 +49,7 @@ fn tick_body_frame(
         terrain,
         binary_frame,
     );
-    tick_foot_body_frame_counter(entity, due);
+    tick_foot_body_frame_counter(counter, due);
 }
 
 /// Helper: create a SequenceDef for tests.
@@ -113,10 +122,14 @@ fn ares_shp_unit_buckets_more_than_eight_facings() {
     assert_eq!(shp_vehicle_facing_slot(32, 0xC000, true, true), 0);
 }
 
-fn gsi_13_06_active_shp_unit(type_name: &str, kind: LocomotorKind) -> GameEntity {
+fn gsi_13_06_active_shp_unit(
+    type_name: &str,
+    kind: LocomotorKind,
+) -> (GameEntity, crate::sim::entity_store::HotStatus) {
     let mut entity = GameEntity::test_default(13_006, type_name, "Soviet", 5, 5);
     entity.set_is_voxel_for_test(false);
-    entity.lifecycle.set_in_limbo_for_test(false);
+    let mut status = crate::sim::entity_store::HotStatus::default();
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
     entity.locomotor = Some(LocomotorState::for_test_kind(kind));
     let head = DriveCoord::cell(6, 5, 0);
     match kind {
@@ -150,7 +163,7 @@ fn gsi_13_06_active_shp_unit(type_name: &str, kind: LocomotorKind) -> GameEntity
         }
         _ => unreachable!("stock SHP vehicle fixture uses Drive or Ship"),
     }
-    entity
+    (entity, status)
 }
 
 /// The inputs the live GetCurrentSpeed reads for the SHP fixtures: each type's
@@ -191,14 +204,12 @@ fn stock_slot(facing: u8) -> i32 {
 #[ignore = "slow; CI runs it"]
 fn retail_drone_firing_counter_and_frames_match_original() {
     let native = crate::test_fixture::json("tools/spatial_oracle/unit_shp_fire_frames.json");
-    let mut entity = gsi_13_06_active_shp_unit("DRON", LocomotorKind::Drive);
+    let mut counter = crate::sim::animation::UnitFiringCounter::default();
     for row in native["counter_steps"].as_array().unwrap() {
-        entity
-            .unit_firing_counter
-            .set_for_test(i32::try_from(row["before"].as_i64().unwrap()).unwrap());
-        tick_unit_firing_counter(&mut entity);
+        counter.set_for_test(i32::try_from(row["before"].as_i64().unwrap()).unwrap());
+        tick_unit_firing_counter(&mut counter);
         assert_eq!(
-            i64::from(entity.unit_firing_counter.get()),
+            i64::from(counter.get()),
             row["after"].as_i64().unwrap(),
             "native counter input {}",
             row["before"]
@@ -264,9 +275,9 @@ fn retail_drone_firing_counter_and_frames_match_original() {
 fn test_advance_loop_wraps_to_zero() {
     let def = test_def(0, 3, 1, 1, LoopMode::Loop);
     let mut anim: Animation = Animation::new(SequenceKind::Walk);
-    anim.frame_index = 2; // Last frame
+    anim.set_frame_index_for_test(2); // Last frame
     advance_animation(&mut anim, &def, &GameOptions::default());
-    assert_eq!(anim.frame_index, 0, "Should wrap to frame 0");
+    assert_eq!(anim.frame_index(), 0, "Should wrap to frame 0");
 }
 
 /// Production rules and ART readers establish the action records; the class
@@ -331,9 +342,9 @@ fn infantry_action_fixture_with(
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(id)
+        .status_mut_for_test(id)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(false);
     assert!(sim.infantry_do_action(id, 0, false, &rules).unwrap());
     (sim, rules, id)
@@ -367,14 +378,22 @@ fn assert_infantry_pose(
 ) {
     let actor = sim.substrate.entities.get(id).unwrap();
     assert_eq!(actor.mission_leaf.as_infantry().unwrap().doing(), doing);
-    assert_eq!(actor.native_stage().value(), stage);
-    assert_eq!(actor.infantry_sprite_pose(), Some((doing, stage)));
+    assert_eq!(sim.substrate.entities.stage(id).unwrap().value(), stage);
+    assert_eq!(
+        sim.substrate.entities.infantry_sprite_pose(id),
+        Some((doing, stage))
+    );
     assert_eq!(
         crate::rules::infantry_sequence::action_kind(doing),
         Some(kind)
     );
     assert!(
-        actor.animation.is_none(),
+        sim.substrate
+            .entities
+            .hot_of(id)
+            .unwrap()
+            .animation()
+            .is_none(),
         "Infantry has no writable presentation clock"
     );
 }
@@ -455,38 +474,46 @@ fn mirage_voxel_unit_shp_layout_does_not_create_a_second_stand_walk_clock() {
     // Nothing switches the generic sequence: the Unit SHP draw asks
     // Is_Moving itself.
     for sequence in [SequenceKind::Stand, SequenceKind::Walk] {
-        let actor = sim.substrate.entities.get_mut(id).unwrap();
-        assert!(actor.is_voxel());
-        actor.body_frame_counter.set_for_test(17);
-        actor.animation = Some(Animation {
-            sequence,
-            frame_index: 3,
-            elapsed_frames: 2,
-            finished: false,
-        });
+        sim.substrate
+            .entities
+            .body_frame_counter_mut_for_test(id)
+            .unwrap()
+            .set_for_test(17);
+        assert!(sim.substrate.entities.get(id).unwrap().is_voxel());
+        sim.substrate.entities.set_animation_for_test(
+            id,
+            Some({
+                let mut animation = Animation::new(sequence);
+                animation.set_frame_index_for_test(3);
+                animation.set_elapsed_frames_for_test(2);
+                animation
+            }),
+        );
         for now in [0, 4, 100] {
-            assert!(
-                tick_animations(
-                    &mut sim.substrate.entities,
-                    rules.animation_sequences(),
-                    &sim.session.game_options(),
-                    &sim.interner,
-                    now,
-                )
-                .is_empty()
+            tick_non_dying_animations(
+                &mut sim.substrate.entities,
+                &rules,
+                sim.session.game_options(),
+                &sim.interner,
+                now,
             );
-            let actor = sim.substrate.entities.get(id).unwrap();
-            let animation = actor.animation.as_ref().unwrap();
+            let animation = sim
+                .substrate
+                .entities
+                .hot_of(id)
+                .unwrap()
+                .animation()
+                .unwrap();
             assert_eq!(
                 (
-                    animation.sequence,
-                    animation.frame_index,
-                    animation.elapsed_frames
+                    animation.sequence(),
+                    animation.frame_index(),
+                    animation.elapsed_frames()
                 ),
                 (sequence, 3, 2)
             );
             assert_eq!(
-                actor.body_frame_counter.get(),
+                sim.substrate.entities.body_frame_counter(id).unwrap().get(),
                 17,
                 "only the reached Foot AI owns this counter"
             );
@@ -612,6 +639,34 @@ fn raw_infantry_frames_match_whole_original_selector_rows() {
 }
 
 #[test]
+fn invalid_walk_rate_does_not_disable_idle_or_air_steps() {
+    let (mut actor, status) = gsi_13_06_active_shp_unit("DRON", LocomotorKind::Drive);
+    actor.position.set_exact_z_leptons_for_test(Some(256));
+    let due = |moving, rate, air, frame| {
+        foot_body_frame_due(
+            &actor,
+            status,
+            false,
+            moving,
+            FootBodyCadence {
+                walk_rate: rate,
+                idle_rate: 2,
+            },
+            false,
+            false,
+            air,
+            None,
+            frame,
+        )
+    };
+    assert!(!due(true, 0, 0, 2));
+    assert!(due(false, 0, 0, 2));
+    assert!(due(true, 0, 3, 3));
+    assert!(!due(true, 0, 3, 2));
+    assert!(due(true, -1, 0, i32::MIN as u32));
+}
+
+#[test]
 fn unit_body_counter_matches_original_foot_cadence() {
     let corpus: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
         "tools/spatial_oracle/unit_simple_deploy.json",
@@ -630,11 +685,10 @@ fn unit_body_counter_matches_original_foot_cadence() {
         for (voxel, layer) in [false, true].into_iter().flat_map(|voxel| {
             [MovementLayer::Air, MovementLayer::Ground].map(|layer| (voxel, layer))
         }) {
-            let mut entity = gsi_13_06_active_shp_unit("DRON", LocomotorKind::Drive);
+            let (mut entity, mut status) = gsi_13_06_active_shp_unit("DRON", LocomotorKind::Drive);
             entity.set_is_voxel_for_test(voxel);
-            entity
-                .body_frame_counter
-                .set_for_test(input["counter"].as_u64().unwrap_or(0) as u32);
+            let mut body_frame_counter = crate::sim::animation::BodyFrameCounter::default();
+            body_frame_counter.set_for_test(input["counter"].as_u64().unwrap_or(0) as u32);
             entity
                 .foot_speed
                 .set_speed_fraction(SimFixed::from_num(i32::from(flag("moving"))));
@@ -649,16 +703,14 @@ fn unit_body_counter_matches_original_foot_cadence() {
                     flags[2].as_u64().unwrap() != 0,
                 );
             }
-            if flag("target") {
-                entity
-                    .attack_target
-                    .set_for_test(Some(TargetKind::Entity(42)));
-            }
-            entity.lift.set_swap_active_for_test(flag("locomotor_swap"));
+            entity
+                .lift_mut()
+                .set_swap_active_for_test(flag("locomotor_swap"));
             // BeingWarpedOut (`+0x270`) through a Temporal chain's head,
             // WarpingIn (`+0x271`) through the teleport's warp-in.
             if flag("warp_out") {
                 entity.set_temporal_for_test(
+                    &mut status,
                     crate::sim::temporal::TemporalState::warped_by_for_test(99),
                 );
             }
@@ -671,7 +723,10 @@ fn unit_body_counter_matches_original_foot_cadence() {
                 )));
             }
             tick_body_frame(
-                &mut entity,
+                &entity,
+                status,
+                flag("target"),
+                &mut body_frame_counter,
                 speed.rules(),
                 FootBodyCadence {
                     walk_rate: integer("walk_rate", 1),
@@ -684,7 +739,7 @@ fn unit_body_counter_matches_original_foot_cadence() {
                 integer("frame", 0) as u32,
             );
             assert_eq!(
-                u64::from(entity.body_frame_counter.get()),
+                u64::from(body_frame_counter.get()),
                 row["counter"].as_u64().unwrap(),
                 "{input}, voxel={voxel}, {layer:?}"
             );
@@ -709,12 +764,12 @@ fn foot_body_counter_matches_original_concrete_classes() {
         let flag = |key: &str| input[key].as_bool().unwrap_or(false);
         let integer =
             |key: &str, fallback: i32| input[key].as_i64().map_or(fallback, |value| value as i32);
-        let mut entity = match input["category"].as_str().unwrap() {
+        let (mut entity, mut status) = match input["category"].as_str().unwrap() {
             "unit" => {
-                let mut entity = gsi_13_06_active_shp_unit("DRON", LocomotorKind::Drive);
+                let (mut entity, status) = gsi_13_06_active_shp_unit("DRON", LocomotorKind::Drive);
                 entity.foot_speed.set_speed_fraction(SIM_ZERO);
                 entity.set_unit_simple_deploy_for_test(flag("deployed"), false, false);
-                entity
+                (entity, status)
             }
             category => {
                 let (category, type_name, kind) = match category {
@@ -725,7 +780,8 @@ fn foot_body_counter_matches_original_concrete_classes() {
                 let mut entity = GameEntity::test_default_of_category(
                     23_001, type_name, "Soviet", 5, 5, category,
                 );
-                entity.lifecycle.set_in_limbo_for_test(false);
+                let mut status = crate::sim::entity_store::HotStatus::default();
+                status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
                 let mut loco = LocomotorState::for_test_kind(kind);
                 match kind {
                     LocomotorKind::Fly => {
@@ -758,21 +814,19 @@ fn foot_body_counter_matches_original_concrete_classes() {
                     _ => unreachable!(),
                 }
                 entity.locomotor = Some(loco);
-                entity
+                (entity, status)
             }
         };
+        let mut body_frame_counter = crate::sim::animation::BodyFrameCounter::default();
+        body_frame_counter.set_for_test(integer("counter", 0) as u32);
         entity
-            .body_frame_counter
-            .set_for_test(integer("counter", 0) as u32);
-        if flag("target") {
-            entity
-                .attack_target
-                .set_for_test(Some(TargetKind::Entity(42)));
-        }
-        entity.lift.set_swap_active_for_test(flag("locomotor_swap"));
+            .lift_mut()
+            .set_swap_active_for_test(flag("locomotor_swap"));
         if flag("warp_out") {
-            entity
-                .set_temporal_for_test(crate::sim::temporal::TemporalState::warped_by_for_test(99));
+            entity.set_temporal_for_test(
+                &mut status,
+                crate::sim::temporal::TemporalState::warped_by_for_test(99),
+            );
         }
         if flag("warp_in") {
             entity.install_teleport_state_for_test(Some(TeleportState::for_test(
@@ -783,7 +837,10 @@ fn foot_body_counter_matches_original_concrete_classes() {
             )));
         }
         tick_body_frame(
-            &mut entity,
+            &entity,
+            status,
+            flag("target"),
+            &mut body_frame_counter,
             speed.rules(),
             FootBodyCadence {
                 walk_rate: integer("walk_rate", 1),
@@ -796,7 +853,7 @@ fn foot_body_counter_matches_original_concrete_classes() {
             integer("frame", 0) as u32,
         );
         assert_eq!(
-            u64::from(entity.body_frame_counter.get()),
+            u64::from(body_frame_counter.get()),
             row["counter"].as_u64().unwrap(),
             "{input}"
         );

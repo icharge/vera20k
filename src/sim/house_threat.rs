@@ -21,35 +21,7 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
 use crate::sim::world::cell_grid;
 
-/// Techno `+0x508`, the threat this object last published to its enemies'
-/// spatial maps. The constructor leaves the dword unwritten
-/// (`0x006F310C..0x006F311E`); `None` keeps that domain until the first
-/// publication. Publishing stores the value ([`Self::publish`]: Unlimbo
-/// `0x006F6ED2`, `AddCellThreat` `0x0070F689`, ChangeOwner `0x00701774`,
-/// `UpdateThreatInCell` `0x0070F71B`) and withdrawing stores 0
-/// ([`Self::withdraw`]: Limbo `0x006F6C2F`, `RemoveCellThreat` `0x0070F6C2`,
-/// ChangeOwner `0x00701719`, `UpdateThreatInCell` `0x0070F706`). It is
-/// independent of the current type and garrison threat and survives saves.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct SpatialThreat(Option<i32>);
-
-impl SpatialThreat {
-    /// The last published threat, or `None` before the first publication.
-    pub(crate) const fn get(self) -> Option<i32> {
-        self.0
-    }
-
-    /// Store the threat just added to the maps.
-    pub(crate) fn publish(&mut self, value: i32) {
-        self.0 = Some(value);
-    }
-
-    /// Store 0 after the threat is removed from the maps.
-    pub(crate) fn withdraw(&mut self) {
-        self.0 = Some(0);
-    }
-}
+pub(crate) use vera20k_sim_world::sim::house_threat_state::SpatialThreat;
 
 // One coarse cell covers four map cells; retain the native one-cell border.
 // Large maps use the same kernel with a larger map-selected plane.
@@ -83,6 +55,52 @@ impl<'de> serde::Deserialize<'de> for HouseSpatialThreat {
     }
 }
 
+/// Grid-independent parts of one `Adjust_Threat` publication, shared by every
+/// receiver House for the same source cell.
+#[derive(Clone, Copy)]
+pub(crate) struct ThreatAdjustKernel {
+    cell: (i16, i16),
+    ares: bool,
+    side: i32,
+    base: i32,
+    negative: bool,
+    parts: [i32; 9],
+}
+
+impl ThreatAdjustKernel {
+    fn new(
+        grid: crate::map::cell_index::CellGrid,
+        cell: (i16, i16),
+        delta: i32,
+        ares: bool,
+    ) -> Self {
+        let side = i32::from(grid.side()) / 4 + 2;
+        let base = HouseSpatialThreat::caller_index(grid, cell, ares);
+        // 4FA2E7 tests sign BEFORE NEG. MIN remains negative after wrapped NEG;
+        // each SAR and ADD/SUB is signed32, followed by its own zero clamp.
+        let magnitude = delta.wrapping_abs();
+        let parts = SHIFTS.map(|shift| magnitude >> shift);
+        Self {
+            cell,
+            ares,
+            side,
+            base,
+            negative: delta < 0,
+            parts,
+        }
+    }
+}
+
+#[inline(always)]
+fn adjust_threat_slot(slot: &mut i32, part: i32, negative: bool) {
+    let next = if negative {
+        slot.wrapping_sub(part)
+    } else {
+        slot.wrapping_add(part)
+    };
+    *slot = next.max(0);
+}
+
 impl HouseSpatialThreat {
     fn grid(&self) -> crate::map::cell_index::CellGrid {
         if self.0.len() == LENGTH {
@@ -114,9 +132,9 @@ impl HouseSpatialThreat {
         self.0 = resized.into_boxed_slice();
     }
 
+    #[inline]
     pub(crate) fn index_for_grid(grid: crate::map::cell_index::CellGrid, cell: (i16, i16)) -> i32 {
-        let side = i32::from(grid.side()) / 4 + 2;
-        side + 1 + i32::from(cell.0) / 4 + side * (i32::from(cell.1) / 4)
+        crate::sim::sim_geo::spatial_threat_index_for_grid(grid, cell)
     }
 
     /// The padded index `0x0056BC50` answers its callers: Cell UpdateThreat
@@ -182,62 +200,60 @@ impl HouseSpatialThreat {
     /// The nine-slot kernel both `0x0056BC50` callers that write apply: Cell
     /// UpdateThreat through `HouseClass::Adjust_Threat @ 0x004FA2E0`, and
     /// AI_BuildThreatMap inline (`0x0050954B`, `0x0050959A`).
-    pub(super) fn adjust(
-        &mut self,
-        cell: (i16, i16),
-        delta: i32,
-        ares: bool,
-    ) -> Result<(), String> {
-        let base = Self::caller_index(self.grid(), cell, ares);
-        // Validate dependencies before the first write. Extreme scalar
-        // coordinates may alias unrelated native House bytes; no invented zero.
-        let first = base - (i32::from(self.grid().side()) / 4 + 3);
-        let last = base + (i32::from(self.grid().side()) / 4 + 3);
+    ///
+    /// A kernel with any slot outside the grid is skipped whole, in every
+    /// game. Natively `0x004FA31B` and the inline kernel write
+    /// `House+0x57E4 + 4 * slot` unchecked, past the grid into other House
+    /// fields. Ares 3.0 HouseClass_SetThreat_Bounds `1005CC10` (hook
+    /// `0x004FA2E0`) skips Adjust_Threat for the -1 index its GetIndex gives
+    /// an off-map cell. VERA-only: the stock index, the rebuild's inline
+    /// kernel and Ares's rows past 508, whose scaled index runs off the
+    /// grid, are skipped too. A crash guard, not a rule change: a normal
+    /// game never reaches it.
+    pub(super) fn adjust(&mut self, cell: (i16, i16), delta: i32, ares: bool) {
+        let kernel = ThreatAdjustKernel::new(self.grid(), cell, delta, ares);
+        self.apply_kernel(&kernel);
+    }
+
+    /// Apply a precomputed publication to this House's grid. A grid whose
+    /// retained size differs from the Houses grid recomputes its own side.
+    pub(crate) fn apply_kernel(&mut self, kernel: &ThreatAdjustKernel) {
+        let expected_side = kernel.side as usize;
+        let (base, side) = if self.0.len() == expected_side * expected_side {
+            (kernel.base, kernel.side)
+        } else {
+            let grid = self.grid();
+            (
+                HouseSpatialThreat::caller_index(grid, kernel.cell, kernel.ares),
+                i32::from(grid.side()) / 4 + 2,
+            )
+        };
+        // Validate every slot before the first write, so a skipped kernel
+        // leaves the grid as it was.
+        let first = base - (side + 1);
+        let last = base + (side + 1);
         if first < 0 || last >= self.0.len() as i32 {
-            // Ares 3.0 HouseClass_SetThreat_Bounds 1005CC10 (hook
-            // 0x004FA2E0) skips Adjust_Threat for its -1 index. VERA-only:
-            // the rebuild's inline kernel, and the rows past 508 whose
-            // scaled index runs off the grid, write outside the grid
-            // natively; both are skipped too.
-            if ares {
-                return Ok(());
-            }
-            return Err(format!(
-                "native House threat kernel outside retained grid at {cell:?}"
-            ));
+            return;
         }
-        // 4FA2E7 tests sign BEFORE NEG. MIN remains negative after wrapped NEG;
-        // each SAR and ADD/SUB is signed32, followed by its own zero clamp.
-        let magnitude = delta.wrapping_abs();
-        let side = i32::from(self.grid().side()) / 4 + 2;
-        let offsets = [
-            -side - 1,
-            -side,
-            -side + 1,
-            -1,
-            0,
-            1,
-            side - 1,
-            side,
-            side + 1,
-        ];
-        for (offset, shift) in offsets.into_iter().zip(SHIFTS) {
-            let value = &mut self.0[(base + offset) as usize];
-            let part = magnitude >> shift;
-            *value = if delta < 0 {
-                value.wrapping_sub(part)
-            } else {
-                value.wrapping_add(part)
-            }
-            .max(0);
-        }
-        Ok(())
+        let base = base as usize;
+        let side = side as usize;
+        let negative = kernel.negative;
+        let parts = kernel.parts;
+        adjust_threat_slot(&mut self.0[base - side - 1], parts[0], negative);
+        adjust_threat_slot(&mut self.0[base - side], parts[1], negative);
+        adjust_threat_slot(&mut self.0[base - side + 1], parts[2], negative);
+        adjust_threat_slot(&mut self.0[base - 1], parts[3], negative);
+        adjust_threat_slot(&mut self.0[base], parts[4], negative);
+        adjust_threat_slot(&mut self.0[base + 1], parts[5], negative);
+        adjust_threat_slot(&mut self.0[base + side - 1], parts[6], negative);
+        adjust_threat_slot(&mut self.0[base + side], parts[7], negative);
+        adjust_threat_slot(&mut self.0[base + side + 1], parts[8], negative);
     }
 }
 
 /// 56BCD0: resolve the Cell through the canonical fixed-stride/dummy owner
 /// before reading that Cell's retained signed coordinate and the House map.
-pub(crate) fn house_threat_at_cell(
+pub fn house_threat_at_cell(
     houses: &Houses,
     resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
     owner: InternedId,
@@ -298,14 +314,13 @@ impl Simulation {
     ) {
         // Each receiver asks its own IsAlliedWith(source): the index overload
         // 0x004F9A10, called at 0x004818B7.
+        let kernel = ThreatAdjustKernel::new(houses.cell_grid(), cell, delta, ares);
         let friendly = house_alliances.allied_to(interner, source);
         for (&owner, house) in &mut *houses {
             if friendly(owner) {
                 continue;
             }
-            house
-                .adjust_spatial_threat(cell, delta, ares)
-                .expect("native Cell UpdateThreat requires an addressable House kernel");
+            house.adjust_spatial_threat_with_kernel(&kernel);
         }
     }
 }
@@ -322,9 +337,11 @@ fn add_spatial_threat_at(
     let Some(value) = live_spatial_threat(&*entities, interner, id, rules) else {
         return;
     };
-    let actor = entities.get_mut(id).unwrap();
-    let owner = actor.owner();
-    actor.cached_spatial_threat.publish(value);
+    let owner = entities.get(id).unwrap().owner();
+    entities
+        .cached_spatial_threat_mut(id)
+        .unwrap()
+        .publish(value);
     Simulation::cell_update_spatial_threat(
         interner,
         alliances,
@@ -346,10 +363,10 @@ impl Simulation {
         cell: (i16, i16),
         ares: bool,
     ) {
-        let actor = substrate.entities.get(id).unwrap();
-        let owner = actor.owner();
-        let value = actor
-            .cached_spatial_threat()
+        let owner = substrate.entities.get(id).unwrap().owner();
+        let value = substrate
+            .entities
+            .cached_spatial_threat(id)
             .expect("required native Techno+508 read before an admitted threat publication");
         Self::cell_update_spatial_threat(
             interner,
@@ -362,9 +379,8 @@ impl Simulation {
         );
         substrate
             .entities
-            .get_mut(id)
+            .cached_spatial_threat_mut(id)
             .unwrap()
-            .cached_spatial_threat
             .withdraw();
     }
 }
@@ -403,10 +419,10 @@ pub(crate) fn spatial_threat_before_limbo(
     rules: &RuleSet,
     terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
 ) {
-    let Some(actor) = substrate.entities.get(id) else {
+    let Some((actor, status)) = substrate.entities.get_with_status(id) else {
         return;
     };
-    if actor.lifecycle.in_limbo()
+    if status.in_limbo()
         || live_spatial_threat(&substrate.entities, interner, id, rules)
             .is_none_or(|value| value <= 0)
     {
@@ -445,8 +461,8 @@ pub(crate) fn spatial_threat_before_owner_change(
     id: u64,
     rules: &RuleSet,
 ) -> Option<(i16, i16)> {
-    let actor = substrate.entities.get(id)?;
-    if actor.lifecycle.in_limbo() {
+    let (actor, status) = substrate.entities.get_with_status(id)?;
+    if status.in_limbo() {
         return None;
     }
     let cell = if actor.category() == EntityCategory::Structure {
@@ -497,35 +513,20 @@ pub(crate) fn spatial_threat_at_per_cell(
     houses: &mut Houses,
     resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
     id: u64,
+    step: crate::sim::cell_neighbors::CellStep,
     rules: &RuleSet,
 ) {
-    let Some(actor) = substrate.entities.get(id) else {
-        return;
-    };
-    if actor.category() == EntityCategory::Structure {
-        return;
-    }
-    let old = actor.navigation.neighbor_state().cell();
-    if old == (0, 0) {
-        return;
-    }
-    let current = (actor.position.rx() as i16, actor.position.ry() as i16);
     let ares = rules.ares_form();
-    if HouseSpatialThreat::caller_index(
-        cell_grid(playfield_bounds, playfield_size_height, resolved_terrain),
-        old,
-        ares,
-    ) == HouseSpatialThreat::caller_index(
-        cell_grid(playfield_bounds, playfield_size_height, resolved_terrain),
-        current,
-        ares,
-    ) {
+    let grid = cell_grid(playfield_bounds, playfield_size_height, resolved_terrain);
+    if HouseSpatialThreat::caller_index(grid, step.from, ares)
+        == HouseSpatialThreat::caller_index(grid, step.to, ares)
+    {
         return;
     }
     let Some(terrain) = resolved_terrain else {
         return;
     };
-    let old = terrain.native_cell_coord(terrain.native_cell_identity(old));
+    let old = terrain.native_cell_coord(terrain.native_cell_identity(step.from));
     Simulation::remove_spatial_threat_at(
         interner,
         alliances,
@@ -535,19 +536,16 @@ pub(crate) fn spatial_threat_at_per_cell(
         old,
         ares,
     );
-    if let Some(current) =
-        spatial_threat_current_cell(&substrate.entities, resolved_terrain, id, None)
-    {
-        add_spatial_threat_at(
-            &mut substrate.entities,
-            interner,
-            alliances,
-            houses,
-            id,
-            current,
-            rules,
-        );
-    }
+    let current = terrain.native_cell_coord(terrain.native_cell_identity(step.to));
+    add_spatial_threat_at(
+        &mut substrate.entities,
+        interner,
+        alliances,
+        houses,
+        id,
+        current,
+        rules,
+    );
 }
 
 ///70F6E0 refresh: garrison append52298D and ejection4581D6/458732 own
@@ -607,9 +605,7 @@ pub(crate) fn rebuild_house_spatial_threat(
     let house = houses.get_mut(&owner).unwrap();
     house.clear_spatial_threat();
     for (cell, value) in contributions {
-        house
-            .adjust_spatial_threat(cell, value, rules.ares_form())
-            .expect("native diplomacy rebuild requires an addressable House kernel");
+        house.adjust_spatial_threat(cell, value, rules.ares_form());
     }
 }
 
@@ -630,7 +626,8 @@ fn spatial_threat_contributions(
     rules: &RuleSet,
 ) -> Vec<((i16, i16), i32)> {
     let contribution = |id: u64, actor: &crate::sim::game_entity::GameEntity| {
-        if actor.lifecycle.in_limbo() || !actor.lifecycle.object_alive() {
+        let status = entities.status(id)?;
+        if status.in_limbo() || !status.is_object_alive() {
             return None;
         }
         let value =
@@ -674,7 +671,7 @@ fn spatial_threat_contributions(
         .filter_map(|(found, _)| found)
         .collect();
     debug_assert!(
-        !crate::sim::touch_log::live_read_check_enabled() || contributions == one_by_one(),
+        !crate::sim::live_read_check_enabled() || contributions == one_by_one(),
         "the side-by-side threat census differs from the walk one by one"
     );
     contributions

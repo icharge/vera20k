@@ -289,8 +289,16 @@ pub trait FrameClient {
         _text: crate::sim::bounty::BountyText,
     ) {
     }
+    /// See [`FrameEffects::with_damage_text`].
+    fn damage_text(
+        &mut self,
+        _sim: ClientWorld<'_>,
+        _rules: &RuleSet,
+        _notice: crate::sim::combat::damage_text::DamageTextNotice,
+    ) {
+    }
     /// See [`FrameEffects::with_production_request_cleared`].
-    fn production_request_cleared(&mut self, _type_id: crate::sim::intern::InternedId) {}
+    fn production_request_cleared(&mut self, _type_id: crate::sim::production::BuildTypeId) {}
 }
 
 /// Stack-scoped process effects accompanying this simulation visit. The
@@ -300,7 +308,7 @@ pub trait FrameClient {
 /// nested receiver context, a replay's own network owner) for one call.
 #[derive(Default)]
 pub struct FrameEffects<'a> {
-    pub(crate) hold_for_trigger_movie: bool,
+    hold_for_trigger_movie: bool,
     sound: Option<&'a mut dyn SoundBoundary>,
     tactical_radar: Option<&'a mut dyn TacticalRadarBoundary>,
     outcome_wait: Option<&'a mut dyn OutcomeWaitBoundary>,
@@ -311,8 +319,15 @@ pub struct FrameEffects<'a> {
     command_applied: Option<&'a mut dyn FnMut(&Simulation, &CommandRecord, bool)>,
     bounty_text:
         Option<&'a mut dyn FnMut(ClientWorld<'_>, &RuleSet, crate::sim::bounty::BountyText)>,
+    damage_text: Option<
+        &'a mut dyn FnMut(
+            ClientWorld<'_>,
+            &RuleSet,
+            crate::sim::combat::damage_text::DamageTextNotice,
+        ),
+    >,
     production_factories: &'a [crate::sim::production::ProductionFactoryVisit],
-    production_request_cleared: Option<&'a mut dyn FnMut(crate::sim::intern::InternedId)>,
+    production_request_cleared: Option<&'a mut dyn FnMut(crate::sim::production::BuildTypeId)>,
     client: Option<&'a mut dyn FrameClient>,
 }
 
@@ -339,6 +354,7 @@ impl<'a> FrameEffects<'a> {
             before_logic: None,
             command_applied: None,
             bounty_text: None,
+            damage_text: None,
             production_factories: &[],
             production_request_cleared: None,
             client: None,
@@ -359,6 +375,7 @@ impl<'a> FrameEffects<'a> {
             before_logic: self.before_logic.as_deref_mut().map(|f| f as _),
             command_applied: self.command_applied.as_deref_mut().map(|f| f as _),
             bounty_text: self.bounty_text.as_deref_mut().map(|f| f as _),
+            damage_text: self.damage_text.as_deref_mut().map(|f| f as _),
             production_factories: self.production_factories,
             production_request_cleared: self
                 .production_request_cleared
@@ -366,6 +383,10 @@ impl<'a> FrameEffects<'a> {
                 .map(|f| f as _),
             client: self.client.as_deref_mut().map(|c| c as _),
         }
+    }
+
+    pub(crate) fn holds_for_trigger_movie(&self) -> bool {
+        self.hold_for_trigger_movie
     }
 
     /// The frame's client can service action 10 and return to the same
@@ -397,6 +418,13 @@ impl<'a> FrameEffects<'a> {
             Some(sound) => Some(sound),
             None => self.client.as_deref_mut().and_then(FrameClient::sound),
         }
+    }
+
+    /// A lent tick records client effects but plays its audio later.
+    /// Only look up loop owners when someone takes live sound events.
+    #[inline]
+    pub(crate) fn has_sound_boundary(&mut self) -> bool {
+        self.sound().is_some()
     }
 
     fn tactical_radar(&mut self) -> Option<&mut dyn TacticalRadarBoundary> {
@@ -455,6 +483,36 @@ impl<'a> FrameEffects<'a> {
         Self {
             bounty_text: Some(boundary),
             ..self
+        }
+    }
+
+    /// Client-only damage-number display at the damage-end hook. The
+    /// simulation has already committed the damage; the callback only reads
+    /// the snapshot.
+    pub fn with_damage_text(
+        self,
+        boundary: &'a mut dyn FnMut(
+            ClientWorld<'_>,
+            &RuleSet,
+            crate::sim::combat::damage_text::DamageTextNotice,
+        ),
+    ) -> Self {
+        Self {
+            damage_text: Some(boundary),
+            ..self
+        }
+    }
+
+    pub(crate) fn emit_damage_text(
+        &mut self,
+        world: ClientWorld<'_>,
+        rules: &RuleSet,
+        notice: crate::sim::combat::damage_text::DamageTextNotice,
+    ) {
+        if let Some(boundary) = self.damage_text.as_deref_mut() {
+            boundary(world, rules, notice);
+        } else if let Some(client) = self.client.as_deref_mut() {
+            client.damage_text(world, rules, notice);
         }
     }
 
@@ -578,7 +636,7 @@ impl<'a> FrameEffects<'a> {
     /// sidebar.
     pub fn with_production_request_cleared(
         self,
-        clear_request: &'a mut dyn FnMut(crate::sim::intern::InternedId),
+        clear_request: &'a mut dyn FnMut(crate::sim::production::BuildTypeId),
     ) -> Self {
         Self {
             production_request_cleared: Some(clear_request),
@@ -592,7 +650,10 @@ impl<'a> FrameEffects<'a> {
         self.production_factories
     }
 
-    pub(crate) fn clear_production_request(&mut self, type_id: crate::sim::intern::InternedId) {
+    pub(crate) fn clear_production_request(
+        &mut self,
+        type_id: crate::sim::production::BuildTypeId,
+    ) {
         if let Some(clear) = self.production_request_cleared.as_deref_mut() {
             clear(type_id);
         } else if let Some(client) = self.client.as_deref_mut() {
@@ -661,11 +722,7 @@ impl<'a> FrameEffects<'a> {
     /// facts first, preserving the existing ordered producer channel. The
     /// view is built only for a frame with a sound boundary: most object
     /// turns flush with none (headless, sim-bench, the server).
-    pub(crate) fn flush_sound<'w>(
-        &mut self,
-        world: impl FnOnce() -> ClientWorld<'w>,
-        rules: &RuleSet,
-    ) {
+    pub fn flush_sound<'w>(&mut self, world: impl FnOnce() -> ClientWorld<'w>, rules: &RuleSet) {
         if let Some(sound) = self.sound() {
             Self::deliver_sound(sound, world(), rules);
         }

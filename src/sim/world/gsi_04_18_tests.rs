@@ -7,8 +7,6 @@ use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::Health;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_state::HouseState;
-use crate::sim::world::shroud_refresh::reset_shroud_for_owner;
-use crate::sim::world::shroud_refresh::reveal_map_for_owner;
 use crate::sim::world::shroud_refresh::update_object_sight_in_view;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::sim_frame_upkeep::reconcile_active_vision_structures;
@@ -46,7 +44,7 @@ fn insert_structure(
     rx: u16,
 ) {
     let type_ref = sim.interner.intern(type_name);
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let (mut entity, hot) = GameEntity::new_at_frame_zero_for_test(
         stable_id,
         rx,
         12,
@@ -60,8 +58,6 @@ fn insert_structure(
         5,
         false,
     );
-    entity.lifecycle.set_in_limbo_for_test(false);
-    entity.lifecycle.set_cell_marked_for_test(false);
     // These aggregate/map controls supply already-discovered providers.
     // Controlled campaign Houses require this retained +41B (508FCE).
     entity
@@ -69,7 +65,16 @@ fn insert_structure(
         .discovery
         .set_discovered_by_current_house_for_test(true);
     sim.set_next_stable_object_id_for_test(sim.next_stable_object_id().max(stable_id + 1));
-    sim.substrate.entities.insert(entity);
+    sim.substrate.entities.insert_pair((entity, hot));
+    {
+        let status = sim
+            .substrate
+            .entities
+            .status_mut_for_test(stable_id)
+            .unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.lifecycle_mut_for_test().set_cell_marked_for_test(false);
+    }
     sim.add_entity_occupancy(stable_id);
     // Unlimbo's House+0x68 append, which the SpySat scan walks.
     append_house_base_building_for_test(&sim.substrate, &mut sim.houses, stable_id);
@@ -77,7 +82,7 @@ fn insert_structure(
 
 fn insert_sight_unit(sim: &mut Simulation, stable_id: u64, owner: InternedId, rx: u16, ry: u16) {
     let type_ref = sim.interner.intern("GSI418SIGHT");
-    let mut entity = GameEntity::new_at_frame_zero_for_test(
+    let entity = GameEntity::new_at_frame_zero_for_test(
         stable_id,
         rx,
         ry,
@@ -91,10 +96,17 @@ fn insert_sight_unit(sim: &mut Simulation, stable_id: u64, owner: InternedId, rx
         3,
         false,
     );
-    entity.lifecycle.set_in_limbo_for_test(false);
-    entity.lifecycle.set_cell_marked_for_test(false);
     sim.set_next_stable_object_id_for_test(sim.next_stable_object_id().max(stable_id + 1));
-    sim.substrate.entities.insert(entity);
+    sim.substrate.entities.insert_pair(entity);
+    {
+        let status = sim
+            .substrate
+            .entities
+            .status_mut_for_test(stable_id)
+            .unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.lifecycle_mut_for_test().set_cell_marked_for_test(false);
+    }
     sim.add_entity_occupancy(stable_id);
 }
 
@@ -236,9 +248,9 @@ fn shroud_current_sight_world_collector_and_native_frame_restore() {
     );
     sim.substrate
         .entities
-        .get_mut(2)
+        .status_mut_for_test(2)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     assert!(
         sim.fog.is_cell_revealed(owner, 12, 12),
@@ -286,7 +298,7 @@ fn shroud_current_sight_world_collector_and_native_frame_restore() {
         &rules,
     ); // pending survives generator removal
     // Native Scenario deserialization resets only this RNG to Seed(0).
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let hash = sim.state_hash();
     let bytes = GameSnapshot::save(&sim, 0, 0, "shroud-current-sight", 0);
     let mut restored = GameSnapshot::load(&bytes).unwrap().sim;
@@ -332,8 +344,12 @@ fn shroud_current_sight_live_foot_timer_keeps_viewer_histories_and_snapshot() {
     sim.fog.reveal_all_for_owner(reverse);
     insert_sight_unit(&mut sim, 2, a, 13, 13);
     {
-        let entity = sim.substrate.entities.get_mut(2).unwrap();
-        entity.set_in_playfield(true);
+        let (entity, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(2)
+            .unwrap();
+        status.set_in_playfield_for_test(true);
         let mut loco = LocomotorState::for_test_kind(LocomotorKind::Jumpjet);
         loco.set_layer_for_test(MovementLayer::Air);
         // Keep the admitted high-flight height through the actual Process below.
@@ -444,9 +460,9 @@ fn shroud_current_sight_live_foot_timer_keeps_viewer_histories_and_snapshot() {
     );
     sim.substrate
         .entities
-        .get_mut(2)
+        .status_mut_for_test(2)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     refresh_fog(
         sim.object_placement_scope_depth(),
@@ -496,9 +512,9 @@ fn shroud_current_sight_live_foot_timer_keeps_viewer_histories_and_snapshot() {
     );
     sim.substrate
         .entities
-        .get_mut(2)
+        .status_mut_for_test(2)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(false);
     // Re-entry is an explicit UpdateReveal event. Unchanged frames may
     // not resurrect a retained inactive250 cache.
@@ -555,7 +571,7 @@ fn shroud_current_sight_live_foot_timer_keeps_viewer_histories_and_snapshot() {
         clocks.reload(b, 119);
     }
     // Native Scenario deserialization resets only this RNG to Seed(0).
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let hash = sim.state_hash();
     let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "foot-sight-timer", 0);
     let mut sim = crate::sim::snapshot::GameSnapshot::load(&bytes)
@@ -594,14 +610,7 @@ fn shroud_current_sight_live_foot_timer_keeps_viewer_histories_and_snapshot() {
         CdTimer::started(104, 15)
     );
     sim.session.set_binary_frame_for_test(119);
-    set_logic_order_for_test(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        vec![2],
-    );
+    sim.set_logic_order_for_test(vec![2]);
     sim.advance_live_object_pass(
         crate::rules::ruleset::RuleSet::empty_for_test(),
         None,
@@ -715,7 +724,7 @@ fn shroud_current_sight_live_refresh_gates_preserve_or_reload_native_timer() {
     use crate::util::fixed_math::SimFixed;
     let (mut sim, _rules, owner) = fixture();
     // A live map: the reveal leaves test the stored playfield byte.
-    *sim.playfield_bounds = Some(crate::sim::arena_fixture::OPEN_PLAYFIELD);
+    sim.playfield_bounds = Some(crate::sim::arena_fixture::OPEN_PLAYFIELD);
     insert_sight_unit(&mut sim, 2, owner, 13, 13);
     let mut loco = LocomotorState::for_test_kind(LocomotorKind::Fly);
     loco.set_layer_for_test(MovementLayer::Air);
@@ -801,9 +810,9 @@ fn shroud_current_sight_live_refresh_gates_preserve_or_reload_native_timer() {
     assert!(sim.fog.sight_admissions_for_test().is_empty());
     sim.substrate
         .entities
-        .get_mut(2)
+        .status_mut_for_test(2)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     sim.session.set_binary_frame_for_test(134);
     sim.refresh_high_flying_sight_before_process(
@@ -823,9 +832,13 @@ fn shroud_current_sight_live_refresh_gates_preserve_or_reload_native_timer() {
         "temporary limbo preserves the due clock"
     );
     {
-        let entity = sim.substrate.entities.get_mut(2).unwrap();
-        entity.lifecycle.set_in_limbo_for_test(false);
-        entity.set_in_playfield(true);
+        let (entity, status) = sim
+            .substrate
+            .entities
+            .get_mut_with_status_for_test(2)
+            .unwrap();
+        status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        status.set_in_playfield_for_test(true);
         entity.seldom.sight.stamp_type_sight(-1);
     }
     sim.refresh_high_flying_sight_before_process(
@@ -965,9 +978,9 @@ fn shroud_current_sight_spy_sat_event_preserves_registration_order_and_restore()
         );
         sim.substrate
             .entities
-            .get_mut(source)
+            .status_mut_for_test(source)
             .unwrap()
-            .lifecycle
+            .lifecycle_mut_for_test()
             .set_in_limbo_for_test(true);
         refresh_fog(
             sim.object_placement_scope_depth(),
@@ -1017,9 +1030,9 @@ fn shroud_current_sight_spy_sat_event_preserves_registration_order_and_restore()
         );
         sim.substrate
             .entities
-            .get_mut(source)
+            .status_mut_for_test(source)
             .unwrap()
-            .lifecycle
+            .lifecycle_mut_for_test()
             .set_in_limbo_for_test(false);
         // Re-entry is an explicit UpdateReveal event. Unchanged frames may
         // not resurrect a retained inactive250 cache.
@@ -1144,7 +1157,7 @@ fn shroud_current_sight_spy_sat_event_preserves_registration_order_and_restore()
             );
         }
         // Native Scenario deserialization resets only this RNG to Seed(0).
-        *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+        sim.scenario_rng = crate::sim::rng::SimRng::new(0);
         let hash = sim.state_hash();
         let bytes = crate::sim::snapshot::GameSnapshot::save(&sim, 0, 0, "spysat-map-latch", 0);
         let mut restored = crate::sim::snapshot::GameSnapshot::load(&bytes)
@@ -1180,9 +1193,9 @@ fn shroud_current_sight_spy_sat_event_preserves_registration_order_and_restore()
         restored
             .substrate
             .entities
-            .get_mut(4)
+            .status_mut_for_test(4)
             .unwrap()
-            .lifecycle
+            .lifecycle_mut_for_test()
             .set_in_limbo_for_test(true);
         reconcile_active_vision_structures(
             restored.playfield_bounds(),
@@ -1356,7 +1369,7 @@ fn shroud_current_sight_spy_sat_replays_allied_buildings_but_not_mobile_admissio
             assert_eq!(sim.fog.is_cell_visible(viewer, 12, 12), building);
         }
         let bytes = save_codec::serialize(&sim.fog).unwrap();
-        *sim.fog = save_codec::deserialize(&bytes).unwrap();
+        sim.fog = save_codec::deserialize(&bytes).unwrap();
         refresh_fog(
             sim.object_placement_scope_depth(),
             &sim.substrate.occupancy,
@@ -1449,49 +1462,11 @@ fn reset_shroud_replays_own_sight_and_allied_buildings() {
         &rules,
     );
     assert!(sim.fog.is_cell_visible(viewer, 18, 12));
-    reveal_map_for_owner(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.map.path_grid,
-        &sim.map.resolved_terrain,
-        &mut sim.map.native_allocated_cell_cursor,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        viewer,
-        &rules,
-    );
+    sim.house_maps().set_explored(viewer, true, &rules);
     assert!(sim.houses[&viewer].map_is_clear());
     assert!(sim.fog.is_cell_revealed(viewer, 23, 23));
 
-    reset_shroud_for_owner(
-        sim.playfield_bounds(),
-        sim.playfield_size_height(),
-        sim.object_placement_scope_depth(),
-        &mut sim.substrate,
-        &sim.interner,
-        &sim.session,
-        &mut sim.fog,
-        &sim.house_alliances,
-        &mut sim.houses,
-        &sim.reveal_viewers,
-        &sim.map.path_grid,
-        &sim.map.resolved_terrain,
-        &mut sim.map.native_allocated_cell_cursor,
-        &mut sim.dirty_cells,
-        &mut sim.power_states,
-        &sim.trigger_runtime,
-        viewer,
-        &rules,
-    );
+    sim.house_maps().set_explored(viewer, false, &rules);
 
     assert!(!sim.houses[&viewer].map_is_clear());
     assert!(!sim.fog.is_cell_revealed(viewer, 23, 23));

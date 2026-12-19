@@ -51,9 +51,9 @@ fn integer(value: &Value) -> i32 {
 }
 
 fn supply_rng(sim: &mut Simulation, state: &Value) {
-    *sim.scenario_rng = SimRng::from_native_state_hex_for_test(state["scenario"].as_str().unwrap());
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(state["main"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(state["mapgen"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(state["scenario"].as_str().unwrap());
+    sim.main_rng = SimRng::from_native_state_hex_for_test(state["main"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(state["mapgen"].as_str().unwrap());
 }
 
 fn assert_rng(sim: &Simulation, state: &Value, name: &str) {
@@ -127,7 +127,7 @@ fn authored_placement_matches_eight_original_controls_and_all_rng_streams() {
             input["regen_minutes"].as_f64().unwrap_or(3.0).to_bits(),
         );
         sim.session.set_binary_frame_for_test(100);
-        *sim.native_unique_ids =
+        sim.native_unique_ids =
             Some(crate::sim::native_identity::NativeUniqueIdCursor::test_at_current_value(1000));
         zero_slot_priors(&mut sim);
         if input["slots_full"] == true {
@@ -209,12 +209,8 @@ fn authored_placement_matches_eight_original_controls_and_all_rng_streams() {
                 case["native_read"]["raw"].as_str().unwrap()
             ),
         );
-        let typ = sim
-            .trigger_runtime
-            .definitions
-            .trigger_type("CREATE")
-            .unwrap();
-        let action = sim.trigger_runtime.definitions.trigger_types[typ].actions[0].clone();
+        let typ = sim.trigger_runtime.trigger_type_for_test("CREATE").unwrap();
+        let action = sim.trigger_runtime.tables().trigger_types[typ].actions[0].clone();
         assert_eq!(
             action.value.unwrap(),
             integer(&case["native_read"]["value"])
@@ -419,9 +415,9 @@ fn money_pickup_matches_original_reentrant_owner_alive_and_notification_controls
         if input["alive"] == false {
             sim.substrate
                 .entities
-                .get_mut(actor)
+                .status_mut_for_test(actor)
                 .unwrap()
-                .lifecycle
+                .lifecycle_mut_for_test()
                 .set_object_alive_for_test(false);
         }
         zero_slot_priors(&mut sim);
@@ -450,7 +446,7 @@ fn money_pickup_matches_original_reentrant_owner_alive_and_notification_controls
         assert_eq!(i32::from(result), integer(&case["returned"]), "{name}");
         let entity = sim.substrate.entities.get(actor);
         assert_eq!(
-            entity.is_some_and(|e| e.lifecycle.object_alive()),
+            sim.substrate.entities.is_object_alive(actor),
             case["alive"].as_bool().unwrap(),
             "{name}: Alive"
         );
@@ -523,7 +519,7 @@ fn crate_predicates_match_all_original_controls_and_registration_classes() {
                 case["raw"].as_str().unwrap()
             ),
         );
-        let tag_type = sim.trigger_runtime.definitions.tag_type("TAG").unwrap();
+        let tag_type = sim.trigger_runtime.tag_type_for_test("TAG").unwrap();
         let tag = shared_trigger_tag(
             &sim.session,
             &mut sim.scenario_rng,
@@ -532,8 +528,9 @@ fn crate_predicates_match_all_original_controls_and_registration_classes() {
         );
         let live = sim.trigger_runtime.tag(tag).unwrap().triggers[0];
         let typ = sim.trigger_runtime.trigger(live).unwrap().type_index;
-        sim.trigger_runtime.definitions.trigger_types[typ].events[0].retained_house =
-            Some(houses[2]);
+        sim.trigger_runtime
+            .definitions
+            .retain_house(typ, 0, Some(houses[2]));
         sim.trigger_runtime.triggers[live].as_mut().unwrap().timer = CdTimer::from_raw(
             integer(&case["timer_before"][0]),
             integer(&case["timer_before"][2]),
@@ -546,7 +543,7 @@ fn crate_predicates_match_all_original_controls_and_registration_classes() {
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.session,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,
@@ -583,7 +580,7 @@ fn crate_predicates_match_all_original_controls_and_registration_classes() {
         assert_eq!(case["timer_after"][1], 0);
         assert_eq!(case["event54"], case["event54_before"]);
         assert_eq!(
-            sim.trigger_runtime.definitions.trigger_types[typ].events[0].retained_house,
+            sim.trigger_runtime.tables().trigger_types[typ].events[0].retained_house,
             Some(houses[2])
         );
         assert_rng(
@@ -748,29 +745,21 @@ fn retail_all07_elapsed_crates_and_money_survive_save_and_notify_logic() {
         ));
     }
     let map = install(&mut sim, &rules, &body);
-    let observer_type = sim
-        .trigger_runtime
-        .definitions
-        .trigger_type("PICKED")
-        .unwrap();
-    let observer = &sim.trigger_runtime.definitions.trigger_types[observer_type];
+    let observer_type = sim.trigger_runtime.trigger_type_for_test("PICKED").unwrap();
+    let observer = &sim.trigger_runtime.tables().trigger_types[observer_type];
     assert_eq!(observer.events.len(), 1);
     assert_eq!(observer.events[0].condition.kind, 50);
     assert_eq!(observer.actions.len(), 1);
     assert_eq!(observer.actions[0].entry.kind, 28);
     assert_eq!(observer.actions[0].value, Some(7));
-    let observer_tag_type = sim
-        .trigger_runtime
-        .definitions
-        .tag_type("PICKEDTAG")
-        .unwrap();
+    let observer_tag_type = sim.trigger_runtime.tag_type_for_test("PICKEDTAG").unwrap();
     assert!(sim.trigger_runtime.logic_tags.iter().any(|&tag| {
         sim.trigger_runtime
             .tag(tag)
             .is_some_and(|live| live.type_index == observer_tag_type)
     }));
-    let typ = sim.trigger_runtime.definitions.trigger_type(id).unwrap();
-    let definition = &sim.trigger_runtime.definitions.trigger_types[typ];
+    let typ = sim.trigger_runtime.trigger_type_for_test(id).unwrap();
+    let definition = &sim.trigger_runtime.tables().trigger_types[typ];
     assert_eq!(
         definition.events[0].condition.kind,
         integer(&retail["native_events"]["kind"])

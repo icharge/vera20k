@@ -7,6 +7,7 @@
 //! ## Dependency rules
 //! - Part of the app layer - reads sim state but never mutates it.
 
+pub use crate::app::match_runtime::tactical_queries::TargetLineState;
 use crate::app::presentation::frame::ObjectRecord;
 use crate::map::entities::EntityCategory;
 use crate::map::houses::HouseColorMap;
@@ -15,11 +16,7 @@ use crate::render::surface_line::{StoreGate, SurfaceStroke};
 use crate::rules::house_colors::{HouseColorRamps, NO_REMAP};
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
-use crate::sim::timer::CdTimer;
 use crate::sim::world::Simulation;
-
-/// How long selected action lines remain visible after a command is issued.
-const DURATION_TICKS: i32 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ScreenPoint {
@@ -71,61 +68,20 @@ struct ProjectedActionLine {
     kind: SelectedLineKind,
 }
 
-/// Global selected action line state stored on `AppState`.
-#[derive(Debug, Clone)]
-pub(crate) struct TargetLineState {
-    timer: CdTimer,
-    unit_action_lines_enabled: bool,
-}
-
-impl Default for TargetLineState {
-    fn default() -> Self {
-        Self {
-            timer: CdTimer::default(),
-            unit_action_lines_enabled: true,
-        }
-    }
-}
-
-impl TargetLineState {
-    /// Foot4DC089..4DC0AD uses signed wrapping elapsed and a positive
-    /// remainder, including the native paused sentinel. It is not !expired.
-    pub(crate) fn is_selected_action_active(&self, binary_frame: u32) -> bool {
-        self.unit_action_lines_enabled && self.remaining_frames(binary_frame) > 0
-    }
-
-    /// Countdown observation for sealed input/capture receipts, independent
-    /// of the option gate. Reading it cannot advance or restart the timer.
-    pub(crate) fn remaining_frames(&self, binary_frame: u32) -> i32 {
-        self.timer.remaining(binary_frame as i32)
-    }
-
-    pub(crate) fn set_unit_action_lines_enabled(&mut self, enabled: bool) {
-        self.unit_action_lines_enabled = enabled;
-    }
-
-    pub(crate) fn unit_action_lines_enabled(&self) -> bool {
-        self.unit_action_lines_enabled
-    }
-
-    /// Open the action-line window.
-    ///
-    /// The original's start-timer helper has four unconditional callers and
-    /// three of them are selection events — band-box release, click-select and
-    /// control-group recall — with order dispatch the fourth. So selecting a
-    /// group flashes what it is already doing; the lines are not an order-only
-    /// cue.
-    pub(crate) fn start_timer(&mut self, binary_frame: u32) {
-        // Original70D150. No RNG draw or simulation mutation.
-        self.timer.start(binary_frame as i32, DURATION_TICKS);
-    }
-
-    /// Successful load685167..6851A1 preserves the remaining countdown at
-    /// the restored frame, then reanchors it. It never restarts25 here.
-    pub(crate) fn reanchor_after_load(&mut self, binary_frame: u32) {
-        let frame = binary_frame as i32;
-        self.timer.start(frame, self.timer.remaining(frame));
-    }
+/// Project the two boot/live boolean gates with existing presentation owners.
+///
+/// Retail provenance: the tail of `OptionsClass__ReadFromINI @ 0x005FA620`
+/// synchronizes the action-line option, and
+/// `OptionsClass__ApplyFromInGameDialog @ 0x004E1DE0` reapplies accepted
+/// controls at the dialog boundary. Tooltip enablement is the Rust-native
+/// consumer of the same retained `ToolTips` field.
+pub fn apply_presentation_option_gates(
+    target_lines: &mut TargetLineState,
+    tooltips: &mut crate::ui::tooltips::TooltipService,
+    options: &crate::ui::shell::in_game_options_state::InGameOptionsState,
+) {
+    target_lines.set_unit_action_lines_enabled(options.unit_action_lines);
+    tooltips.set_enabled(options.tooltips);
 }
 
 /// Build selected unit action-line strokes from live simulation state.
@@ -172,7 +128,7 @@ pub(crate) fn build_target_line_strokes(
         {
             return;
         }
-        let Some(line) = entity.place.action_line else {
+        let Some(line) = entity.action_line() else {
             return;
         };
         let line = line.at_draw(entity.stable_id(), motion);
@@ -340,7 +296,7 @@ pub(crate) fn build_factory_rally_line_strokes(
         let Some(entity) = frame.object(id) else {
             continue;
         };
-        if !entity.selection.is_selected()
+        if !entity.selected
             || !entity.is_object_alive()
             || entity.category() != EntityCategory::Structure
         {
@@ -359,7 +315,7 @@ pub(crate) fn build_factory_rally_line_strokes(
         let Some(target) = entity.hud.rally_target() else {
             continue;
         };
-        let start = project(entity.hud.get_coords);
+        let start = project(entity.hud.center());
         let end = project(target);
         let word = rally_word_for_owner(owner, house_color_map, &rules.house_color_ramps);
         emit_rally_line(
@@ -378,13 +334,13 @@ fn selected_action_line_for_entity(
     entity: &ObjectRecord,
     sim: &Simulation,
 ) -> Option<SelectedActionLine> {
-    if !entity.selection.is_selected()
+    if !entity.selected
         || entity.category() == EntityCategory::Structure
         || !sim.house_is_human_player(entity.owner())
     {
         return None;
     }
-    entity.place.action_line
+    entity.action_line()
 }
 
 /// The world coordinate of a building's `TechnoClass::ArchiveTarget`, at its
@@ -415,12 +371,13 @@ pub(crate) fn rally_target(
 /// the last queued waypoint or the NavCom.
 pub(crate) fn action_line_endpoints(
     entity: &crate::sim::game_entity::GameEntity,
+    on_bridge: bool,
     sim: &Simulation,
     rules: Option<&RuleSet>,
     cells: Option<&NativeCellQuery<'_>>,
 ) -> Option<SelectedActionLine> {
     let project = |x, y, z| crate::util::lepton::absolute_leptons_to_screen(x, y, z).into();
-    if let Some(target) = entity.attack_target.target() {
+    if let Some(target) = sim.entities().attack_target_of(entity.stable_id()) {
         let [start, end] = attack_line_points(entity, sim, rules?)?;
         return Some(SelectedActionLine {
             start,
@@ -461,7 +418,7 @@ pub(crate) fn action_line_endpoints(
     {
         end.z = query_surface_z(cells, end, true).ok()?;
     }
-    let start = object_location(entity, terrain);
+    let start = object_location(entity, on_bridge, terrain);
     Some(SelectedActionLine {
         start: project(start.x, start.y, start.z),
         end: project(end.x, end.y, end.z),
@@ -482,7 +439,7 @@ fn attack_line_points(
     sim: &Simulation,
     rules: &RuleSet,
 ) -> Option<[ScreenPoint; 2]> {
-    let attack = entity.attack_target.target()?;
+    let attack = sim.entities().attack_target_of(entity.stable_id())?;
     let start = crate::sim::combat::fire_coord::turret_pivot_coordinate(
         sim.entities(),
         sim.interner(),
@@ -598,8 +555,7 @@ fn target_laser_draws_at<'a>(
         return draws;
     }
     let points = entity
-        .place
-        .action_line
+        .action_line()
         .filter(|line| line.kind == SelectedLineKind::Attack)
         .map(|line| line.at_draw(entity.stable_id(), motion))
         .map(|line| [line.start, line.end]);
@@ -769,7 +725,6 @@ mod tests {
         let mut unit = GameEntity::test_default(1, "MTNK", "Americans", 10, 10);
         unit.set_owner_for_test(sim.intern("Americans"));
         unit.set_type_ref_for_test(sim.intern("MTNK"));
-        unit.seldom.selection.set_selected_for_test(true);
         sim.session_mut_for_test().set_game_mode(
             crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
         );
@@ -777,11 +732,15 @@ mod tests {
             .set_current_house_for_test(Some(unit.owner()));
         unit.navigation
             .set_nav_com_for_test(Some(NavTargetRef::cell(25, 25)));
-        unit.attack_target.set_for_test(Some(TargetKind::Entity(2)));
         let mut target = GameEntity::test_default(2, "HTNK", "Soviet", 14, 10);
         target.set_owner_for_test(sim.intern("Soviet"));
         target.set_type_ref_for_test(sim.intern("HTNK"));
         sim.entities_mut_for_test().insert(unit);
+        sim.entities_mut_for_test().set_selected_for_test(1, true);
+        sim.entities_mut_for_test()
+            .attack_target_mut_for_test(1)
+            .unwrap()
+            .set_for_test(Some(TargetKind::Entity(2)));
         sim.entities_mut_for_test().insert(target);
         sim
     }
@@ -872,6 +831,38 @@ mod tests {
         assert!(state.is_selected_action_active(100));
         assert!(state.is_selected_action_active(124));
         assert!(!state.is_selected_action_active(125));
+    }
+
+    #[test]
+    fn boot_and_live_presentation_gates_follow_the_profile_projection() {
+        let mut target_lines = TargetLineState::default();
+        let mut tooltips = crate::ui::tooltips::TooltipService::new();
+        assert!(tooltips.register(crate::ui::tooltips::TipRegion {
+            id: 7,
+            rect: crate::ui::tooltips::TipRect::new(0, 0, 10, 10),
+            text: "profile tip".to_string(),
+        }));
+
+        let disabled = crate::ui::shell::in_game_options_state::InGameOptionsState {
+            unit_action_lines: false,
+            tooltips: false,
+            ..Default::default()
+        };
+        apply_presentation_option_gates(&mut target_lines, &mut tooltips, &disabled);
+        assert!(!target_lines.unit_action_lines_enabled());
+        tooltips.on_mouse_move(5, 5, 0);
+        tooltips.poll(crate::ui::tooltips::TOOLTIP_DELAY_MS);
+        assert!(
+            tooltips.active().is_none(),
+            "disabled profile gate must win at boot"
+        );
+
+        let enabled = crate::ui::shell::in_game_options_state::InGameOptionsState::default();
+        apply_presentation_option_gates(&mut target_lines, &mut tooltips, &enabled);
+        assert!(target_lines.unit_action_lines_enabled());
+        tooltips.on_mouse_move(5, 5, 2_000);
+        tooltips.poll(2_000 + crate::ui::tooltips::TOOLTIP_DELAY_MS);
+        assert_eq!(tooltips.active().map(|tip| tip.id), Some(7));
     }
 }
 

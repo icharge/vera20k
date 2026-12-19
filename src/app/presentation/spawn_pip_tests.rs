@@ -10,13 +10,13 @@ use std::collections::BTreeSet;
 const OWNER: &str = "Americans";
 
 fn frames(sim: &Simulation, rules: &RuleSet, carrier: u64, hover: Option<u64>) -> Vec<usize> {
-    let entity = sim.entities().get(carrier).expect("Carrier survives");
+    sim.entities().get(carrier).expect("Carrier survives");
     let before = (
         sim.state_hash(),
         sim.main_rng().native_state_hex(),
         sim.scenario_rng().native_state_hex(),
         sim.mapgen_rng().native_state_hex(),
-        entity.spawn_manager().cloned(),
+        sim.spawn_manager(carrier).cloned(),
     );
     let frame = crate::app::presentation::frame::PresentationFrame::of_test(sim, rules);
     let result = super::ui_overlays::scale_pip_draws(
@@ -36,7 +36,7 @@ fn frames(sim: &Simulation, rules: &RuleSet, carrier: u64, hover: Option<u64>) -
             sim.main_rng().native_state_hex(),
             sim.scenario_rng().native_state_hex(),
             sim.mapgen_rng().native_state_hex(),
-            entity.spawn_manager().cloned(),
+            sim.spawn_manager(carrier).cloned(),
         ),
         "drawing reads retained nodes without advancing RNG, timers or targets"
     );
@@ -102,20 +102,14 @@ fn stock_carrier_pips_follow_construction_sortie_recall_reload_and_selection() {
         .spawn_object("LCRF", "Russians", 34, 20, 64, rules)
         .unwrap();
     let wing: Vec<_> = sim
-        .entities()
-        .get(carrier)
-        .unwrap()
-        .spawn_manager()
+        .spawn_manager(carrier)
         .unwrap()
         .slots()
         .iter()
         .map(|slot| slot.spawn().expect("constructor-owned Hornet"))
         .collect();
     assert_eq!(wing.len(), 3);
-    assert!(
-        wing.iter()
-            .all(|id| sim.entities().get(*id).unwrap().lifecycle.in_limbo())
-    );
+    assert!(wing.iter().all(|id| sim.entities().in_limbo(*id)));
     assert!(sim.apply_command(
         OWNER,
         &Command::Select {
@@ -153,12 +147,7 @@ fn stock_carrier_pips_follow_construction_sortie_recall_reload_and_selection() {
             .fire_events
             .iter()
             .any(|shot| shot.weapon_id == hornet_bomb && wing.contains(&shot.attacker_id));
-        let manager = sim
-            .entities()
-            .get(carrier)
-            .unwrap()
-            .spawn_manager()
-            .unwrap();
+        let manager = sim.spawn_manager(carrier).unwrap();
         let count = manager.count_docked_spawns();
         counts.insert(count);
         assert_eq!(frames(&sim, rules, carrier, None), expected[count]);
@@ -174,8 +163,8 @@ fn stock_carrier_pips_follow_construction_sortie_recall_reload_and_selection() {
                 .all(|slot| slot.state() == SpawnSlotState::ReadyDocked)
         {
             assert!(wing.iter().all(|id| {
-                sim.entities().get(*id).is_some_and(|child| {
-                    child.lifecycle.in_limbo()
+                sim.entities().get_with_status(*id).is_some_and(|(child, status)| {
+                    status.in_limbo()
                         && child.ammo().is_some_and(|ammo| ammo.current() == 1)
                 })
             }));
@@ -221,7 +210,7 @@ fn stock_carrier_spawner_fire_reveals_to_its_human_victim() {
     let Some((retail, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
         return;
     };
-    let map = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let map = crate::test_fixture::checkout_root()
         .join("tools/map_observation.carrier-fire-reveal.scenario");
     let map = map.to_str().unwrap();
     let mut launch = crate::headless_scenario::battle_session(
@@ -283,17 +272,14 @@ fn stock_carrier_spawner_fire_reveals_to_its_human_victim() {
         weapon.spawner && weapon.reveal_on_fire,
         "actual layered stock weapon"
     );
-    let manager = firer.spawn_manager().expect("constructor-owned pool");
+    let manager = scene
+        .sim()
+        .spawn_manager(carrier)
+        .expect("constructor-owned pool");
     assert_eq!(manager.slots().len(), 3);
     assert!(manager.slots().iter().all(|slot| {
         slot.state() == SpawnSlotState::ReadyDocked
-            && scene
-                .sim()
-                .entities()
-                .get(slot.spawn().unwrap())
-                .unwrap()
-                .lifecycle
-                .in_limbo()
+            && scene.sim().entities().in_limbo(slot.spawn().unwrap())
     }));
     assert!(
         !scene
@@ -327,26 +313,14 @@ fn stock_carrier_spawner_fire_reveals_to_its_human_victim() {
                 &mut FrameEffects::default(),
             )
             .unwrap();
-        let manager = scene
-            .sim()
-            .entities()
-            .get(carrier)
-            .unwrap()
-            .spawn_manager()
-            .unwrap();
+        let manager = scene.sim().spawn_manager(carrier).unwrap();
         if manager.queued_target() == Some(TargetKind::Entity(target))
             || manager.current_target() == Some(TargetKind::Entity(target))
         {
             assert!(
                 manager.slots().iter().all(|slot| {
                     slot.state() == SpawnSlotState::ReadyDocked
-                        && scene
-                            .sim()
-                            .entities()
-                            .get(slot.spawn().unwrap())
-                            .unwrap()
-                            .lifecycle
-                            .in_limbo()
+                        && scene.sim().entities().in_limbo(slot.spawn().unwrap())
                 }),
                 "parent admission must precede child-fire disclosure"
             );

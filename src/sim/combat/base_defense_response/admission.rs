@@ -19,7 +19,7 @@ use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -62,7 +62,7 @@ pub(super) fn current_target_disposition(
     rules: &RuleSet,
     interner: &StringInterner,
 ) -> ExistingTargetDisposition {
-    match candidate.attack_target.target() {
+    match entities.attack_target_of(candidate.stable_id()) {
         Some(TargetKind::Entity(id)) if id == attacker_id => {
             ExistingTargetDisposition::RequestedAttacker
         }
@@ -101,9 +101,18 @@ pub(super) fn primary_range_leptons(
 /// refuses (`CMP EAX,0x5 / JZ`); every other code admits. It is not pure (its
 /// lazy map queries can stamp the shared Dummy), so it runs where native
 /// runs it: after the recruitability gates, before the Unit-only ones.
+///
+/// game.exe (`0x006D3400`, RA2 Mode) asks no GetFireError and has no
+/// Unit-only gates: it refuses a candidate whose current weapon's warhead
+/// (`GetCurrentWeapon`, vt+0x398) has `Verses=` 0 against the attacker's
+/// armor (`FCOMP 0.0`, equal or unordered refuses; `0x006D35F5..0x006D3627`,
+/// Units `0x006D385A..`). Without a weapon or warhead native crashes; VERA
+/// refuses.
 pub(super) fn candidate_admitted(
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    spawn_managers: &crate::sim::spawn_manager::SpawnManagerStore,
+    bombs: &crate::sim::bomb::BombList,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -111,37 +120,58 @@ pub(super) fn candidate_admitted(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
     power_states: &PowerStates,
     rules: &RuleSet,
     candidate: &GameEntity,
+    candidate_mission: crate::sim::mission::MissionCom,
     candidate_object: &ObjectType,
     victim: &GameEntity,
     attacker_id: u64,
     requires_recruitable_mission: bool,
 ) -> bool {
-    if !candidate.is_object_alive()
+    if !entities.is_object_alive(candidate.stable_id())
         || candidate.owner() != victim.owner()
         || teams
             .team_for_member(candidate.stable_id())
             .is_some_and(|(_, is_base_defense)| !is_base_defense)
-        || !candidate.seldom.base_defense_response.recruitable_a
-        || !candidate.seldom.base_defense_response.recruitable_b
+        || !candidate.seldom.base_defense_response.recruitable_a()
+        || !candidate.seldom.base_defense_response.recruitable_b()
         || !is_armed(candidate, candidate_object, entities, rules, interner)
         || (requires_recruitable_mission
-            && !crate::sim::mission::control::current_control(rules, &candidate.mission)
+            && !crate::sim::mission::control::current_control(rules, &candidate_mission)
                 .is_some_and(|entry| entry.recruitable))
     {
         return false;
+    }
+    if rules.ra2() {
+        let armor = entities
+            .get(attacker_id)
+            .and_then(|attacker| interner.object_type(attacker.type_ref(), rules))
+            .map(ObjectType::armor_id);
+        let warhead = super::super::combat_weapon::current_weapon(
+            candidate,
+            candidate_object,
+            entities,
+            rules,
+            interner,
+        )
+        .and_then(|weapon| rules.weapon_warhead(weapon));
+        return armor.zip(warhead).is_some_and(|(armor, warhead)| {
+            let verses = f64::from_bits(warhead.interaction(armor).multiplier().bits());
+            verses != 0.0 && !verses.is_nan()
+        });
     }
     // An Infantry or Unit candidate: BuildingClass::GetWeapon's occupant
     // substitution is never reached.
     let peek = FireSubject {
         occupancy,
         entities,
+        spawn_managers,
+        bombs,
         voxel_anims,
         interner,
         terrain_objects,

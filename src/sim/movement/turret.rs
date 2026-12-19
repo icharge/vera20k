@@ -5,8 +5,9 @@
 //! speed. When the target is gone it holds the aim for
 //! `GuardAreaTargetingDelay + 5` frames measured from the unit's OWN LAST SHOT
 //! (`TechnoClass+0x120`), then returns to the hull — or leads toward the move
-//! destination when one is set. The weapon-fire alignment gate lives in
-//! `sim/combat` and reads the same `FacingClass` animated value.
+//! destination when one is set. In RA2 mode it returns at once: game.exe's
+//! `Facing_Update @ 0x006FB890` has no hold. The weapon-fire alignment gate
+//! lives in `sim/combat` and reads the same `FacingClass` animated value.
 //!
 //! ## Dependency rules
 //! - Part of sim/ — depends on sim/components, sim/combat, rules/.
@@ -85,32 +86,17 @@ pub fn facing_toward_target(
     ))
 }
 
-/// One frame of `UnitClass::Facing_Update @ 0x00736990`, expressed as data so
-/// the read window can run in the combat Phase-2 pass and the writes land at the
-/// post-batch apply point.
+/// The turns requested after firing, before any actuator has moved.
+/// The hull can be pinned halfway through a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct FacingUpdate {
-    /// Turret (`+0x3A0`) destination to hand `FacingClass::set`. `None` when
-    /// native calls no `Set` on the turret this frame — which is the whole
-    /// difference between "hold the aim" and "swing back to the hull".
+pub struct UnitFacingUpdate {
+    pub entity_id: u64,
+    /// Absent when a turret should hold its aim.
     pub turret_destination: Option<u16>,
-    /// `UnitClass::Facing_Update` enters the `TurretSpins` arm after arm A's
-    /// optional aim Set. The write owner must sample the barrel's animated
-    /// `Current` after that Set, then issue the second Set and skip ordinary
-    /// latch/idle handling.
+    /// Apply a spin after aiming, without updating the latch.
     pub turret_spins: bool,
-    /// Hull (`+0x388`) destination from the turretless arm-A commit.
     pub hull_destination: Option<u16>,
-    /// Which side of the `+0x6AF` store `turret_destination` belongs on.
-    ///
-    /// Native writes the latch mid-arm-B: `MOV [ESI+0x6AF],AL` at
-    /// `0x00736B16` sits BETWEEN arm A's aim `Set` (`0x00736A89`) and arm B's
-    /// idle-return `Set` (`0x00736BDD`), so an aim `Set` arms the latch on the
-    /// same frame while an idle-return `Set` does not. `apply_unit_facing`
-    /// commits the two in that order and reads the latch in between; this flag
-    /// is how it tells them apart. There is no `latch` field: the latch is not
-    /// a decision this pure read can make, it is `Is_Rotating(+0x3A0)`
-    /// evaluated on the barrel as it stands after the aim write.
+    /// An idle return starts after the rotation latch is sampled.
     pub turret_destination_is_idle_return: bool,
 }
 
@@ -155,11 +141,12 @@ pub(crate) struct FacingUpdate {
 /// `frame - LastFireFrame(+0x120) >= GuardAreaTargetingDelay(Rules+0xE04) + 5`
 /// (41 frames in stock) and suppressed while the unit is bunkered (`+0x2E4`)
 /// or is a deployed (`+0x6E0`) `IsSimpleDeployer=` type (`0x00736B60..0x00736B78`),
-/// such as a deployed Siege Chopper, which holds its last aim.
+/// such as a deployed Siege Chopper, which holds its last aim. RA2 mode
+/// has none of these holds (game.exe `0x006FBA1F..0x006FBA7E`).
 /// The destination is the MOVE DESTINATION when a NavCom is set, else the hull
 /// heading. The latch VALUE is committed by `apply_unit_facing` rather than
 /// here, because native's store sits between this arm's two `Set` calls — see
-/// [`FacingUpdate::turret_destination_is_idle_return`].
+/// [`UnitFacingUpdate::turret_destination_is_idle_return`].
 ///
 /// **D. CACHE** (`0x00736BE2`) writes `+0x4A0 = Is_Rotating()`; that field has
 /// no verified consumer, so it is not modelled.
@@ -178,6 +165,7 @@ pub(crate) struct FacingUpdate {
 ///
 /// Recoil's separate presentation state (+3D8/+3F8) is owned by
 /// `game_entity::voxel_recoil`; it does not change aim or consume RNG.
+#[cfg(test)]
 pub(crate) fn facing_update(
     entity: &GameEntity,
     entity_store: &EntityStore,
@@ -186,9 +174,80 @@ pub(crate) fn facing_update(
     rules: &RuleSet,
     interner: &crate::sim::intern::StringInterner,
     binary_frame: u32,
-) -> FacingUpdate {
+) -> UnitFacingUpdate {
+    let initial_latch = entity_store
+        .turret_rotation_latch(entity.stable_id())
+        .unwrap_or_default();
+    let body_facing = entity_store
+        .body_facing(entity.stable_id())
+        .unwrap_or_default();
+    let attack_target = entity_store.attack_target_of(entity.stable_id());
+    facing_update_with_hot(
+        entity,
+        initial_latch,
+        body_facing,
+        attack_target,
+        None,
+        None,
+        entity_store,
+        terrain_objects,
+        terrain,
+        rules,
+        interner,
+        binary_frame,
+    )
+}
+
+/// Direct-slot [`facing_update`] reading `turret_rotation_latch`, `body_facing`,
+/// `attack_target`, and `last_fire_frame` from `slot` without hashing `entity.stable_id()`.
+pub(crate) fn facing_update_at_slot(
+    slot: crate::sim::entity_store::EntitySlot,
+    entity: &GameEntity,
+    entity_store: &EntityStore,
+    terrain_objects: &TerrainObjectStore,
+    terrain: Option<&ResolvedTerrainGrid>,
+    rules: &RuleSet,
+    interner: &crate::sim::intern::StringInterner,
+    binary_frame: u32,
+    shot_facing: Option<u16>,
+) -> UnitFacingUpdate {
+    let initial_latch = entity_store.turret_rotation_latch_at(slot);
+    let body_facing = entity_store.body_facing_at(slot);
+    let attack_target = entity_store.attack_target_at(slot).target();
+    let last_fire = Some(entity_store.last_fire_frame_at(slot).frame());
+    facing_update_with_hot(
+        entity,
+        initial_latch,
+        body_facing,
+        attack_target,
+        shot_facing,
+        last_fire,
+        entity_store,
+        terrain_objects,
+        terrain,
+        rules,
+        interner,
+        binary_frame,
+    )
+}
+
+fn facing_update_with_hot(
+    entity: &GameEntity,
+    initial_latch: crate::sim::world::unit_post::TurretRotationLatch,
+    body_facing: super::FacingClass,
+    attack_target: Option<crate::sim::combat::TargetKind>,
+    shot_facing: Option<u16>,
+    last_fire: Option<i64>,
+    entity_store: &EntityStore,
+    terrain_objects: &TerrainObjectStore,
+    terrain: Option<&ResolvedTerrainGrid>,
+    rules: &RuleSet,
+    interner: &crate::sim::intern::StringInterner,
+    binary_frame: u32,
+) -> UnitFacingUpdate {
     let entities = entity_store;
-    let mut out = FacingUpdate {
+    let mut out = UnitFacingUpdate {
+        entity_id: entity.stable_id(),
         turret_destination: None,
         turret_spins: false,
         hull_destination: None,
@@ -200,16 +259,23 @@ pub(crate) fn facing_update(
     // --- A. AIM ---------------------------------------------------------
     // The latch is tested before DirectionToTarget, a pure read, so a held
     // arc asks none (VERA-only order, results unchanged).
-    let target_facing: Option<u16> = if entity.turret_rotation_latch.is_set() {
+    let target_facing: Option<u16> = if initial_latch.is_set() {
         None
     } else {
-        entity.attack_target.target().and_then(|attack| {
-            facing_toward_target(entity, &attack, entity_store, terrain_objects, terrain)
+        shot_facing.or_else(|| {
+            attack_target.and_then(|attack| {
+                facing_toward_target(entity, &attack, entity_store, terrain_objects, terrain)
+            })
         })
     };
     if let Some(tgt) = target_facing {
         if has_turret {
-            if !current_weapon_is_omni_fire(entity, entities, rules, interner) {
+            let selected = obj.and_then(|obj| {
+                crate::sim::combat::combat_weapon::current_weapon(
+                    entity, obj, entities, rules, interner,
+                )
+            });
+            if !selected.is_some_and(|weapon| weapon.omni_fire) {
                 out.turret_destination = Some(tgt);
             }
         } else if obj
@@ -219,7 +285,7 @@ pub(crate) fn facing_update(
             // neither; a locomotor the query does not answer reads as still.
             && entity.navigation.nav_com().is_none()
             && super::motion_query::is_moving(entity) != Some(true)
-            && entity.body_facing_current(binary_frame) == tgt
+            && body_facing.current(binary_frame) == tgt
         {
             out.hull_destination = Some(tgt);
         }
@@ -260,10 +326,16 @@ pub(crate) fn facing_update(
         // in completed turns instead of re-snapshotting `prev` every frame
         // against a mover.
         let committed_to_an_arc = barrel.is_rotating(binary_frame);
-        if !committed_to_an_arc && entity.attack_target.target().is_none() {
+        if !committed_to_an_arc && attack_target.is_none() {
             let dwell =
                 i64::from(rules.general.guard_area_targeting_delay) + NATIVE_IDLE_TURRET_DWELL_BIAS;
-            let dwell_elapsed = i64::from(binary_frame) - entity.last_fire_frame.frame() >= dwell;
+            let last_fire = last_fire.unwrap_or_else(|| {
+                entity_store
+                    .last_fire_frame(entity.stable_id())
+                    .unwrap_or_default()
+                    .frame()
+            });
+            let dwell_elapsed = i64::from(binary_frame) - last_fire >= dwell;
             // `+0x2E4` — a tank riding a Battle Bunker holds its aim forever,
             // as does a deployed simple deployer (`0x00736B60..0x00736B78`).
             let bunkered = entity.bunker.link().installed_in().is_some();
@@ -276,12 +348,22 @@ pub(crate) fn facing_update(
             // Jumpjet End_Piggyback54DA50 clears the latch on landing.
             // Native controls: turret_cadence.json idle_navcom_magnetron.
             let lifted_with_destination =
-                entity.lift.swap_active() && entity.navigation.nav_com().is_some();
-            if dwell_elapsed && !bunkered && !deployed_simple_deployer && !lifted_with_destination {
+                entity.lift().swap_active() && entity.navigation.nav_com().is_some();
+            // RA2's Facing_Update (game.exe 0x006FB890) has none of these
+            // holds: its idle path (0x006FBA1F..0x006FBA7E) has no dwell,
+            // bunker or deployed-simple-deployer test (YR 0x00736B2F..
+            // 0x00736B7C) and no +0x6AD test (YR 0x00736BB1), so an idle
+            // turret turns back on the first frame its target is gone.
+            let idle_return_allowed = rules.ra2()
+                || (dwell_elapsed
+                    && !bunkered
+                    && !deployed_simple_deployer
+                    && !lifted_with_destination);
+            if idle_return_allowed {
                 out.turret_destination = Some(
                     match nav_destination_facing(entity, entity_store, terrain_objects, terrain) {
                         Some(nav) => nav,
-                        None => entity.body_facing_current(binary_frame),
+                        None => body_facing.current(binary_frame),
                     },
                 );
                 // `Set` at `0x00736BDD`, which native reaches only AFTER the
@@ -299,7 +381,8 @@ pub(crate) fn facing_update(
 /// value after arm A's optional Set. Native instructions at
 /// `UnitClass::Facing_Update @ 0x00736AB7`..`0x00736ACB` shift, increment,
 /// mask to one byte, add 8, then shift into the high byte before calling the
-/// shared `FacingClass::Set @ 0x004C9220` at `0x00736BDD`.
+/// shared `FacingClass::Set @ 0x004C9220` at `0x00736BDD`. RA2's game.exe
+/// calls `FacingClass::Snap` there instead (`0x006FB9D0`).
 pub(crate) fn turret_spin_destination(current: u16) -> u16 {
     u16::from(crate::util::direction_tables::round_facing16_to_8(current))
         .wrapping_add(8)
@@ -321,25 +404,6 @@ fn nav_destination_facing(
 ) -> Option<u16> {
     let nav_com = entity.navigation.nav_com()?;
     facing_toward_target(entity, &nav_com.into(), entities, terrain_objects, terrain)
-}
-
-/// Whether this object's currently selected weapon sets `OmniFire=`. Native
-/// takes the slot through `TechnoClass` vtable `+0x3F4` (`0x0070E1A0` —
-/// `GetWeapon(TurretCount(+0x808) > 0 ? CurrentWeaponNumber(+0x138) : 0)`) and
-/// reads `WeaponType+0x12B`. An omni weapon is skipped by both the aim arm
-/// (`0x007369F4`) and the fire gate's facing test (`0x0074125C`) — it shoots in
-/// any direction and never turns the turret.
-pub(crate) fn current_weapon_is_omni_fire(
-    entity: &GameEntity,
-    entities: &EntityStore,
-    rules: &RuleSet,
-    interner: &crate::sim::intern::StringInterner,
-) -> bool {
-    let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
-        return false;
-    };
-    crate::sim::combat::combat_weapon::current_weapon(entity, obj, entities, rules, interner)
-        .is_some_and(|weapon| weapon.omni_fire)
 }
 
 #[cfg(all(test, tests_sim_movement))]
@@ -365,16 +429,24 @@ mod tests {
             let object = rules.object("FV").unwrap();
             let mut entity = GameEntity::test_default(1, "FV", "Americans", 5, 5);
             entity.barrel_facing = Some(crate::sim::movement::FacingClass::new(0, 5));
-            entity
-                .attack_target
-                .set_for_test(Some(TargetKind::Cell(10, 5)));
             let mut sim = crate::sim::world::Simulation::new();
-            *sim.interner = crate::sim::intern::test_interner();
+            sim.interner = crate::sim::intern::test_interner();
+            sim.substrate.entities.insert(entity);
+            sim.substrate
+                .entities
+                .attack_target_mut_for_test(1)
+                .unwrap()
+                .set_for_test(Some(TargetKind::Cell(10, 5)));
             for (mode, turns) in [(0, true), (2, false), (0, true)] {
-                entity.set_gunner_weapon(mode, object, ares_way);
+                sim.substrate
+                    .entities
+                    .get_mut(1)
+                    .unwrap()
+                    .set_gunner_weapon(mode, object, ares_way);
+                let entity = sim.substrate.entities.get(1).unwrap();
                 assert_eq!(
                     facing_update(
-                        &entity,
+                        entity,
                         &sim.substrate.entities,
                         &sim.terrain_objects,
                         sim.map.resolved_terrain.as_ref(),
@@ -419,5 +491,146 @@ mod tests {
             SimFixed::from_num(128),
         );
         assert!((f as i32 - 16384).abs() < 2, "sub-cell east facing={f}");
+    }
+
+    /// Retail RA2's `Facing_Update` (game.exe 0x006FB890) lacks YR's
+    /// `0x00736B2F..0x00736B7C` idle gate: no 41-frame dwell after the last
+    /// shot, no bunker/deploy hold. The turret returns on the frame its target
+    /// disappears; YR holds the aim.
+    #[test]
+    fn ra2_idle_turret_returns_without_yr_dwell_gate() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::sim::world::Simulation;
+        let rules_ini = "[VehicleTypes]\n0=MTNK\n[InfantryTypes]\n[AircraftTypes]\n\
+             [BuildingTypes]\n[MTNK]\nStrength=300\nArmor=heavy\nSpeed=6\nROT=5\n\
+             Turret=yes\nPrimary=105mm\n[105mm]\nDamage=65\nROF=50\nRange=6\n\
+             Warhead=AP\n[AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n";
+        let mut rules = RuleSet::from_ini(&IniFile::from_str(rules_ini)).unwrap();
+        let mut sim = Simulation::new();
+        sim.interner = crate::sim::intern::test_interner();
+        let id = sim.spawn_object("MTNK", "Russians", 5, 5, 0, &rules).unwrap();
+        sim.substrate
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .barrel_facing = Some(crate::sim::movement::FacingClass::new(0, 100));
+        // A shot on this very frame: YR's 41-frame dwell is still running.
+        sim.substrate
+            .entities
+            .last_fire_frame_mut_for_test(id)
+            .unwrap()
+            .set_for_test(100);
+
+        let read = |sim: &Simulation, rules: &RuleSet| {
+            facing_update(
+                sim.substrate.entities.get(id).unwrap(),
+                &sim.substrate.entities,
+                &sim.terrain_objects,
+                sim.map.resolved_terrain.as_ref(),
+                rules,
+                &sim.interner,
+                100,
+            )
+        };
+        let check = |sim: &Simulation, rules: &RuleSet, label: &str| {
+            let yr = read(sim, rules);
+            assert!(
+                yr.turret_destination.is_none(),
+                "{label}: YR must hold the aim for GuardAreaTargetingDelay + 5 frames"
+            );
+            let ra2 = {
+                let mut ra2_rules = rules.clone();
+                ra2_rules.set_ra2_for_test(true);
+                read(sim, &ra2_rules)
+            };
+            assert!(
+                ra2.turret_destination.is_some() && ra2.turret_destination_is_idle_return,
+                "{label}: RA2 must start the idle return on the first frame without a target"
+            );
+        };
+
+        rules.set_ra2_for_test(false);
+        check(&sim, &rules, "bare tank");
+
+        // A bunkered tank is YR's strongest idle hold (`+0x2E4`); RA2 has no
+        // such test and must still return. This also guards the whole-gate
+        // short-circuit: leaving any YR sub-gate live would fail here.
+        sim.substrate
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .bunker
+            .set_bunker_link_for_test(crate::sim::docking::bunker_link::BunkerLink::Installed(1));
+        check(&sim, &rules, "bunkered tank");
+    }
+
+    /// RA2's spin arm calls `0x004B8B10` (Snap) where YR calls
+    /// `0x004C9220` (Set). The same input must land instantly in RA2 and
+    /// interpolate at `ROT=` in YR.
+    #[test]
+    fn ra2_turret_spins_snap_where_yr_rotates() {
+        use crate::rules::ini_parser::IniFile;
+        use crate::sim::combat::UnitFacingUpdate;
+        use crate::sim::world::unit_post::apply_unit_facing;
+        use crate::sim::world::Simulation;
+        let rules_ini = "[VehicleTypes]\n0=MTNK\n[InfantryTypes]\n[AircraftTypes]\n\
+             [BuildingTypes]\n[MTNK]\nStrength=300\nArmor=heavy\nSpeed=6\nROT=5\n\
+             Turret=yes\nTurretSpins=yes\nPrimary=105mm\n[105mm]\nDamage=65\nROF=50\n\
+             Range=6\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n";
+        let mut rules = RuleSet::from_ini(&IniFile::from_str(rules_ini)).unwrap();
+        let mut sim = Simulation::new();
+        sim.interner = crate::sim::intern::test_interner();
+        let id = sim.spawn_object("MTNK", "Russians", 5, 5, 0, &rules).unwrap();
+        let update = UnitFacingUpdate {
+            entity_id: id,
+            turret_destination: None,
+            turret_spins: true,
+            hull_destination: None,
+            turret_destination_is_idle_return: false,
+        };
+        let expected = turret_spin_destination(0x4000);
+        let reset = |sim: &mut Simulation| {
+            sim.substrate.entities.get_mut(id).unwrap().barrel_facing =
+                Some(crate::sim::movement::FacingClass::new(0x4000, 5));
+        };
+
+        reset(&mut sim);
+        rules.set_ra2_for_test(false);
+        apply_unit_facing(
+            &mut sim.substrate.entities,
+            &[update],
+            &rules,
+            &sim.interner,
+            100,
+        );
+        let yr = sim
+            .substrate
+            .entities
+            .get(id)
+            .unwrap()
+            .barrel_facing
+            .as_ref()
+            .unwrap();
+        assert_ne!(yr.current(100), expected, "YR must interpolate the spin step");
+
+        reset(&mut sim);
+        rules.set_ra2_for_test(true);
+        apply_unit_facing(
+            &mut sim.substrate.entities,
+            &[update],
+            &rules,
+            &sim.interner,
+            100,
+        );
+        let ra2 = sim
+            .substrate
+            .entities
+            .get(id)
+            .unwrap()
+            .barrel_facing
+            .as_ref()
+            .unwrap();
+        assert_eq!(ra2.current(100), expected, "RA2 must snap the spin step");
+        assert!(!ra2.is_rotating(100), "RA2's snap starts no arc");
     }
 }

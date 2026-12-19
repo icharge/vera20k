@@ -9,7 +9,6 @@
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
-use crate::rules::airstrike::AirstrikeSettings;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
 use crate::sim::combat::veterancy::VeterancyRank;
@@ -30,94 +29,24 @@ use crate::sim::world::WorldMap;
 use crate::sim::world::client_world;
 use crate::sim::world::effective_shared_cell_dummy;
 use crate::sim::world::{FrameEffects, SimSoundEvent, Simulation};
-use serde::{Deserialize, Serialize};
-use std::hash::{Hash, Hasher};
 
-/// Techno+294 has one identity: an owned manager or a borrowed aircraft/marker
-/// link. Its manager ID is the owning Techno's stable ID, not a second entity.
-/// The manager is boxed: only a type with an airstrike team constructs one,
-/// and every object carries this state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AirstrikeState {
-    link: Option<u64>,
-    manager: Option<Box<AirstrikeManager>>,
-}
-
-impl crate::util::sparse::SparseDefault for AirstrikeState {
-    fn sparse_default() -> &'static Self {
-        static DEFAULT: std::sync::LazyLock<AirstrikeState> =
-            std::sync::LazyLock::new(AirstrikeState::default);
-        &DEFAULT
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct AirstrikeManager {
-    settings: AirstrikeSettings,
-    aircraft: Vec<u64>,
-    remaining: i32,
-    busy: bool,
-    active: bool,
-    target: Option<u64>,
-    /// Native +40 is undefined before the first completed sortie; no admission
-    /// reads it consequentially then because the initial target differs.
-    returned_at: Option<i32>,
-}
-
-impl AirstrikeState {
-    /// Whether Techno+294 names `id`, as a designating Techno's own link does.
-    pub fn links_to(&self, id: u64) -> bool {
-        self.link == Some(id)
-    }
-    pub(crate) fn owns_manager(&self) -> bool {
-        self.manager.is_some()
-    }
-    pub(crate) fn referenced_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        self.link.into_iter().chain(
-            self.manager
-                .iter()
-                .flat_map(|m| m.target.into_iter().chain(m.aircraft.iter().copied())),
-        )
-    }
-    pub(crate) fn hash_state(&self, h: &mut impl Hasher) {
-        if self.link.is_none() && self.manager.is_none() {
-            return;
-        }
-        b"airstrike-294".hash(h);
-        self.link.hash(h);
-        if let Some(m) = &self.manager {
-            m.settings.normal_count.hash(h);
-            m.settings.elite_count.hash(h);
-            m.settings.normal_type.hash(h);
-            m.settings.elite_type.hash(h);
-            m.settings.normal_recharge.hash(h);
-            m.settings.elite_recharge.hash(h);
-            m.aircraft.hash(h);
-            m.remaining.hash(h);
-            m.busy.hash(h);
-            m.active.hash(h);
-            m.target.hash(h);
-            m.returned_at.hash(h);
-        }
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_test_link(&mut self, link: Option<u64>) {
-        self.link = link;
-    }
-}
+use vera20k_sim_world::sim::airstrike_state::AirstrikeManager;
+pub use vera20k_sim_world::sim::airstrike_state::AirstrikeState;
 
 impl GameEntity {
     pub(crate) fn airstrike_link(&self) -> Option<u64> {
-        self.seldom.airstrike.link
+        self.seldom.airstrike.link()
     }
-    pub fn has_airstrike_marker(&self) -> bool {
-        self.seldom.airstrike.link.is_some()
+    /// Phobos `TechnoExt::AirstrikeTargetingMe`: the single manager that owns
+    /// this target's marker, independent of the Techno+294 link.
+    pub fn airstrike_marker(&self) -> Option<u64> {
+        self.seldom.airstrike.marker_owner()
     }
-    /// The strike owner this marker borrows its `+0x294` pointer from; its
-    /// type supplies the Phobos airstrike colours. `None` without a marker.
-    #[cfg(feature = "phobos")]
+    /// The Structure Techno+294 designation link. Phobos' separate
+    /// `AirstrikeTargetingMe` marker lives in [`Self::airstrike_marker`] for
+    /// every Techno kind.
     pub fn airstrike_owner(&self) -> Option<u64> {
-        self.seldom.airstrike.link
+        self.seldom.airstrike.link()
     }
 }
 
@@ -143,16 +72,10 @@ impl Simulation {
         let e = substrate.entities.get_mut(owner).unwrap();
         // The manager is a holding any expiry reaches (the pointer-expiry index).
         let _ = e.note_names();
-        e.seldom.airstrike.link = Some(owner);
-        e.seldom.airstrike.manager = Some(Box::new(AirstrikeManager {
-            settings,
-            aircraft: Vec::new(),
-            remaining: 0,
-            busy: false,
-            active: false,
-            target: None,
-            returned_at: None,
-        }));
+        e.seldom.airstrike.attach_link(owner);
+        e.seldom
+            .airstrike
+            .install_manager(AirstrikeManager::new(settings));
     }
 
     /// Bullet469705..469789 admits any Techno target through the firer's link.
@@ -187,17 +110,17 @@ impl Simulation {
             .rank_kind()
             == VeterancyRank::Elite;
         let recharge = if elite {
-            m.settings.elite_recharge
+            m.settings().elite_recharge
         } else {
-            m.settings.normal_recharge
+            m.settings().normal_recharge
         };
-        let ready = !m.busy
-            && m.returned_at
+        let ready = !m.busy()
+            && m.returned_at()
                 .is_some_and(|at| at.wrapping_add(recharge) <= self.session.binary_frame() as i32);
-        if !ready && m.target == Some(target) {
+        if !ready && m.target() == Some(target) {
             return;
         }
-        if m.busy {
+        if m.busy() {
             airstrike_reset_target(
                 &mut self.substrate,
                 &self.interner,
@@ -232,12 +155,11 @@ impl Simulation {
             .rank_kind()
             == VeterancyRank::Elite;
         let m = self.substrate.airstrike_manager_mut(owner).unwrap();
-        m.busy = true;
-        m.active = true;
+        m.begin_strike();
         let (kind, count) = if elite {
-            (m.settings.elite_type.clone(), m.settings.elite_count)
+            (m.settings().elite_type.clone(), m.settings().elite_count)
         } else {
-            (m.settings.normal_type.clone(), m.settings.normal_count)
+            (m.settings().normal_type.clone(), m.settings().normal_count)
         };
         let Some(kind) = kind else {
             return;
@@ -245,12 +167,11 @@ impl Simulation {
         let spawned = self.create_airstrike_aircraft(owner, target, &kind, count, rules, effects);
         let first = spawned.aircraft.first().copied();
         let m = self.substrate.airstrike_manager_mut(owner).unwrap();
-        m.remaining = spawned.count;
-        m.aircraft = spawned.aircraft;
+        m.launch(spawned.count, spawned.aircraft);
         if spawned.count == 0 {
             return;
         }
-        m.target = Some(target);
+        m.aim_at(target);
         if let Some(first) = first {
             let voice = airstrike_voice(
                 &self.substrate.entities,
@@ -277,7 +198,7 @@ impl Simulation {
                 effects,
             );
         }
-        Self::airstrike_mark_target(&self.session, &mut self.substrate, owner, target);
+        Self::airstrike_mark_target(&self.session, &mut self.substrate, owner, target, rules);
     }
 
     fn airstrike_mark_target(
@@ -285,15 +206,27 @@ impl Simulation {
         substrate: &mut ObjectSubstrate,
         owner: u64,
         target: u64,
+        rules: &RuleSet,
     ) {
         let frame = session.binary_frame() as i32;
-        if let Some(e) = substrate
-            .entities
-            .get_mut(target)
-            .filter(|e| e.category() == EntityCategory::Structure)
-        {
-            e.seldom.airstrike.link = Some(owner);
-            e.airstrike_tint.start(frame, 100000);
+        let Some(e) = substrate.entities.get_mut(target) else {
+            return;
+        };
+        // Phobos `AirstrikeClass_Fire_SetAirstrike` sets the target marker for
+        // every Techno and starts its timer. VERA keeps the Techno+294 link as
+        // the Structure designation and stores the Phobos marker separately,
+        // so a non-building target never looks like an aircraft link.
+        if !rules.phobos() && e.category() != EntityCategory::Structure {
+            return;
+        }
+        if e.category() == EntityCategory::Structure {
+            e.seldom.airstrike.attach_link(owner);
+        }
+        if rules.phobos() {
+            e.seldom.airstrike.mark_targeted_by(owner);
+        }
+        if let Some(tint) = substrate.entities.airstrike_tint_mut(target) {
+            tint.start(frame, 100000);
         }
     }
 }
@@ -314,9 +247,9 @@ fn airstrike_reset_target(
     // A copy: each aircraft's target and mission below go through
     // `&mut self`, as do this list's writers (pointer expiry, a mission
     // effect's clear), so the walk keeps the list the reset read.
-    let aircraft = m.aircraft.clone();
-    let old_target = m.target;
-    let remaining = m.remaining.max(0) as usize;
+    let aircraft = m.aircraft().clone();
+    let old_target = m.target();
+    let remaining = m.remaining().max(0) as usize;
     let ammo = |id| {
         substrate
             .entities
@@ -341,16 +274,29 @@ fn airstrike_reset_target(
         );
         return;
     }
-    if let Some(old) = old_target
-        .and_then(|id| substrate.entities.get_mut(id))
-        .filter(|e| e.category() == EntityCategory::Structure)
+    if let Some(old_id) = old_target
+        && let Some(old) = substrate.entities.get_mut(old_id)
     {
-        old.seldom.airstrike.link = None;
-        old.airstrike_tint.stop(session.binary_frame() as i32);
+        if old.category() == EntityCategory::Structure {
+            old.seldom.airstrike.detach_link();
+        }
+        old.seldom.airstrike.clear_marker();
+        if let Some(tint) = substrate
+            .entities
+            .airstrike_tint_mut_if(old_id, |t| t != Default::default())
+        {
+            tint.stop(session.binary_frame() as i32);
+        }
     }
-    substrate.airstrike_manager_mut(owner).unwrap().target = None;
-    Simulation::airstrike_mark_target(session, &mut *substrate, owner, target);
-    substrate.airstrike_manager_mut(owner).unwrap().target = Some(target);
+    substrate
+        .airstrike_manager_mut(owner)
+        .unwrap()
+        .clear_target();
+    Simulation::airstrike_mark_target(session, &mut *substrate, owner, target, rules);
+    substrate
+        .airstrike_manager_mut(owner)
+        .unwrap()
+        .aim_at(target);
     for aircraft in aircraft.into_iter().take(remaining) {
         if substrate
             .entities
@@ -377,6 +323,7 @@ fn airstrike_reset_target(
             let _ = mission_queue_exact(
                 &substrate.occupancy,
                 &mut substrate.entities,
+                &mut substrate.miners,
                 interner,
                 houses,
                 map.resolved_terrain.as_ref(),
@@ -387,7 +334,7 @@ fn airstrike_reset_target(
                 session.binary_frame(),
                 &crate::sim::mission::authority::LiveReadyInputProvider { rules },
             );
-            substrate.airstrike_manager_mut(owner).unwrap().active = true;
+            substrate.airstrike_manager_mut(owner).unwrap().activate();
         }
     }
 }
@@ -410,8 +357,8 @@ pub(crate) fn airstrike_clear_target(
     // A copy: the Retreat orders below go through `&mut self`, as do
     // this list's writers (pointer expiry, a mission effect's clear), so
     // the walk keeps the list the clear read.
-    let aircraft = m.aircraft.clone();
-    let target = m.target;
+    let aircraft = m.aircraft().clone();
+    let target = m.target();
     let empty = aircraft.iter().any(|&id| {
         substrate
             .entities
@@ -430,6 +377,7 @@ pub(crate) fn airstrike_clear_target(
         let _ = mission_queue_exact(
             &substrate.occupancy,
             &mut substrate.entities,
+            &mut substrate.miners,
             interner,
             houses,
             map.resolved_terrain.as_ref(),
@@ -473,12 +421,8 @@ pub(crate) fn airstrike_clear_target(
             false,
         );
     }
-    substrate.airstrike_manager_mut(owner).unwrap().active = false;
-    if let Some(target) = target.filter(|&id| {
-        substrate.entities.get(id).is_some_and(|e| {
-            e.category() == EntityCategory::Structure && e.seldom.airstrike.link == Some(owner)
-        })
-    }) {
+    substrate.airstrike_manager_mut(owner).unwrap().deactivate();
+    if let Some(target) = target {
         // Native registry order equals manager construction order. Each
         // owner creates its manager in its constructor, before Unlimbo.
         let replacement = substrate
@@ -488,21 +432,35 @@ pub(crate) fn airstrike_clear_target(
                 (id != owner
                     && e.seldom
                         .airstrike
-                        .manager
+                        .manager()
                         .as_ref()
-                        .is_some_and(|m| m.target == Some(target)))
+                        .is_some_and(|m| m.target() == Some(target)))
                 .then_some(id)
             })
             .next_back();
-        substrate
-            .entities
-            .get_mut(target)
-            .unwrap()
-            .seldom
-            .airstrike
-            .link = replacement;
+        if let Some(e) = substrate.entities.get_mut(target) {
+            // A Structure's Techno+294 marker moves to the last manager that
+            // still targets it. Phobos' single `AirstrikeTargetingMe` pointer
+            // moves the same way on `Stop_ResetForTarget`.
+            if e.category() == EntityCategory::Structure {
+                e.seldom.airstrike.move_link(replacement);
+            }
+            e.seldom
+                .airstrike
+                .move_marker(if rules.phobos() { replacement } else { None });
+            if replacement.is_none()
+                && let Some(tint) = substrate
+                    .entities
+                    .airstrike_tint_mut_if(target, |t| t != Default::default())
+            {
+                tint.stop(session.binary_frame() as i32);
+            }
+        }
     }
-    substrate.airstrike_manager_mut(owner).unwrap().target = None;
+    substrate
+        .airstrike_manager_mut(owner)
+        .unwrap()
+        .clear_target();
 }
 
 /// The sound an airstrike plays as it starts (`abort` false) or is
@@ -589,16 +547,10 @@ impl Simulation {
         let Some(m) = substrate.airstrike_manager_mut(owner) else {
             return;
         };
-        if let Some(index) = m.aircraft.iter().take(102).position(|&id| id == aircraft) {
-            m.aircraft.remove(index);
-            m.remaining = m.remaining.wrapping_sub(1);
-            if m.remaining <= 0 {
-                m.busy = false;
-                m.active = false;
-                m.returned_at = Some(frame);
-            }
+        if let Some(index) = m.aircraft().iter().take(102).position(|&id| id == aircraft) {
+            m.aircraft_returned(index, frame);
             if let Some(e) = substrate.entities.get_mut(aircraft) {
-                e.seldom.airstrike.link = None;
+                e.seldom.airstrike.detach_link();
             }
         }
     }
@@ -632,41 +584,60 @@ pub(crate) fn airstrike_pointer_expired(
     {
         return;
     }
+    // Phobos' `AirstrikeTargetingMe` and the manager's target id name every
+    // Techno, not only a building. A target that has left play must cancel the
+    // sortie before the aircraft-link arm mistakes a ground unit for one of the
+    // strike aircraft.
+    let target_expired = (m.target() == Some(expired)
+        || substrate.entities.get(expired).is_some_and(|e| {
+            e.category() == EntityCategory::Structure && e.seldom.airstrike.link() == Some(owner)
+        }))
+        && substrate
+            .entities
+            .core_of(expired)
+            .map_or(true, |core| {
+                !core.status().is_object_alive() || core.health().current() < 1
+            });
+    // A target pointer becoming invalid calls the strike off and plays the
+    // abort voice (`AirstrikeClass_PointerGotInvalid_AirstrikeAbortSound`,
+    // hook `0x41D5AE`) just as the owner's own expiry does. Copy the few
+    // manager fields the sound needs so the immutable manager borrow ends
+    // before `airstrike_sound` reads the entity store.
+    let abort_sound = m.active() && (owner == expired || target_expired);
+    let abort_first = m.aircraft().first().copied();
+    let abort_house = substrate.entities.get(owner).map(|entity| entity.owner());
+    if abort_sound
+        && let Some(first) = abort_first
+        && let Some(house) = abort_house
+        && houses
+            .get(&house)
+            .is_some_and(|h| h.is_controlled_by_human(session.rule_policy()))
+    {
+        // IsHumanPlayer (`0x0041D5A5 CALL 0x0050B6F0`): in a campaign the
+        // human or `PlayerControl=` flag. In multiplayer it means this
+        // machine's local house; another human player's Boris must not play
+        // our abort voice.
+        let voice = airstrike_voice(&substrate.entities, interner, true, first, owner, rules);
+        airstrike_sound(
+            &substrate.entities,
+            interner,
+            session,
+            fog,
+            alliances,
+            &mut *sounds,
+            houses,
+            map.resolved_terrain.as_ref(),
+            super_weapons,
+            first,
+            voice,
+            Some([house, house]),
+            rules,
+            effects,
+        );
+    }
     if owner == expired {
         // A copy: the walk below removes each aircraft from this list.
-        let aircraft = m.aircraft.clone();
-        if m.active
-            && let Some(first) = aircraft.first().copied()
-            && substrate
-                .entities
-                .get(owner)
-                .and_then(|e| houses.get(&e.owner()))
-                .is_some_and(|h| h.is_controlled_by_human(session.rule_policy()))
-        {
-            // IsHumanPlayer (`0x0041D5A5 CALL 0x0050B6F0`): in a campaign
-            // the human or `PlayerControl=` flag. In a multiplayer game it
-            // means this machine's local house; any human house passes
-            // here and the common sound boundary resolves that audience,
-            // so another human player's Boris does not play our abort voice.
-            let house = substrate.entities.get(owner).unwrap().owner();
-            let voice = airstrike_voice(&substrate.entities, interner, true, first, owner, rules);
-            airstrike_sound(
-                &substrate.entities,
-                interner,
-                session,
-                fog,
-                alliances,
-                &mut *sounds,
-                houses,
-                map.resolved_terrain.as_ref(),
-                super_weapons,
-                first,
-                voice,
-                Some([house, house]),
-                rules,
-                effects,
-            );
-        }
+        let aircraft = m.aircraft().clone();
         airstrike_clear_target(
             substrate,
             interner,
@@ -681,22 +652,9 @@ pub(crate) fn airstrike_pointer_expired(
         for id in aircraft {
             Simulation::airstrike_remove_aircraft(session, &mut *substrate, owner, id);
         }
-    } else if substrate
-        .entities
-        .get(expired)
-        .and_then(GameEntity::airstrike_link)
-        == Some(owner)
-        && substrate
-            .entities
-            .get(expired)
-            .is_some_and(|e| e.category() != EntityCategory::Structure)
-    {
-        Simulation::airstrike_remove_aircraft(session, &mut *substrate, owner, expired);
-    } else if substrate.entities.get(expired).is_some_and(|e| {
-        e.category() == EntityCategory::Structure
-            && e.seldom.airstrike.link == Some(owner)
-            && (!e.is_object_alive() || e.health.current() < 1)
-    }) {
+    } else if target_expired {
+        // A target that expires cancels the whole sortie, whether it was a
+        // building, a vehicle, an infantryman or an aircraft.
         airstrike_clear_target(
             substrate,
             interner,
@@ -708,6 +666,22 @@ pub(crate) fn airstrike_pointer_expired(
             owner,
             rules,
         );
+        // Phobos' `PointerGotInvalid_ResetForTarget` clears the invalid target's
+        // marker; it does not fall back to another manager's target pointer.
+        if let Some(e) = substrate.entities.get_mut(expired) {
+            e.seldom.airstrike.clear_marker();
+        }
+    } else if substrate
+        .entities
+        .get(expired)
+        .and_then(GameEntity::airstrike_link)
+        == Some(owner)
+        && substrate
+            .entities
+            .get(expired)
+            .is_some_and(|e| e.category() != EntityCategory::Structure)
+    {
+        Simulation::airstrike_remove_aircraft(session, &mut *substrate, owner, expired);
     }
 }
 
@@ -721,11 +695,11 @@ pub(crate) fn airstrike_detach_preserves_target(
         .get(listener)
         .and_then(GameEntity::airstrike_link)
         .and_then(|id| substrate.airstrike_manager(id))
-        .is_some_and(|m| m.target == Some(target))
+        .is_some_and(|m| m.target() == Some(target))
         && substrate
             .entities
-            .get(target)
-            .is_some_and(|e| e.is_object_alive() && e.health.current() > 0)
+            .core_of(target)
+            .is_some_and(|core| core.status().is_object_alive() && core.is_alive())
 }
 
 impl Simulation {
@@ -768,7 +742,7 @@ impl Simulation {
 ///
 /// Phobos `DEFINE_JUMP(LJMP, 0x6D481D, 0x6D482D)` ("Allow airstrike flare
 /// draw to foot") skips the building-only gate, so a foot target draws the
-/// line too.
+/// line too when `RuleSet::phobos()` plays.
 pub fn airstrike_designation_coordinates(
     entities: &EntityStore,
     interner: &StringInterner,
@@ -782,12 +756,14 @@ pub fn airstrike_designation_coordinates(
     use crate::sim::combat::fire_coord::{FireSource, fire_coordinate};
     use crate::sim::movement::ground_pose::object_get_coords;
     let source = entities.get(owner)?;
+    let source_body_facing = entities.body_facing(owner)?;
+    let source_attack_target = entities.attack_target_of(owner);
     if !source.seldom.airstrike.links_to(owner) {
         return None;
     }
-    let target = entities.get(source.seldom.airstrike.manager.as_ref()?.target?)?;
-    #[cfg(not(feature = "phobos"))]
-    if target.category() != EntityCategory::Structure {
+    let (target, target_status) =
+        entities.get_with_status(source.seldom.airstrike.manager().as_ref()?.target()?)?;
+    if !rules.phobos() && target.category() != EntityCategory::Structure {
         return None;
     }
     let obj = interner.object_type(source.type_ref(), rules)?;
@@ -799,10 +775,10 @@ pub fn airstrike_designation_coordinates(
             terrain,
             binary_frame,
             rules,
-            &FireSource::of_entity(source),
+            &FireSource::of_entity(source, source_body_facing, source_attack_target),
             obj,
             0,
-            source.seldom.weapon_burst.index() as u8,
+            source.seldom.weapon_burst.index(),
             crate::rules::flh::Flh::default(),
         )
         .coord;
@@ -812,7 +788,7 @@ pub fn airstrike_designation_coordinates(
                 y: from.y,
                 z: from.z,
             },
-            object_get_coords(target, terrain),
+            object_get_coords(target, target_status.on_bridge(), terrain),
         ])
     })
 }
@@ -832,52 +808,89 @@ impl Simulation {
     /// (`src/Ext/Techno/Body.Internal.cpp`): the `[ColorAdd]` index of the
     /// strike owner type's `TintColorAirstrike`, which `TechnoTypeExt` resolves
     /// as its own `LaserTargetColor`, then `[AudioVisual] LaserTargetColor`.
-    #[cfg(feature = "phobos")]
     pub fn airstrike_laser_target_color(&self, target: u64, rules: &RuleSet) -> i32 {
         airstrike_laser_target_color(&self.substrate.entities, &self.interner, target, rules)
     }
-}
 
-/// Phobos `TechnoExt::GetTintColor`'s airstrike arm
-/// (`src/Ext/Techno/Body.Internal.cpp`): the `[ColorAdd]` index of the
-/// strike owner type's `TintColorAirstrike`, which `TechnoTypeExt` resolves
-/// as its own `LaserTargetColor`, then `[AudioVisual] LaserTargetColor`.
-#[cfg(feature = "phobos")]
-pub fn airstrike_laser_target_color(
-    entities: &EntityStore,
-    interner: &StringInterner,
-    target: u64,
-    rules: &RuleSet,
-) -> i32 {
-    entities
-        .get(target)
-        .and_then(GameEntity::airstrike_owner)
-        .and_then(|owner| entities.get(owner))
-        .and_then(|owner| interner.object_type(owner.type_ref(), rules))
-        .and_then(crate::rules::object_type::ObjectType::laser_target_color)
-        .unwrap_or(rules.general.laser_target_color)
+    /// The same colour for a manager owner captured by the presentation
+    /// frame, which already resolved the target-to-owner marker.
+    pub fn airstrike_laser_target_color_for_owner(&self, owner: u64, rules: &RuleSet) -> i32 {
+        airstrike_laser_target_color_for_owner(
+            &self.substrate.entities,
+            &self.interner,
+            owner,
+            rules,
+        )
+    }
 }
 
 impl Simulation {
     /// Phobos `AirstrikeLineColor.Get(RulesExt::AirstrikeLineColor)` for a
     /// strike drawn by `owner` (`TechnoClass_DrawAirstrikeFlare_LineColor`,
     /// `0x007058F6`): its type's own value, then `[AudioVisual]`.
-    #[cfg(feature = "phobos")]
     pub fn airstrike_line_color(&self, owner: u64, rules: &RuleSet) -> [u8; 3] {
         airstrike_line_color(&self.substrate.entities, &self.interner, owner, rules)
     }
 }
 
+/// The manager that owns `target`'s marker. Phobos
+/// `TechnoExt::AirstrikeTargetingMe` is the authoritative single owner; the
+/// Structure Techno+294 link remains for stock play and older states.
+pub(crate) fn airstrike_target_owner(entities: &EntityStore, target: u64) -> Option<u64> {
+    entities.get(target).and_then(|e| {
+        e.airstrike_marker().or_else(|| {
+            (e.category() == EntityCategory::Structure)
+                .then_some(e.airstrike_owner())
+                .flatten()
+        })
+    })
+}
+
+/// The strike owner type's `TintColorAirstrike`, resolved as its own
+/// `LaserTargetColor`, then `[AudioVisual] LaserTargetColor`.
+pub fn airstrike_laser_target_color_for_owner(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    owner: u64,
+    rules: &RuleSet,
+) -> i32 {
+    entities
+        .get(owner)
+        .and_then(|owner| interner.object_type(owner.type_ref(), rules))
+        .and_then(crate::rules::object_type::ObjectType::laser_target_color)
+        .unwrap_or(rules.general.laser_target_color)
+}
+
+/// Phobos `TechnoExt::GetTintColor`'s airstrike arm
+/// (`src/Ext/Techno/Body.Internal.cpp`): the `[ColorAdd]` index of the
+/// strike owner type's `TintColorAirstrike`, which `TechnoTypeExt` resolves
+/// as its own `LaserTargetColor`, then `[AudioVisual] LaserTargetColor`.
+pub fn airstrike_laser_target_color(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    target: u64,
+    rules: &RuleSet,
+) -> i32 {
+    if !rules.phobos() {
+        return rules.general.laser_target_color;
+    }
+    airstrike_target_owner(entities, target).map_or(rules.general.laser_target_color, |owner| {
+        airstrike_laser_target_color_for_owner(entities, interner, owner, rules)
+    })
+}
+
 /// Phobos `AirstrikeLineColor.Get(RulesExt::AirstrikeLineColor)` for a
 /// strike drawn by `owner` (`TechnoClass_DrawAirstrikeFlare_LineColor`,
 /// `0x007058F6`): its type's own value, then `[AudioVisual]`.
-#[cfg(feature = "phobos")]
 pub fn airstrike_line_color(
     entities: &EntityStore,
     interner: &StringInterner,
     owner: u64,
     rules: &RuleSet,
 ) -> [u8; 3] {
+    if !rules.phobos() {
+        return rules.general.airstrike_line_color;
+    }
     entities
         .get(owner)
         .and_then(|owner| interner.object_type(owner.type_ref(), rules))
@@ -891,39 +904,38 @@ impl crate::sim::world::ObjectSubstrate {
             .get(owner)?
             .seldom
             .airstrike
-            .manager
+            .manager()
             .as_deref()
     }
 
-    /// Whether `target` is a Structure whose strike owner's manager targets it.
+    /// Whether `target` carries the native Structure Techno+294 pointer or
+    /// Phobos' single `AirstrikeTargetingMe` marker. Native
+    /// `TechnoClass_UpdateAirstrikeTint` (`0x70E92F`) tests the pointer itself,
+    /// not a manager's current target.
     pub(crate) fn airstrike_tint_active(&self, target: u64) -> bool {
         self.entities
             .get(target)
             .filter(|e| e.category() == EntityCategory::Structure)
-            .and_then(GameEntity::airstrike_link)
-            .and_then(|id| self.airstrike_manager(id))
-            .is_some_and(|m| m.target == Some(target))
+            .is_some_and(|e| {
+                e.airstrike_marker()
+                    .or_else(|| e.airstrike_owner())
+                    .is_some()
+            })
     }
 
     pub(crate) fn link_airstrike_aircraft(&mut self, owner: u64, aircraft: u64) {
         self.airstrike_manager_mut(owner)
             .expect("strike owner")
-            .aircraft
-            .insert(0, aircraft);
+            .enlist_aircraft(aircraft);
         self.entities
             .get_mut(aircraft)
             .expect("constructed aircraft")
             .seldom
             .airstrike
-            .link = Some(owner);
+            .attach_link(owner);
     }
     fn airstrike_manager_mut(&mut self, owner: u64) -> Option<&mut AirstrikeManager> {
-        self.entities
-            .get_mut(owner)?
-            .seldom
-            .airstrike
-            .manager
-            .as_deref_mut()
+        self.entities.get_mut(owner)?.seldom.airstrike.manager_mut()
     }
 }
 

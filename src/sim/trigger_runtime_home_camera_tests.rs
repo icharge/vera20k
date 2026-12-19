@@ -21,8 +21,10 @@ fn home_action_uses_current_player_and_preserves_no_target_success() {
          [Tags]\nHOMETAG=2,Home,HOME\n",
     );
     let rng = rng_state(&sim.scenario_rng, &sim.main_rng, &sim.mapgen_rng);
+    let (local_entity, local_status) = sim.substrate.entities.get_with_status(local).unwrap();
     let point = crate::sim::movement::ground_pose::object_get_coords(
-        sim.substrate.entities.get(local).unwrap(),
+        local_entity,
+        local_status.on_bridge(),
         sim.map.resolved_terrain.as_ref(),
     );
     sim.session.set_binary_frame_for_test(8);
@@ -44,7 +46,7 @@ fn home_action_uses_current_player_and_preserves_no_target_success() {
     );
     let live = sim.trigger_runtime.trigger_order[0];
     let type_index = sim.trigger_runtime.trigger(live).unwrap().type_index;
-    let action = sim.trigger_runtime.definitions.trigger_types[type_index].actions[0].clone();
+    let action = sim.trigger_runtime.tables().trigger_types[type_index].actions[0].clone();
     sim.session.set_current_house_for_test(None);
     let mut effects = Vec::new();
     assert!(sim.apply_live_trigger_action(
@@ -95,7 +97,7 @@ fn a_network_home_action_leaves_the_shared_dummy_alone() {
         dummy.stamp_coord(7, 9);
         let live = sim.trigger_runtime.trigger_order[0];
         let type_index = sim.trigger_runtime.trigger(live).unwrap().type_index;
-        let action = sim.trigger_runtime.definitions.trigger_types[type_index].actions[0].clone();
+        let action = sim.trigger_runtime.tables().trigger_types[type_index].actions[0].clone();
         let mut effects = Vec::new();
         assert!(sim.apply_live_trigger_action(
             &action,

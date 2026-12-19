@@ -51,7 +51,7 @@ fn fixture(extra: &str) -> (Simulation, RuleSet, InternedId, u64) {
         owner,
         false,
     );
-    *sim.map.resolved_terrain = Some(test_grid(16, 16, test_flat_cell));
+    sim.map.resolved_terrain = Some(test_grid(16, 16, test_flat_cell));
     crate::sim::arena_fixture::supply_native_map(&mut sim);
     sim.session.set_binary_frame_for_test(9000);
     let building = sim
@@ -69,9 +69,7 @@ fn clear(sim: &mut Simulation, building: u64) {
             &mut sim.fog,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.expiry_listeners,
-            sim.map.smudge_grid.as_ref(),
             &mut sim.alpha_shapes,
             building,
             slot,

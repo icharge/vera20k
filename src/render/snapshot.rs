@@ -7,13 +7,15 @@ use crate::map::entities::EntityCategory;
 use crate::sim::intern::InternedId;
 
 /// One object of the presentation frame, as the render drawers read it.
-pub(crate) trait SnapshotObject: Sync {
+pub trait SnapshotObject: Sync {
     fn stable_id(&self) -> u64;
     fn category(&self) -> EntityCategory;
     fn owner(&self) -> InternedId;
     fn type_ref(&self) -> InternedId;
     fn is_voxel(&self) -> bool;
     fn on_bridge(&self) -> bool;
+    /// The object's location on the committed terrain, shared with the HUD.
+    fn location(&self) -> crate::sim::components::DriveCoord;
     fn position(&self) -> &crate::sim::components::Position;
     fn lifecycle(&self) -> &crate::sim::world::ObjectLifecycle;
     fn disguise(&self) -> Option<&crate::sim::cloak_disguise::DisguiseRuntime>;
@@ -34,13 +36,17 @@ pub(crate) trait SnapshotObject: Sync {
     fn screen_position(&self) -> (f32, f32);
     /// `ground_pose::object_world_z_leptons` without the map.
     fn world_z_leptons_off_map(&self) -> i32;
+    /// Structures and disguises share the HUD and art records.
+    fn radar_foundation(&self) -> Option<(u32, u32)>;
+    fn radar_disguise_house(&self, allied: bool) -> Option<InternedId>;
     /// What the radar reads of it beyond its record.
     fn radar(&self) -> &crate::render::radar::RadarFacts;
 }
 
 /// The presentation frame's objects, by stable id.
-pub(crate) trait SnapshotObjects: Sync {
+pub trait SnapshotObjects: Sync {
     type Object: SnapshotObject + Sync;
+    fn radar_order(&self) -> &[u64];
     fn object(&self, id: u64) -> Option<&Self::Object>;
     fn objects(&self) -> impl Iterator<Item = &Self::Object>;
 }

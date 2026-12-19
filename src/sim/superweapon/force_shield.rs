@@ -58,7 +58,6 @@ use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::invulnerability::{InvulnKind, techno_iron_curtain};
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
@@ -89,7 +88,6 @@ pub(crate) fn launch(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
@@ -124,7 +122,6 @@ pub(crate) fn launch(
         &mut *lifecycle_test_events,
         &mut *sounds,
         &mut *projectiles,
-        &mut *waves,
         &mut *resolved_terrain,
         shared_cell_dummy,
         &mut *overlay_grid,
@@ -190,11 +187,15 @@ pub(crate) fn launch(
     let centre = [ground.x, ground.y, ground.z];
     let (ids, buildings): (Vec<u64>, Vec<(bool, [i32; 3])>) = substrate
         .entities
-        .values()
-        .filter(|building| building.category() == EntityCategory::Structure)
-        .map(|building| {
+        .values_with_status()
+        .filter(|(building, _)| building.category() == EntityCategory::Structure)
+        .map(|(building, status)| {
             let allied = alliances.is_allied(&*interner, building.owner(), owner);
-            let coords = crate::sim::movement::ground_pose::object_get_coords(building, terrain);
+            let coords = crate::sim::movement::ground_pose::object_get_coords(
+                building,
+                status.on_bridge(),
+                terrain,
+            );
             (
                 building.stable_id(),
                 (allied, [coords.x, coords.y, coords.z]),

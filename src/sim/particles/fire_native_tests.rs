@@ -20,8 +20,6 @@ use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::world::Simulation;
 use crate::sim::world::intern_rule_type_ids;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::set_logic_order_for_test;
 use glam::IVec3;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -124,8 +122,10 @@ fn fire_system_matches_native_sweep_spawns_particles_and_damage_to_retirement() 
                     rules,
                 )
                 .unwrap();
+            let (entity, status) = sim.substrate.entities.get_with_status(id).unwrap();
             let location = crate::sim::movement::ground_pose::object_location(
-                sim.substrate.entities.get(id).unwrap(),
+                entity,
+                status.on_bridge(),
                 sim.map.resolved_terrain.as_ref(),
             );
             assert_eq!([location.x, location.y, location.z], at.to_array());
@@ -135,25 +135,24 @@ fn fire_system_matches_native_sweep_spawns_particles_and_damage_to_retirement() 
         let mut names = HashMap::from([(owner, "owner")]);
         for object in case["objects"].as_array().unwrap() {
             let id = place(&mut sim, &object["location"]);
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
+            let (_, mut hot) = sim
+                .substrate
+                .entities
+                .hot_slot_mut_for_test(id)
+                .unwrap();
             if let Some(strength) = object.get("strength") {
-                entity.health.set_for_test(int(strength));
+                hot.health_mut().set_for_test(int(strength));
             }
             if object.get("alive") == Some(&json!(false)) {
-                entity.lifecycle.set_object_alive_for_test(false);
+                hot.status_mut()
+                    .lifecycle_mut_for_test()
+                    .set_object_alive_for_test(false);
             }
             names.insert(id, object["name"].as_str().unwrap());
         }
-        set_logic_order_for_test(
-            &mut sim.substrate,
-            &mut sim.terrain_objects,
-            &mut sim.projectiles,
-            &mut sim.waves,
-            sim.map.smudge_grid.as_ref(),
-            Vec::new(),
-        );
-        *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
-        *sim.scenario_rng =
+        sim.set_logic_order_for_test(Vec::new());
+        sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(1000));
+        sim.scenario_rng =
             SimRng::from_native_state_hex_for_test(case["initial_scenario_rng"].as_str().unwrap());
         let target = xyz(&case["target"]);
         let id = spawn_particle_system(
@@ -163,9 +162,7 @@ fn fire_system_matches_native_sweep_spawns_particles_and_damage_to_retirement() 
             &mut sim.native_unique_ids,
             &mut sim.lifecycle_test_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             sim.map.resolved_terrain.as_ref(),
-            sim.map.smudge_grid.as_ref(),
             &mut sim.alpha_shapes,
             type_id,
             xyz(&case["flh"]),
@@ -191,11 +188,7 @@ fn fire_system_matches_native_sweep_spawns_particles_and_damage_to_retirement() 
             sim.session
                 .set_binary_frame_for_test(first_frame + visit as u32);
             (world.visit, world.swept) = (visit, false);
-            if sim
-                .particle_systems()
-                .get(id)
-                .is_some_and(|system| system.in_logic_vector())
-            {
+            if sim.in_logic_vector(id) {
                 super::fire::tick_system_with(&mut sim, rules, id, &mut world);
                 super::system_ai::finish_system_visit(&mut sim.substrate, id);
                 sim.apply_call_follow_ups_for_test(rules);
@@ -208,7 +201,7 @@ fn fire_system_matches_native_sweep_spawns_particles_and_damage_to_retirement() 
             let system = sim
                 .particle_systems()
                 .get(id)
-                .filter(|system| system.in_logic_vector());
+                .filter(|_| sim.in_logic_vector(id));
             assert_eq!(
                 system.map_or(-1, |system| system.particles().len() as i64),
                 case["live_counts"][visit - 1].as_i64().unwrap(),

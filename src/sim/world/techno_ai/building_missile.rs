@@ -62,7 +62,6 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
@@ -114,17 +113,23 @@ pub(super) fn mission_missile(
     let silo = sim
         .object_type(entity.type_ref(), rules)
         .is_some_and(|object| object.nuke_silo);
-    let status = entity.mission.handler_state();
+    let status = sim
+        .substrate
+        .entities
+        .mission(id)
+        .unwrap_or_default()
+        .handler_state();
     if !silo || status > 4 {
         return emp_cannon(sim, id, rules, ctx, bridge_state_changed);
     }
     let now = sim.session.binary_frame() as i32;
     let mut warning = None;
     if status == 0 {
-        if let Some(entity) = sim.substrate.entities.get_mut(id) {
+        if let Some((entity, mut hot)) = sim.substrate.entities.hot_slot_mut(id) {
+            let (stage, mission) = hot.stage_and_mission_mut();
             entity.mission_leaf.set_building_ready_latch(0);
-            entity.begin_building_body(BuildingBodyMode::Active, now);
-            entity.mission.set_handler_state(1);
+            entity.begin_building_body(stage, *mission, BuildingBodyMode::Active, now);
+            mission.set_handler_state(1);
         }
         warning = spawn_warning(
             sim.object_placement_scope_depth(),
@@ -139,7 +144,6 @@ pub(super) fn mission_missile(
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &sim.houses,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
@@ -154,11 +158,12 @@ pub(super) fn mission_missile(
     match status {
         0..=2 => {
             if status <= 1
-                && let Some(entity) = sim.substrate.entities.get_mut(id)
+                && let Some((entity, mut hot)) = sim.substrate.entities.hot_slot_mut(id)
                 && entity.building_ready_latch() != 0
             {
-                entity.begin_building_body(BuildingBodyMode::Aux1, now);
-                entity.mission.set_handler_state(2);
+                let (stage, mission) = hot.stage_and_mission_mut();
+                entity.begin_building_body(stage, *mission, BuildingBodyMode::Aux1, now);
+                mission.set_handler_state(2);
             }
             if let Some(origin) = launch_missile(
                 &mut sim.substrate,
@@ -187,7 +192,6 @@ pub(super) fn mission_missile(
                     &mut sim.lifecycle_test_events,
                     &mut sim.sound_events,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &mut sim.map,
                     &mut sim.dirty_cells,
                     &mut sim.alpha_shapes,
@@ -199,15 +203,17 @@ pub(super) fn mission_missile(
             1
         }
         3 => {
-            if let Some(entity) = sim.substrate.entities.get_mut(id) {
-                entity.begin_building_body(BuildingBodyMode::Aux2, now);
-                entity.mission.set_handler_state(4);
+            if let Some((entity, mut hot)) = sim.substrate.entities.hot_slot_mut(id) {
+                let (stage, mission) = hot.stage_and_mission_mut();
+                entity.begin_building_body(stage, *mission, BuildingBodyMode::Aux2, now);
+                mission.set_handler_state(4);
             }
             6
         }
         _ => park(
             &sim.substrate.occupancy,
             &mut sim.substrate.entities,
+            &sim.substrate.miners,
             &sim.interner,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
@@ -223,6 +229,7 @@ pub(super) fn mission_missile(
 fn park(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -231,12 +238,11 @@ fn park(
     rules: &RuleSet,
 ) -> i32 {
     let now = binary_frame;
-    if let Some(entity) = entities.get_mut(id) {
-        entity.begin_building_body(BuildingBodyMode::Idle, now as i32);
-    }
+    entities.begin_building_body(id, BuildingBodyMode::Idle, now as i32);
     queue_guard(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -251,6 +257,7 @@ fn park(
 fn queue_guard(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -262,6 +269,7 @@ fn queue_guard(
     let _ = mission_queue_exact(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -347,6 +355,7 @@ fn emp_cannon(
                 queue_guard(
                     &sim.substrate.occupancy,
                     &mut sim.substrate.entities,
+                    &sim.substrate.miners,
                     &sim.interner,
                     &sim.houses,
                     sim.map.resolved_terrain.as_ref(),
@@ -368,6 +377,7 @@ fn emp_cannon(
             queue_guard(
                 &sim.substrate.occupancy,
                 &mut sim.substrate.entities,
+                &sim.substrate.miners,
                 &sim.interner,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
@@ -380,7 +390,12 @@ fn emp_cannon(
     let Some(entity) = sim.substrate.entities.get(id) else {
         return 1;
     };
-    let status = entity.mission.handler_state();
+    let status = sim
+        .substrate
+        .entities
+        .mission(id)
+        .unwrap_or_default()
+        .handler_state();
     if !cannon || status > 3 {
         return rules.mission_control.rate_frames(MissionType::Missile);
     }
@@ -412,17 +427,17 @@ fn emp_cannon(
                 id,
                 cell,
             );
-            let Some(entity) = sim.substrate.entities.get_mut(id) else {
+            let Some((entity, mut hot)) = sim.substrate.entities.hot_slot_mut(id) else {
                 return 1;
             };
-            if entity.body_facing.current(now) != body {
-                entity.body_facing.set(body, now);
+            if hot.body_facing().current(now) != body {
+                hot.body_facing_mut().set(body, now);
             } else if let Some(barrel) = barrel
                 && entity.barrel_elevation().current(now) != barrel
             {
                 entity.set_barrel_elevation(barrel, now);
             } else {
-                entity.mission.set_handler_state(1);
+                hot.mission_mut().set_handler_state(1);
             }
             1
         }
@@ -446,6 +461,7 @@ fn emp_cannon(
             } else {
                 (Some(PULSE_BALL_ANIM.to_owned()), PULSE_BALL_DELAY)
             };
+            let hot = sim.substrate.entities.hot_of(id).unwrap_or_default();
             let flh = fire_coordinate(
                 &sim.substrate.entities,
                 &sim.interner,
@@ -453,7 +469,7 @@ fn emp_cannon(
                 sim.map.resolved_terrain.as_ref(),
                 sim.session.binary_frame(),
                 rules,
-                &FireSource::of_entity(entity),
+                &FireSource::of_entity(entity, hot.body_facing(), hot.attack_target().target()),
                 object,
                 0,
                 0,
@@ -474,7 +490,6 @@ fn emp_cannon(
                     &mut sim.lifecycle_test_events,
                     &mut sim.sound_events,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &mut sim.map.resolved_terrain,
                     &sim.map.shared_cell_dummy,
                     &mut sim.map.overlay_grid,
@@ -487,8 +502,8 @@ fn emp_cannon(
                     false,
                 );
             }
-            if let Some(entity) = sim.substrate.entities.get_mut(id) {
-                entity.mission.set_handler_state(2);
+            if let Some(mission) = sim.substrate.entities.mission_mut(id) {
+                mission.set_handler_state(2);
             }
             delay
         }
@@ -526,6 +541,7 @@ fn emp_cannon(
             park(
                 &sim.substrate.occupancy,
                 &mut sim.substrate.entities,
+                &sim.substrate.miners,
                 &sim.interner,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
@@ -556,7 +572,7 @@ pub(crate) fn emp_cannon_detonate_self(
     rules: &RuleSet,
     registry: bool,
 ) {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, status)) = entities.get_with_status(id) else {
         return;
     };
     let Some(weapon) = weapon_zero(entities, interner, rules, entity) else {
@@ -565,8 +581,11 @@ pub(crate) fn emp_cannon_detonate_self(
     let Some(warhead) = weapon.warhead.as_deref() else {
         return;
     };
-    let impact =
-        crate::sim::movement::ground_pose::object_get_coords(entity, map.resolved_terrain.as_ref());
+    let impact = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.on_bridge(),
+        map.resolved_terrain.as_ref(),
+    );
     let payload = ProjectilePayload::new(
         weapon.damage,
         interner.intern(warhead),
@@ -601,9 +620,13 @@ fn weapon_zero_shot(id: u64, (rx, ry): (u16, u16)) -> crate::sim::combat::world_
 
 /// The shell's launch speed from the cannon to `cell` (`0x0043EBED..
 /// 0x0043EC00`, `0x0044D06A..0x0044D085`): `Ballistic_Launch_Speed` of
-/// `ObjectClass::Distance` (`0x005F6360`) under `[General] Gravity=`.
+/// `ObjectClass::Distance` (`0x005F6360`) under weapon 0's projectile
+/// gravity. Phobos hooks `0x0044D074`, the FILD at `0x0044D06A`, and passes
+/// `GetAdjustedGravity(weapon 0's Projectile)`; unset `Gravity=` keeps
+/// `[AudioVisual] Gravity=`.
 fn emp_launch_speed(
     entities: &EntityStore,
+    interner: &StringInterner,
     voxel_anims: &VoxelAnimStore,
     terrain_objects: &TerrainObjectStore,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -622,8 +645,37 @@ fn emp_launch_speed(
     .unwrap_or(0);
     crate::util::native_ballistics::ballistic_launch_speed(
         distance,
-        crate::util::native_ballistics::BallisticGravity::Rules(rules.general.gravity),
+        crate::util::native_ballistics::BallisticGravity::Value(weapon_zero_gravity(
+            entities, interner, rules, id,
+        )),
         false,
+    )
+}
+
+/// `BulletTypeExt::GetAdjustedGravity` for weapon 0's projectile, or the
+/// `[AudioVisual] Gravity=` Rules value when there is no weapon or projectile.
+/// `0x0044D264` and `0x0044D2AE` load the same value in the pitch solves.
+fn weapon_zero_gravity(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    rules: &RuleSet,
+    id: u64,
+) -> crate::util::native_x87::NativeF64Bits {
+    let rules_gravity =
+        || crate::sim::projectile::projectile_gravity(rules.general.gravity, None, false);
+    let Some(entity) = entities.get(id) else {
+        return rules_gravity();
+    };
+    let Some(weapon) = weapon_zero(entities, interner, rules, entity) else {
+        return rules_gravity();
+    };
+    let Some(projectile) = rules.weapon_projectile(weapon) else {
+        return rules_gravity();
+    };
+    crate::sim::projectile::projectile_gravity(
+        rules.general.gravity,
+        projectile.gravity(rules.phobos()),
+        projectile.floater,
     )
 }
 
@@ -632,7 +684,8 @@ fn emp_launch_speed(
 /// the planar distance of the integer `dy·dy + dx·dx` through
 /// `Sqrt_Approx` and ftol, the height `dz`, and
 /// `Ballistics::SolveLaunchDirection` with ShouldUseHighTrajectory
-/// (`0x0070D590`), retried at `speed * 10 / 8`.
+/// (`0x0070D590`), retried at `speed * 10 / 8`. Both solves use weapon 0's
+/// projectile gravity; Phobos hooks the `0x0044D264` and `0x0044D2AE` loads.
 fn emp_arc_pitch(
     entities: &EntityStore,
     voxel_anims: &VoxelAnimStore,
@@ -646,7 +699,7 @@ fn emp_arc_pitch(
     cell: (u16, u16),
     speed: i32,
 ) -> Option<u16> {
-    let entity = entities.get(id)?;
+    let (entity, status) = entities.get_with_status(id)?;
     let cells = terrain.map(crate::map::resolved_terrain::NativeCellQuery::canonical);
     let to = crate::sim::movement::ground_pose::target_get_coords(
         TargetKind::Cell(cell.0, cell.1),
@@ -667,16 +720,22 @@ fn emp_arc_pitch(
     let high_root = match weapon_zero(entities, interner, rules, entity) {
         None => true,
         Some(weapon) => {
-            let location = crate::sim::movement::ground_pose::object_location(entity, terrain);
-            let tar_com = entity.attack_target.target().and_then(|target| {
-                crate::sim::movement::ground_pose::target_get_coords(
-                    target,
-                    entities,
-                    voxel_anims,
-                    terrain_objects,
-                    cells.as_ref(),
-                )
-            });
+            let location = crate::sim::movement::ground_pose::object_location(
+                entity,
+                status.on_bridge(),
+                terrain,
+            );
+            let tar_com = entities
+                .attack_target_of(entity.stable_id())
+                .and_then(|target| {
+                    crate::sim::movement::ground_pose::target_get_coords(
+                        target,
+                        entities,
+                        voxel_anims,
+                        terrain_objects,
+                        cells.as_ref(),
+                    )
+                });
             crate::sim::projectile::launch::high_arc_root(
                 weapon.lobber,
                 ProjectileCoord::new(location.x, location.y, location.z),
@@ -684,7 +743,7 @@ fn emp_arc_pitch(
             )
         }
     };
-    let gravity = crate::sim::projectile::projectile_gravity(rules.general.gravity, None, false);
+    let gravity = weapon_zero_gravity(entities, interner, rules, id);
     let solve = |speed| {
         crate::sim::projectile::launch::solve_launch_direction(
             range, height, speed, gravity, high_root,
@@ -723,6 +782,7 @@ fn emp_barrel_pitch(
 ) -> Option<u16> {
     let speed = emp_launch_speed(
         entities,
+        interner,
         voxel_anims,
         terrain_objects,
         terrain,
@@ -791,6 +851,7 @@ fn emp_shot<'r>(
         return EmpShot::Parked(park(
             &substrate.occupancy,
             &mut substrate.entities,
+            &substrate.miners,
             &*interner,
             houses,
             terrain,
@@ -803,6 +864,7 @@ fn emp_shot<'r>(
         return EmpShot::Parked(park(
             &substrate.occupancy,
             &mut substrate.entities,
+            &substrate.miners,
             &*interner,
             houses,
             terrain,
@@ -826,9 +888,10 @@ fn emp_shot<'r>(
     {
         entity.set_barrel_elevation(barrel, now);
     }
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((slot, entity)) = substrate.entities.get_in_hot_slot(id) else {
         return EmpShot::Parked(1);
     };
+    let hot = substrate.entities.hot_at(slot);
     let flh = fire_coordinate(
         &substrate.entities,
         &*interner,
@@ -836,7 +899,7 @@ fn emp_shot<'r>(
         terrain,
         session.binary_frame(),
         rules,
-        &FireSource::of_entity(entity),
+        &FireSource::of_entity(entity, hot.body_facing(), hot.attack_target().target()),
         object,
         0,
         0,
@@ -849,6 +912,7 @@ fn emp_shot<'r>(
     );
     let speed = emp_launch_speed(
         &substrate.entities,
+        &*interner,
         &substrate.voxel_anims,
         terrain_objects,
         terrain,
@@ -869,6 +933,7 @@ fn emp_shot<'r>(
         return EmpShot::Parked(park(
             &substrate.occupancy,
             &mut substrate.entities,
+            &substrate.miners,
             &*interner,
             houses,
             terrain,
@@ -905,6 +970,7 @@ fn emp_shot<'r>(
         return EmpShot::Parked(park(
             &substrate.occupancy,
             &mut substrate.entities,
+            &substrate.miners,
             &*interner,
             houses,
             terrain,
@@ -941,6 +1007,7 @@ fn emp_shot<'r>(
         return EmpShot::Parked(park(
             &substrate.occupancy,
             &mut substrate.entities,
+            &substrate.miners,
             &*interner,
             houses,
             terrain,
@@ -989,7 +1056,13 @@ fn emp_shot_report(
     report: EmpShotReport<'_>,
 ) -> i32 {
     if let Some(entity) = entities.get_mut(id) {
-        entity.fire_voxel_recoil(report.has_turret);
+        // This direct arm (`0x0044D48C..0x0044D4BB`) is not the FireAt tail
+        // Phobos hooks, so Phobos itself leaves it alone; VERA still applies
+        // `TurretRecoil.Suppress` here so a suppressing EMP weapon stays at
+        // rest, matching the key's documented per-weapon meaning.
+        if !report.weapon.turret_recoil_suppressed(rules.phobos()) {
+            entity.fire_voxel_recoil(report.has_turret);
+        }
     }
     // Native divides by a zero Report count; Ares hook 44D4CA (10014130)
     // skips the sound then.
@@ -1007,8 +1080,8 @@ fn emp_shot_report(
             ));
         }
     }
-    if let Some(entity) = entities.get_mut(id) {
-        entity.mission.set_handler_state(3);
+    if let Some(mission) = entities.mission_mut(id) {
+        mission.set_handler_state(3);
     }
     1
 }
@@ -1033,7 +1106,6 @@ fn spawn_warning(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
@@ -1069,7 +1141,6 @@ fn spawn_warning(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -1123,7 +1194,8 @@ fn launch_missile(
     id: u64,
     warning: Option<crate::sim::anim_class::AnimId>,
 ) -> Option<ProjectileCoord> {
-    let entity = substrate.entities.get(id)?;
+    let (slot, entity) = substrate.entities.get_in_hot_slot(id)?;
+    let hot = substrate.entities.hot_at(slot);
     let firing = entity
         .mission_leaf
         .as_building()
@@ -1151,7 +1223,7 @@ fn launch_missile(
         map.resolved_terrain.as_ref(),
         binary_frame,
         rules,
-        &FireSource::of_entity(entity),
+        &FireSource::of_entity(entity, hot.body_facing(), hot.attack_target().target()),
         object,
         0,
         0,
@@ -1242,7 +1314,6 @@ fn missile_take_off(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     map: &mut WorldMap,
     dirty_cells: &mut DirtyCells,
     alpha_shapes: &mut AlphaShapes,
@@ -1273,7 +1344,6 @@ fn missile_take_off(
             &mut *lifecycle_test_events,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut map.resolved_terrain,
             &map.shared_cell_dummy,
             &mut map.overlay_grid,
@@ -1298,8 +1368,8 @@ fn missile_take_off(
             substrate.set_anim_z_adjust(anim, TAKE_OFF_Z_ADJUST);
         }
     }
-    if let Some(entity) = substrate.entities.get_mut(id) {
-        entity.mission.set_handler_state(3);
+    if let Some(mission) = substrate.entities.mission_mut(id) {
+        mission.set_handler_state(3);
     }
 }
 
@@ -1336,7 +1406,6 @@ fn spawn_anim(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -1384,7 +1453,6 @@ fn spawn_anim(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -1394,6 +1462,7 @@ fn spawn_anim(
         rules,
         descriptor,
         world,
+        None,
     ) {
         Ok(anim) => Some(anim),
         Err(error) => {
@@ -1442,6 +1511,26 @@ mod tests {
         rules
     }
 
+    /// `RULES` with weapon 0 on the silo and a Phobos-enabled projectile whose
+    /// authored `Gravity=` is `gravity` (none leaves the key unset).
+    fn emp_rules(gravity: Option<&str>) -> RuleSet {
+        let art = IniFile::from_str(ART);
+        let mut ini = crate::sim::arena_fixture::clear_ground_ini(RULES);
+        let mut patch = String::from(
+            "[General]\nPhobos=yes\n[AudioVisual]\nGravity=3\n\
+             [Projectiles]\n0=EMPShell\n[NAMISL]\nPrimary=EMPWeapon\n\
+             [EMPWeapon]\nDamage=100\nProjectile=EMPShell\nSpeed=100\nWarhead=NukeMaker\n\
+             [EMPShell]\nROT=0\nFloater=no\n",
+        );
+        if let Some(gravity) = gravity {
+            patch.push_str(&format!("Gravity={gravity}\n"));
+        }
+        ini.merge(&IniFile::from_str(&patch));
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+        rules.install_art_data(crate::rules::art_data::ArtRegistry::from_ini(&art));
+        rules
+    }
+
     /// A silo (or a building that is not one) at (20, 30) whose owner's
     /// NukeTarget is `target`, on ground raised `target_level` there.
     fn world(
@@ -1460,7 +1549,7 @@ mod tests {
         let owner = sim.interner.intern("Russians");
         sim.houses
             .register(HouseState::new(owner, 1, None, true, 0, 10));
-        *sim.map.resolved_terrain = Some(test_grid(80, 220, |x, y| ResolvedTerrainCell {
+        sim.map.resolved_terrain = Some(test_grid(80, 220, |x, y| ResolvedTerrainCell {
             level: if (x, y) == target { target_level } else { 0 },
             ..test_flat_cell(x, y)
         }));
@@ -1495,9 +1584,8 @@ mod tests {
         let (mut sim, silo) = world(&rules, "NAMISL", (50, 60), 0);
         sim.substrate
             .entities
-            .get_mut(silo)
+            .mission_mut_for_test(silo)
             .unwrap()
-            .mission
             .set_handler_state(0);
         mission_missile(
             &mut sim,
@@ -1534,9 +1622,8 @@ mod tests {
             .raw_flags = crate::map::bridge_facts::BRIDGE_FLAG_STRUCTURAL;
         sim.substrate
             .entities
-            .get_mut(silo)
+            .mission_mut_for_test(silo)
             .unwrap()
-            .mission
             .set_handler_state(2);
         mission_missile(
             &mut sim,
@@ -1555,5 +1642,105 @@ mod tests {
             ],
             [ground.x, ground.y, ground.z + 416]
         );
+    }
+
+    /// Phobos `BuildingClass_Mission_Missile_ApplyGravity` (`0x0044D074`,
+    /// `0x0044D264`, `0x0044D2AE`): weapon 0's projectile gravity feeds both
+    /// the launch speed and the arc pitch. Unset `Gravity=` keeps the retail
+    /// `[AudioVisual] Gravity=`.
+    #[test]
+    fn emp_cannon_uses_weapon_zero_projectile_gravity() {
+        use crate::util::native_ballistics::{BallisticGravity, ballistic_launch_speed};
+        use crate::util::native_x87::NativeF64Bits;
+
+        let target = (50, 60);
+        let source = ProjectileCoord::new(20 * 256 + 128, 30 * 256 + 128, 0);
+
+        let stock_rules = emp_rules(None);
+        let (stock_sim, stock_id) = world(&stock_rules, "NAMISL", target, 0);
+        let stock_distance = object_distance_to(
+            &stock_sim.substrate.entities,
+            &stock_sim.substrate.voxel_anims,
+            &stock_sim.terrain_objects,
+            stock_sim.map.resolved_terrain.as_ref(),
+            stock_id,
+            TargetKind::Cell(target.0, target.1),
+        )
+        .unwrap_or(0);
+        let stock_speed = emp_launch_speed(
+            &stock_sim.substrate.entities,
+            &stock_sim.interner,
+            &stock_sim.substrate.voxel_anims,
+            &stock_sim.terrain_objects,
+            stock_sim.map.resolved_terrain.as_ref(),
+            &stock_rules,
+            stock_id,
+            target,
+        );
+        assert_eq!(
+            stock_speed,
+            ballistic_launch_speed(stock_distance, BallisticGravity::Rules(3), false)
+        );
+        let stock_pitch = emp_arc_pitch(
+            &stock_sim.substrate.entities,
+            &stock_sim.substrate.voxel_anims,
+            &stock_sim.interner,
+            &stock_sim.terrain_objects,
+            &stock_sim.session,
+            stock_sim.map.resolved_terrain.as_ref(),
+            &stock_rules,
+            stock_id,
+            source,
+            target,
+            stock_speed,
+        )
+        .expect("the stock arc reaches the target cell");
+
+        let phobos_rules = emp_rules(Some("48"));
+        let (phobos_sim, phobos_id) = world(&phobos_rules, "NAMISL", target, 0);
+        let phobos_distance = object_distance_to(
+            &phobos_sim.substrate.entities,
+            &phobos_sim.substrate.voxel_anims,
+            &phobos_sim.terrain_objects,
+            phobos_sim.map.resolved_terrain.as_ref(),
+            phobos_id,
+            TargetKind::Cell(target.0, target.1),
+        )
+        .unwrap_or(0);
+        let phobos_speed = emp_launch_speed(
+            &phobos_sim.substrate.entities,
+            &phobos_sim.interner,
+            &phobos_sim.substrate.voxel_anims,
+            &phobos_sim.terrain_objects,
+            phobos_sim.map.resolved_terrain.as_ref(),
+            &phobos_rules,
+            phobos_id,
+            target,
+        );
+        assert_eq!(
+            phobos_speed,
+            ballistic_launch_speed(
+                phobos_distance,
+                BallisticGravity::Value(NativeF64Bits::from_bits(48.0f64.to_bits())),
+                false
+            )
+        );
+        assert_ne!(phobos_speed, stock_speed);
+
+        let phobos_pitch = emp_arc_pitch(
+            &phobos_sim.substrate.entities,
+            &phobos_sim.substrate.voxel_anims,
+            &phobos_sim.interner,
+            &phobos_sim.terrain_objects,
+            &phobos_sim.session,
+            phobos_sim.map.resolved_terrain.as_ref(),
+            &phobos_rules,
+            phobos_id,
+            source,
+            target,
+            phobos_speed,
+        )
+        .expect("the heavier arc reaches the target cell");
+        assert_ne!(phobos_pitch, stock_pitch);
     }
 }

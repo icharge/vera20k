@@ -7,8 +7,6 @@ use crate::sim::cloak_disguise::update_unit_disguise;
 use crate::sim::components::DriveCoord;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::movement::locomotor::LocomotorState;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::sim_object_admission::set_logic_order_for_test;
 use crate::sim::world::sim_state_access::install_resolved_terrain_for_new_map;
 
 fn mirage(destination: Option<DriveCoord>) -> (Simulation, RuleSet) {
@@ -18,7 +16,7 @@ fn mirage(destination: Option<DriveCoord>) -> (Simulation, RuleSet) {
     .expect("rules");
     rules.general.default_mirage_disguises = vec!["TREE01".to_string()];
     let mut sim = Simulation::new();
-    *sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_flat_ground_grid(16));
+    sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_flat_ground_grid(16));
     let mut entity = GameEntity::test_default(1, "MGTK", "Americans", 5, 5);
     entity.set_category_for_test(EntityCategory::Unit);
     entity.locomotor = Some(LocomotorState::for_test_kind(LocomotorKind::Drive));
@@ -33,7 +31,7 @@ fn mirage(destination: Option<DriveCoord>) -> (Simulation, RuleSet) {
             ))
     );
     sim.substrate.entities.insert(entity);
-    *sim.interner = crate::sim::intern::test_interner();
+    sim.interner = crate::sim::intern::test_interner();
     (sim, rules)
 }
 
@@ -41,7 +39,7 @@ fn disguised(sim: &Simulation) -> bool {
     sim.substrate
         .entities
         .get(1)
-        .and_then(|entity| entity.seldom.disguise.as_ref())
+        .and_then(|entity| entity.disguise_state())
         .is_some_and(|disguise| disguise.is_disguised())
 }
 
@@ -75,9 +73,8 @@ fn an_idle_retail_mirage_retains_its_disguise_without_another_scenario_draw() {
         .entities
         .get(1)
         .unwrap()
-        .seldom
-        .disguise
-        .clone();
+        .disguise_state()
+        .copied();
     let scenario = sim.scenario_rng.logical_state();
     sim.session.set_binary_frame_for_test(101);
     update_unit_disguise(
@@ -98,7 +95,12 @@ fn an_idle_retail_mirage_retains_its_disguise_without_another_scenario_draw() {
         "an already-disguised idle visit must not choose another tree"
     );
     assert_eq!(
-        sim.substrate.entities.get(1).unwrap().seldom.disguise,
+        sim.substrate
+            .entities
+            .get(1)
+            .unwrap()
+            .disguise_state()
+            .copied(),
         initial
     );
 }
@@ -136,11 +138,7 @@ fn a_disguised_mirage_whose_drive_has_a_destination_drops_its_disguise() {
     let (mut sim, rules) = mirage(Some(DriveCoord::cell(9, 5, 0)));
     let tree = sim.interner.intern("TREE01");
     let entity = sim.substrate.entities.get_mut(1).expect("mirage");
-    entity
-        .seldom
-        .disguise
-        .get_or_insert_with(Default::default)
-        .acquire(0, Some(tree), None);
+    entity.disguise_mut_for_test().acquire(0, Some(tree), None);
     assert!(disguised(&sim));
     update_unit_disguise(
         &mut sim.substrate,
@@ -226,7 +224,7 @@ fn whole_unit_fixture(
         let id = fixture.id(&inherited["setup"][role]).unwrap();
         assert_eq!(actors[role]["pointer"], roles[role]);
         pointers.insert(roles[role].as_str().unwrap().to_owned(), id);
-        let entity = fixture.sim.substrate.entities.get(id).unwrap();
+        let (entity, entity_core) = fixture.sim.substrate.entities.get_with_core(id).unwrap();
         assert_eq!(
             fixture.sim.interner.resolve(entity.type_ref()),
             actors[role]["type_name"]
@@ -236,7 +234,10 @@ fn whole_unit_fixture(
             json!([position.x, position.y, position.z]),
             actors[role]["xyz"]
         );
-        assert_eq!(json!(entity.health.current()), actors[role]["health"]);
+        assert_eq!(
+            json!(entity_core.health().current()),
+            actors[role]["health"]
+        );
         if actors[role]["limbo"] != 0 {
             assert_eq!(
                 role, "candidate",
@@ -294,7 +295,7 @@ fn whole_unit_fixture(
             enemy
         };
         let type_ref = fixture.sim.interner.intern(&object.id);
-        let mut entity = GameEntity::new_at_frame_for_test(
+        let (mut entity, mut hot) = GameEntity::new_at_frame_for_test(
             id,
             (x / 256) as u16,
             (y / 256) as u16,
@@ -320,48 +321,47 @@ fn whole_unit_fixture(
             .position
             .set_sub_y_for_test(SimFixed::from_num(y % 256));
         entity.position.set_exact_z_leptons_for_test(Some(z));
-        entity.lifecycle.set_in_limbo_for_test(before["limbo"] != 0);
-        entity
-            .lifecycle
+        hot.configure_body_facing_rot(entity.category(), object.turret_rot);
+        let status = hot.status_mut_for_test();
+        status
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(before["limbo"] != 0);
+        status
+            .lifecycle_mut_for_test()
             .set_object_alive_for_test(before["alive"] != 0);
-        entity
-            .lifecycle
+        status
+            .lifecycle_mut_for_test()
             .set_cell_marked_for_test(before["limbo"] == 0);
-        entity.set_in_playfield(before["limbo"] == 0);
+        status.set_in_playfield_for_test(before["limbo"] == 0);
         entity.locomotor = Some(LocomotorState::from_object_type(object, frame));
-        entity.set_body_facing_rot(object.turret_rot);
         if role == "mirage" {
             fixture.actor = id;
             let foot = &first["foot_before"];
-            entity.mission.apply_test_fixture(MissionTestFixture {
-                current: MissionId::from_raw(signed(&foot["mission"])),
-                suspended: MissionId::NONE,
-                queued: MissionId::from_raw(signed(&foot["queued"])),
-                movement_bypass_latch: 0,
-                handler_state: signed(&foot["status"]) as u32,
-                mission_start_frame: frame,
-                ai_counter: signed(&foot["visit"]) as u32,
-                dispatch_timer: MissionDispatchTimer::from_raw(
-                    signed(&foot["dispatch"][0]),
-                    signed(&foot["dispatch"][1]),
-                ),
-            });
-            entity
-                .passive_scan
-                .set_passive_scan_timer_for_test(MissionTimer::armed(
-                    signed(&foot["targeting_timer"][0]) as u32,
-                    signed(&foot["targeting_timer"][2]) as u32,
-                ));
-            entity.set_on_bridge(foot["on_bridge"] != 0);
-            entity.body_facing.snap(
+            hot.mission_mut_for_test()
+                .apply_test_fixture(MissionTestFixture {
+                    current: MissionId::from_raw(signed(&foot["mission"])),
+                    suspended: MissionId::NONE,
+                    queued: MissionId::from_raw(signed(&foot["queued"])),
+                    movement_bypass_latch: 0,
+                    handler_state: signed(&foot["status"]) as u32,
+                    mission_start_frame: frame,
+                    ai_counter: signed(&foot["visit"]) as u32,
+                    dispatch_timer: MissionDispatchTimer::from_raw(
+                        signed(&foot["dispatch"][0]),
+                        signed(&foot["dispatch"][1]),
+                    ),
+                });
+            hot.status_mut_for_test()
+                .set_on_bridge_for_test(foot["on_bridge"] != 0);
+            hot.body_facing_mut().snap(
                 signed(&foot["body_facing_words"][0]) as u16,
                 signed(&foot["body_facing_words"][2]) as u32,
             );
-            entity.seldom.disguise =
-                Some(crate::sim::cloak_disguise::mirage_tests::state_from_native(
+            *entity.disguise_mut_for_test() =
+                crate::sim::cloak_disguise::mirage_tests::state_from_native(
                     &mut fixture.sim,
                     &first["before"],
-                ));
+                );
             for key in ["archive", "target", "nav", "aux"] {
                 assert_eq!(
                     foot[key], "0x0",
@@ -373,8 +373,23 @@ fn whole_unit_fixture(
             assert_eq!(before["limbo"], 1);
             entity.infantry = Some(InfantryRuntime::new());
         }
-        fixture.sim.substrate.entities.insert(entity);
+        fixture
+            .sim
+            .substrate
+            .entities
+            .insert_with_hot_for_test(entity, hot);
         if before["limbo"] == 0 {
+            let foot = &first["foot_before"];
+            fixture
+                .sim
+                .substrate
+                .entities
+                .passive_scan_mut_for_test(id)
+                .unwrap()
+                .set_passive_scan_timer_for_test(MissionTimer::armed(
+                    signed(&foot["targeting_timer"][0]) as u32,
+                    signed(&foot["targeting_timer"][2]) as u32,
+                ));
             fixture.sim.substrate.occupancy.add(
                 rx,
                 ry,
@@ -421,29 +436,18 @@ fn whole_unit_fixture(
         sorted(native_order("ground_display")),
         "independent Display membership"
     );
-    set_logic_order_for_test(
-        &mut fixture.sim.substrate,
-        &mut fixture.sim.terrain_objects,
-        &mut fixture.sim.projectiles,
-        &mut fixture.sim.waves,
-        fixture.sim.map.smudge_grid.as_ref(),
-        native_order("logic"),
-    );
+    fixture.sim.set_logic_order_for_test(native_order("logic"));
     for (role, before) in actors.as_object().unwrap() {
         let id = pointers[roles[role].as_str().unwrap()];
-        let entity = fixture.sim.substrate.entities.get(id).unwrap();
+        let (entity, status) = fixture.sim.substrate.entities.get_with_status(id).unwrap();
         assert_eq!(
-            entity.lifecycle.object_alive(),
+            status.is_object_alive(),
             before["alive"] != 0,
             "{role}: alive"
         );
+        assert_eq!(status.in_limbo(), before["limbo"] != 0, "{role}: Limbo");
         assert_eq!(
-            entity.lifecycle.in_limbo(),
-            before["limbo"] != 0,
-            "{role}: Limbo"
-        );
-        assert_eq!(
-            entity.seldom.in_logic_vector.is_member(),
+            fixture.sim.in_logic_vector(entity.stable_id()),
             before["logic_registered"] != 0,
             "{role}: Logic registration"
         );
@@ -454,13 +458,13 @@ fn whole_unit_fixture(
         .set_binary_frame_for_test(first["frame"].as_u64().unwrap() as u32);
     // Setup is a supplied-state boundary. Restore the recorded complete streams
     // after constructor/registration transport; none of their draws is modeled.
-    *fixture.sim.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
+    fixture.sim.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
         first["rng_before"]["scenario"].as_str().unwrap(),
     );
-    *fixture.sim.main_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
+    fixture.sim.main_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
         first["rng_before"]["main"].as_str().unwrap(),
     );
-    *fixture.sim.mapgen_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
+    fixture.sim.mapgen_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
         first["rng_before"]["mapgen"].as_str().unwrap(),
     );
     fixture
@@ -489,19 +493,40 @@ fn assert_whole_unit_state(
         &row[boundary],
         name,
     );
-    let actor = fixture.sim.substrate.entities.get(fixture.actor).unwrap();
+    let (actor, actor_core) = fixture
+        .sim
+        .substrate
+        .entities
+        .get_with_core(fixture.actor)
+        .unwrap();
+    let timer = fixture
+        .sim
+        .substrate
+        .entities
+        .passive_scan(fixture.actor)
+        .unwrap()
+        .timer();
     assert_eq!(
-        json!(actor.health.current()),
+        [timer.start_frame() as i32, timer.duration() as i32],
+        [
+            signed(&foot["targeting_timer"][0]),
+            signed(&foot["targeting_timer"][2])
+        ],
+        "{name}: passive targeting timer"
+    );
+    let status = actor_core.status();
+    assert_eq!(
+        json!(actor_core.health().current()),
         row[boundary]["health"],
         "{name}: HP"
     );
     assert_eq!(
-        actor.lifecycle.object_alive(),
+        status.is_object_alive(),
         row[boundary]["alive"] != 0,
         "{name}: alive"
     );
     assert_eq!(
-        actor.lifecycle.in_limbo(),
+        status.in_limbo(),
         row[boundary]["limbo"] != 0,
         "{name}: Limbo"
     );
@@ -527,17 +552,23 @@ fn assert_whole_unit_state(
             "{name}: retained Drive {field}"
         );
     }
+    let body_facing = fixture
+        .sim
+        .substrate
+        .entities
+        .body_facing(fixture.actor)
+        .unwrap();
     assert_eq!(
-        actor.body_facing_current(fixture.sim.session.binary_frame()),
+        body_facing.current(fixture.sim.session.binary_frame()),
         signed(&foot["body_facing_words"][0]) as u16,
         "{name}: standing facing"
     );
     assert_eq!(
         json!([
-            actor.body_facing.destination(),
-            actor.body_facing.start_word(),
-            actor.body_facing.timer_duration(),
-            actor.body_facing.rot_per_frame(),
+            body_facing.destination(),
+            body_facing.start_word(),
+            body_facing.timer_duration(),
+            body_facing.rot_per_frame(),
         ]),
         json!([
             foot["body_facing_words"][0],

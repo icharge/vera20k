@@ -29,8 +29,8 @@ use crate::sim::world::world_orders::control_projection;
 
 impl Simulation {
     /// Direct owner comparison for component fixtures.
-    #[cfg(test)]
-    pub(crate) fn entity_owned_by_id(&self, command_owner: &str, stable_id: u64) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entity_owned_by_id(&self, command_owner: &str, stable_id: u64) -> bool {
         entity_owned_by_id(
             &self.substrate.entities,
             &self.interner,
@@ -43,8 +43,8 @@ impl Simulation {
 }
 
 /// Direct owner comparison for component fixtures.
-#[cfg(test)]
-pub(crate) fn entity_owned_by_id(
+#[cfg(any(test, feature = "test-support"))]
+pub fn entity_owned_by_id(
     entities: &EntityStore,
     interner: &StringInterner,
     session: &ScenarioSession,
@@ -190,6 +190,7 @@ impl Simulation {
             self.playfield_size_height(),
             &self.substrate.occupancy,
             &self.substrate.entities,
+            &self.bombs,
             &self.interner,
             &self.session,
             &self.houses,
@@ -210,6 +211,7 @@ pub fn can_issue_local_command(
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -223,6 +225,7 @@ pub fn can_issue_local_command(
         playfield_size_height,
         occupancy,
         entities,
+        bombs,
         interner,
         session,
         houses,
@@ -246,6 +249,7 @@ impl Simulation {
             self.playfield_size_height(),
             &self.substrate.occupancy,
             &self.substrate.entities,
+            &self.bombs,
             &self.interner,
             &self.session,
             &self.houses,
@@ -263,6 +267,7 @@ pub fn can_issue_local_command_with(
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -283,6 +288,7 @@ pub fn can_issue_local_command_with(
             playfield_size_height,
             occupancy,
             entities,
+            bombs,
             interner,
             session,
             houses,
@@ -317,6 +323,7 @@ pub fn can_issue_local_command_with(
         playfield_bounds,
         playfield_size_height,
         entities,
+        bombs,
         interner,
         session,
         houses,
@@ -333,6 +340,7 @@ pub fn can_issue_local_command_with(
         playfield_size_height,
         occupancy,
         entities,
+        bombs,
         interner,
         session,
         houses,
@@ -382,6 +390,7 @@ pub(super) fn command_subject_can_receive_order(
     playfield_size_height: Option<i32>,
     occupancy: &OccupancyGrid,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -400,6 +409,7 @@ pub(super) fn command_subject_can_receive_order(
         playfield_bounds,
         playfield_size_height,
         entities,
+        bombs,
         houses,
         terrain,
         overlays,
@@ -458,6 +468,7 @@ pub(super) fn network_command_actor_foreign(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     session: &ScenarioSession,
     houses: &Houses,
@@ -497,6 +508,7 @@ pub(super) fn network_command_actor_foreign(
         playfield_bounds,
         playfield_size_height,
         entities,
+        bombs,
         houses,
         terrain,
         overlays,
@@ -537,6 +549,7 @@ fn resolve_command_subject<'a>(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
     overlays: Option<&OverlayGrid>,
@@ -574,10 +587,14 @@ fn resolve_command_subject<'a>(
             CommandSubject::House(owner, FullControl)
         }),
         Command::QueueProduction { .. }
+        | Command::CameoAtFactory { .. }
+        | Command::QueueProductionAtFactory { .. }
         | Command::SuspendProduction { .. }
+        | Command::SuspendProductionAtFactory { .. }
         | Command::CycleProducerFocus { .. }
         | Command::PlaceReadyBuilding { .. }
         | Command::CancelProductionByType { .. }
+        | Command::CancelProductionAtFactory { .. }
         | Command::PlaceProducedMobile { .. }
         | Command::LaunchSuperWeapon { .. }
         | Command::BeginPaidSuperWeapon { .. }
@@ -609,7 +626,7 @@ fn resolve_command_subject<'a>(
                 CommandSubject::Actor(actor, Tactical)
             }),
         Command::SynchronizedRecord { record } => {
-            resolve_native_command_subject(entities, houses, record, rules)
+            resolve_native_command_subject(entities, bombs, houses, record, rules)
         }
         Command::Select { .. } | Command::MoveFlash { .. } | Command::AssignControlGroup { .. } => {
             CommandSubject::Local
@@ -619,6 +636,7 @@ fn resolve_command_subject<'a>(
 
 fn resolve_native_command_subject(
     entities: &EntityStore,
+    bombs: &crate::sim::bomb::BombList,
     houses: &Houses,
     record: &CommandRecord,
     rules: &RuleSet,
@@ -631,9 +649,11 @@ fn resolve_native_command_subject(
         crate::sim::command::DETONATE_OPCODE => crate::sim::command::DetonateRecord::decode(record)
             .and_then(|event| u64::try_from(event.entity_id).ok())
             .and_then(|id| entities.get(id))
-            .map_or(CommandSubject::Local, |entity| match entity.bomb() {
-                Some(bomb) => CommandSubject::House(bomb.house(), Tactical),
-                None => CommandSubject::House(entity.owner(), PrimaryHouse),
+            .map_or(CommandSubject::Local, |entity| {
+                match bombs.record(entity.stable_id()) {
+                    Some(bomb) => CommandSubject::House(bomb.house(), Tactical),
+                    None => CommandSubject::House(entity.owner(), PrimaryHouse),
+                }
             }),
         crate::sim::command::ARCHIVE_OPCODE => ArchiveRecord::decode(record)
             .and_then(|event| u64::try_from(event.entity_id).ok())
@@ -652,6 +672,12 @@ fn resolve_native_command_subject(
                 })
                 .unwrap_or(CommandSubject::Local)
         }
+        crate::sim::command::MoveTogetherRecord::OPCODE => {
+            crate::sim::command::MoveTogetherRecord::decode(record)
+                .map_or(CommandSubject::Refused, |event| {
+                    CommandSubject::Actor(u64::from(event.actor), Tactical)
+                })
+        }
         crate::sim::command::MEGAMISSION_OPCODE => MegaMissionRecord::decode(record)
             .and_then(|event| u64::try_from(event.source_id).ok())
             .map_or(CommandSubject::Local, |actor| {
@@ -667,6 +693,7 @@ fn resolve_native_command_subject(
         | crate::sim::command::ABANDON_ALL_OPCODE
         | crate::sim::command::PLACE_OPCODE
         | crate::sim::command::VERA_PAID_SUPER_OPCODE
+        | crate::sim::command::VERA_SILO_SUPER_OPCODE
         | crate::sim::command::VERA_CYCLE_PRODUCER_OPCODE
         | SpecialPlaceRecord::OPCODE => CommandSubject::Primary(FullControl),
         // Only decoded receivers above may execute synchronized records.

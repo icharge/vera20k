@@ -31,9 +31,14 @@ pub(crate) fn factory_exit_track_coordinate(
 /// locomotor is neither Drive, Teleport nor Tunnel there (`0x0044DF1C`), and
 /// Unit Assign_Destination's WeaponsFactory arm lets only that destination
 /// through (`0x00742D98..0x00742DFD`).
-pub(crate) fn war_factory_exit_cell(location: DriveCoord) -> (u16, u16) {
+///
+/// Original RA2 adds (5, 1), the Cell past the 5x3 foundation's right edge:
+/// game.exe's Mission_Unload (`0x00449530`) and WeaponsFactory arm
+/// (`0x00706683`) hard-code it.
+pub(crate) fn war_factory_exit_cell(location: DriveCoord, ra2: bool) -> (u16, u16) {
+    let dx = if ra2 { 5 } else { 4 };
     (
-        ((location.x / 256) as i16).wrapping_add(4) as u16,
+        ((location.x / 256) as i16).wrapping_add(dx) as u16,
         ((location.y / 256) as i16).wrapping_add(1) as u16,
     )
 }
@@ -47,6 +52,7 @@ pub(super) fn navigation_coordinate(
     object: &ObjectType,
     contacts: &Contacts,
     requester: Option<u64>,
+    phobos: bool,
     requester_coordinate: impl FnOnce() -> Result<DriveCoord, String>,
 ) -> Result<DriveCoord, String> {
     //447E90 chooses +A8 only for these three flags. A refinery alone still
@@ -60,6 +66,7 @@ pub(super) fn navigation_coordinate(
         object,
         contacts,
         requester,
+        phobos,
         requester_coordinate,
     )
 }
@@ -73,6 +80,7 @@ pub(crate) fn dock_coordinate(
     object: &ObjectType,
     contacts: &Contacts,
     requester: Option<u64>,
+    phobos: bool,
     requester_coordinate: impl FnOnce() -> Result<DriveCoord, String>,
 ) -> Result<DriveCoord, String> {
     //447B2D: Weeder+16BC, NOT Shipyard. ReadBool4604C1 uses81AC50="Weeder".
@@ -89,6 +97,11 @@ pub(crate) fn dock_coordinate(
             x: center.x.wrapping_add(128),
             ..center
         });
+    }
+    // Phobos 0x447BE3: a discrete centre cell (odd foundation width) docks at
+    // the building centre, not the cell closest to the requester's approach.
+    if phobos && object.bunker && crate::sim::ai_base_site::foundation_size(object).0 % 2 != 0 {
+        return Ok(center);
     }
     if object.bunker && requester.is_some() {
         let target = requester_coordinate()?;

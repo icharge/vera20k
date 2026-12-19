@@ -57,11 +57,8 @@
 //!   and re-form alliances; the EXIT playback gate is unmodeled.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, OnceLock};
 
-use crate::map::houses::{
-    HouseAllianceMap, HouseRoster, is_allied_with, normalize_house_name, with_house_key,
-};
+use crate::map::houses::{HouseAllianceMap, HouseRoster, normalize_house_name};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::overlay_types::OverlayTypeRegistry;
@@ -80,9 +77,8 @@ use crate::sim::pathfinding::PathGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::touch_log::live_read_check_enabled;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
 use crate::sim::vision::RevealViewers;
@@ -96,336 +92,20 @@ use crate::sim::world::house_type_is_civilian;
 use crate::sim::world::lifecycle::ObjectPlacementScope;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::local_player_defeated;
-use crate::sim::world::network_ai_alone;
+use crate::sim::world::only_ai_play;
 use crate::sim::world::open_alliance_walks;
 use crate::sim::world::release_alliance_sight;
 use crate::sim::world::{FrameEffects, ParanoidMaps, Simulation};
 
+pub(crate) use vera20k_sim_world::sim::house_diplomacy_state::AskerAllies;
+pub use vera20k_sim_world::sim::house_diplomacy_state::HouseAlliances;
+
 /// The native ScenarioInit counter is nonzero during ReadScenarioINI's House
 /// pass (ordinary campaign prior2). CanAlly501540 then bypasses live-world
 /// defeated/count gates; MakeAlly4F9B70 writes only the sender's ally mask.
-pub(crate) enum HouseAllianceAdmission<'a> {
+pub enum HouseAllianceAdmission<'a> {
     ScenarioInitialization { roster: &'a HouseRoster },
     Admitted(HouseAllianceMap),
-}
-
-/// The House ally graph (`HouseClass+0x5788` masks, see the module docs).
-/// Only this module writes it: the install, MakeAlly and MakeEnemy, each of
-/// which also forgets the reveal viewers. Serialized and hashed exactly as
-/// the bare map it wraps.
-///
-/// Simulation readers ask it by house id ([`Self::is_allied`],
-/// [`Self::allied_to`]) and get the by-name answer from a derived
-/// [`AllyMatrix`], built at the first question after a change. The graph is
-/// its source of truth: a replaced graph or the test accessor drops it, a
-/// load or a new graph starts without it, and a bit write updates it in
-/// place, or drops it when a new ally has no row. Debug builds check it
-/// against the graph when it is built and at each answer it gives. Never
-/// saved, hashed or compared.
-///
-/// Clones share both the graph and its matrix until a write changes one.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct HouseAlliances {
-    #[serde(serialize_with = "save_graph", deserialize_with = "load_graph")]
-    graph: Arc<HouseAllianceMap>,
-    #[serde(skip)]
-    matrix: OnceLock<Option<Arc<AllyMatrix>>>,
-}
-
-fn save_graph<S: serde::Serializer>(
-    graph: &Arc<HouseAllianceMap>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serde::Serialize::serialize(&**graph, serializer)
-}
-
-fn load_graph<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Arc<HouseAllianceMap>, D::Error> {
-    <HouseAllianceMap as serde::Deserialize>::deserialize(deserializer).map(Arc::new)
-}
-
-impl std::fmt::Debug for HouseAlliances {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("HouseAlliances").field(&self.graph).finish()
-    }
-}
-
-impl PartialEq for HouseAlliances {
-    fn eq(&self, other: &Self) -> bool {
-        self.graph == other.graph
-    }
-}
-
-impl Eq for HouseAlliances {}
-
-impl HouseAlliances {
-    /// A copy that shares no storage with this one, for the presentation
-    /// copy of the world (docs/en/sim-thread.md), whose interner `to` holds
-    /// `from`'s ids for the same names. A matrix already built for `from` is
-    /// copied in, read through `to`: ids are only ever added, so an id it
-    /// covers names the same house in both, and one it does not cover asks
-    /// the graph by name, as here. Otherwise the copy's matrix builds on
-    /// demand.
-    pub(crate) fn detached(&self, from: &StringInterner, to: &StringInterner) -> Self {
-        let matrix = OnceLock::new();
-        if let Some(built) = self
-            .matrix
-            .get()
-            .and_then(Option::as_deref)
-            .filter(|built| built.interner == from.serial())
-        {
-            let copied = AllyMatrix {
-                interner: to.serial(),
-                ..built.clone()
-            };
-            let _ = matrix.set(Some(Arc::new(copied)));
-        }
-        Self {
-            graph: Arc::new((*self.graph).clone()),
-            matrix,
-        }
-    }
-
-    /// A graph with no matrix built yet.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn new(graph: HouseAllianceMap) -> Self {
-        Self {
-            graph: Arc::new(graph),
-            matrix: OnceLock::new(),
-        }
-    }
-
-    /// The graph by normalized house name, as saved and hashed.
-    pub fn as_map(&self) -> &HouseAllianceMap {
-        &self.graph
-    }
-
-    /// `HouseClass::IsAlliedWith @ 0x004F9A50`: whether `asker`'s own ally
-    /// mask holds `other`, one-way; a house is its own ally. It answers as
-    /// [`is_allied_with`] does for the two names.
-    pub fn is_allied(
-        &self,
-        interner: &StringInterner,
-        asker: InternedId,
-        other: InternedId,
-    ) -> bool {
-        self.allied_to(interner, other)(asker)
-    }
-
-    /// [`Self::is_allied`] of many askers about one `other`, which looks up
-    /// `other`'s matrix bit once: whether each asker counts `other` an ally.
-    pub(crate) fn allied_to<'a>(
-        &'a self,
-        interner: &'a StringInterner,
-        other: InternedId,
-    ) -> impl Fn(InternedId) -> bool + 'a {
-        let other_bit = self
-            .matrix(interner)
-            .and_then(|matrix| Some((matrix, row_bit(matrix.row(other)?))));
-        move |asker| {
-            // The by-name test's case-insensitive self arm: one interner's
-            // distinct ids never name strings equal under ASCII case folding.
-            if asker == other {
-                return true;
-            }
-            let Some(allied) = other_bit.and_then(|(matrix, bit)| matrix.holds_bit(asker, bit))
-            else {
-                return self.by_name(interner, asker, other);
-            };
-            debug_assert!(
-                !live_read_check_enabled() || allied == self.by_name(interner, asker, other),
-                "ally matrix differs from the graph: {} -> {}",
-                interner.resolve(asker),
-                interner.resolve(other),
-            );
-            allied
-        }
-    }
-
-    /// The graph's answer by name ([`is_allied_with`]).
-    fn by_name(&self, interner: &StringInterner, asker: InternedId, other: InternedId) -> bool {
-        is_allied_with(
-            &self.graph,
-            interner.resolve(asker),
-            interner.resolve(other),
-        )
-    }
-
-    /// The matrix, built on first use, when it answers for `interner`'s ids.
-    fn matrix(&self, interner: &StringInterner) -> Option<&AllyMatrix> {
-        self.matrix
-            .get_or_init(|| AllyMatrix::build(&self.graph, interner).map(Arc::new))
-            .as_deref()
-            .filter(|matrix| matrix.interner == interner.serial())
-    }
-
-    fn replace(&mut self, alliances: HouseAllianceMap) {
-        self.graph = Arc::new(alliances);
-        self.matrix = OnceLock::new();
-    }
-
-    /// Write `owner_key`'s ally bit for `other_key` (normalized house names).
-    fn set_ally_bit(&mut self, owner_key: String, other_key: String, allied: bool) {
-        let kept = self.matrix.get_mut().is_none_or(|built| {
-            built
-                .as_mut()
-                .is_some_and(|matrix| Arc::make_mut(matrix).set(&owner_key, &other_key, allied))
-        });
-        if !kept {
-            self.matrix = OnceLock::new();
-        }
-        let allies = Arc::make_mut(&mut self.graph).entry(owner_key).or_default();
-        if allied {
-            allies.insert(other_key);
-        } else {
-            allies.remove(&other_key);
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn as_map_mut_for_test(&mut self) -> &mut HouseAllianceMap {
-        self.matrix = OnceLock::new();
-        Arc::make_mut(&mut self.graph)
-    }
-}
-
-/// [`HouseAlliances`]' graph as ally masks, read through one interner: a row
-/// per house name with an ally or in an ally set (the launch graph also keys
-/// every slot, most with no ally) and the row of each id the
-/// interner held at the build, by the same key ([`with_house_key`]) the
-/// by-name test uses. It cannot answer for an id interned later or from
-/// another interner; those questions go to the graph by name. A row's mask
-/// takes one `u64` per 64 names, so it covers every house of a 120-player
-/// match.
-#[derive(Debug, Clone)]
-struct AllyMatrix {
-    /// The [`StringInterner::serial`] the id rows were read through.
-    interner: u64,
-    /// Those house names in graph order; a name's index is its row.
-    names: Vec<String>,
-    /// By `InternedId::index`: the row of the id's name, or [`NO_ROW`].
-    rows: Vec<u16>,
-    /// `u64`s per row's mask.
-    words: usize,
-    /// Row `r`'s mask is `allies[r * words..][..words]`; its bit for row `c`
-    /// ([`row_bit`]) says whether row `r`'s ally set holds row `c`'s name.
-    allies: Vec<u64>,
-}
-
-// A dense bitmap for 4,096 named houses uses 2 MiB. Larger scenario or
-// saved-game graphs keep their by-name queries instead of allocating quadratically.
-const MAX_MATRIX_ROWS: usize = 4096;
-const _: () = assert!(MAX_MATRIX_ROWS < NO_ROW as usize);
-
-/// An id whose name has no ally and is in no ally set: it is allied with
-/// nobody but itself, and nobody else is allied with it.
-const NO_ROW: u16 = u16::MAX;
-
-/// Row `row`'s bit in a mask: its word and the bit in that word; no bit for
-/// [`NO_ROW`].
-fn row_bit(row: u16) -> (usize, u64) {
-    if row == NO_ROW {
-        return (0, 0);
-    }
-    (usize::from(row) / 64, 1 << (row % 64))
-}
-
-impl AllyMatrix {
-    fn build(graph: &HouseAllianceMap, interner: &StringInterner) -> Option<Self> {
-        let names: BTreeSet<&String> = graph
-            .iter()
-            .filter(|(_, allies)| !allies.is_empty())
-            .flat_map(|(house, allies)| std::iter::once(house).chain(allies))
-            .collect();
-        if names.len() > MAX_MATRIX_ROWS {
-            return None;
-        }
-        let words = names.len().div_ceil(64);
-        let mut matrix = Self {
-            interner: interner.serial(),
-            allies: vec![0; names.len() * words],
-            names: names.into_iter().cloned().collect(),
-            rows: Vec::new(),
-            words,
-        };
-        matrix.rows = (0..interner.len() as u32)
-            .map(|index| {
-                let name = interner.resolve(InternedId::from_index(index));
-                with_house_key(name, |key| matrix.name_row(key)).unwrap_or(NO_ROW)
-            })
-            .collect();
-        for (house, allies) in graph {
-            for ally in allies {
-                matrix.set(house, ally, true);
-            }
-        }
-        if live_read_check_enabled() {
-            let housed: Vec<_> = (0..matrix.rows.len() as u32)
-                .map(InternedId::from_index)
-                .filter(|&id| matrix.row(id) != Some(NO_ROW))
-                .collect();
-            for &asker in &housed {
-                for &other in &housed {
-                    assert_eq!(
-                        asker == other || matrix.holds(asker, other) == Some(true),
-                        is_allied_with(graph, interner.resolve(asker), interner.resolve(other)),
-                        "ally matrix built unlike the graph: {} -> {}",
-                        interner.resolve(asker),
-                        interner.resolve(other),
-                    );
-                }
-            }
-        }
-        Some(matrix)
-    }
-
-    fn name_row(&self, name: &str) -> Option<u16> {
-        self.names
-            .binary_search_by(|probe| probe.as_str().cmp(name))
-            .ok()
-            .map(|row| row as u16)
-    }
-
-    /// `id`'s row, when the matrix covers it.
-    fn row(&self, id: InternedId) -> Option<u16> {
-        self.rows.get(id.index() as usize).copied()
-    }
-
-    /// Whether `asker`'s ally set holds `other`, when both are covered.
-    fn holds(&self, asker: InternedId, other: InternedId) -> Option<bool> {
-        let bit = row_bit(self.row(other)?);
-        self.holds_bit(asker, bit)
-    }
-
-    /// Whether `asker`'s ally set holds the name whose [`row_bit`] is `bit`,
-    /// when `asker` is covered.
-    fn holds_bit(&self, asker: InternedId, (word, mask): (usize, u64)) -> Option<bool> {
-        let row = self.row(asker)?;
-        let allies = if row == NO_ROW {
-            0
-        } else {
-            self.allies[usize::from(row) * self.words + word]
-        };
-        Some(allies & mask != 0)
-    }
-
-    /// Write the bit; false for a new ally without a row. A name without a
-    /// row has no ally and is in no set, so it has no bit to clear.
-    fn set(&mut self, owner: &str, other: &str, allied: bool) -> bool {
-        let (Some(owner), Some(other)) = (self.name_row(owner), self.name_row(other)) else {
-            return !allied;
-        };
-        let (word, mask) = row_bit(other);
-        let allies = &mut self.allies[usize::from(owner) * self.words + word];
-        if allied {
-            *allies |= mask;
-        } else {
-            *allies &= !mask;
-        }
-        true
-    }
 }
 
 impl Simulation {
@@ -434,7 +114,7 @@ impl Simulation {
     /// This retains the threat dependency of4F9BB9/4FA062/4FA0D5. The fresh
     /// ScenarioInit arm precedes every Techno, so live target/anger/paranoid
     /// sight effects cannot run. Live CanAlly/EVA remain outside that bound.
-    pub(crate) fn install_house_alliances(
+    pub fn install_house_alliances(
         &mut self,
         admission: HouseAllianceAdmission<'_>,
         rules: &RuleSet,
@@ -582,6 +262,8 @@ pub(crate) fn install_house_alliances(
 
 /// `HouseClass::Computer_Paranoid @ 0x00501640`: each live computer house
 /// turns on every live human house and allies with every other live one.
+/// Original RA2's (game.exe `0x004EC5E0`) has the same body behind the
+/// same gate but for the team test: its lobby has no teams.
 pub(crate) fn computer_paranoid(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
@@ -594,7 +276,7 @@ pub(crate) fn computer_paranoid(
     alliances: &mut crate::sim::house_diplomacy::HouseAlliances,
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &WorldMap,
@@ -608,6 +290,9 @@ pub(crate) fn computer_paranoid(
     // 0x00501640..0x00501662: the mode's vt+4, else Rules AlliesAllowed.
     // Only Cooperative's vt+4 (0x005C4EE0) answers true, so its
     // computers turn paranoid although MPCoopMD sets AlliesAllowed=no.
+    // Original RA2 asks the same (game.exe 0x004EC5E0..0x004EC602): of
+    // its six mode classes only Cooperative's vt+4 (0x005A6280) answers
+    // true, the others' (0x005A2380) false.
     if !session.rule_policy().paranoid_ignores_allies_allowed() && !rules.general.allies_allowed {
         return;
     }
@@ -616,15 +301,16 @@ pub(crate) fn computer_paranoid(
     if rules.general.ai_nearest_enemy {
         return;
     }
-    // 0x00501668..0x00501675.
+    // 0x00501668..0x00501675. game.exe has no such test, its lobby no
+    // teams; VERA's RA2 Mode lobby has them and keeps the test.
     if session.computer_slot_has_team() {
         return;
     }
     // VERA: in a match only AI play there is no human for the computers
-    // to turn on together (`Simulation::network_ai_alone`); Can_Ally
+    // to turn on together (`Simulation::only_ai_play`); Can_Ally
     // refuses only an alliance that leaves no enemy, so two of three
     // left would gang up on the third.
-    if network_ai_alone(session, &*houses) {
+    if only_ai_play(session, &*houses) {
         return;
     }
     // Each bracket's walks visit only the maps that may change.
@@ -719,14 +405,12 @@ pub(crate) fn computer_paranoid(
 /// ally every other one in it, unannounced (`0x0069B41E..0x0069B4BE`),
 /// and FixedAlliance is set (`0x0069B4DB..0x0069B4E5`).
 /// GameMode 4 skips Make_Ally's initialization bypass
-/// (`0x004F9C1F..0x004F9C28`), so the live tail runs here as it does in
-/// VERA outside the placement scope.
+/// (`0x004F9C1F..0x004F9C28`), so the live tail runs here even while
+/// ScenarioInit is held; Can_Ally takes its initialization arm
+/// (`0x005015A1`).
 /// RESIDUAL: Session+0x688, set beside the flag (`0x0069B4D4`), has no
-/// traced reader. Native still holds ScenarioInit `[0xA8E7AC]` here
-/// (released at `0x00684B63`), so Can_Ally returns early (`0x005015A1`);
-/// VERA runs its defeated and remaining-enemy gates, which no valid clan
-/// start trips. Whether the live tail's alliance lines reach the message
-/// list at start is not checked.
+/// traced reader. Whether the live tail's alliance lines reach the
+/// message list at start is not checked.
 ///
 /// Make_Ally's notes wait for the caller, which applies them after the
 /// pass. Sim-scale deviation (native applies them inside each Make_Ally):
@@ -747,7 +431,7 @@ pub(crate) fn apply_squad_alliances(
     alliances: &mut crate::sim::house_diplomacy::HouseAlliances,
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &WorldMap,
@@ -843,7 +527,7 @@ impl Simulation {
             &mut self.house_alliances,
             &mut self.sound_events,
             &self.projectiles,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &mut self.houses,
             &mut self.reveal_viewers,
             &self.map,
@@ -863,7 +547,7 @@ impl Simulation {
 /// `HouseClass::Make_Ally @ 0x004F9B70`. Only the ALLY event passes
 /// `announce` (`0x004C6E1E`); Paranoid, the triggers and the launch
 /// alliances pass 0.
-pub(crate) fn make_ally(
+pub fn make_ally(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     substrate: &mut ObjectSubstrate,
@@ -875,7 +559,7 @@ pub(crate) fn make_ally(
     alliances: &mut crate::sim::house_diplomacy::HouseAlliances,
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &WorldMap,
@@ -932,7 +616,7 @@ fn make_ally_with(
     alliances: &mut crate::sim::house_diplomacy::HouseAlliances,
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &WorldMap,
@@ -1029,7 +713,7 @@ fn make_ally_with(
         anger.wrapping_neg(),
         session.rule_policy(),
         rules.ares_form(),
-        rules.general.ai_nearest_enemy,
+        crate::sim::house_strategy::NearestEnemy::of(rules, map.resolved_terrain.as_ref()),
     );
     if let Some(house) = houses.get_mut(&owner)
         && house.enemy_house() == Some(other)
@@ -1037,12 +721,11 @@ fn make_ally_with(
         house.forget_enemy();
     }
     'live: {
-        if object_placement_scope.active() {
+        if object_placement_scope.active() && !session.is_wol_game_mode() {
             // 0x004F9C06..0x004F9C31: ordinary initialization skips the
-            // live Paranoid, target and announcement tail. Native also
-            // keeps an initial Allies mask at +0x1D8 for WriteScenarioINI
-            // 0x0050131C; map-INI export and its GameMode 4 exception are
-            // outside this boolean-mode model.
+            // live Paranoid, target and announcement tail. GameMode 4
+            // skips this bypass (0x004F9C1F..0x004F9C28), so its live
+            // tail runs even while ScenarioInit is held.
             break 'live;
         }
         // 0x004F9C37..0x004F9C7A: a human house allying with a house type
@@ -1083,14 +766,17 @@ fn make_ally_with(
         // target is a Techno of a house it now counts as friendly takes
         // Assign_Target(NULL) (vt+0x3C8), left as a note for the world
         // caller, so Logic stands still during the walk.
-        for &id in substrate.logic.as_slice() {
-            let Some(entity) = substrate.entities.get(id) else {
+        for id in substrate.logic.iter() {
+            let Some((entity, core)) = substrate.entities.get_with_core(id) else {
                 continue;
             };
-            if entity.owner() != owner || !entity.is_ai_alive() || entity.lifecycle.in_limbo() {
+            if entity.owner() != owner
+                || !entity.is_ai_alive_with(core.status(), core.health())
+                || core.status().in_limbo()
+            {
                 continue;
             }
-            let Some(TargetKind::Entity(target)) = entity.attack_target.target() else {
+            let Some(TargetKind::Entity(target)) = core.attack_target().target() else {
                 continue;
             };
             if let Some(target_owner) = substrate.entities.get(target).map(|t| t.owner())
@@ -1156,12 +842,12 @@ fn make_ally_with(
 /// Assign_Target (`0x004F9C7F..0x004F9D48`): one out of limbo with a
 /// Techno target, whoever owns it.
 fn may_drop_targets(logic: &LogicVector, entities: &EntityStore, owner: InternedId) -> bool {
-    logic.as_slice().iter().any(|&id| {
-        entities.get(id).is_some_and(|entity| {
+    logic.iter().any(|id| {
+        entities.get_with_core(id).is_some_and(|(entity, core)| {
             entity.owner() == owner
-                && entity.is_ai_alive()
-                && !entity.lifecycle.in_limbo()
-                && matches!(entity.attack_target.target(), Some(TargetKind::Entity(_)))
+                && entity.is_ai_alive_with(core.status(), core.health())
+                && !core.status().in_limbo()
+                && matches!(core.attack_target().target(), Some(TargetKind::Entity(_)))
         })
     })
 }
@@ -1185,7 +871,7 @@ fn maps_keyed_like(
 
 /// `HouseClass::Make_Enemy @ 0x004F9F90`. Only the ALLY event passes
 /// `announce` (`0x004C6E08`).
-pub(crate) fn make_enemy(
+pub fn make_enemy(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
     object_placement_scope_depth: u32,
@@ -1196,7 +882,7 @@ pub(crate) fn make_enemy(
     alliances: &mut crate::sim::house_diplomacy::HouseAlliances,
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -1253,7 +939,7 @@ fn make_enemy_with(
     alliances: &mut crate::sim::house_diplomacy::HouseAlliances,
     sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
@@ -1320,7 +1006,7 @@ fn make_enemy_with(
         1,
         session.rule_policy(),
         rules.ares_form(),
-        rules.general.ai_nearest_enemy,
+        crate::sim::house_strategy::NearestEnemy::of(rules, resolved_terrain.as_ref()),
     );
     // 0x004F9FE7..0x004FA01A: only an alliance is broken.
     if is_ally_by_object(Some(&*alliances), interner, owner, other) {
@@ -1374,7 +1060,7 @@ fn make_enemy_with(
                 1,
                 session.rule_policy(),
                 rules.ares_form(),
-                rules.general.ai_nearest_enemy,
+                crate::sim::house_strategy::NearestEnemy::of(rules, resolved_terrain.as_ref()),
             );
         }
         if !object_placement_scope_active(object_placement_scope_depth) {

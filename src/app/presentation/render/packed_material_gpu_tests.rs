@@ -104,16 +104,14 @@ fn retained_mobile_translucency_matches_original_packed_words() {
                                     [rgb[0], rgb[1], rgb[2], if index == 0 { 0 } else { 255 }]
                                 })
                                 .collect();
-                            let page = crate::render::sprite_atlas::SpriteAtlasPage {
-                                texture: batch.create_texture_on_device(
-                                    &gpu.device,
-                                    &gpu.queue,
-                                    &rgba,
-                                    size[0],
-                                    size[1],
-                                    Some(&indices),
-                                ),
-                            };
+                            let page = batch.create_texture_on_device(
+                                &gpu.device,
+                                &gpu.queue,
+                                &rgba,
+                                size[0],
+                                size[1],
+                                Some(&indices),
+                            );
                             (SpriteAtlas::from_test_pages(vec![page]), 0)
                         };
                         let voxel =
@@ -400,7 +398,7 @@ fn retained_mobile_translucency_matches_original_packed_words() {
 fn retained_stock_grizzly_berserk_material_matches_original_pixels() {
     use crate::app::presentation::lighting::{techno_effect_light, unit_voxel_effect_light};
     use crate::render::native_z::{ZGradient, pack_voxel_z_gradient};
-    use crate::render::unit_atlas::{UnitAtlas, UnitAtlasPage};
+    use crate::render::unit_atlas::UnitAtlas;
     use crate::render::unit_pose_cache::VxlPoseFrameCache;
     use crate::rules::house_colors::HouseColorIndex;
     use crate::rules::ini_parser::IniFile;
@@ -529,7 +527,7 @@ fn retained_stock_grizzly_berserk_material_matches_original_pixels() {
                 &indices,
             )
         };
-        let units = UnitAtlas::from_test_pages(vec![UnitAtlasPage { texture: texture() }]);
+        let units = UnitAtlas::from_test_pages(vec![texture()]);
         let poses = VxlPoseFrameCache::from_test_textures(vec![texture()]);
         for row in rows {
             let name = row["name"].as_str().unwrap();
@@ -539,23 +537,32 @@ fn retained_stock_grizzly_berserk_material_matches_original_pixels() {
             assert_eq!(row["z_unchanged"], true);
             assert_eq!(row["a_unchanged"], true);
             let mut unit = GameEntity::test_default(1, "MTNK", "Computer1", 50, 48);
-            unit.berserk
+            unit.berserk_mut()
                 .set_active_for_test(arm["berzerk"].as_bool().unwrap());
-            unit.deactivated
+            let mut status = crate::sim::entity_store::HotStatus::default();
+            status
+                .deactivated_mut_for_test()
                 .set_for_test(arm["deactivated"].as_bool().unwrap());
-            unit.flashing.start(int(&arm["flash"]));
-            unit.invulnerability = Some(InvulnerabilityState::with_tint(
+            unit.set_invulnerability(Some(InvulnerabilityState::with_tint(
                 CdTimer::from_raw(int(&arm["curtain"][0]), int(&arm["curtain"][1])),
                 InvulnKind::IronCurtain,
                 arm["stage"].as_u64().unwrap() as u8,
                 CdTimer::from_raw(int(&arm["tint"][0]), int(&arm["tint"][1])),
-            ));
+            )));
+            let record = ObjectRecord::of_test_in_with_hot(
+                &unit,
+                crate::sim::movement::FacingClass::default(),
+                status,
+                None,
+                crate::rules::ruleset::RuleSet::empty_for_test(),
+            )
+            .with_flashing_frames_for_test(int(&arm["flash"]));
             sim.session_mut_for_test()
                 .set_binary_frame_for_test(arm["frame"].as_u64().unwrap() as u32);
             let light = PaletteLight::color_scheme([1000; 3], int(&arm["intensity"]))
                 .with_colour_word(int(&arm["word"]) as u16);
             let (tint, light) = techno_effect_light(
-                &ObjectRecord::of_test(&unit),
+                &record,
                 [1.; 3],
                 light,
                 &sim,
@@ -563,7 +570,7 @@ fn retained_stock_grizzly_berserk_material_matches_original_pixels() {
                 crate::app::presentation::lighting::TechnoDraw::Voxel,
             );
             let (tint, light) = unit_voxel_effect_light(
-                &ObjectRecord::of_test(&unit),
+                &record,
                 tint,
                 light,
                 Some(&rules_by_selector[&(int(&arm["iron_color"]), int(&arm["berserk_color"]))]),
@@ -780,17 +787,14 @@ fn retained_packed_high_resolution_dispatch_preserves_native_pixels() {
             &vec![0; (size[0] * size[1]) as usize],
         );
         batch.bind_shroud(&gpu.device, Some(&fog));
-        let shp =
-            SpriteAtlas::from_test_pages(vec![crate::render::sprite_atlas::SpriteAtlasPage {
-                texture: batch.create_texture_on_device(
-                    &gpu.device,
-                    &gpu.queue,
-                    &[rgb[0], rgb[1], rgb[2], 255],
-                    1,
-                    1,
-                    Some(&[row["index"].as_u64().unwrap() as u8]),
-                ),
-            }]);
+        let shp = SpriteAtlas::from_test_pages(vec![batch.create_texture_on_device(
+            &gpu.device,
+            &gpu.queue,
+            &[rgb[0], rgb[1], rgb[2], 255],
+            1,
+            1,
+            Some(&[row["index"].as_u64().unwrap() as u8]),
+        )]);
         let layers = lower_object_instances(
             positions
                 .iter()

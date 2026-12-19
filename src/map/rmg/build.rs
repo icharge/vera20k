@@ -89,12 +89,8 @@ impl ResolvedTheaterInputs {
             morphable,
             trig: Some(TrigTable::embedded()),
             // 0xFF is the overlay pack's "none".
-            fences: [&extras.farm_fence, &extras.town_fence].map(|name| {
-                overlays
-                    .id_for_name(name)
-                    .filter(|&id| id != u8::MAX)
-                    .map(i32::from)
-            }),
+            fences: [&extras.farm_fence, &extras.town_fence]
+                .map(|name| overlays.id_for_name(name).map(i32::from)),
         }
     }
 
@@ -463,6 +459,7 @@ fn apply_derelicts_and_damage(
                 continue;
             }
             if let Some(entity) = map_file.entities.get_mut(structure_count + index) {
+                entity.structure_columns.derelict = true;
                 entity.structure_online = false;
                 entity.health = entity.health.min(rng.uniform(RUINED_MIN, DAMAGED_MAX));
             }
@@ -661,6 +658,7 @@ mod tests {
     use crate::map::rmg::phases::shore::{SubTile, TileBlock};
     use crate::map::theater::TheaterCliffRanges;
     use crate::rules::ini_parser::IniFile;
+    use crate::rules::overlay_types::OverlayId;
     use crate::rules::terrain_rules::LandType;
 
     struct OneByOne(TileBlock);
@@ -769,6 +767,53 @@ mod tests {
     }
 
     #[test]
+    fn derelict_barracks_keep_their_origin_when_a_generated_map_is_exported() {
+        let mut opts = options(1, 0);
+        opts.derelict_amount = 100;
+        let mut settings = RmgSettings::default();
+        settings
+            .vera_urban
+            .derelicts
+            .push(super::super::phases::urban_areas::UrbanStructure {
+                name: "NAHAND".into(),
+                footprint: Some(vec![(0, 0), (0, 1), (1, 0), (1, 1)]),
+            });
+        let run = generate_map(
+            &opts,
+            &settings,
+            &resolved(),
+            &one_by_one(),
+            &GenerationObjects::tech(&[], false),
+        );
+        let map = &run.map().map_file;
+        let barracks = |map: &crate::map::map_file::MapFile| {
+            map.entities
+                .iter()
+                .filter(|entity| entity.type_id == "NAHAND")
+                .map(|entity| {
+                    (
+                        entity.cell_x,
+                        entity.cell_y,
+                        entity.health,
+                        entity.structure_online,
+                        entity.structure_columns.derelict,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let placed = barracks(map);
+        assert!(!placed.is_empty());
+        assert!(
+            placed
+                .iter()
+                .all(|&(_, _, health, online, derelict)| health < 256 && !online && derelict)
+        );
+        let text = crate::map::map_export::multiplayer_map_text(map, "Derelicts", 2, 4, None, None);
+        let reopened = crate::map::map_file::MapFile::from_bytes(text.as_bytes()).unwrap();
+        assert_eq!(barracks(&reopened), placed);
+    }
+
+    #[test]
     fn generate_map_is_deterministic() {
         let resolved = resolved();
         let blocks = one_by_one();
@@ -784,7 +829,7 @@ mod tests {
             )
             .into_parts();
             let tiles: Vec<i32> = g.map_file.cells.iter().map(|c| c.tile_index).collect();
-            let overlays: Vec<(u16, u16, u8)> = g
+            let overlays: Vec<(u16, u16, OverlayId)> = g
                 .map_file
                 .overlays
                 .iter()
@@ -805,7 +850,11 @@ mod tests {
         );
     }
 
-    type Projection = (Vec<i32>, Vec<(u16, u16, u8, u8)>, Vec<(u8, u16, u16)>);
+    type Projection = (
+        Vec<i32>,
+        Vec<(u16, u16, OverlayId, u8)>,
+        Vec<(u8, u16, u16)>,
+    );
 
     /// The comparable content of a generated map: what the emitter projected
     /// plus the start positions.

@@ -6,10 +6,11 @@
 //! - Part of sim/ — depends on map/ and sim/cell_rect.
 //! - sim/ NEVER depends on render/, ui/, audio/, net/.
 
-use super::Simulation;
+use super::{ObjectSubstrate, WorldMap};
 use crate::map::playfield::{PlayfieldBounds, cell_to_local_point, local_to_packed_cell};
 use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid};
 use crate::rules::locomotor_type::{MovementZone, SpeedType};
+use crate::rules::object_type::AircraftEdgeMode;
 use crate::sim::cell_kernel::nearest_cell_object;
 use crate::sim::cell_rect::{
     CellPassabilityArgs, CellRef, cell_is_in_playfield_height_aware, cell_passability_map,
@@ -36,7 +37,7 @@ impl Edge {
     /// Shared authored-edge choice in Retreat415A50, SendParadrop65E6C5
     /// and SendSpyPlanes65EB17. Their 0..3 override falls back to the sole
     /// GetEdge50DA80 owner above; it does not overwrite the waypoint field.
-    pub(crate) fn authored_or_waypoint(authored: i32, waypoint_edge: u8) -> Self {
+    pub fn authored_or_waypoint(authored: i32, waypoint_edge: u8) -> Self {
         u8::try_from(authored)
             .ok()
             .and_then(Self::from_index)
@@ -84,6 +85,69 @@ pub fn find_paradrop_edge_cell(
     edge: Edge,
     scenario_rng: &mut SimRng,
 ) -> Option<(u16, u16)> {
+    pick_on_edge_without_reference(playfield_bounds, resolved_terrain, edge, scenario_rng)
+}
+
+/// Phobos `AircraftExt::PickEdgeCellForPlane`: the stock `PickCellOnEdge`
+/// result with `SpawnFromEdge` / `RetreatToEdge` applied first.
+///
+/// `Owner` is exactly [`find_paradrop_edge_cell`] and spends no extra draw.
+/// `Closest` scatters the target cell by two `RandomRanged(-5, 5)` draws and
+/// lets `PickCellOnEdge` choose the nearest side from that reference.
+/// `Random` draws an edge index 0..=3, then runs the stock scan on it.
+pub(crate) fn find_aircraft_edge_cell(
+    playfield_bounds: Option<PlayfieldBounds>,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    edge: Edge,
+    mode: AircraftEdgeMode,
+    target_cell: Option<(i16, i16)>,
+    scenario_rng: &mut SimRng,
+) -> Option<(u16, u16)> {
+    let bounds = playfield_bounds?;
+    match mode {
+        AircraftEdgeMode::Owner => {
+            pick_on_edge_without_reference(Some(bounds), resolved_terrain, edge, scenario_rng)
+        }
+        AircraftEdgeMode::Closest => {
+            let Some(target) = target_cell.filter(|&cell| cell != (0, 0)) else {
+                return pick_on_edge_without_reference(
+                    Some(bounds),
+                    resolved_terrain,
+                    edge,
+                    scenario_rng,
+                );
+            };
+            // Phobos scatters so several planes sent at one target do not
+            // always overlap; `CellStruct +=` is a short add.
+            let random_x = scenario_rng.next_range_i32_inclusive(-5, 5) as i16;
+            let random_y = scenario_rng.next_range_i32_inclusive(-5, 5) as i16;
+            let reference = (
+                target.0.wrapping_add(random_x),
+                target.1.wrapping_add(random_y),
+            );
+            Some(pick_on_edge(
+                bounds,
+                resolved_terrain,
+                edge,
+                Some(reference),
+                scenario_rng,
+                |_, _| true,
+            ))
+        }
+        AircraftEdgeMode::Random => {
+            let index = scenario_rng.next_range_i32_inclusive(0, 3) as u8;
+            let edge = Edge::from_index(index).unwrap_or(edge);
+            pick_on_edge_without_reference(Some(bounds), resolved_terrain, edge, scenario_rng)
+        }
+    }
+}
+
+fn pick_on_edge_without_reference(
+    playfield_bounds: Option<PlayfieldBounds>,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    edge: Edge,
+    scenario_rng: &mut SimRng,
+) -> Option<(u16, u16)> {
     Some(pick_on_edge(
         playfield_bounds?,
         resolved_terrain,
@@ -94,84 +158,85 @@ pub fn find_paradrop_edge_cell(
     ))
 }
 
-impl Simulation {
-    /// Both Foot4DA2C0 calls pass `ValidateReachability=1, MovZone=0`
-    /// (4DA362..4DA364 / 4DA40D..4DA40F). For a real reference the
-    /// selector reads its Normal bridge-aware zone before trying cells.
-    pub(crate) fn pick_retreat_edge_cell(
-        &mut self,
-        house_edge: Edge,
-        reference: (i16, i16),
-        speed: SpeedType,
-    ) -> Option<(u16, u16)> {
-        let bounds = self.playfield_bounds()?;
-        let terrain = self.map.resolved_terrain.as_ref()?;
-        let reference = (reference != (0, 0)).then_some(reference);
-        let cells = NativeCellQuery::canonical(terrain);
-        let mut passability = cell_passability_map(
-            &self.substrate.raw_cell_occupation,
-            self.map.zone_grid.as_ref(),
-            Some(terrain),
-            self.map.overlay_grid.as_ref(),
-        );
-        passability.native_cells = Some(&cells);
-        let zone = reference.and_then(|(x, y)| {
-            passability.zones?.get_zone_id_native_in_query(
-                terrain,
-                (x as u16, y as u16),
-                MovementZone::Normal,
-                true,
-                Some(&cells),
+/// Both Foot4DA2C0 calls pass `ValidateReachability=1, MovZone=0`
+/// (4DA362..4DA364 / 4DA40D..4DA40F). For a real reference the
+/// selector reads its Normal bridge-aware zone before trying cells.
+pub(crate) fn pick_retreat_edge_cell(
+    bounds: Option<PlayfieldBounds>,
+    map: &WorldMap,
+    substrate: &ObjectSubstrate,
+    scenario_rng: &mut SimRng,
+    house_edge: Edge,
+    reference: (i16, i16),
+    speed: SpeedType,
+) -> Option<(u16, u16)> {
+    let bounds = bounds?;
+    let terrain = map.resolved_terrain.as_ref()?;
+    let reference = (reference != (0, 0)).then_some(reference);
+    let cells = NativeCellQuery::canonical(terrain);
+    let mut passability = cell_passability_map(
+        &substrate.raw_cell_occupation,
+        map.zone_grid.as_ref(),
+        Some(terrain),
+        map.overlay_grid.as_ref(),
+    );
+    passability.native_cells = Some(&cells);
+    let zone = reference.and_then(|(x, y)| {
+        passability.zones?.get_zone_id_native_in_query(
+            terrain,
+            (x as u16, y as u16),
+            MovementZone::Normal,
+            true,
+            Some(&cells),
+        )
+    });
+    let pair_clear = |entry, inside| {
+        if speed == SpeedType::Winged {
+            return true;
+        }
+        // CanUseEdgeCellPair4AAB30 checks passability of both cells first,
+        // then asks the ground list for an eligible object in each cell.
+        let passable = |(x, y): (i32, i32), zone| {
+            let cell = native_cell_ref(&cells, cells.lookup((x as i16, y as i16)));
+            check_cell_passability(
+                &cell,
+                CellPassabilityArgs {
+                    speed_type: speed,
+                    ignore_infantry: true,
+                    ignore_vehicles: true,
+                    zone,
+                    movement_zone: MovementZone::Normal,
+                    level: None,
+                    is_bridge: true,
+                },
+                &passability,
             )
-        });
-        let pair_clear = |entry, inside| {
-            if speed == SpeedType::Winged {
-                return true;
-            }
-            // CanUseEdgeCellPair4AAB30 checks passability of both cells first,
-            // then asks the ground list for an eligible object in each cell.
-            let passable = |(x, y): (i32, i32), zone| {
-                let cell = native_cell_ref(&cells, cells.lookup((x as i16, y as i16)));
-                check_cell_passability(
-                    &cell,
-                    CellPassabilityArgs {
-                        speed_type: speed,
-                        ignore_infantry: true,
-                        ignore_vehicles: true,
-                        zone,
-                        movement_zone: MovementZone::Normal,
-                        level: None,
-                        is_bridge: true,
-                    },
-                    &passability,
-                )
-                .admits()
-            };
-            let empty = |(x, y): (i32, i32)| {
-                let cell = native_cell_ref(&cells, cells.lookup((x as i16, y as i16)));
-                match cell {
-                    CellRef::Real(cell) => nearest_cell_object(
-                        &self.substrate.occupancy,
-                        &self.substrate.entities,
-                        (cell.rx, cell.ry),
-                        MovementLayer::Ground,
-                        None,
-                    )
-                    .is_none(),
-                    CellRef::Dummy { .. } => true,
-                }
-            };
-            passable(entry, None) && passable(inside, zone) && empty(entry) && empty(inside)
+            .admits()
         };
-        Some(pick_on_edge(
-            bounds,
-            Some(terrain),
-            house_edge,
-            reference,
-            &mut self.scenario_rng,
-            pair_clear,
-        ))
-    }
+        let empty = |(x, y): (i32, i32)| {
+            let cell = native_cell_ref(&cells, cells.lookup((x as i16, y as i16)));
+            match cell {
+                CellRef::Real(cell) => nearest_cell_object(
+                    &substrate.occupancy,
+                    &substrate.entities,
+                    (cell.rx, cell.ry),
+                    MovementLayer::Ground,
+                    None,
+                )
+                .is_none(),
+                CellRef::Dummy { .. } => true,
+            }
+        };
+        passable(entry, None) && passable(inside, zone) && empty(entry) && empty(inside)
+    };
+    Some(pick_on_edge(
+        bounds,
+        Some(terrain),
+        house_edge,
+        reference,
+        scenario_rng,
+        pair_clear,
+    ))
 }
 
 fn pick_on_edge(
@@ -325,6 +390,99 @@ mod tests {
     }
 
     #[test]
+    fn aircraft_edge_owner_mode_is_the_stock_scan() {
+        let bounds = square_bounds();
+        let mut expected = SimRng::new(0xED6E_0001);
+        let expected_cell = find_paradrop_edge_cell(Some(bounds), None, Edge::South, &mut expected);
+        let mut actual = SimRng::new(0xED6E_0001);
+        assert_eq!(
+            find_aircraft_edge_cell(
+                Some(bounds),
+                None,
+                Edge::South,
+                AircraftEdgeMode::Owner,
+                Some((50, 50)),
+                &mut actual,
+            ),
+            expected_cell
+        );
+        assert_eq!(actual.logical_state(), expected.logical_state());
+    }
+
+    #[test]
+    fn aircraft_edge_closest_scatters_then_chooses_the_nearest_side() {
+        let bounds = square_bounds();
+        let target: (i16, i16) = (50, 50);
+        let mut expected = SimRng::new(0xED6E_0002);
+        let dx = expected.next_range_i32_inclusive(-5, 5) as i16;
+        let dy = expected.next_range_i32_inclusive(-5, 5) as i16;
+        let reference = (target.0.wrapping_add(dx), target.1.wrapping_add(dy));
+        let expected_cell = pick_on_edge(
+            bounds,
+            None,
+            Edge::North,
+            Some(reference),
+            &mut expected,
+            |_, _| true,
+        );
+        let mut actual = SimRng::new(0xED6E_0002);
+        assert_eq!(
+            find_aircraft_edge_cell(
+                Some(bounds),
+                None,
+                Edge::North,
+                AircraftEdgeMode::Closest,
+                Some(target),
+                &mut actual,
+            ),
+            Some(expected_cell)
+        );
+        assert_eq!(actual.logical_state(), expected.logical_state());
+    }
+
+    #[test]
+    fn aircraft_edge_random_draws_the_side_then_runs_the_stock_scan() {
+        let bounds = square_bounds();
+        let mut expected = SimRng::new(0xED6E_0003);
+        let index = expected.next_range_i32_inclusive(0, 3) as u8;
+        let edge = Edge::from_index(index).unwrap();
+        let expected_cell = find_paradrop_edge_cell(Some(bounds), None, edge, &mut expected);
+        let mut actual = SimRng::new(0xED6E_0003);
+        assert_eq!(
+            find_aircraft_edge_cell(
+                Some(bounds),
+                None,
+                Edge::North,
+                AircraftEdgeMode::Random,
+                Some((50, 50)),
+                &mut actual,
+            ),
+            expected_cell
+        );
+        assert_eq!(actual.logical_state(), expected.logical_state());
+    }
+
+    #[test]
+    fn aircraft_edge_closest_without_a_reference_is_the_stock_scan() {
+        let bounds = square_bounds();
+        let mut expected = SimRng::new(0xED6E_0004);
+        let expected_cell = find_paradrop_edge_cell(Some(bounds), None, Edge::East, &mut expected);
+        let mut actual = SimRng::new(0xED6E_0004);
+        assert_eq!(
+            find_aircraft_edge_cell(
+                Some(bounds),
+                None,
+                Edge::East,
+                AircraftEdgeMode::Closest,
+                None,
+                &mut actual,
+            ),
+            expected_cell
+        );
+        assert_eq!(actual.logical_state(), expected.logical_state());
+    }
+
+    #[test]
     fn retreat_scans_past_a_blocked_pair_at_the_reference_edge() {
         let bounds = PlayfieldBounds::from_normalized_local_size(64, 2, 4, 60, 50);
         let mut rng = SimRng::new(1);
@@ -399,7 +557,7 @@ mod tests {
         sim.set_playfield_bounds_for_test(Some(PlayfieldBounds::from_normalized_local_size(
             64, 2, 4, 60, 50,
         )));
-        *sim.map.zone_grid = None;
+        sim.map.zone_grid = None;
         let water = sim
             .map
             .resolved_terrain
@@ -409,7 +567,15 @@ mod tests {
             .unwrap();
         water.land_type = crate::rules::terrain_rules::LandType::Water.as_index();
         water.speed_costs = Default::default();
-        let chosen = sim.pick_retreat_edge_cell(Edge::South, (40, 32), SpeedType::Track);
+        let chosen = pick_retreat_edge_cell(
+            sim.playfield_bounds(),
+            &sim.map,
+            &sim.substrate,
+            &mut sim.scenario_rng,
+            Edge::South,
+            (40, 32),
+            SpeedType::Track,
+        );
         assert_eq!(chosen, Some((38, 29)));
     }
 

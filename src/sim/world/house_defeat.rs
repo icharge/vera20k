@@ -106,7 +106,7 @@ use crate::sim::power_system::PowerStates;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
-use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::teams::TeamRoster;
 use crate::sim::temporal::temporal_release_chain_no_idle;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
@@ -255,7 +255,7 @@ impl Simulation {
             &self.local_commands,
             &self.dispatch_reserved_slots,
             &mut self.frame_command_admissions,
-            *self.replaying_recorded_commands,
+            self.replaying_recorded_commands,
             generated,
         );
     }
@@ -293,20 +293,37 @@ impl Simulation {
                 // they must not publish their own copy of that player's strip.
                 // Source: original gamemd.exe instructions.
                 generated.extend(crate::sim::production::recalculate_strips(
-                    &self.substrate.entities,
-                    &self.interner,
-                    &self.type_tech_levels,
-                    &self.production,
-                    &self.session,
-                    &self.debug_tools,
-                    &self.houses,
-                    &self.trigger_runtime,
-                    &self.ext_modules,
-                    rules,
-                    owner,
+                    self, rules, owner,
                 ));
             }
-            crate::sim::superweapon::update_owned_supers(self, rules, owner, effects);
+            if self.houses[&owner].commander_uses_player_rules(self.session.rule_policy()) {
+                crate::sim::production::recheck_commander_orders(self, rules, owner, effects);
+            }
+            // Test composite: `superweapon::update_owned_supers`.
+            if let Some(mut walk) = crate::sim::superweapon::begin_owned_supers_walk(
+                &self.substrate.entities,
+                &self.interner,
+                &self.session,
+                &self.houses,
+                &self.power_states,
+                &self.super_weapons,
+                rules,
+                owner,
+            ) {
+                while crate::sim::superweapon::step_owned_supers_walk(
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.session,
+                    &mut self.sound_events,
+                    &mut self.houses,
+                    &mut self.power_states,
+                    &mut self.super_weapons,
+                    &mut walk,
+                    rules,
+                ) {
+                    self.apply_call_follow_ups(rules, effects);
+                }
+            }
             crate::sim::superweapon::grant_provided_supers(
                 &mut self.substrate,
                 &self.interner,
@@ -323,8 +340,9 @@ impl Simulation {
 
     /// The house rung's per-house steps in HouseClass::Array order: each
     /// house's team creation (`0x004F8A00..0x004F8B08`,
-    /// `sim::ai_team_creation`), its defeat gate (see the module doc), its
-    /// Tags' event-8 raise (`sim::trigger_runtime`), then its strategy tick (`0x004F8FBE..0x004F9032`, `sim::house_strategy`) and
+    /// `vera20k-sim-teams`), its defeat gate (see the module doc), its
+    /// Tags' event-8 raise (`sim::trigger_runtime`), then its strategy tick (`0x004F8FBE..0x004F9032`, `sim::house_strategy`),
+    /// VERA AI's no-ore rescan (`sim::miner::no_ore_rescan`, no native) and
     /// production choices (`0x004F9038..0x004F9265`, `sim::ai_base_building`)
     /// and tech recheck (`0x004F9265..0x004F9302`, `sim::production`);
     /// then the game-over scan. The native result head4F85BE precedes teams.
@@ -429,7 +447,7 @@ impl Simulation {
             if let Some(power) = self.power_states.get_mut(&owner) {
                 power.clamp_negative_totals();
             }
-            crate::sim::ai_team_creation::update_team_creation(self, rules, owner, frame_effects);
+            self.run_team_creation(owner, rules, frame_effects);
             // Ares 3.0 100247A0 (hook 0x004F8B08), ahead of the player block.
             if rules.ares() {
                 self.ares_degrade_buildings(owner, rules, registry, frame_effects);
@@ -476,7 +494,7 @@ impl Simulation {
                     &mut self.trigger_effects,
                     &mut self.sound_events,
                     &self.projectiles,
-                    &self.team_script_vm,
+                    &*self.team_script_vm,
                     &mut self.houses,
                     &mut self.reveal_viewers,
                     &mut self.map,
@@ -497,6 +515,10 @@ impl Simulation {
                 registry,
                 frame_effects,
             );
+            // VERA improvement: the no-ore latch of a VERA AI computer, and
+            // under Fix Original Gameplay Bugs of an Original AI one, clears
+            // once ore lies in reach again (`miner::no_ore_rescan`).
+            self.rescan_no_ore(rules, registry, owner, index);
             crate::sim::ai_base_building::update_production_choices(
                 self.playfield_bounds(),
                 self.playfield_size_height(),
@@ -509,7 +531,7 @@ impl Simulation {
                 &self.session,
                 &self.debug_tools,
                 &mut self.scenario_rng,
-                &self.team_script_vm,
+                &*self.team_script_vm,
                 &mut self.houses,
                 self.map.zone_grid.as_ref(),
                 self.map.path_grid.as_deref(),
@@ -691,11 +713,11 @@ fn house_holds_nothing(
             (0..entities.foot_registry_len()).any(|index| {
                 entities
                     .foot_registry_at(index)
-                    .and_then(|id| entities.get(id))
-                    .is_some_and(|entity| {
+                    .and_then(|id| entities.get_with_status(id))
+                    .is_some_and(|(entity, status)| {
                         entity.category() == category
                             && entity.owner() == owner
-                            && (!entity.in_limbo() || entity.parasite.class().is_some())
+                            && (!status.in_limbo() || entity.parasite().class().is_some())
                     })
             })
         },
@@ -732,7 +754,7 @@ fn mplayer_defeated(
     trigger_effects: &mut FrameChannel<crate::sim::trigger_runtime::TriggerEffect>,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &ProjectileStore,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &mut Houses,
     reveal_viewers: &mut RevealViewers,
     map: &mut WorldMap,
@@ -1001,11 +1023,13 @@ pub fn network_match_winners(
     )
 }
 
-/// VERA: a network match in which every human watches, as VERA's room
-/// starts while two or more AI play: no House is a human's but an
-/// observer's. gamemd's rooms never start one.
-pub(crate) fn network_ai_alone(session: &ScenarioSession, houses: &Houses) -> bool {
-    session.execution_topology().is_lockstep()
+/// VERA: a match in which every human watches while two or more AI play, as
+/// VERA's network room starts one and the Skirmish page does for a player
+/// who picks Observer: no House is a human's but an observer's. gamemd
+/// never starts one. Offline it takes an observer: a single-player match
+/// whose one human House is no observer's is never one.
+pub(crate) fn only_ai_play(session: &ScenarioSession, houses: &Houses) -> bool {
+    (session.execution_topology().is_lockstep() || !session.observer_houses().is_empty())
         && !houses.order().iter().any(|owner| {
             !session.is_observer_house(*owner)
                 && houses.get(owner).is_some_and(|house| house.is_human())
@@ -1032,10 +1056,10 @@ fn multiplayer_decision(
         })
         .collect();
     // 0x004FC62C's final human scan checks only Defeated (+0x1F5) before
-    // IsHumanPlayer (+0x1EC) or PlayerControl (+0x1ED), so a living passive
-    // human House counts: VERA's observer keeps a match going while the
-    // person behind it watches. Counted from `alive`, which drops passive
-    // Houses, a watched match ended at the first defeated computer.
+    // IsHumanPlayer (+0x1EC) or PlayerControl (+0x1ED), so any non-observer
+    // living passive human House (such as sim-bench harnesses) still counts.
+    // Seated lobby observers enter MPlayer_Defeated on frame 1; pure AI-only
+    // observer matches are kept running by `only_ai_play` below.
     let living_humans = houses
         .order()
         .iter()
@@ -1051,8 +1075,7 @@ fn multiplayer_decision(
     });
     // VERA: in a match only AI play, no human's defeat ends it; it ends
     // when one side is left.
-    if !all_allied && alive.len() != 1 && (living_humans != 0 || network_ai_alone(session, houses))
-    {
+    if !all_allied && alive.len() != 1 && (living_humans != 0 || only_ai_play(session, houses)) {
         return None;
     }
     // 0x004FC5DD/5EC: both class virtuals return true only for Cooperative
@@ -1230,11 +1253,12 @@ fn publish_accepted_house_outcome(
             },
         ]);
     }
-    // VERA watching: on the observer's sidebar a watcher takes no side,
-    // so the House it stands in has no verdict to say to it.
+    // Observer Mode (live watch or replay) takes no side, so the House it
+    // stands in has no personal victory or defeat voice line to speak.
     if (kind == crate::sim::house_state::HouseOutcomeKind::Defeat
         && session.is_observer_house(owner))
         || session.watcher_observes()
+        || session.replay_observer()
     {
         return;
     }
@@ -1478,7 +1502,6 @@ impl Simulation {
             let id = self.substrate.entities.techno_registry_at(ordinal).unwrap();
             if !blown_up_with(
                 &mut self.substrate.entities,
-                &mut self.substrate.capture_managers,
                 &self.interner,
                 &self.houses,
                 id,
@@ -1501,7 +1524,7 @@ impl Simulation {
             }
             //4FC731/4FC7D1/4FC879/4FC929 reads Health before Temporal
             //release; callbacks do not replace that already captured damage.
-            let Some(health) = self.substrate.entities.get(id).map(|e| e.health.current()) else {
+            let Some(health) = self.substrate.entities.health(id).map(|h| h.current()) else {
                 ordinal += 1;
                 continue;
             };
@@ -1510,7 +1533,7 @@ impl Simulation {
                 .substrate
                 .entities
                 .get(id)
-                .and_then(|entity| entity.temporal.chain_head())
+                .and_then(|entity| entity.temporal().chain_head())
             {
                 temporal_release_chain_no_idle(&mut self.substrate, head, rules, frame_effects);
                 self.apply_call_follow_ups(rules, frame_effects);
@@ -1615,7 +1638,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             &self.map,
             &self.ares_firestorm,
@@ -1643,7 +1666,6 @@ impl Simulation {
 /// a Civilian-side original owner and escape this sweep.
 fn blown_up_with(
     entities: &mut EntityStore,
-    capture_managers: &mut crate::sim::capture_manager::CaptureManagerStore,
     interner: &StringInterner,
     houses: &Houses,
     id: u64,
@@ -1654,14 +1676,14 @@ fn blown_up_with(
     if techno_original_owner(&*entities, id) != Some(house) {
         return false;
     }
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, status)) = entities.get_with_status(id) else {
         return false;
     };
     if subset != HouseBlowupSubset::All {
         //4FC7C3/4FC857/4FC907: typed cleanup excludes limbo, not dead
         //or unmarked objects. Building RTTI is6; other Technos use the
         //production type's native Naval read, even Aircraft/Infantry.
-        if entity.lifecycle.in_limbo() {
+        if status.in_limbo() {
             return false;
         }
         let building = entity.category() == crate::map::entities::EntityCategory::Structure;
@@ -1687,15 +1709,7 @@ fn blown_up_with(
     if owner == house {
         return true;
     }
-    !set_original_owner_to_civilian(
-        entities,
-        capture_managers,
-        interner,
-        houses,
-        controller,
-        id,
-        rules,
-    )
+    !set_original_owner_to_civilian(entities, interner, houses, controller, id, rules)
 }
 
 /// TechnoGetOriginalOwner70F820: MindControlledBy's CaptureManager is
@@ -1743,7 +1757,7 @@ pub(crate) fn house_type_is_civilian(
 /// `SetOriginalOwnerToCivilian` (`0x00472341`), AnimClass::AI's
 /// MakeInfantry owner (`0x004249A7`), `CheckAutoSellOrCivilian`
 /// (`0x0045823D`) and FreeSlaves (`0x006B0B0B`).
-pub(crate) fn civilian_side_house(
+pub fn civilian_side_house(
     interner: &StringInterner,
     houses: &Houses,
     rules: &RuleSet,
@@ -1752,6 +1766,22 @@ pub(crate) fn civilian_side_house(
         .order()
         .iter()
         .copied()
+        .find(|&owner| house_type_is_civilian(interner, houses, owner, rules))
+}
+
+/// The last house in HouseClass::Array order whose type is of the
+/// `Civilian` side: original RA2's AI trigger condition 7 walks the whole
+/// array and keeps the last match (game.exe `0x0041CF13..0x0041CF3A`).
+pub fn last_civilian_side_house(
+    interner: &StringInterner,
+    houses: &Houses,
+    rules: &RuleSet,
+) -> Option<InternedId> {
+    houses
+        .order()
+        .iter()
+        .copied()
+        .rev()
         .find(|&owner| house_type_is_civilian(interner, houses, owner, rules))
 }
 
@@ -1782,7 +1812,7 @@ pub(crate) fn civilian_side_house_in_pass(
     let memo = &*civilian_house_memo;
     if let Some((_, house)) = memo.answer.filter(|&(walked, _)| walked == key) {
         debug_assert!(
-            !crate::sim::touch_log::live_read_check_enabled()
+            !crate::sim::live_read_check_enabled()
                 || house == civilian_side_house(interner, houses, rules),
             "the remembered Civilian-side house is current"
         );
@@ -1842,7 +1872,6 @@ pub(crate) fn house_kind(
 /// the controller's manager. False when no such house exists.
 fn set_original_owner_to_civilian(
     entities: &mut EntityStore,
-    capture_managers: &mut crate::sim::capture_manager::CaptureManagerStore,
     interner: &StringInterner,
     houses: &Houses,
     controller: u64,
@@ -1852,12 +1881,7 @@ fn set_original_owner_to_civilian(
     let Some(civilian) = civilian_side_house(interner, houses, rules) else {
         return false;
     };
-    if capture_managers.get(controller).is_none()
-        && let Some(entity) = entities.get(controller)
-    {
-        capture_managers.import_cache(entity, controller);
-    }
-    capture_managers.update(entities, controller, |manager| {
+    entities.update_capture_manager(controller, |manager| {
         manager.set_original_owner(victim, civilian);
     });
     true
@@ -1878,3 +1902,57 @@ fn take_blowup_trace() -> Vec<EntityDamageEvent> {
 #[cfg(all(test, tests_sim_world_c_o))]
 #[path = "house_defeat_tests.rs"]
 mod tests;
+
+impl super::Simulation {
+    /// `flag_house_to_win` on the world's owners.
+    pub fn flag_house_to_win(
+        &mut self,
+        owner: InternedId,
+        rules: &RuleSet,
+        skip_timer: bool,
+        effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        flag_house_to_win(
+            &self.substrate.entities,
+            &self.interner,
+            &mut self.session,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.trigger_effects,
+            &mut self.sound_events,
+            &mut self.houses,
+            self.map.resolved_terrain.as_ref(),
+            &self.super_weapons,
+            owner,
+            rules,
+            skip_timer,
+            effects,
+        )
+    }
+
+    /// `flag_house_to_lose` on the world's owners.
+    pub fn flag_house_to_lose(
+        &mut self,
+        owner: InternedId,
+        rules: &RuleSet,
+        skip_timer: bool,
+        effects: &mut FrameEffects<'_>,
+    ) -> bool {
+        flag_house_to_lose(
+            &self.substrate.entities,
+            &self.interner,
+            &mut self.session,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.trigger_effects,
+            &mut self.sound_events,
+            &mut self.houses,
+            self.map.resolved_terrain.as_ref(),
+            &self.super_weapons,
+            owner,
+            rules,
+            skip_timer,
+            effects,
+        )
+    }
+}

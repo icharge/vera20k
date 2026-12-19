@@ -6,7 +6,7 @@ use super::{
     apply_selection_action_line_policy_at_frame, insert_selected_id_by_role,
     selected_stable_ids_in_order, selection_voice_recipients,
 };
-use crate::app::presentation::target_lines::TargetLineState;
+use crate::app::match_runtime::tactical_queries::TargetLineState;
 use crate::map::entities::EntityCategory;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
@@ -40,8 +40,9 @@ fn mixed_selection_fixture() -> (Simulation, RuleSet) {
         let mut entity = GameEntity::test_default(id, type_name, "Americans", 10, 20);
         entity.set_type_ref_for_test(sim.intern(type_name));
         entity.set_owner_for_test(sim.intern("Americans"));
-        entity.seldom.selection.set_selected_for_test(selected);
         sim.entities_mut_for_test().insert(entity);
+        sim.entities_mut_for_test()
+            .set_selected_for_test(id, selected);
     }
     (sim, rules)
 }
@@ -63,6 +64,34 @@ fn selection_read_keeps_pending_authority_and_native_recovery_order() {
     assert_eq!(read(&[20, 999, 40], true), [20, 40]);
     assert!(read(&[], true).is_empty());
     assert!(selected_stable_ids_in_order(None, Some(&rules), &[10], false).is_empty());
+}
+
+#[test]
+fn replacing_or_clearing_an_order_invalidates_its_world_stamp() {
+    use crate::app::input::state::MatchInputState;
+    let (sim, rules) = mixed_selection_fixture();
+    let mut input = MatchInputState::new(Default::default());
+    let revision = sim.revision();
+    let serial = Some(rules.serial());
+    super::reconcile_selection_order_for_sim(
+        &mut input,
+        &sim,
+        Some(&rules),
+        &[10, 30, 10, 50, 20, 50],
+    );
+    assert_eq!(input.selection_order(), [10, 30, 20, 50]);
+    assert!(input.selection_order_is_current(revision, serial));
+    assert!(!input.selection_order_is_current(revision.wrapping_add(1), serial));
+    assert!(!input.selection_order_is_current(revision, None));
+    input.replace_selection_order(input.selection_order().to_vec(), false);
+    assert!(!input.selection_order_is_current(revision, serial));
+    input.replace_selection_order(vec![20], true);
+    assert!(input.selection_order_pending());
+    assert!(!input.selection_order_is_current(revision, serial));
+    super::reconcile_selection_order_for_sim(&mut input, &sim, Some(&rules), &[]);
+    assert!(input.selection_order_is_current(revision, serial));
+    input.clear_selection_order();
+    assert!(!input.selection_order_is_current(revision, serial));
 }
 
 #[test]
@@ -118,7 +147,7 @@ fn a_planning_select_adds_the_tail_node_members_who_speak_with_it() {
     sim.session_mut_for_test()
         .set_current_house_for_test(Some(local));
     for id in [42, 43, 44] {
-        let mut entity = GameEntity::new_at_frame_zero_for_test(
+        let (entity, mut hot) = GameEntity::new_at_frame_zero_for_test(
             id,
             1,
             1,
@@ -132,8 +161,10 @@ fn a_planning_select_adds_the_tail_node_members_who_speak_with_it() {
             5,
             false,
         );
-        entity.lifecycle.set_in_limbo_for_test(false);
-        sim.entities_mut_for_test().insert(entity);
+        hot.status_mut_for_test()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
+        sim.entities_mut_for_test().insert_pair((entity, hot));
     }
     // Same-frame planned moves to one cell share the tail node.
     for id in [42, 43] {
@@ -229,7 +260,7 @@ fn two_house_fixture(discovered: &[u64]) -> (Simulation, RuleSet) {
         (50, enemy),
         (51, enemy),
     ] {
-        let mut entity = GameEntity::new_at_frame_zero_for_test(
+        let (mut entity, mut hot) = GameEntity::new_at_frame_zero_for_test(
             id,
             1,
             1,
@@ -243,12 +274,14 @@ fn two_house_fixture(discovered: &[u64]) -> (Simulation, RuleSet) {
             5,
             false,
         );
-        entity.lifecycle.set_in_limbo_for_test(false);
         entity
             .seldom
             .discovery
             .set_discovered_by_current_house_for_test(discovered.contains(&id));
-        sim.entities_mut_for_test().insert(entity);
+        hot.status_mut_for_test()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
+        sim.entities_mut_for_test().insert_pair((entity, hot));
     }
     (sim, rules)
 }

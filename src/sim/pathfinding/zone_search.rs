@@ -45,11 +45,11 @@
 //!
 //! ## What VERA does, and the remaining recorded gaps
 //!
-//! The live route is faithful in shape: `zone_precheck_flat` on the level-0
-//! hierarchy, then a hierarchy-marked cell A*, retried as point 6 says
-//! ([`find_layered_path_after_entry`], [`precheck_retry`]); a precheck failure
-//! with matching zones falls back to the plain A*, and one with differing
-//! zones returns `None`. What is missing:
+//! A windowed ground route goes from a coarse zone corridor straight to
+//! cell A*. It can widen to any legal cell. A strict route, including an
+//! approach to a bridge, descends through every zone level before cell A*
+//! and keeps that ladder for the retries. A failed precheck falls back to
+//! plain A* only if the endpoint zones match.
 //!
 //! - **Without blocker counts there is no hierarchy search.** The one
 //!   production search, the live Foot search in `movement_tick`, supplies
@@ -84,22 +84,24 @@
 //! - Part of sim/ — depends on sim/zone_map, sim/pathfinding, sim/locomotor.
 //! - sim/ NEVER depends on render/, ui/, audio/, net/.
 
-pub(crate) mod native_path_entry;
+pub mod native_path_entry;
 mod precheck_retry;
 
-use super::{BlockerNeighborCounts, MoverSearchFacts, RouteProgress, SearchMarkerOverlay};
+#[cfg(any(test, feature = "test-support"))]
+use super::MoverSearchFacts;
+use super::{BlockerView, RouteProgress, SearchMarkerOverlay};
 
 use super::zone_hierarchy::{
-    ZoneHierarchy, ZoneLevelGraph, ZonePrecheckExclusions, ZonePrecheckOutcome, ZonePrecheckResult,
-    ZonePrecheckThreat, zone_precheck_flat,
+    ThreatPrecheckMemo, ZoneHierarchy, ZoneLevelGraph, ZonePrecheckExclusions, ZonePrecheckOutcome,
+    ZonePrecheckResult, ZonePrecheckThreat, zone_precheck,
 };
 use super::zone_map::{ZoneGrid, ZoneId};
-use super::{HierarchyGate, LayeredPathStep, PathGrid, find_layered_path_marker};
+use super::{HierarchyGate, LayeredPathStep, PathGrid, find_layered_path_marker_with};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::tube_facts::TubeSource;
 use crate::rules::locomotor_type::MovementZone;
-use crate::sim::cell_rect::PlayfieldBounds;
-use crate::sim::movement::locomotor::MovementLayer;
+use crate::sim::sim_geo::MovementLayer;
+use crate::sim::sim_geo::PlayfieldBounds;
 use crate::util::native_x87::NativeF64Bits;
 use native_path_entry::{NativePathEntry, prepare_native_path_entry};
 
@@ -186,14 +188,12 @@ fn can_reach_through_explicit_tube(
     })
 }
 
-/// The level-0 corridor a passed `Zone_precheck` hands the cell A*
-/// (`AStar_main_loop @ 0x00429A90`'s last argument, `allowHS`), the routes
-/// it chose and the search's progress along them.
+/// The precheck's route and the cell search's progress along it.
 struct HierarchyCorridor<'a> {
-    level0_zones: &'a ZoneLevelGraph,
-    blocker_neighbor_counts: &'a BlockerNeighborCounts,
-    /// Each level's route, start zone first (`PathfinderClass+0xBC`, 500
-    /// words a level; lengths at `+0xC74`), and the zones it marks.
+    route_level: usize,
+    route_zones: &'a ZoneLevelGraph,
+    blocker_neighbor_counts: BlockerView<'a>,
+    /// The chosen zones at each visited level, in travel order.
     routes: ZonePrecheckResult,
     /// Written by the search, read by the retry after it fails.
     progress: RouteProgress,
@@ -204,10 +204,10 @@ impl HierarchyCorridor<'_> {
     fn gate(&mut self) -> (HierarchyGate<'_>, &mut RouteProgress) {
         (
             HierarchyGate {
-                level0_zones: self.level0_zones,
-                marked_level0: self.routes.marked(0),
+                route_zones: self.route_zones,
+                marked_zones: self.routes.marked(self.route_level),
                 blocker_neighbor_counts: self.blocker_neighbor_counts,
-                level0_route: self.routes.route(0),
+                zone_route: self.routes.route(self.route_level),
             },
             &mut self.progress,
         )
@@ -221,12 +221,14 @@ impl HierarchyCorridor<'_> {
 struct CorridorPrecheck<'a> {
     zone_grid: &'a ZoneGrid,
     hierarchy: &'a ZoneHierarchy,
-    level0_zones: &'a ZoneLevelGraph,
-    blocker_neighbor_counts: &'a BlockerNeighborCounts,
+    route_level: usize,
+    route_zones: &'a ZoneLevelGraph,
+    blocker_neighbor_counts: BlockerView<'a>,
     start_zone: ZoneId,
     goal_zone: ZoneId,
     movement_zone: MovementZone,
     threat_coefficient: NativeF64Bits,
+    threat_memo: Option<&'a ThreatPrecheckMemo>,
 }
 
 impl<'a> CorridorPrecheck<'a> {
@@ -240,20 +242,23 @@ impl<'a> CorridorPrecheck<'a> {
     ) -> Result<Option<HierarchyCorridor<'a>>, PathSearchFailure> {
         let padded_lookup = |index| foot_entry.hierarchy_house_threat(index);
         let threat = ZonePrecheckThreat::new(self.threat_coefficient, &padded_lookup);
-        let outcome = zone_precheck_flat(
+        let outcome = zone_precheck(
+            self.route_level,
             self.hierarchy,
             self.start_zone,
             self.goal_zone,
             self.movement_zone,
             exclusions,
             Some(threat),
+            self.threat_memo,
         )
         .map_err(PathSearchFailure::CellEntryUnavailable)?;
         let ZonePrecheckOutcome::Passed(routes) = outcome else {
             return Ok(None);
         };
         Ok(Some(HierarchyCorridor {
-            level0_zones: self.level0_zones,
+            route_level: self.route_level,
+            route_zones: self.route_zones,
             blocker_neighbor_counts: self.blocker_neighbor_counts,
             routes,
             progress: RouteProgress {
@@ -271,6 +276,12 @@ impl<'a> CorridorPrecheck<'a> {
 /// has no caller of its own and no port.
 const CELL_SEARCH_TRIES: usize = 5;
 
+/// The cell searches a bounded search may run (see
+/// [`super::SearchFootEntry::bounded_search`]). Its expansion limit spans
+/// every try, so it gives up on its zone route sooner than a direct search
+/// and leaves the rest of its turn to other requests.
+const BOUNDED_CELL_SEARCH_TRIES: usize = 2;
+
 /// The endpoints one search asks the zone ladder about: the mover's OnBridge
 /// layer (`Foot+0x8C`, `0x0042C973`) and the goal's live `Flags & 0x100`
 /// (`0x0042C9B7`).
@@ -280,6 +291,7 @@ struct ZoneLadderQuery<'e> {
     goal: (u16, u16),
     goal_layer: MovementLayer,
     entry: &'e NativePathEntry,
+    route_level: usize,
 }
 
 /// Zone admission for one path search, after `prepare_native_path_entry`:
@@ -290,9 +302,10 @@ fn admit_zone_search<'a>(
     mz: MovementZone,
     movement_zone: Option<MovementZone>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
-    blocker_neighbor_counts: Option<&'a BlockerNeighborCounts>,
+    blocker_neighbor_counts: Option<BlockerView<'a>>,
     query: &ZoneLadderQuery<'_>,
     foot_entry: &dyn super::SearchFootEntry,
+    threat_memo: Option<&'a ThreatPrecheckMemo>,
 ) -> Result<Option<(CorridorPrecheck<'a>, HierarchyCorridor<'a>)>, PathSearchFailure> {
     let entry = query.entry;
     if !can_use_reduced_zone_precheck(movement_zone) {
@@ -312,7 +325,7 @@ fn admit_zone_search<'a>(
 
     if let Some(blocker_neighbor_counts) = blocker_neighbor_counts
         && let Some(hierarchy) = zg.hierarchy_for(mz)
-        && let Some(level0_zones) = hierarchy.level(0)
+        && let Some(route_zones) = hierarchy.level(query.route_level)
     {
         //42CB22..42CB3F rejects unequal native base labels before precheck.
         if !zones_match {
@@ -331,7 +344,8 @@ fn admit_zone_search<'a>(
         let precheck = CorridorPrecheck {
             zone_grid: zg,
             hierarchy,
-            level0_zones,
+            route_level: query.route_level,
+            route_zones,
             blocker_neighbor_counts,
             start_zone,
             goal_zone,
@@ -339,6 +353,7 @@ fn admit_zone_search<'a>(
             threat_coefficient: foot_entry
                 .finishing_threat_coefficient()
                 .map_err(PathSearchFailure::CellEntryUnavailable)?,
+            threat_memo,
         };
         // The zones match, so a failed precheck clears allowHS and still
         // runs the cell A*. The exclusions start empty (0x42C912..0x42C925).
@@ -379,7 +394,7 @@ fn admit_zone_search<'a>(
 
 /// [`find_layered_path_zoned_marker_detailed`] asking [`super::WalkableEntry`].
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn find_layered_path_zoned_marker(
+pub fn find_layered_path_zoned_marker(
     grid: &PathGrid,
     start: (u16, u16),
     start_layer: MovementLayer,
@@ -389,7 +404,7 @@ pub(crate) fn find_layered_path_zoned_marker(
     movement_zone: Option<MovementZone>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     marker_overlay: Option<&SearchMarkerOverlay>,
-    blocker_neighbor_counts: Option<&BlockerNeighborCounts>,
+    blocker_neighbor_counts: Option<BlockerView<'_>>,
     allow_zone_hierarchy: bool,
     playfield_bounds: Option<PlayfieldBounds>,
 ) -> Option<Vec<LayeredPathStep>> {
@@ -414,7 +429,8 @@ pub(crate) fn find_layered_path_zoned_marker(
     .ok()
 }
 
-pub(crate) fn find_layered_path_zoned_marker_detailed(
+#[cfg(any(test, feature = "test-support"))]
+pub fn find_layered_path_zoned_marker_detailed(
     grid: &PathGrid,
     start: (u16, u16),
     start_layer: MovementLayer,
@@ -424,10 +440,50 @@ pub(crate) fn find_layered_path_zoned_marker_detailed(
     movement_zone: Option<MovementZone>,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     marker_overlay: Option<&SearchMarkerOverlay>,
-    blocker_neighbor_counts: Option<&BlockerNeighborCounts>,
+    blocker_neighbor_counts: Option<BlockerView<'_>>,
     facts: MoverSearchFacts<'_>,
     allow_zone_hierarchy: bool,
     playfield_bounds: Option<PlayfieldBounds>,
+) -> Result<Vec<LayeredPathStep>, PathSearchFailure> {
+    find_layered_path_zoned_marker_detailed_with(
+        grid,
+        start,
+        start_layer,
+        goal,
+        zone_grid,
+        mz,
+        movement_zone,
+        resolved_terrain,
+        marker_overlay,
+        blocker_neighbor_counts,
+        facts.urgency,
+        facts.foot_entry,
+        allow_zone_hierarchy,
+        playfield_bounds,
+        None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors native zoned pathfinder entry signature"
+)]
+pub fn find_layered_path_zoned_marker_detailed_with<E: super::SearchFootEntry + ?Sized>(
+    grid: &PathGrid,
+    start: (u16, u16),
+    start_layer: MovementLayer,
+    goal: (u16, u16),
+    zone_grid: Option<&ZoneGrid>,
+    mz: MovementZone,
+    movement_zone: Option<MovementZone>,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    marker_overlay: Option<&SearchMarkerOverlay>,
+    blocker_neighbor_counts: Option<BlockerView<'_>>,
+    urgency: u8,
+    foot_entry: &E,
+    allow_zone_hierarchy: bool,
+    playfield_bounds: Option<PlayfieldBounds>,
+    threat_memo: Option<&ThreatPrecheckMemo>,
 ) -> Result<Vec<LayeredPathStep>, PathSearchFailure> {
     // AStar_pathfind_search 0x0042CACC..0x0042CAEC bypasses the
     // hierarchy for trains, an unset Techno+0x3D5 byte or a Foot that may
@@ -442,7 +498,7 @@ pub(crate) fn find_layered_path_zoned_marker_detailed(
         allow_zone_hierarchy,
         playfield_bounds,
     );
-    find_layered_path_after_entry(
+    find_layered_path_after_entry_with(
         grid,
         start,
         start_layer,
@@ -453,9 +509,11 @@ pub(crate) fn find_layered_path_zoned_marker_detailed(
         movement_zone,
         resolved_terrain,
         marker_overlay,
-        facts,
+        urgency,
+        foot_entry,
         blocker_neighbor_counts,
         playfield_bounds,
+        threat_memo,
     )
 }
 
@@ -474,7 +532,12 @@ pub(crate) fn find_layered_path_zoned_marker_detailed(
 /// each update (`0x0042CC80`) gives the next precheck and cell search fresh
 /// marks, as each run here builds its own. The debug logs at `0x0042CBDE`
 /// and `0x0042CC65` are not ported.
-fn find_layered_path_after_entry(
+#[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors native zoned pathfinder entry signature"
+)]
+pub fn find_layered_path_after_entry(
     grid: &PathGrid,
     start: (u16, u16),
     start_layer: MovementLayer,
@@ -486,8 +549,48 @@ fn find_layered_path_after_entry(
     resolved_terrain: Option<&ResolvedTerrainGrid>,
     marker_overlay: Option<&SearchMarkerOverlay>,
     facts: MoverSearchFacts<'_>,
-    blocker_neighbor_counts: Option<&BlockerNeighborCounts>,
+    blocker_neighbor_counts: Option<BlockerView<'_>>,
     playfield_bounds: Option<PlayfieldBounds>,
+) -> Result<Vec<LayeredPathStep>, PathSearchFailure> {
+    find_layered_path_after_entry_with(
+        grid,
+        start,
+        start_layer,
+        goal,
+        entry,
+        zone_grid,
+        mz,
+        movement_zone,
+        resolved_terrain,
+        marker_overlay,
+        facts.urgency,
+        facts.foot_entry,
+        blocker_neighbor_counts,
+        playfield_bounds,
+        None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors native zoned pathfinder entry signature"
+)]
+fn find_layered_path_after_entry_with<E: super::SearchFootEntry + ?Sized>(
+    grid: &PathGrid,
+    start: (u16, u16),
+    start_layer: MovementLayer,
+    goal: (u16, u16),
+    entry: &NativePathEntry,
+    zone_grid: Option<&ZoneGrid>,
+    mz: MovementZone,
+    movement_zone: Option<MovementZone>,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    marker_overlay: Option<&SearchMarkerOverlay>,
+    urgency: u8,
+    foot_entry: &E,
+    blocker_neighbor_counts: Option<BlockerView<'_>>,
+    playfield_bounds: Option<PlayfieldBounds>,
+    threat_memo: Option<&ThreatPrecheckMemo>,
 ) -> Result<Vec<LayeredPathStep>, PathSearchFailure> {
     let layer = |bridge: bool| {
         if bridge {
@@ -496,6 +599,17 @@ fn find_layered_path_after_entry(
             MovementLayer::Ground
         }
     };
+    let foot_entry_dyn: &dyn super::SearchFootEntry = &foot_entry;
+    // A driver keeps its crossing lane if the next window ends short.
+    // The full ladder stays available to searches that may retry a blocked edge.
+    let windowed = !entry.goal_bridge
+        && foot_entry.corridor_window().is_some_and(|window| {
+            window > 0
+                && (start_layer == MovementLayer::Ground
+                    || (start_layer == MovementLayer::Bridge
+                        && foot_entry.corridor_driver()
+                        && start.0.abs_diff(goal.0).max(start.1.abs_diff(goal.1)) > window))
+        });
     let admitted = admit_zone_search(
         zone_grid,
         mz,
@@ -508,11 +622,13 @@ fn find_layered_path_after_entry(
             goal,
             goal_layer: layer(entry.goal_bridge),
             entry,
+            route_level: if windowed { 1 } else { 0 },
         },
-        facts.foot_entry,
+        foot_entry_dyn,
+        threat_memo,
     )?;
     let search = |hierarchy: Option<(HierarchyGate<'_>, &mut RouteProgress)>| {
-        find_layered_path_marker(
+        find_layered_path_marker_with(
             grid,
             start,
             start_layer,
@@ -520,11 +636,33 @@ fn find_layered_path_after_entry(
             hierarchy,
             resolved_terrain,
             marker_overlay,
-            facts,
+            urgency,
+            foot_entry,
         )
     };
     let Some((precheck, mut corridor)) = admitted else {
         return search(None);
+    };
+    if windowed {
+        // The soft corridor can release every boundary edge, including a
+        // detour around a moving queue. It needs no exclusion flood or retry.
+        return super::core::astar_search_along_route_in::<_, true>(
+            grid,
+            start,
+            start_layer,
+            goal,
+            foot_entry,
+            marker_overlay,
+            urgency,
+            Some(corridor.gate().0),
+            resolved_terrain,
+            None,
+        );
+    }
+    let tries_allowed = if foot_entry.bounded_search() {
+        BOUNDED_CELL_SEARCH_TRIES
+    } else {
+        CELL_SEARCH_TRIES
     };
     let mut exclusions = ZonePrecheckExclusions::default();
     let mut tries = 0;
@@ -544,7 +682,7 @@ fn find_layered_path_after_entry(
             })?,
             bounds: playfield_bounds,
             movement_zone: precheck.movement_zone,
-            foot_entry: facts.foot_entry,
+            foot_entry: foot_entry_dyn,
         };
         let hierarchy_usable = precheck_retry::update_hierarchical_edges(
             &retry,
@@ -552,18 +690,14 @@ fn find_layered_path_after_entry(
             corridor.progress.cell,
             &mut exclusions,
         )?;
-        if tries >= CELL_SEARCH_TRIES {
+        if tries >= tries_allowed {
             return Err(PathSearchFailure::CellSearchExhausted);
         }
         if !hierarchy_usable {
             return search(None);
         }
         corridor = precheck
-            .run(&exclusions, facts.foot_entry, start)?
+            .run(&exclusions, foot_entry_dyn, start)?
             .ok_or(PathSearchFailure::CellSearchExhausted)?;
     }
 }
-
-#[cfg(all(test, any(tests_sim_pathfinding, tests_sim_movement)))]
-#[path = "zone_search_tests.rs"]
-mod zone_search_tests;

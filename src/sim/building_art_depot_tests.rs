@@ -56,9 +56,7 @@ fn a_depot_off_its_repair_mission_raises_its_arm() {
             &mut sim.fog,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.expiry_listeners,
-            sim.map.smudge_grid.as_ref(),
             &mut sim.alpha_shapes,
             id,
             12,
@@ -108,9 +106,8 @@ fn a_depot_off_its_repair_mission_raises_its_arm() {
     let strength = rules.object("GADEPT").unwrap().strength;
     sim.substrate
         .entities
-        .get_mut(damaged)
+        .health_mut_for_test(damaged)
         .unwrap()
-        .health
         .set(strength / 4);
     for (id, current, next) in [
         (
@@ -136,9 +133,8 @@ fn a_depot_off_its_repair_mission_raises_its_arm() {
     ] {
         sim.substrate
             .entities
-            .get_mut(id)
+            .mission_mut_for_test(id)
             .unwrap()
-            .mission
             .apply_test_fixture(MissionTestFixture {
                 current,
                 suspended: MissionId::NONE,

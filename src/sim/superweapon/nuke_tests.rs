@@ -246,7 +246,6 @@ fn impact_waiting_nuke(sim: &mut Simulation, rules: &RuleSet) -> (u64, AnimId) {
         &mut sim.sound_events,
         &mut sim.lighting_sources,
         &mut sim.projectiles,
-        &mut sim.waves,
         &sim.houses,
         &sim.effect_anims,
         &mut sim.map.resolved_terrain,
@@ -316,9 +315,7 @@ fn nuke_awaited_anim_expiry_after_waiter_retirement_is_safe() {
         &mut sim.fog,
         &mut sim.sound_events,
         &mut sim.projectiles,
-        &mut sim.waves,
         &mut sim.expiry_listeners,
-        sim.map.smudge_grid.as_ref(),
         &mut sim.alpha_shapes,
         unrelated,
     );
@@ -507,7 +504,7 @@ fn nuke_natural_retirement_boundary_snapshot_continues_once() {
     restored.restore_after_snapshot_load().unwrap();
     crate::sim::arena_fixture::flat_ground(&mut restored, &rules);
     // Same native load normalization as the live-wait save test below.
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let frame = sim.session.binary_frame() as i32;
     sim.projectiles.restart_arm_timers_after_load(frame);
     assert_eq!(restored.state_hash(), sim.state_hash());
@@ -561,7 +558,6 @@ fn retail_nuke_wait_and_flash_survive_save_and_load() {
         &mut sim.sound_events,
         &mut sim.lighting_sources,
         &mut sim.projectiles,
-        &mut sim.waves,
         &sim.houses,
         &sim.effect_anims,
         &mut sim.map.resolved_terrain,
@@ -591,7 +587,7 @@ fn retail_nuke_wait_and_flash_survive_save_and_load() {
     // Align the control run to the load contract: retail's save reader
     // reinitializes the Scenario RNG, and Bullet Load restarts each bullet's
     // arm timer at the load frame (`0x0046AE9C..0x0046AEB0`).
-    *sim.scenario_rng = crate::sim::rng::SimRng::new(0);
+    sim.scenario_rng = crate::sim::rng::SimRng::new(0);
     let frame = sim.session.binary_frame() as i32;
     sim.projectiles.restart_arm_timers_after_load(frame);
     let wait = |sim: &Simulation| {

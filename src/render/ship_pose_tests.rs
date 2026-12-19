@@ -1,8 +1,15 @@
 //! Ship69F670 numeric controls and physical model/pose-page integration.
 //! Native corpus assertions are added with the original harness output;
 //! ordinary per-part integration is independent of a final-frame golden.
-use super::*;
+use crate::assets::vpl_file::VplFile;
+use crate::assets::vxl_file::VxlFile;
 use crate::render::unit_atlas::{PoseTilt, UnitModel, UnitSpriteKey, VxlLayer};
+use crate::render::vxl_raster::{
+    GroundPose, ground_unit_pose_matrices, voxel_facing_step, voxel_facing_step_u16,
+};
+use crate::rules::voxel_asset_catalog::voxel_tilt_half_sizes;
+use crate::util::voxel_pose::{VxlSlopeBlend, ground_locomotor_matrix, voxel_tilt_applies};
+use glam::Mat4;
 
 #[test]
 fn physical_destroyer_pose_uses_loaded_hull_and_omits_unregistered_guns() {
@@ -20,7 +27,10 @@ fn physical_destroyer_pose_uses_loaded_hull_and_omits_unregistered_guns() {
         body_facing: 64,
         slope_blend: None,
         tunnel_tilt: None,
-        turret_offset: rules.art().get("DEST").map_or(0, |art| art.turret_offset),
+        turret_offset: rules
+            .art()
+            .get("DEST")
+            .map_or([0; 3], |art| art.turret_offset),
     };
     let key = UnitSpriteKey {
         type_id: "DEST".into(),
@@ -36,9 +46,11 @@ fn physical_destroyer_pose_uses_loaded_hull_and_omits_unregistered_guns() {
         .unwrap();
     assert!(body.palette_indices.iter().any(|&index| index != 0));
     assert!(body_bounds.is_some());
+    let poses_atlas = crate::render::unit_atlas::UnitAtlas::from_test_entries(Default::default());
+    let source = poses_atlas.images(&assets, Some(rules));
     let mut cache = crate::render::unit_pose_cache::VxlPoseFrameCache::default();
     let entry = cache
-        .render(&assets, Some(rules), &key, PoseTilt::Ground(pose), false)
+        .render(source, &key, PoseTilt::Ground(pose), false)
         .unwrap();
     assert_eq!(entry.pixel_size, [body.width as f32, body.height as f32]);
     assert_eq!(
@@ -63,7 +75,7 @@ fn physical_destroyer_pose_uses_loaded_hull_and_omits_unregistered_guns() {
         );
         assert!(
             cache
-                .render(&assets, Some(rules), &key, PoseTilt::Ground(pose), false,)
+                .render(source, &key, PoseTilt::Ground(pose), false,)
                 .is_none()
         );
     }
@@ -111,7 +123,7 @@ fn ship_parts_reuse_native_unit_uncached_gun_arm_controls() {
             body_facing: body_step * 8,
             slope_blend: None,
             tunnel_tilt: None,
-            turret_offset: row["turret_offset"].as_i64().unwrap() as i32,
+            turret_offset: [row["turret_offset"].as_i64().unwrap() as i32, 0, 0],
         };
         let matrices = ground_unit_pose_matrices(
             0,
@@ -129,17 +141,17 @@ fn ship_parts_reuse_native_unit_uncached_gun_arm_controls() {
                 serde_json::json!(bits(matrix)),
                 row[field],
                 "body{body_step} turret{turret_step} pitch{raw_pitch:x} offset{} {field}",
-                pose.turret_offset
+                pose.turret_offset[0]
             );
         }
     }
 }
 
-pub(crate) fn native_ship_corpus() -> &'static serde_json::Value {
+pub fn native_ship_corpus() -> &'static serde_json::Value {
     crate::test_fixture::json("tools/spatial_oracle/naval_draw_squid_tilt.json")
 }
 
-pub(crate) fn native_ground_pose(input: &serde_json::Value) -> GroundPose {
+pub fn native_ground_pose(input: &serde_json::Value) -> GroundPose {
     let timer = &input["slope_timer"];
     let total = timer["total"].as_i64().unwrap() as i32;
     let remaining = crate::sim::timer::CdTimer::from_raw(
@@ -159,7 +171,7 @@ pub(crate) fn native_ground_pose(input: &serde_json::Value) -> GroundPose {
             phase_den: total as u8,
         }),
         tunnel_tilt: None,
-        turret_offset: 0,
+        turret_offset: [0; 3],
     }
 }
 
@@ -168,7 +180,7 @@ fn original_ship_matrices_loaded_half_sizes_and_physical_hull_rasters_match() {
     assert_native_ground_matrices_and_parts(native_ship_corpus(), "DEST", "ship");
 }
 
-pub(crate) fn native_drive_corpus() -> &'static serde_json::Value {
+pub fn native_drive_corpus() -> &'static serde_json::Value {
     crate::test_fixture::json("tools/spatial_oracle/drive_draw_drone_tilt.json")
 }
 
@@ -179,7 +191,7 @@ fn original_drive_matrices_and_physical_hull_turret_barrel_rasters_match() {
 
 /// Reconstruct only the declared component input. Native owns expected bits,
 /// model postpass and every retained raster pixel.
-pub(crate) fn native_ground_part(
+pub fn native_ground_part(
     type_id: &str,
     row: &serde_json::Value,
     layer: VxlLayer,
@@ -189,7 +201,7 @@ pub(crate) fn native_ground_part(
     let mut barrel_pitch = 0;
     if layer != VxlLayer::Body {
         let gun = &row["gun_component"]["input"];
-        pose.turret_offset = gun["turret_offset"].as_i64().unwrap() as i32;
+        pose.turret_offset = [gun["turret_offset"].as_i64().unwrap() as i32, 0, 0];
         facing = gun["turret_step"].as_u64().unwrap() as u8 * 8;
         if layer == VxlLayer::Barrel {
             barrel_pitch =
@@ -281,7 +293,7 @@ fn assert_native_ground_matrices_and_parts(
             let control = &gun["input"];
             let pose = GroundPose {
                 tunnel_tilt: None,
-                turret_offset: control["turret_offset"].as_i64().unwrap() as i32,
+                turret_offset: [control["turret_offset"].as_i64().unwrap() as i32, 0, 0],
                 ..pose
             };
             let matrices = ground_unit_pose_matrices(

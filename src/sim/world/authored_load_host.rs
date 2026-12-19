@@ -99,7 +99,6 @@ impl<'a> SimulationAuthoredLoadHost<'a> {
             &mut self.sim.lifecycle_test_events,
             &mut self.sim.sound_events,
             &mut self.sim.projectiles,
-            &mut self.sim.waves,
             &mut self.sim.map.resolved_terrain,
             &self.sim.map.shared_cell_dummy,
             &mut self.sim.map.overlay_grid,
@@ -110,6 +109,7 @@ impl<'a> SimulationAuthoredLoadHost<'a> {
             descriptor,
             world,
             AnimConstructorInput::AssignedIdentity(native_unique_id),
+            Some(&self.sim.houses),
         )?;
         // What the constructor left for the world lands with it, at load.
         self.sim
@@ -125,7 +125,7 @@ impl AuthoredOverlayLoadHost for SimulationAuthoredLoadHost<'_> {
 
     fn try_construct_overlay(
         &mut self,
-        _overlay_id: u8,
+        _overlay_id: crate::rules::overlay_types::OverlayId,
         cell: (u16, u16),
     ) -> Result<Option<Self::Handle>, Self::Error> {
         if self.sim.native_unique_ids.is_none() {
@@ -279,7 +279,6 @@ impl AuthoredOverlayLoadHost for SimulationAuthoredLoadHost<'_> {
             &mut self.sim.lifecycle_test_events,
             &mut self.sim.sound_events,
             &mut self.sim.projectiles,
-            &mut self.sim.waves,
             &mut self.sim.map.resolved_terrain,
             &self.sim.map.shared_cell_dummy,
             &mut self.sim.map.overlay_grid,
@@ -290,6 +289,7 @@ impl AuthoredOverlayLoadHost for SimulationAuthoredLoadHost<'_> {
             request,
             ground,
             AnimConstructorInput::AssignedIdentity(native_unique_id),
+            Some(&self.sim.houses),
         )?)
     }
 
@@ -390,7 +390,7 @@ mod tests {
         let mut sim = Simulation::with_seed(0);
         sim.session
             .set_map_name_for_test("authored ART owner".into());
-        *sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
+        sim.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
         let before_rng = crate::sim::world::sim_state_access::rng_state(
             &sim.scenario_rng,
             &sim.main_rng,
@@ -409,7 +409,9 @@ mod tests {
         assert_eq!(
             crate::sim::anim_class::anim_display_layer(
                 &sim.substrate.anims,
+                &sim.substrate.entities,
                 &sim.interner,
+                sim.map.resolved_terrain.as_ref(),
                 id,
                 &rules
             ),
@@ -479,7 +481,9 @@ mod tests {
         assert_eq!(
             crate::sim::anim_class::anim_display_layer(
                 &restored.substrate.anims,
+                &restored.substrate.entities,
                 &restored.interner,
+                restored.map.resolved_terrain.as_ref(),
                 id,
                 &rules
             ),
@@ -492,7 +496,7 @@ mod tests {
         reload
             .session
             .set_map_name_for_test("authored ART owner".into());
-        *reload.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
+        reload.native_unique_ids = Some(NativeUniqueIdCursor::test_at_current_value(700));
         SimulationAuthoredLoadHost::new(
             &mut reload,
             &mut reload_rules,

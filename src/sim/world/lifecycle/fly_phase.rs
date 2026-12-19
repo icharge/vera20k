@@ -6,9 +6,6 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::components::NavTargetRef;
 use crate::sim::intern::StringInterner;
-use crate::sim::movement::foot_mark::foot_mark_put;
-use crate::sim::movement::foot_mark::foot_mark_remove;
-use crate::sim::movement::ground_pose::set_object_height;
 use crate::sim::movement::jumpjet_movement::reinstall_jumpjet_runtime;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::display_registry::entity_display_layer;
@@ -41,10 +38,10 @@ impl Simulation {
         let fly = self
             .substrate
             .entities
-            .get(stable_id)
-            .is_some_and(|entity| {
-                entity.lifecycle.object_alive
-                    && !entity.lifecycle.in_limbo
+            .get_with_status(stable_id)
+            .is_some_and(|(entity, status)| {
+                status.is_object_alive()
+                    && !status.in_limbo()
                     && entity
                         .locomotor
                         .as_ref()
@@ -114,14 +111,18 @@ impl Simulation {
         registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) -> bool {
-        let admitted = self.substrate.entities.get(id).is_some_and(|entity| {
-            entity.lifecycle.object_alive
-                && entity.health.current() > 0
-                && entity
-                    .locomotor
-                    .as_ref()
-                    .is_some_and(|l| l.is_powered() && l.fly_runtime().is_some())
-        });
+        let admitted = self
+            .substrate
+            .entities
+            .get_with_core(id)
+            .is_some_and(|(entity, core)| {
+                core.status().is_object_alive()
+                    && core.is_alive()
+                    && entity
+                        .locomotor
+                        .as_ref()
+                        .is_some_and(|l| l.is_powered() && l.fly_runtime().is_some())
+            });
         if !admitted {
             return false;
         }
@@ -164,20 +165,7 @@ impl Simulation {
             id,
             rules,
         );
-        foot_mark_remove(
-            self.playfield_bounds(),
-            &mut self.substrate,
-            &self.interner,
-            &mut self.lifecycle_test_events,
-            &mut self.map.zone_grid,
-            &mut self.map.path_grid,
-            &self.map.structure_navigation_cells,
-            &mut self.map.resolved_terrain,
-            &mut self.map.overlay_grid,
-            id,
-            rules,
-            registry,
-        );
+        self.foot_mark_remove(id, rules, registry);
         self.substrate.display.remove(id);
         if self
             .substrate
@@ -232,6 +220,7 @@ impl Simulation {
                     &self.substrate.occupancy,
                     &self.substrate.raw_cell_occupation,
                     &self.substrate.entities,
+                    &self.substrate.spawn_managers,
                     &self.substrate.voxel_anims,
                     &self.interner,
                     &self.terrain_objects,
@@ -244,7 +233,7 @@ impl Simulation {
                     None,
                 )
             {
-                if let Some(entity) = self.substrate.entities.get_mut(id) {
+                if let Some((entity, status)) = self.substrate.entities.get_mut_with_status(id) {
                     entity
                         .locomotor
                         .as_mut()
@@ -252,71 +241,17 @@ impl Simulation {
                         .fly_runtime_mut()
                         .unwrap()
                         .reject_landing_cell();
-                    entity.on_bridge.store(false);
+                    status.on_bridge_mut().store(false);
                 }
-                foot_mark_remove(
-                    self.playfield_bounds(),
-                    &mut self.substrate,
-                    &self.interner,
-                    &mut self.lifecycle_test_events,
-                    &mut self.map.zone_grid,
-                    &mut self.map.path_grid,
-                    &self.map.structure_navigation_cells,
-                    &mut self.map.resolved_terrain,
-                    &mut self.map.overlay_grid,
-                    id,
-                    rules,
-                    registry,
-                );
+                self.foot_mark_remove(id, rules, registry);
+                let (entity, status) = self.substrate.entities.get_with_status(id).unwrap();
                 let height = crate::sim::movement::air_movement::current_fly_height(
-                    self.substrate.entities.get(id).unwrap(),
+                    entity,
+                    status.on_bridge(),
                     self.map.resolved_terrain.as_ref(),
                 );
-                set_object_height(
-                    self.playfield_bounds(),
-                    self.object_placement_scope_depth(),
-                    &mut self.substrate,
-                    &self.interner,
-                    &self.building_upgrade_art_names,
-                    &self.session,
-                    &self.fog,
-                    &mut self.lifecycle_test_events,
-                    &mut self.houses,
-                    &mut self.map.zone_grid,
-                    &mut self.map.path_grid,
-                    &mut self.map.structure_navigation_cells,
-                    &mut self.map.resolved_terrain,
-                    self.map.bridge_state.as_ref(),
-                    &mut self.map.overlay_grid,
-                    &mut self.map.smudge_grid,
-                    &mut self.dirty_cells,
-                    &mut self.power_states,
-                    &self.trigger_runtime,
-                    id,
-                    height.wrapping_add(10),
-                    rules,
-                    effects,
-                );
-                foot_mark_put(
-                    self.playfield_bounds(),
-                    self.object_placement_scope_depth(),
-                    &mut self.substrate,
-                    &self.interner,
-                    &self.session,
-                    &self.fog,
-                    &mut self.lifecycle_test_events,
-                    &mut self.houses,
-                    &mut self.map.zone_grid,
-                    &mut self.map.path_grid,
-                    &self.map.structure_navigation_cells,
-                    &mut self.map.resolved_terrain,
-                    &mut self.map.overlay_grid,
-                    &mut self.power_states,
-                    &self.trigger_runtime,
-                    id,
-                    rules,
-                    registry,
-                );
+                self.set_object_height(id, height.wrapping_add(10), rules, effects);
+                self.foot_mark_put(id, rules, registry);
             } else {
                 finish_fly_layer_transition(
                     self.playfield_bounds(),
@@ -349,40 +284,20 @@ impl Simulation {
         // the landing retry's C4 receiver just destroyed; store removal expires
         // that registration. Object Mark5F5850 refuses a Limbo owner, so the
         // cell lists never regain it.
-        Self::submit_entity_display(
+        Self::submit_entity_display_with_attached_anim_layers(
             &self.interner,
             &mut self.substrate,
             &self.map.resolved_terrain,
             id,
             rules,
-            None,
         );
         if self
             .substrate
             .entities
-            .get(id)
-            .is_some_and(|e| !e.lifecycle.in_limbo)
+            .status(id)
+            .is_some_and(|status| !status.in_limbo())
         {
-            foot_mark_put(
-                self.playfield_bounds(),
-                self.object_placement_scope_depth(),
-                &mut self.substrate,
-                &self.interner,
-                &self.session,
-                &self.fog,
-                &mut self.lifecycle_test_events,
-                &mut self.houses,
-                &mut self.map.zone_grid,
-                &mut self.map.path_grid,
-                &self.map.structure_navigation_cells,
-                &mut self.map.resolved_terrain,
-                &mut self.map.overlay_grid,
-                &mut self.power_states,
-                &self.trigger_runtime,
-                id,
-                rules,
-                registry,
-            );
+            self.foot_mark_put(id, rules, registry);
         }
         true
     }
@@ -398,19 +313,27 @@ impl Simulation {
         rules: &RuleSet,
     ) {
         use crate::sim::movement::{fly_height::TakeoffFacing, ground_pose};
-        let entity = substrate.entities.get(id).expect("admitted Fly callback");
+        let (entity, status) = substrate
+            .entities
+            .get_with_status(id)
+            .expect("admitted Fly callback");
         let xy = ground_pose::position_world_xy(&entity.position);
-        let height = Self::fly_bridge_relative_height(entity, resolved_terrain.as_ref(), false);
+        let height = Self::fly_bridge_relative_height(
+            entity,
+            status.on_bridge(),
+            resolved_terrain.as_ref(),
+            false,
+        );
         let landing_base = crate::sim::aircraft::landing_base::landing_base(
             entity,
             &substrate.entities,
             Some((rules, interner)),
         );
-        let entity = substrate
+        let (entity, body_facing) = substrate
             .entities
-            .get_mut(id)
+            .get_mut_with_body_facing(id)
             .expect("admitted Fly callback");
-        entity.ensure_fly_secondary_facing();
+        entity.ensure_fly_secondary_facing(*body_facing);
         let state = entity
             .locomotor
             .as_mut()
@@ -421,7 +344,7 @@ impl Simulation {
         match state.complete_takeoff(height, landing_base) {
             TakeoffFacing::Unchanged => {}
             TakeoffFacing::SecondaryToPrimaryDestination => {
-                let desired = entity.body_facing.destination();
+                let desired = body_facing.destination();
                 entity
                     .barrel_facing
                     .as_mut()
@@ -435,7 +358,7 @@ impl Simulation {
                     destination.x.wrapping_sub(xy[0]),
                     destination.y.wrapping_sub(xy[1]),
                 );
-                entity.body_facing.set(desired, session.binary_frame());
+                body_facing.set(desired, session.binary_frame());
                 entity
                     .locomotor
                     .as_mut()

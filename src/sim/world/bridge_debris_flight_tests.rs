@@ -317,7 +317,7 @@ fn flight_fixture(rules: &RuleSet, input: &Value) -> (Simulation, BTreeSet<(u16,
             cell.bridge_facts.native_anchor = Some(anchor);
         }
     }
-    *sim.map.bridge_state = Some(
+    sim.map.bridge_state = Some(
         crate::sim::bridge_state::BridgeRuntimeState::from_resolved_terrain(
             &terrain,
             true,
@@ -436,7 +436,6 @@ fn native_bridge_producer_primary_flight_landing_and_rng_continuation() {
             &mut sim.lifecycle_test_events,
             &mut sim.sound_events,
             &mut sim.projectiles,
-            &mut sim.waves,
             &mut sim.map.resolved_terrain,
             &sim.map.shared_cell_dummy,
             &mut sim.map.overlay_grid,
@@ -604,7 +603,7 @@ fn native_bridge_producer_primary_flight_landing_and_rng_continuation() {
         );
         let anim = sim.anim(id).unwrap();
         assert!(sim.substrate.pending_delete.contains_object(&id), "{input}");
-        assert!(!anim.in_logic_vector(), "{input}");
+        assert!(!sim.in_logic_vector(anim.stable_id()), "{input}");
         assert!(
             sim.display_layers().layer_of(id).is_none(),
             "{input}: display unregistered"

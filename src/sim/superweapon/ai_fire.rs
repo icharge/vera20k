@@ -66,8 +66,7 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::SuperWeapons;
 use crate::sim::superweapon::psychic_dominator::PsychicDominatorState;
-use crate::sim::team_script_vm::TeamScriptVm;
-use crate::sim::team_script_vm::team_leader;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::wave::ActiveWaveLinks;
@@ -122,8 +121,20 @@ pub(crate) enum AiFireArm {
 
 impl AiFireArm {
     /// `ares` is [`RuleSet::ares`]: when Ares plays, UnitDelivery takes the
-    /// GroundRallyPoint arm; otherwise it has no arm.
-    const fn of(kind: SuperWeaponKind, ares: bool) -> Self {
+    /// GroundRallyPoint arm; otherwise it has no arm. game.exe's switch
+    /// (`AI_TryFireSW @ 0x004F3910`, RA2 Mode: `ra2`) has only the
+    /// MultiMissile, LightningStorm and two ParaDrop arms; VERA's Tiberian
+    /// Sun Ion Cannon, a type neither original has, keeps its arm.
+    const fn of(kind: SuperWeaponKind, ares: bool, ra2: bool) -> Self {
+        if ra2 {
+            return match kind {
+                SuperWeaponKind::MultiMissile => Self::MultiMissile,
+                SuperWeaponKind::LightningStorm => Self::LightningStorm,
+                SuperWeaponKind::ParaDrop | SuperWeaponKind::AmerParaDrop => Self::GroundRallyPoint,
+                SuperWeaponKind::IonCannon => Self::IonCannon,
+                _ => Self::None,
+            };
+        }
         match kind {
             SuperWeaponKind::MultiMissile => Self::MultiMissile,
             SuperWeaponKind::LightningStorm => Self::LightningStorm,
@@ -183,6 +194,23 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Each Fire_SW on this thread while `run` ran, in order: the Super's type
+/// and its target cell.
+#[cfg(any(test, feature = "test-support"))]
+pub fn ai_fires_during_for_test<R>(run: impl FnOnce() -> R) -> Vec<(InternedId, (u16, u16))> {
+    AI_FIRE_LOG.set(Some(Vec::new()));
+    let _ = run();
+    AI_FIRE_LOG
+        .take()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|event| match event {
+            AiFireEvent::Fire(id, cell) => Some((id, cell)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub(super) fn observe(event: AiFireEvent) {
     AI_FIRE_LOG.with(|log| {
@@ -216,7 +244,7 @@ pub(crate) fn try_fire(
         &sim.houses,
         &sim.ext_modules,
         owner,
-        vera20k_wasm_ext::DOMAIN_SUPER_WEAPONS,
+        vera20k_wasm_ext_abi::DOMAIN_SUPER_WEAPONS,
     ) {
         return;
     }
@@ -236,6 +264,19 @@ pub(crate) fn try_fire(
             continue;
         }
         if !super::is_charged(&sim.super_weapons, owner, sw_type_id) {
+            continue;
+        }
+        // VERA AI drops its paratroopers itself, where it sees fit, before
+        // any target search draws on the RNG (`ParaDrops=`,
+        // `vera_commander::paradrop`).
+        if crate::sim::commander_bridge::commander_takes_paradrop(rules, name)
+            && crate::sim::commander_bridge::commander_drops_paradrops(
+                &sim.houses,
+                &sim.ext_modules,
+                rules,
+                owner,
+            )
+        {
             continue;
         }
         // Reject extension-gated types before target search can consume RNG.
@@ -275,6 +316,7 @@ pub(crate) fn try_fire(
                     rules,
                     owner,
                     sw_type_id,
+                    None,
                     registry,
                     frame_effects,
                     false,
@@ -282,7 +324,7 @@ pub(crate) fn try_fire(
             }
             continue;
         }
-        let arm = AiFireArm::of(sw.kind, ares);
+        let arm = AiFireArm::of(sw.kind, ares, rules.ra2());
         #[cfg(any(test, feature = "test-support"))]
         if matches!(
             arm,
@@ -296,6 +338,7 @@ pub(crate) fn try_fire(
                 sim.playfield_size_height(),
                 sim.object_placement_scope_depth(),
                 &mut sim.substrate,
+                &sim.bombs,
                 &sim.interner,
                 &sim.type_tech_levels,
                 &sim.production,
@@ -305,7 +348,7 @@ pub(crate) fn try_fire(
                 &sim.fog,
                 &sim.house_alliances,
                 &sim.active_wave_links,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.path_grid.as_deref(),
@@ -329,6 +372,7 @@ pub(crate) fn try_fire(
                     sim.playfield_size_height(),
                     sim.object_placement_scope_depth(),
                     &mut sim.substrate,
+                    &sim.bombs,
                     &sim.interner,
                     &sim.type_tech_levels,
                     &sim.production,
@@ -338,7 +382,7 @@ pub(crate) fn try_fire(
                     &sim.fog,
                     &sim.house_alliances,
                     &sim.active_wave_links,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.zone_grid.as_ref(),
                     sim.map.path_grid.as_deref(),
@@ -355,6 +399,7 @@ pub(crate) fn try_fire(
                 sim.playfield_size_height(),
                 sim.object_placement_scope_depth(),
                 &mut sim.substrate,
+                &sim.bombs,
                 &sim.interner,
                 &sim.type_tech_levels,
                 &sim.terrain_objects,
@@ -363,7 +408,7 @@ pub(crate) fn try_fire(
                 &sim.fog,
                 &sim.house_alliances,
                 &sim.active_wave_links,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.zone_grid.as_ref(),
                 sim.map.path_grid.as_deref(),
@@ -507,6 +552,7 @@ pub(super) fn fire_extension_automatic(
     rules: &RuleSet,
     owner: InternedId,
     sw_id: InternedId,
+    preferred_building: Option<u64>,
     registry: Option<&OverlayTypeRegistry>,
     effects: &mut FrameEffects<'_>,
     manual: bool,
@@ -550,6 +596,7 @@ pub(super) fn fire_extension_automatic(
         sim.playfield_size_height(),
         sim.object_placement_scope_depth(),
         &mut sim.substrate,
+        &sim.bombs,
         &sim.interner,
         &sim.type_tech_levels,
         &sim.production,
@@ -559,7 +606,7 @@ pub(super) fn fire_extension_automatic(
         &sim.fog,
         &sim.house_alliances,
         &sim.active_wave_links,
-        &sim.team_script_vm,
+        &*sim.team_script_vm,
         &sim.houses,
         sim.map.zone_grid.as_ref(),
         sim.map.path_grid.as_deref(),
@@ -579,6 +626,7 @@ pub(super) fn fire_extension_automatic(
         rules,
         owner,
         sw_id,
+        preferred_building,
         cell,
         registry,
         effects,
@@ -597,6 +645,7 @@ fn extension_target(
     playfield_size_height: Option<i32>,
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     production: &ProductionState,
@@ -606,7 +655,7 @@ fn extension_target(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -721,6 +770,7 @@ fn extension_target(
                     playfield_size_height,
                     object_placement_scope_depth,
                     substrate,
+                    bombs,
                     interner,
                     type_tech_levels,
                     terrain_objects,
@@ -750,6 +800,7 @@ fn extension_target(
                 playfield_size_height,
                 object_placement_scope_depth,
                 substrate,
+                bombs,
                 interner,
                 type_tech_levels,
                 terrain_objects,
@@ -821,6 +872,7 @@ fn extension_target(
                 terrain,
                 owner,
                 zone,
+                rules.ra2(),
             )?;
             let cell = nearby_passable_cell(
                 playfield_bounds,
@@ -874,7 +926,7 @@ fn extension_target(
             .buildings()
             .iter()
             .find_map(|&id| {
-                let building = substrate.entities.get(id)?;
+                let (building, building_status) = substrate.entities.get_with_status(id)?;
                 if !super::building_has_super_weapon(
                     &substrate.entities,
                     interner,
@@ -895,7 +947,11 @@ fn extension_target(
                 {
                     return None;
                 }
-                let coord = crate::sim::movement::ground_pose::object_get_coords(building, terrain);
+                let coord = crate::sim::movement::ground_pose::object_get_coords(
+                    building,
+                    building_status.on_bridge(),
+                    terrain,
+                );
                 let cell = ((coord.x / 256) as u16, (coord.y / 256) as u16);
                 super::targeting::check_with_data(
                     &substrate.occupancy,
@@ -927,32 +983,15 @@ fn potential_targets(
     mask: crate::rules::superweapon_targeting::TargetMask,
 ) -> impl Iterator<Item = &GameEntity> {
     use crate::rules::superweapon_targeting::TargetMask as T;
-    let entities = entity_store;
     let buildings = mask.intersects(T::BUILDING);
-    let feet = mask.intersects(T::INFANTRY) || mask.intersects(T::UNIT);
-    let array = if buildings && !feet {
-        1
-    } else if buildings || !feet {
-        0
-    } else if mask.intersects(T::INFANTRY) && !mask.intersects(T::UNIT) {
-        2
-    } else {
-        3
-    };
-    let count = match array {
-        1 => entities.building_registry_len(),
-        2 => entities.infantry_registry_len(),
-        3 => entities.foot_registry_len(),
-        _ => entities.techno_registry_len(),
-    };
-    (0..count)
-        .filter_map(move |index| match array {
-            1 => entities.building_registry_at(index),
-            2 => entities.infantry_registry_at(index),
-            3 => entities.foot_registry_at(index),
-            _ => entities.techno_registry_at(index),
-        })
-        .filter_map(move |id| entities.get(id))
+    let infantry = mask.intersects(T::INFANTRY);
+    let units = mask.intersects(T::UNIT);
+    entity_store.values_filtered(move |category| match (buildings, infantry, units) {
+        (true, false, false) => category == EntityCategory::Structure,
+        (false, true, false) => category == EntityCategory::Infantry,
+        (false, _, true) => category.is_foot(),
+        _ => true,
+    })
 }
 
 /// The MultiMissile arm (`0x00509968..0x005099E6`), also
@@ -964,6 +1003,7 @@ fn rally_target(
     playfield_size_height: Option<i32>,
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     production: &ProductionState,
@@ -973,7 +1013,7 @@ fn rally_target(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1014,6 +1054,7 @@ fn rally_target(
             playfield_size_height,
             object_placement_scope_depth,
             substrate,
+            bombs,
             interner,
             type_tech_levels,
             terrain_objects,
@@ -1049,6 +1090,7 @@ fn find_team_target(
     playfield_size_height: Option<i32>,
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     terrain_objects: &TerrainObjectStore,
@@ -1057,7 +1099,7 @@ fn find_team_target(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1076,24 +1118,25 @@ fn find_team_target(
     else {
         return NO_CELL;
     };
-    let Some(leader) = team_leader(
+    let Some(leader) = teams.team_leader(
         object_placement_scope_depth,
         &substrate.entities,
         interner,
-        teams,
         team,
         rules,
     ) else {
         return NO_CELL;
     };
-    let Some(entity) = substrate.entities.get(leader) else {
+    let Some((entity, status)) = substrate.entities.get_with_status(leader) else {
         return NO_CELL;
     };
-    let origin = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let origin =
+        crate::sim::movement::ground_pose::object_get_coords(entity, status.on_bridge(), terrain);
     let Some(target) = greatest_threat_represented(
         playfield_bounds,
         playfield_size_height,
         substrate,
+        bombs,
         interner,
         type_tech_levels,
         terrain_objects,
@@ -1125,10 +1168,11 @@ fn find_team_target(
         crate::sim::combat::TargetKind::Entity(target) => target,
         crate::sim::combat::TargetKind::Cell(x, y) => return (x as i16, y as i16),
     };
-    let Some(entity) = substrate.entities.get(target) else {
+    let Some((entity, status)) = substrate.entities.get_with_status(target) else {
         return NO_CELL;
     };
-    let coord = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let coord =
+        crate::sim::movement::ground_pose::object_get_coords(entity, status.on_bridge(), terrain);
     (
         crate::util::lepton::lepton_to_cell_packed(coord.x),
         crate::util::lepton::lepton_to_cell_packed(coord.y),
@@ -1310,22 +1354,23 @@ fn ares_spread_target(
     let terrain = resolved_terrain?;
     let entities = entity_store;
     let infantry = |member: &CellObjectMember| {
-        counted(entity_store, member, |entity| {
+        counted(entity_store, member, |entity, _| {
             entity.category() == EntityCategory::Infantry
         })
     };
     let foot = |member: &CellObjectMember| {
-        counted(entity_store, member, |entity| {
+        counted(entity_store, member, |entity, _| {
             entity.category() != EntityCategory::Structure
         })
     };
     let mask = policy.automatic().target;
     let (id, _) = best_spread_center(
+        entity_store,
         terrain,
         potential_targets(entity_store, mask),
         crate::sim::combat::cell_spread::sweep(if genetic { 1 } else { 3 }),
         |entity| {
-            if genetic && entity.on_bridge() {
+            if genetic && entity_store.on_bridge(entity.stable_id()) {
                 MovementLayer::Bridge
             } else {
                 MovementLayer::Ground
@@ -1342,8 +1387,8 @@ fn ares_spread_target(
                     }
                 })
                 .filter(|member| {
-                    counted(entity_store, member, |entity| {
-                        hostile_and_low(interner, alliances, rules, terrain, owner, entity)
+                    counted(entity_store, member, |entity, status| {
+                        hostile_and_low(interner, alliances, rules, terrain, owner, entity, status)
                             && !entity.cloak().is_some_and(|cloak| cloak.is_fully_cloaked())
                             && (genetic
                                 || can_be_perma_mind_controlled(
@@ -1378,7 +1423,12 @@ fn ares_spread_target(
     )?;
     // Convert the chosen object's GetCoords, not its GetCell center; buildings
     // selected through an explicit mask can have different foundation centers.
-    let at = crate::sim::movement::ground_pose::object_get_coords(entities.get(id)?, Some(terrain));
+    let (entity, status) = entities.get_with_status(id)?;
+    let at = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.on_bridge(),
+        Some(terrain),
+    );
     Some(((at.x / 256) as u16, (at.y / 256) as u16))
 }
 
@@ -1397,7 +1447,8 @@ struct RallyEntry {
     /// (`0x0050CF44..0x0050CF6E`).
     cell: (i16, i16),
     /// `MapClass::IsCellInPlayfield(cell, 1) @ 0x00578460`; off it the value
-    /// is 0. The Ion Cannon walk has no playfield test and is always true.
+    /// is 0. The Ion Cannon walk and game.exe's (`0x004F65A0`, RA2 Mode)
+    /// have no playfield test and are always true.
     in_playfield: bool,
     /// CloakState (`+0x220`) 2, or a Building faded out (`+0x6ED` 15,
     /// `0x0050CF99..0x0050CFA8`): the value becomes a Scenario draw.
@@ -1431,26 +1482,35 @@ fn rally_entry(
     ladder: RallyLadder,
 ) -> RallyEntry {
     let id = entity.stable_id();
+    let core = entities.core_of(id);
+    let status = core.map(crate::sim::entity_store::HotCore::status);
     let (candidate, value) = if enemy.is_none_or(|enemy| entity.owner() == enemy) {
         let standing = entity_display_layer(entities, interner, terrain, id, rules)
             == Some(crate::sim::world::display_layers::DisplayLayer::GROUND)
-            && entity.is_object_alive()
-            && !entity.lifecycle.in_limbo();
+            && status.is_some_and(|status| status.is_object_alive() && !status.in_limbo());
         let candidate = standing
             || (house.difficulty() == HouseDifficulty::Hard
                 && production.factories().is_building(id));
         let ty = interner.object_type(entity.type_ref(), rules);
         let value = match ladder {
             RallyLadder::BestRally => rally_value(entity.category(), ty, rules, house),
-            RallyLadder::IonCannon => {
-                ion_cannon_value(entity.category(), ty, entity.health.current(), rules, house)
-            }
+            RallyLadder::IonCannon => ion_cannon_value(
+                entity.category(),
+                ty,
+                core.map_or(0, |c| c.health().current()),
+                rules,
+                house,
+            ),
         };
         (candidate, value)
     } else {
         (false, 0)
     };
-    let coords = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    let coords = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.is_some_and(|status| status.on_bridge()),
+        terrain,
+    );
     let cell = (
         lepton_to_cell_packed(coords.x),
         lepton_to_cell_packed(coords.y),
@@ -1460,6 +1520,7 @@ fn rally_entry(
         value,
         cell,
         in_playfield: ladder == RallyLadder::IonCannon
+            || rules.ra2()
             || crate::sim::cell_rect::cell_is_in_playfield_height_aware_in_query(
                 (i32::from(cell.0), i32::from(cell.1)),
                 playfield_bounds,
@@ -1483,6 +1544,10 @@ fn rally_entry(
 ///   HoverPad= (Helipad); in `[AI] BuildTech=` (TechCenter); else 4.
 /// - Infantry (type `+0x6C0`): Engineer= (`+0xEC3`); VehicleThief= (`+0xEC6`,
 ///   Thief); else 2.
+///
+/// game.exe's (`AI_FindBestRallyTarget @ 0x004F65A0`, RA2 Mode) takes any
+/// UnitType factory as a WarFactory (`0x004F672A`) and has no TechCenter
+/// step (`0x004F67DB`).
 fn rally_value(
     category: EntityCategory,
     ty: Option<&ObjectType>,
@@ -1510,7 +1575,7 @@ fn rally_value(
         EntityCategory::Unit => 2,
         EntityCategory::Structure => match ty.factory_type() {
             Some(FactoryType::BuildingType) => value(&values.con_yard),
-            Some(FactoryType::UnitType) if !ty.naval => value(&values.war_factory),
+            Some(FactoryType::UnitType) if !ty.naval || rules.ra2() => value(&values.war_factory),
             // `Power=` as the reader stores it (`0x00461080..0x0046109A`):
             // the bonus when not negative, else the negated drain.
             _ if ty.power.max(0) > ty.power_drain() => value(&values.power),
@@ -1518,7 +1583,7 @@ fn rally_value(
             _ if ty.is_plug => value(&values.plug),
             _ if ty.is_temple => value(&values.temple),
             _ if ty.hover_pad => value(&values.helipad),
-            _ if rules.is_build_tech(&ty.id) => value(&values.tech_center),
+            _ if !rules.ra2() && rules.is_build_tech(&ty.id) => value(&values.tech_center),
             _ => 4,
         },
         EntityCategory::Infantry if ty.engineer => value(&values.engineer),
@@ -1652,6 +1717,7 @@ fn ground_rally_point(
     playfield_size_height: Option<i32>,
     object_placement_scope_depth: u32,
     substrate: &mut ObjectSubstrate,
+    bombs: &crate::sim::bomb::BombList,
     interner: &StringInterner,
     type_tech_levels: &TypeTechLevels,
     terrain_objects: &TerrainObjectStore,
@@ -1660,7 +1726,7 @@ fn ground_rally_point(
     fog: &FogState,
     alliances: &HouseAlliances,
     active_wave_links: &ActiveWaveLinks,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &crate::sim::houses::Houses,
     zone_grid: Option<&ZoneGrid>,
     path_grid: Option<&PathGrid>,
@@ -1686,6 +1752,7 @@ fn ground_rally_point(
             playfield_size_height,
             object_placement_scope_depth,
             substrate,
+            bombs,
             interner,
             type_tech_levels,
             terrain_objects,
@@ -1789,17 +1856,15 @@ fn genetic_mutator_target(
             .is_some_and(|object| object.category() == EntityCategory::Infantry),
         CellObjectMember::Terrain(_) => false,
     };
-    let centres = (0..entities.infantry_registry_len())
-        .rev()
-        .filter_map(|index| entities.infantry_registry_at(index))
-        .filter_map(|id| entities.get(id));
+    let centres = entities.values_of_category(EntityCategory::Infantry).rev();
     densest_spread_cell(
         playfield_bounds,
+        entities,
         terrain,
         centres,
         GENETIC_MUTATOR_SPREAD_BAND,
         |infantry| {
-            if infantry.on_bridge() {
+            if entities.on_bridge(infantry.stable_id()) {
                 MovementLayer::Bridge
             } else {
                 MovementLayer::Ground
@@ -1810,8 +1875,8 @@ fn genetic_mutator_target(
                 .skip_while(|member| !is_infantry(member))
                 .take_while(is_infantry)
                 .filter(|member| {
-                    counted(entity_store, member, |object| {
-                        hostile_and_low(interner, alliances, rules, terrain, owner, object)
+                    counted(entity_store, member, |object, status| {
+                        hostile_and_low(interner, alliances, rules, terrain, owner, object, status)
                     })
                 })
                 .count()
@@ -1865,6 +1930,7 @@ fn psychic_dominator_target(
         .collect();
     densest_spread_cell(
         playfield_bounds,
+        entities,
         terrain,
         feet.into_iter().rev(),
         PSYCHIC_DOMINATOR_SPREAD_BAND,
@@ -1873,8 +1939,8 @@ fn psychic_dominator_target(
             cell_objects(occupancy, terrain_objects, cell, layer)
                 .take_while(is_foot)
                 .filter(|member| {
-                    counted(entity_store, member, |object| {
-                        hostile_and_low(interner, alliances, rules, terrain, owner, object)
+                    counted(entity_store, member, |object, status| {
+                        hostile_and_low(interner, alliances, rules, terrain, owner, object, status)
                             && can_be_perma_mind_controlled(
                                 entity_store,
                                 interner,
@@ -1905,6 +1971,7 @@ fn psychic_dominator_target(
 /// lookup still runs: a miss stamps the shared dummy's coordinates.
 fn densest_spread_cell<'a>(
     playfield_bounds: Option<PlayfieldBounds>,
+    entities: &EntityStore,
     terrain: &ResolvedTerrainGrid,
     centres: impl Iterator<Item = &'a GameEntity>,
     band: usize,
@@ -1912,6 +1979,7 @@ fn densest_spread_cell<'a>(
     count: impl FnMut((u16, u16), MovementLayer) -> usize,
 ) -> Option<(u16, u16)> {
     let (_, at) = best_spread_center(
+        entities,
         terrain,
         centres,
         crate::sim::combat::cell_spread::inclusive_sweep(band),
@@ -1932,6 +2000,7 @@ fn densest_spread_cell<'a>(
 /// Shared density kernel; callers retain their own registry, spread boundary,
 /// eligibility and final conversion. Counts are read-only per-attempt caches.
 fn best_spread_center<'a>(
+    entities: &EntityStore,
     terrain: &ResolvedTerrainGrid,
     centres: impl Iterator<Item = &'a GameEntity>,
     offsets: &[(i16, i16)],
@@ -1946,7 +2015,7 @@ fn best_spread_center<'a>(
     let mut best_cell = NO_CELL;
     let mut best_id = None;
     for centre in centres {
-        if centre.lifecycle.in_limbo() {
+        if entities.in_limbo(centre.stable_id()) {
             continue;
         }
         let layer = list(centre);
@@ -1976,10 +2045,12 @@ fn best_spread_center<'a>(
 fn counted(
     entities: &EntityStore,
     member: &CellObjectMember,
-    test: impl FnOnce(&GameEntity) -> bool,
+    test: impl FnOnce(&GameEntity, crate::sim::entity_store::HotStatus) -> bool,
 ) -> bool {
     match member {
-        CellObjectMember::Entity(id) => entities.get(*id).is_some_and(test),
+        CellObjectMember::Entity(id) => entities
+            .get_with_status(*id)
+            .is_some_and(|(entity, status)| test(entity, status)),
         CellObjectMember::Terrain(_) => false,
     }
 }
@@ -1994,11 +2065,13 @@ fn hostile_and_low(
     terrain: &ResolvedTerrainGrid,
     owner: InternedId,
     object: &GameEntity,
+    status: crate::sim::entity_store::HotStatus,
 ) -> bool {
     object.owner() != owner
         && !alliances.is_allied(interner, owner, object.owner())
         && !crate::sim::movement::air_movement::is_high_flying(
             object,
+            status,
             Some(terrain),
             Some((rules, interner)),
         )

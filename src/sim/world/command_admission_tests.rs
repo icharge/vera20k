@@ -1,4 +1,5 @@
 use super::*;
+use crate::map::entities::EntityCategory;
 use crate::sim::house_state::HouseState;
 use crate::sim::scenario_session::ScenarioGameMode;
 use crate::sim::world::master_frame::pending_network_failure;
@@ -79,39 +80,23 @@ fn campaign_large_move_batch_reaches_every_actor_after_snapshot() {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             commands
         ));
-        let terrain = (*sim.map.resolved_terrain).clone();
-        let path = (*sim.map.path_grid).clone();
+        let terrain = sim.map.resolved_terrain.clone();
+        let path = sim.map.path_grid.clone();
         let saved = crate::util::save_codec::serialize(&sim).unwrap();
         sim = crate::util::save_codec::deserialize(&saved).unwrap();
         // Map-derived caches are rebuilt by the production save loader.
-        *sim.map.resolved_terrain = terrain;
-        *sim.map.path_grid = path;
+        sim.map.resolved_terrain = terrain;
+        sim.map.path_grid = path;
         resolve_type_handles(&mut sim.interner, &mut sim.rule_handles, &rules);
         // This test covers delivery, not the formation algorithm: ask its
         // production owner for the destinations the entire batch should get.
         adjust_staged_megamission_destinations(
-            sim.playfield_bounds(),
-            sim.object_placement_scope_depth(),
-            &sim.substrate.occupancy,
-            &sim.substrate.raw_cell_occupation,
-            &sim.substrate.entities,
-            &sim.interner,
-            &sim.terrain_objects,
-            &sim.session,
-            &sim.debug_tools,
-            &sim.fog,
-            &sim.house_alliances,
-            &sim.team_script_vm,
-            &sim.houses,
+            sim.entry_reads(&rules),
             sim.map.zone_grid.as_ref(),
-            sim.map.resolved_terrain.as_ref(),
-            sim.map.overlay_grid.as_ref(),
-            &sim.ares_firestorm,
             &mut expected,
-            &rules,
             None,
         );
         let destinations: Vec<_> = expected
@@ -137,7 +122,7 @@ fn campaign_large_move_batch_reaches_every_actor_after_snapshot() {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
         );
         let (executed, _) = sim.apply_due_commands(&[], &rules, 0, &mut Default::default());
         assert_eq!(executed, actors.len());
@@ -176,7 +161,7 @@ fn native_speed_projection_uses_the_record_frame_instead_of_diagnostic_tick() {
             &sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             CommandEnvelope::synchronized(record.clone(), diagnostic_tick),
         );
         let diagnostic = pending_command_snapshot(
@@ -310,7 +295,7 @@ fn future_native_admission_is_recorded_once_and_replays_at_its_raw_frame() {
             live.session.game_options().game_speed,
             replay.session.game_options().game_speed
         );
-        assert_eq!(*live.pending_commands, *replay.pending_commands);
+        assert_eq!(live.pending_commands, replay.pending_commands);
     }
 }
 
@@ -473,7 +458,7 @@ fn replay_keeps_future_local_work_on_the_admitted_scheduler() {
             &mut sim.local_commands,
             &sim.dispatch_reserved_slots,
             &mut sim.frame_command_admissions,
-            *sim.replaying_recorded_commands,
+            sim.replaying_recorded_commands,
             future.clone()
         ));
         (sim, future)
@@ -561,11 +546,15 @@ fn an_enslaved_unit_refuses_its_own_orders_and_bunker_ejection() {
     let enslaved = sim
         .spawn_object("ENGINEER", "Americans", 10, 8, 0, &rules)
         .unwrap();
-    *sim.entity_mut_for_test(enslaved).unwrap().seldom.slave =
-        crate::sim::slave_manager::SlaveLink::for_test(Some(free), Vec::new());
+    sim.entity_mut_for_test(enslaved)
+        .unwrap()
+        .set_slave_for_test(crate::sim::slave_manager::SlaveLink::for_test(
+            Some(free),
+            Vec::new(),
+        ));
     // EjectBunker names the bunker but issues the order to its occupant.
     let bunker_type = sim.interner.intern("GAPOWR");
-    sim.substrate.entities.insert(
+    sim.substrate.entities.insert_pair(
         crate::sim::game_entity::GameEntity::new_at_frame_zero_for_test(
             3,
             12,
@@ -598,6 +587,7 @@ fn an_enslaved_unit_refuses_its_own_orders_and_bunker_ejection() {
         sim.playfield_size_height(),
         &sim.substrate.occupancy,
         &sim.substrate.entities,
+        &sim.bombs,
         &sim.interner,
         &sim.session,
         &sim.houses,

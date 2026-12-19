@@ -51,6 +51,7 @@ impl Simulation {
     ) -> Result<bool, String> {
         begin_track_end_continuation(
             &mut self.substrate.entities,
+            &self.substrate.miners,
             &mut self.substrate.call_follow_ups,
             &self.substrate.voxel_anims,
             &self.interner,
@@ -72,6 +73,7 @@ impl Simulation {
 /// Process.
 pub(crate) fn begin_track_end_continuation(
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
@@ -85,11 +87,11 @@ pub(crate) fn begin_track_end_continuation(
     family: TrackFamily,
     rules: &RuleSet,
 ) -> Result<bool, String> {
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, status)) = entities.get_with_status(id) else {
         return Ok(false);
     };
     // 4B0583..4B058C: a dead owner returns the Process.
-    if !entity.lifecycle.object_alive() {
+    if !status.is_object_alive() {
         return Ok(false);
     }
     // 4B0592: a selector still set keeps its track (common tail 4B078C).
@@ -138,7 +140,7 @@ pub(crate) fn begin_track_end_continuation(
     }
     // 4B05B4..4B05CA: a Unit's +6D1 unload-active latch.
     if entity.category() == EntityCategory::Unit
-        && entity.miner().is_some_and(|miner| miner.unload_active())
+        && miners.get(id).is_some_and(|miner| miner.unload_active())
     {
         return Ok(false);
     }
@@ -149,6 +151,7 @@ pub(crate) fn begin_track_end_continuation(
             interner,
             terrain_objects,
             terrain,
+            alliances,
             session.binary_frame(),
             id,
             rules,
@@ -167,6 +170,7 @@ fn reaim_drive_infantry_navcom(
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
     resolved_terrain: Option<&ResolvedTerrainGrid>,
+    alliances: &HouseAlliances,
     binary_frame: u32,
     id: u64,
     rules: &RuleSet,
@@ -196,9 +200,86 @@ fn reaim_drive_infantry_navcom(
         resolved_terrain,
         Some((rules, interner)),
     )?;
+    let coord = crush_pursuit_coordinate(
+        entities,
+        interner,
+        alliances,
+        binary_frame,
+        entity,
+        target,
+        coord,
+        rules,
+    );
     let terrain = resolved_terrain;
-    if let Some(entity) = entity_store.get_mut(id) {
-        super::navcom::refresh_drive_destination_coord(entity, coord, terrain, binary_frame);
+    if let Some((entity, status)) = entity_store.get_mut_with_status(id) {
+        super::navcom::refresh_drive_destination_coord(
+            entity,
+            *status,
+            coord,
+            terrain,
+            binary_frame,
+        );
     }
     Ok(())
+}
+
+/// Keep leading an infantry target until the tank actually reaches the
+/// predicted cell. If the soldier is still outside it, steer toward the
+/// soldier and let the next track completion check contact again.
+pub(super) fn crush_pursuit_coordinate(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    alliances: &HouseAlliances,
+    frame: u32,
+    mover: &crate::sim::game_entity::GameEntity,
+    target: NavTargetRef,
+    predicted: crate::sim::components::DriveCoord,
+    rules: &RuleSet,
+) -> crate::sim::components::DriveCoord {
+    let own_cell = (mover.position.rx(), mover.position.ry());
+    if (predicted.x / 256, predicted.y / 256) != (i32::from(own_cell.0), i32::from(own_cell.1))
+        || mover.category() != EntityCategory::Unit
+    {
+        return predicted;
+    }
+    let Some(mover_slot) = entities.slot_of(mover.stable_id()) else {
+        return predicted;
+    };
+    let mover_core = entities.core_at(mover_slot);
+    let mover_facts = mover_core.mover_facts();
+    let mover_mission = entities.mission_at(mover_slot);
+    if mover_mission.effective().known() != Some(crate::sim::mission::MissionType::Move)
+        || !(mover_facts.regular_crusher() || mover_facts.omni_crusher())
+    {
+        return predicted;
+    }
+    let Some((victim, victim_status)) = target
+        .object_id()
+        .and_then(|id| entities.get_with_status(id))
+    else {
+        return predicted;
+    };
+    if victim.category() == EntityCategory::Infantry
+        && victim_status.is_active()
+        && !victim_status.in_limbo()
+        && !victim.is_falling_down()
+        && victim.active_tube().is_none()
+        && victim_status.on_bridge() == mover_core.status().on_bridge()
+        && victim.locomotor.as_ref().is_some_and(|loco| {
+            loco.active_kind() == crate::rules::locomotor_type::LocomotorKind::Walk
+        })
+        && (victim.position.rx(), victim.position.ry()) != own_cell
+        && super::foot_approach::object_crushable_by_unit(
+            entities,
+            interner,
+            alliances,
+            frame,
+            mover.stable_id(),
+            victim.stable_id(),
+            rules,
+        )
+    {
+        return super::ground_pose::position_world_coord(&victim.position);
+    }
+    predicted
 }

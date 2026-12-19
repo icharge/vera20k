@@ -118,8 +118,7 @@ fn version_line_rect(screen_w: i32, right_panel: RightPanelRects) -> RectPx {
 /// flush at the panel right edge (distinct from the 168-wide single-player cell).
 const BUTTON_CELL_W: i32 = SDBTNANM_CELL_W_NARROW;
 
-/// RT_DIALOG `0xE2`'s owner-draw buttons, five stacked and Exit on the bottom
-/// row, with their captions, status help and the results the proc writes.
+/// Main menu buttons in display order.
 pub const MAIN_MENU_PAGE: MenuPageSpec = MenuPageSpec {
     dialog: MAIN_MENU_DIALOG,
     title_key: "GUI:MainMenu",
@@ -150,7 +149,7 @@ fn edition_button(ra2: bool) -> MenuPageButtonSpec {
     MenuPageButtonSpec::new(SWITCH_EDITION, 0, key, "VERA:SwitchEditionHelp")
 }
 
-pub(crate) fn nodes(ra2: bool) -> vera20k_gui::NodeSpec {
+pub fn nodes(ra2: bool) -> vera20k_gui::NodeSpec {
     use vera20k_gui::{NodeKind, NodeSpec};
     NodeSpec::new(NodeKind::Dialog).children(
         MAIN_MENU_PAGE
@@ -163,11 +162,10 @@ pub(crate) fn nodes(ra2: bool) -> vera20k_gui::NodeSpec {
     )
 }
 
-/// A short retail surface cannot hold all seven desktop controls.
-pub(crate) fn retail_column_fits(screen_w: i32, screen_h: i32) -> bool {
-    !HAS_EDITION_SWITCH
-        || right_panel_rects(screen_w, screen_h).tile_count
-            >= MAIN_MENU_PAGE.stacked.len() as i32 + 2
+/// A short retail surface cannot hold the full column.
+pub fn retail_column_fits(screen_w: i32, screen_h: i32) -> bool {
+    right_panel_rects(screen_w, screen_h).tile_count
+        >= MAIN_MENU_PAGE.stacked.len() as i32 + 1 + i32::from(HAS_EDITION_SWITCH)
 }
 
 pub fn compute_layout(screen_w: u32, screen_h: u32) -> MainMenuShellLayout {
@@ -382,5 +380,34 @@ mod tests {
         assert_eq!(layout.movie, RectPx::new(0, 0, 506, 456));
         // Base SP cell (644,199,156,42) scaled 0.8x/0.8x → (515, 159, 125, 34).
         assert_eq!(layout.buttons[0].rect, RectPx::new(515, 159, 125, 34));
+    }
+
+    #[test]
+    fn movies_follows_network_without_overlapping() {
+        for layout in [
+            compute_layout(800, 600),
+            fit_window(640, 480, compute_layout),
+            compute_wide_layout(1600, 900).unwrap(),
+        ] {
+            let buttons = &layout.buttons;
+            let ids: Vec<_> = buttons.iter().map(|button| button.id).collect();
+            let network = ids
+                .iter()
+                .position(|&id| id == MainMenuControlId::Network0x578)
+                .unwrap();
+            assert_eq!(
+                &ids[network..network + 2],
+                &[
+                    MainMenuControlId::Network0x578,
+                    MainMenuControlId::MoviesAndCredits0x686
+                ],
+            );
+            for pair in buttons.windows(2) {
+                assert!(
+                    pair[0].rect.y + pair[0].rect.h <= pair[1].rect.y,
+                    "{pair:?}"
+                );
+            }
+        }
     }
 }

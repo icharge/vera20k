@@ -18,51 +18,28 @@ use super::ObjectSubstrate;
 use super::Simulation;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
-#[cfg(any(debug_assertions, test))]
-use crate::sim::anim_class::AnimStore;
 use crate::sim::ares_firestorm::ares_inviso_firestorm;
 use crate::sim::combat::ares_inviso_obstacle;
 use crate::sim::combat::ares_shrapnel_flak_placement;
-#[cfg(any(debug_assertions, test))]
-use crate::sim::entity_store::EntityStore;
 #[cfg(debug_assertions)]
 use crate::sim::movement::foot_mark::foot_mark_cell;
 use crate::sim::native_identity::next_native_runtime_id;
-#[cfg(debug_assertions)]
-use crate::sim::occupancy::OccupancyGrid;
-#[cfg(any(debug_assertions, test))]
-use crate::sim::particles::ParticleSystemStore;
 use crate::sim::particles::spawn::spawn_particle_system;
 #[cfg(debug_assertions)]
 use crate::sim::production::ProductionState;
 use crate::sim::rng::SimRng;
-use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-#[cfg(any(debug_assertions, test))]
-use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
-#[cfg(debug_assertions)]
-use crate::sim::world::DeferredDeleteQueue;
 use crate::sim::world::FrameChannel;
-#[cfg(any(debug_assertions, test))]
-use crate::sim::world::LogicVector;
 use crate::sim::world::alpha_shape::unlimbo_alpha_shape;
 use crate::sim::world::gated::LifecycleTestEvents;
-#[cfg(debug_assertions)]
-use crate::sim::world::lifecycle::classify_object;
-#[cfg(debug_assertions)]
-use crate::sim::world::lifecycle::logic_membership_flag;
-#[cfg(debug_assertions)]
-use crate::sim::world::lifecycle::object_store_holds;
 use crate::sim::world::lifecycle::register_projectile;
 use crate::sim::world::lifecycle::register_wave;
 use crate::sim::world::lifecycle::reveal_voxel_anim;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::lifecycle::trace_lifecycle_for_test;
 use crate::sim::world::sim_state_access::effective_shared_cell_dummy;
-#[cfg(any(debug_assertions, test))]
-use crate::sim::world::spotlight::SpotlightStore;
 
 /// How many Logic slots ahead of the turn it runs the live object walk asks
 /// the processor for an object's record (`util::prefetch`; sim-scale, results
@@ -72,7 +49,10 @@ use crate::sim::world::spotlight::SpotlightStore;
 /// sleepers and effects between them, and holds 9 KB of a 128 KB first-level
 /// cache. Two builds started together took 2.7% less simulation-thread time
 /// with it than without; distances of 2, 8 and 16 measured within noise of 4.
-const WARM_AHEAD: usize = 4;
+/// The phased pass's serial loops (Phase 1's deferred visits, the deferred
+/// movers and Phase 3's serial visits) ask as many turns ahead, all of which
+/// run; the distance was not measured there.
+pub(super) const WARM_AHEAD: usize = 4;
 
 impl Simulation {
     /// CreateBullet46B050 without Fire: consumes one native constructor ID,
@@ -143,10 +123,7 @@ pub(crate) fn construct_projectile(
             target,
             payload,
             position: projectiles.get(id).expect("constructed Bullet").position(),
-            in_logic: projectiles
-                .get(id)
-                .expect("constructed Bullet")
-                .in_logic_vector(),
+            in_logic: substrate.logic.contains(id),
             in_display: substrate.display.layer_of(id).is_some(),
         },
     );
@@ -161,14 +138,11 @@ impl Simulation {
     ) -> u64 {
         admit_projectile(
             &mut self.substrate,
-            &mut self.terrain_objects,
             &mut self.lifecycle_outputs,
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
-            &mut self.waves,
             self.map.resolved_terrain.as_ref(),
             &self.map.shared_cell_dummy,
-            self.map.smudge_grid.as_ref(),
             self.session.binary_frame(),
             stable_id,
             spawn,
@@ -178,14 +152,11 @@ impl Simulation {
 
 pub fn admit_projectile(
     substrate: &mut crate::sim::world::ObjectSubstrate,
-    terrain_objects: &mut TerrainObjectStore,
     lifecycle_outputs: &mut FrameChannel<crate::sim::world::LifecycleOutput>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     terrain: Option<&ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
-    smudge_grid: Option<&SmudgeGrid>,
     binary_frame: u32,
     stable_id: u64,
     spawn: crate::sim::projectile::ProjectileSpawn,
@@ -198,11 +169,8 @@ pub fn admit_projectile(
     projectiles.spawn_at(stable_id, binary_frame, spawn, location);
     let registered = register_projectile(
         substrate,
-        terrain_objects,
         lifecycle_test_events,
         projectiles,
-        waves,
-        smudge_grid,
         stable_id,
         spawn.flat,
     );
@@ -229,8 +197,6 @@ impl Simulation {
         let Some(projectile) = projectiles.get(bullet) else {
             return;
         };
-        #[cfg(not(feature = "phobos"))]
-        let _ = houses;
         let source_id = projectile.source_id();
         let firers_palette = projectile
             .payload()
@@ -242,16 +208,15 @@ impl Simulation {
             .flatten()
             .map(|owner| owner.owner());
         projectiles.set_firer_house(bullet, house);
-        #[cfg(feature = "phobos")]
-        {
-            // `BulletExt::InitializeState` retains the Owner's House for
-            // every bullet, not only a `FirersPalette=` one. A re-Construct
-            // with no live owner keeps the saved value (native only writes
-            // inside `if (pThis->Owner)`).
-            let retained = substrate.entities.get(source_id).map(|owner| owner.owner());
-            if retained.is_some() {
-                projectiles.set_phobos_firer_house(bullet, retained);
-            }
+        // `BulletExt::InitializeState` retains the Owner's House for every
+        // bullet, not only a `FirersPalette=` one. A re-Construct with no live
+        // owner keeps the saved value (native only writes inside
+        // `if (pThis->Owner)`).
+        let retained = substrate.entities.get(source_id).map(|owner| owner.owner());
+        if retained.is_some() {
+            projectiles.set_phobos_firer_house(bullet, retained);
+        }
+        if rules.phobos() {
             if let Some(multiplier) =
                 crate::sim::combat::world_fire::bullet_init_firepower_multiplier(
                     interner, substrate, houses, rules, source_id,
@@ -298,14 +263,11 @@ impl Simulation {
             let placement = projectile.initial_target_position;
             admit_projectile(
                 &mut self.substrate,
-                &mut self.terrain_objects,
                 &mut self.lifecycle_outputs,
                 &mut self.lifecycle_test_events,
                 &mut self.projectiles,
-                &mut self.waves,
                 self.map.resolved_terrain.as_ref(),
                 &self.map.shared_cell_dummy,
-                self.map.smudge_grid.as_ref(),
                 self.session.binary_frame(),
                 stable_id,
                 projectile,
@@ -332,7 +294,7 @@ impl Simulation {
                 stable_id,
                 rules,
             );
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(fixture) = self.receiver_fixture.as_mut() {
                 fixture
                     .admitted_spawns
@@ -363,7 +325,6 @@ impl Simulation {
                         &mut self.lifecycle_test_events,
                         &mut self.sound_events,
                         &mut self.projectiles,
-                        &mut self.waves,
                         &mut self.map,
                         &mut self.dirty_cells,
                         &self.ares_firestorm,
@@ -399,11 +360,8 @@ impl Simulation {
     pub fn admit_wave(&mut self, stable_id: u64, wave: crate::sim::wave::Wave) -> u64 {
         admit_wave(
             &mut self.substrate,
-            &mut self.terrain_objects,
             &mut self.lifecycle_test_events,
-            &mut self.projectiles,
             &mut self.waves,
-            self.map.smudge_grid.as_ref(),
             stable_id,
             wave,
         )
@@ -412,188 +370,39 @@ impl Simulation {
 
 pub fn admit_wave(
     substrate: &mut crate::sim::world::ObjectSubstrate,
-    terrain_objects: &mut TerrainObjectStore,
     lifecycle_test_events: &mut LifecycleTestEvents,
-    projectiles: &mut ProjectileStore,
     waves: &mut WaveStore,
-    smudge_grid: Option<&SmudgeGrid>,
     stable_id: u64,
     wave: crate::sim::wave::Wave,
 ) -> u64 {
     waves.spawn(stable_id, wave);
-    let registered = register_wave(
-        substrate,
-        terrain_objects,
-        lifecycle_test_events,
-        projectiles,
-        waves,
-        smudge_grid,
-        stable_id,
-    );
+    let registered = register_wave(substrate, lifecycle_test_events, waves, stable_id);
     debug_assert!(registered);
     stable_id
-}
-
-impl Simulation {
-    // Native Reveal's append: +0x98 guard → tail-append → set flag. Idempotent.
-    // Reveal/Conceal and raw LogicVector transactions live in lifecycle.rs.
-}
-
-/// Debug-only invariant: the active order and each stored object's
-/// membership flag are two views of one set and must never disagree. The
-/// order must be duplicate-free, and its length must equal the number of
-/// objects whose `in_logic_vector` is set. O(n); compiled out of release.
-#[cfg(debug_assertions)]
-pub(crate) fn debug_assert_logic_membership_consistent(
-    logic: &LogicVector,
-    entities: &EntityStore,
-    anims: &AnimStore,
-    voxel_anims: &VoxelAnimStore,
-    spotlights: &SpotlightStore,
-    particle_systems: &ParticleSystemStore,
-    terrain_objects: &TerrainObjectStore,
-    projectiles: &ProjectileStore,
-    waves: &WaveStore,
-    smudge_grid: Option<&SmudgeGrid>,
-) {
-    let order = logic.as_slice();
-    let mut seen = std::collections::BTreeSet::new();
-    for &id in order {
-        let first_occurrence = seen.insert(id);
-        debug_assert!(first_occurrence, "logic order has duplicate id {id}");
-        debug_assert!(
-            classify_object(
-                logic,
-                entities,
-                anims,
-                voxel_anims,
-                spotlights,
-                particle_systems,
-                terrain_objects,
-                projectiles,
-                waves,
-                smudge_grid,
-                id
-            )
-            .is_some_and(|kind| logic_membership_flag(
-                entities,
-                anims,
-                voxel_anims,
-                spotlights,
-                particle_systems,
-                terrain_objects,
-                projectiles,
-                waves,
-                id,
-                kind
-            )),
-            "logic order id {id} is missing or not membership-flagged",
-        );
-        debug_assert!(
-            logic.kind_of(id).is_none_or(|kind| object_store_holds(
-                entities,
-                anims,
-                voxel_anims,
-                spotlights,
-                particle_systems,
-                terrain_objects,
-                projectiles,
-                waves,
-                smudge_grid,
-                kind,
-                id
-            )),
-            "logic order id {id} notes a kind whose store does not hold it",
-        );
-    }
-    let mut flagged = 0;
-    for kind in ObjectKind::ALL {
-        flagged += match kind {
-            ObjectKind::Entity => entities
-                .values()
-                .filter(|entity| entity.seldom.in_logic_vector.is_member())
-                .count(),
-            ObjectKind::Anim => anims
-                .iter()
-                .filter(|(_, anim)| anim.in_logic_vector())
-                .count(),
-            ObjectKind::VoxelAnim => voxel_anims
-                .iter()
-                .filter(|(_, debris)| debris.in_logic_vector())
-                .count(),
-            ObjectKind::Spotlight => spotlights
-                .iter()
-                .filter(|(_, light)| light.in_logic_vector())
-                .count(),
-            ObjectKind::ParticleSystem => particle_systems
-                .iter()
-                .filter(|(_, system)| system.in_logic_vector())
-                .count(),
-            ObjectKind::Terrain => terrain_objects
-                .objects()
-                .values()
-                .filter(|terrain| terrain.in_logic_vector())
-                .count(),
-            ObjectKind::Projectile => projectiles
-                .iter()
-                .filter(|(_, projectile)| projectile.in_logic_vector())
-                .count(),
-            ObjectKind::Wave => waves
-                .iter()
-                .filter(|(_, wave)| wave.in_logic_vector())
-                .count(),
-            ObjectKind::Smudge | ObjectKind::Particle => 0,
-        };
-    }
-    debug_assert_eq!(
-        order.len(),
-        flagged,
-        "logic order length ({}) != objects flagged in_logic_vector ({})",
-        order.len(),
-        flagged
-    );
-}
-
-/// Release test builds have no debug assertions, so the check is a no-op
-/// there, like the `debug_assert!`s it holds. Tests call it without a cfg.
-#[cfg(all(test, not(debug_assertions)))]
-pub(crate) fn debug_assert_logic_membership_consistent(
-    _logic: &LogicVector,
-    _entities: &EntityStore,
-    _anims: &AnimStore,
-    _voxel_anims: &VoxelAnimStore,
-    _spotlights: &SpotlightStore,
-    _particle_systems: &ParticleSystemStore,
-    _terrain_objects: &TerrainObjectStore,
-    _projectiles: &ProjectileStore,
-    _waves: &WaveStore,
-    _smudge_grid: Option<&SmudgeGrid>,
-) {
 }
 
 /// Debug-only checks for relationships that remain true while the native
 /// lifecycle axes themselves are deliberately independent.
 #[cfg(debug_assertions)]
 pub(crate) fn debug_assert_lifecycle_consistent(
-    occupancy: &OccupancyGrid,
-    entities: &EntityStore,
-    pending_delete: &DeferredDeleteQueue,
+    substrate: &ObjectSubstrate,
     terrain: Option<&ResolvedTerrainGrid>,
 ) {
-    for entity in entities.values() {
-        if !entity.lifecycle.object_alive() {
+    let entities = &substrate.entities;
+    for (entity, status) in entities.values_with_status() {
+        if !status.is_object_alive() {
             debug_assert!(
-                entity.lifecycle.in_limbo(),
+                status.in_limbo(),
                 "dead entity {} must have completed Conceal before alive clear",
                 entity.stable_id()
             );
             debug_assert!(
-                !entity.lifecycle.cell_marked(),
+                !status.cell_marked(),
                 "dead entity {} must be unmarked before alive clear",
                 entity.stable_id()
             );
             debug_assert!(
-                !entity.seldom.in_logic_vector.is_member(),
+                !substrate.logic.contains(entity.stable_id()),
                 "dead entity {} must leave LogicVector before alive clear",
                 entity.stable_id()
             );
@@ -603,12 +412,14 @@ pub(crate) fn debug_assert_lifecycle_consistent(
                 entity.stable_id()
             );
             debug_assert!(
-                pending_delete.contains_object(&entity.stable_id()),
+                substrate
+                    .pending_delete
+                    .contains_object(&entity.stable_id()),
                 "dead entity {} must remain pending until finalization",
                 entity.stable_id()
             );
         }
-        if !entity.lifecycle.cell_marked()
+        if !status.cell_marked()
             || entity.passenger_role().is_inside_transport()
             // A Jumpjet's hold and cruise (states 2 and 3) move it with
             // no Mark pair (0x0054D0FF..0x0054D134), so one flown onto a
@@ -624,7 +435,8 @@ pub(crate) fn debug_assert_lifecycle_consistent(
         // A marked Foot sits where its Mark put it: the Mark owner's own
         // list decision, which the Ground answer makes rules-independent.
         let listed = if entity.category() == EntityCategory::Structure {
-            if crate::sim::occupancy::cell_list_layer_for_entity(entity, terrain).is_some() {
+            if crate::sim::occupancy::cell_list_layer_for_entity(entity, status, terrain).is_some()
+            {
                 crate::sim::occupancy::entity_occupancy_cells(entity)
             } else {
                 Vec::new()
@@ -636,7 +448,9 @@ pub(crate) fn debug_assert_lifecycle_consistent(
         };
         for (rx, ry) in listed {
             debug_assert!(
-                occupancy.contains_entity(rx, ry, entity.stable_id()),
+                substrate
+                    .occupancy
+                    .contains_entity(rx, ry, entity.stable_id()),
                 "cell-marked entity {} missing occupancy at ({rx}, {ry})",
                 entity.stable_id()
             );
@@ -682,7 +496,7 @@ pub(crate) fn next_live_object(
     // large battle do not fit the cache, so ask for the one a few
     // slots on now and its turn finds it loaded (`util::prefetch`).
     if let Some(&ahead) = logic.get(walk.next + WARM_AHEAD) {
-        entities.warm(ahead);
+        entities.warm_with_slot_hint(None, ahead);
     }
     walk.next += 1;
     Some(id)
@@ -715,99 +529,16 @@ pub(crate) struct LiveObjectWalk {
 /// tick+owner+category; NEVER writes back.
 #[cfg(debug_assertions)]
 pub(crate) fn debug_assert_factory_invariants(production: &ProductionState, tick: u64) {
-    use crate::sim::production::PRODUCTION_STEPS;
-
-    // (A) ORDER: the registry sweep order must be a TOTAL order — `iter_insertion_ordered`
-    // yields strictly-increasing `insertion_seq` with NO ties (the strict-monotonic
-    // `enqueue_order` property the hash fold + `step_all` charge order both depend on; a
-    // tie would make the sweep order ambiguous and desync lockstep). Within each factory
-    // the tail stamps strictly increase AND exceed the factory's `insertion_seq`, its
-    // construction stamp (FIFO `push_back` of a monotonic mint: every queued build was
-    // stamped after the factory was made, and a promotion keeps the factory's stamp).
-    let ordered = production.factories().iter_insertion_ordered();
-    let mut prev_seq: Option<u64> = None;
-    for f in &ordered {
-        if let Some(p) = prev_seq {
-            debug_assert!(
-                f.insertion_seq() > p,
-                "P5d (A): tick {}: insertion_seq must be strictly increasing across the sweep ({} after {})",
-                tick,
-                f.insertion_seq(),
-                p,
-            );
-        }
-        prev_seq = Some(f.insertion_seq());
-        let mut tail_prev = f.insertion_seq();
-        for e in f.queue() {
-            debug_assert!(
-                e.enqueue_order > tail_prev,
-                "P5d (A): tick {} {:?}/{:?}: tail enqueue_order must strictly exceed the active build + prior tail ({} after {})",
-                tick,
-                f.owner(),
-                f.category(),
-                e.enqueue_order,
-                tail_prev,
-            );
-            tail_prev = e.enqueue_order;
-        }
-    }
-
-    // (B) STATE: progress in 0..=54; balance >= 0 (the seed is non-negative, the
-    // per-step ladder only decrements it, and cancel resets it to 0).
-    for f in production.factories().iter_insertion_ordered() {
-        debug_assert!(
-            f.progress() <= PRODUCTION_STEPS,
-            "P5b (B): tick {} {:?}/{:?}: progress {} exceeds {}",
-            tick,
-            f.owner(),
-            f.category(),
-            f.progress(),
-            PRODUCTION_STEPS,
-        );
-        debug_assert!(
-            f.balance() >= 0,
-            "P5b (B): tick {} {:?}/{:?}: balance {} is negative",
-            tick,
-            f.owner(),
-            f.category(),
-            f.balance(),
-        );
-    }
+    production.debug_assert_invariants(tick);
 }
 
 impl Simulation {
-    /// Test-only: force the active order and sync membership flags to it.
+    /// Install a complete fixture order with the same indexes as a loaded game.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_logic_order_for_test(&mut self, order: Vec<u64>) {
-        set_logic_order_for_test(
-            &mut self.substrate,
-            &mut self.terrain_objects,
-            &mut self.projectiles,
-            &mut self.waves,
-            self.map.smudge_grid.as_ref(),
-            order,
-        )
+        self.substrate.logic.set_order_for_test(order);
+        self.bind_turn_kinds();
     }
-}
-
-/// Test-only: force the active order and sync membership flags to it.
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_logic_order_for_test(
-    substrate: &mut crate::sim::world::ObjectSubstrate,
-    terrain_objects: &mut TerrainObjectStore,
-    projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
-    smudge_grid: Option<&SmudgeGrid>,
-    order: Vec<u64>,
-) {
-    substrate.logic.set_order_for_test(order);
-    crate::sim::world::sim_navigation_rebuild::rebuild_logic_membership(
-        substrate,
-        terrain_objects,
-        projectiles,
-        waves,
-        smudge_grid,
-    );
 }
 
 impl Simulation {
@@ -835,9 +566,7 @@ impl Simulation {
             &mut self.native_unique_ids,
             &mut self.lifecycle_test_events,
             &mut self.projectiles,
-            &mut self.waves,
             &self.map.resolved_terrain,
-            self.map.smudge_grid.as_ref(),
             &mut self.alpha_shapes,
             type_id,
             voxel_type,
@@ -864,9 +593,7 @@ pub fn emit_debris_voxel(
     native_unique_ids_slot: &mut Option<crate::sim::native_identity::NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &Option<ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     type_id: crate::rules::voxel_anim_type::VoxelAnimTypeId,
     voxel_type: &crate::rules::voxel_anim_type::VoxelAnimType,
@@ -904,9 +631,7 @@ pub fn emit_debris_voxel(
             native_unique_ids_slot,
             lifecycle_test_events,
             projectiles,
-            waves,
             resolved_terrain,
-            smudge_grid,
             alpha_shapes,
             std::iter::once(spawn),
             rules,
@@ -926,9 +651,7 @@ pub(crate) fn admit_death_debris(
     native_unique_ids_slot: &mut Option<crate::sim::native_identity::NativeUniqueIdCursor>,
     lifecycle_test_events: &mut LifecycleTestEvents,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &Option<ResolvedTerrainGrid>,
-    smudge_grid: Option<&SmudgeGrid>,
     alpha_shapes: &mut AlphaShapes,
     spawns: impl IntoIterator<Item = crate::sim::voxel_anim::VoxelDebrisSpawn>,
     rules: &RuleSet,
@@ -936,15 +659,7 @@ pub(crate) fn admit_death_debris(
     for spawn in spawns {
         let stable_id = spawn.object.stable_id();
         substrate.voxel_anims.insert(spawn.object);
-        if reveal_voxel_anim(
-            &mut *substrate,
-            &mut *terrain_objects,
-            &mut *lifecycle_test_events,
-            &mut *projectiles,
-            &mut *waves,
-            smudge_grid,
-            stable_id,
-        ) {
+        if reveal_voxel_anim(substrate, lifecycle_test_events, stable_id) {
             unlimbo_alpha_shape(
                 &substrate.entities,
                 &substrate.anims,
@@ -977,9 +692,7 @@ pub(crate) fn admit_death_debris(
                 native_unique_ids_slot,
                 lifecycle_test_events,
                 projectiles,
-                waves,
                 resolved_terrain.as_ref(),
-                smudge_grid,
                 alpha_shapes,
                 system_type,
                 origin,

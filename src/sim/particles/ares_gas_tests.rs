@@ -61,9 +61,7 @@ fn ares_gas_damage_range_reaches_the_next_cell() {
         &mut sim.native_unique_ids,
         &mut sim.lifecycle_test_events,
         &mut sim.projectiles,
-        &mut sim.waves,
         sim.map.resolved_terrain.as_ref(),
-        sim.map.smudge_grid.as_ref(),
         &mut sim.alpha_shapes,
         kind,
         IVec3::new(12 * 256 + 128, 12 * 256 + 128, 0),
@@ -79,5 +77,5 @@ fn ares_gas_damage_range_reaches_the_next_cell() {
         .damage_counter = 1;
     sim.session.set_binary_frame_for_test(1);
     super::system_ai::tick_particle_systems(&mut sim, &rules);
-    assert!(sim.entities().get(target).unwrap().health.current() < 1000);
+    assert!(sim.entities().health(target).unwrap().current() < 1000);
 }

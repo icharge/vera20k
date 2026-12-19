@@ -4,10 +4,8 @@ use super::*;
 use crate::map::{houses::HouseColorMap, lighting::CellLightGrid};
 use crate::render::sprite_atlas::SpriteAtlas;
 use crate::render::unit_atlas::{UnitAtlas, UnitSpriteEntry};
-use crate::render::voxel_image_cache::VoxelImageCache;
 use crate::sim::command::{Command, CommandEnvelope};
 use crate::sim::runtime::SimRuntime;
-use std::cell::RefCell;
 
 struct Patriot {
     runtime: SimRuntime,
@@ -75,9 +73,7 @@ impl Patriot {
             })
             .collect();
         let mut voxel = UnitAtlas::from_test_entries(entries);
-        voxel
-            .frame_counts
-            .insert(("NASAM".into(), VxlLayer::Turret, 0), 1);
+        voxel.set_test_frame_count("NASAM", VxlLayer::Turret, 0, 1);
         Some(Self {
             runtime,
             id,
@@ -102,7 +98,11 @@ impl Patriot {
     }
 
     fn complete(&mut self) {
-        while self.entity().building_up() || !self.entity().building_art.actually_placed() {
+        while self
+            .entity()
+            .building_up(self.runtime.simulation.entities().mission(self.id).unwrap())
+            || !self.entity().building_art.actually_placed()
+        {
             assert!(self.runtime.simulation.session().tick() < 100);
             self.step();
         }
@@ -111,8 +111,6 @@ impl Patriot {
 
     fn turret_drawn(&self) -> bool {
         let lighting = CellLightGrid::new();
-        let voxel_images = RefCell::new(VoxelImageCache::default());
-        let zshape_skips = std::cell::RefCell::default();
         let colors = HouseColorMap::default();
         let frame = crate::app::presentation::frame::PresentationFrame::capture(
             &self.runtime,
@@ -127,8 +125,6 @@ impl Patriot {
             atlas: Some(&self.shp),
             overlay_atlas: None,
             unit_atlas: Some(&self.voxel),
-            voxel_images: &voxel_images,
-            zshape_skips: &zshape_skips,
             depth_tested_images: None,
             camera: [-1000.0; 2],
             render_size: [5000; 2],
@@ -143,7 +139,6 @@ impl Patriot {
             lighting: &lighting,
             house_colors: &colors,
             building_zshape: None,
-            model_frame: None,
         };
         let order = NativeDisplayOrder::from_world(&self.runtime.simulation, None);
         let mut planned = PlannedObjects::default();
@@ -170,7 +165,14 @@ fn retail_patriot_turret_appears_on_the_last_buildup_frame() {
     assert_eq!(entity.building_body_state(), Some(0));
     assert!(!entity.building_art.actually_placed());
     assert_eq!(
-        entity.mission.queued().known(),
+        scene
+            .runtime
+            .simulation
+            .entities()
+            .mission(scene.id)
+            .unwrap()
+            .queued()
+            .known(),
         Some(crate::sim::mission::MissionType::Construction)
     );
     assert!(
@@ -194,16 +196,14 @@ fn retail_patriot_turret_appears_on_the_last_buildup_frame() {
     scene
         .runtime
         .simulation
-        .entity_mut_for_test(scene.id)
-        .unwrap()
-        .set_native_stage_value(last - 1);
+        .entities_mut_for_test()
+        .set_native_stage_value_for_test(scene.id, last - 1);
     assert!(!scene.turret_drawn(), "penultimate buildup frame");
     scene
         .runtime
         .simulation
-        .entity_mut_for_test(scene.id)
-        .unwrap()
-        .set_native_stage_value(last);
+        .entities_mut_for_test()
+        .set_native_stage_value_for_test(scene.id, last);
     assert!(scene.turret_drawn(), "last buildup frame");
     scene.complete();
 }
@@ -245,9 +245,8 @@ fn retail_patriot_sale_keeps_the_turret_at_stage_zero() {
             .runtime
             .simulation
             .entities()
-            .get(scene.id)
-            .unwrap()
-            .construction_stage_value(),
+            .construction_stage_value(scene.id)
+            .unwrap(),
         0
     );
     assert!(
@@ -258,9 +257,8 @@ fn retail_patriot_sale_keeps_the_turret_at_stage_zero() {
         .runtime
         .simulation
         .entities()
-        .get(scene.id)
+        .construction_stage_value(scene.id)
         .unwrap()
-        .construction_stage_value()
         == 0
     {
         assert!(scene.runtime.simulation.session().tick() < 140);

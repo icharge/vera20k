@@ -21,7 +21,8 @@ use crate::util::sha256::sha256_hex;
 const MAP_EXTENSIONS: [&str; 5] = ["mmx", "yro", "map", "mpr", "yrm"];
 pub(super) const CUSTOM_MAP_EXTENSIONS: &[&str] = &["map", "yrm", "mpr"];
 pub const MAX_TRANSFER_MAP_BYTES: usize = 8 * 1024 * 1024;
-mod cache;
+pub mod cache;
+pub use cache::OfficialRulesetCache;
 mod saved_path;
 pub use cache::CacheLease;
 
@@ -180,14 +181,7 @@ impl LoadedMapSource {
     }
 }
 
-/// VERA transfer identity is the exact consumed file, not the native [Digest]
-/// text (which can be absent or shared by different files).
-pub fn valid_source_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
+pub use crate::util::transfer_digest::valid_source_sha256;
 
 /// The scenario's name for a map a launch resolved to a rooted path beside its
 /// launch file (`-SPAWN`). That path names a temporary directory, and the name
@@ -596,11 +590,14 @@ fn decode_map(input: MapInput<'_>) -> Result<LoadedMap> {
 }
 
 fn decode_metadata(input: MapInput<'_>) -> Result<LoadedMapIni> {
+    // An encrypted map that does not open (no decoder, no key) is refused, not
+    // read as the empty map below.
+    let bytes = map_file::decrypted(input.bytes)?;
     Ok(LoadedMapIni {
         //695349 ignores INI.Load's boolean before ReadString. A malformed
         // physical file still supplies the reader default; it must not cause
         // a fallback to a different MIX payload.
-        ini: map_file::ini_from_file_bytes(input.bytes).unwrap_or_else(|_| IniFile::empty()),
+        ini: map_file::ini_from_file_bytes(bytes).unwrap_or_else(|_| IniFile::empty()),
         source: input.source,
     })
 }
@@ -625,9 +622,10 @@ fn expand_map_ini_with_options(
     assets: &AssetManager,
     strict: bool,
 ) -> Result<IniFile> {
-    if !(crate::rules::ares_switch::ares_way() || crate::rules::PHOBOS_ENABLED) {
-        return Ok(ini);
-    }
+    // A map expands the same directives every other INI does: Ares'
+    // `[#include]` in a game read the Ares way, Phobos' `[$Include]` and
+    // `$Inherits` from its own data in every build. A map with neither leaves
+    // the traversal on its first scan.
     let (expanded, _) = crate::rules::retail_sources::expand_ini_with_assets(
         assets,
         ini,
@@ -897,11 +895,13 @@ pub fn prepare_transfer_map_source(
         }),
         LoadedMapSource::Mix { logical_name, .. } => {
             let resolved = assets
-                .resolve_ref(logical_name)
+                .resolve_ref_bounded(logical_name, MAX_TRANSFER_MAP_BYTES)?
                 .ok_or_else(|| anyhow::anyhow!("selected map source disappeared"))?;
+            // A MIX entry is already plaintext. Only a loose file has its own sealed
+            // representation that can be sent without disclosing the map.
             anyhow::ensure!(
-                resolved.bytes.len() <= MAX_TRANSFER_MAP_BYTES,
-                "map exceeds transfer size limit"
+                !assets.from_encrypted_file(logical_name),
+                "a map inside an encrypted archive cannot be transferred"
             );
             Ok(TransferMapSource::Memory(resolved.bytes.to_vec()))
         }
@@ -949,13 +949,14 @@ pub enum TransferResource {
     Map,
     Seed,
     Preview,
+    Rules,
 }
 impl TransferResource {
     pub fn limit(self) -> usize {
-        if self == Self::Preview {
-            512 * 1024
-        } else {
-            MAX_TRANSFER_MAP_BYTES
+        match self {
+            Self::Preview => 512 * 1024,
+            Self::Rules => crate::rules::room_inis::MAX_ROOM_INI_BYTES,
+            Self::Map | Self::Seed => MAX_TRANSFER_MAP_BYTES,
         }
     }
     fn extension(self) -> &'static str {
@@ -963,6 +964,7 @@ impl TransferResource {
             Self::Map => "map",
             Self::Seed => "sed",
             Self::Preview => "pcx",
+            Self::Rules => "vri",
         }
     }
 }
@@ -983,6 +985,10 @@ fn include_expansion_will_run(ini: &IniFile) -> bool {
 }
 
 fn decode_transfer(bytes: &[u8], resource: TransferResource) -> Result<TransferContent> {
+    anyhow::ensure!(
+        resource != TransferResource::Rules,
+        "room rules are installed in memory"
+    );
     if resource == TransferResource::Preview {
         anyhow::ensure!(bytes.len() >= 128, "preview header missing");
         let width = u16::from_le_bytes([bytes[8], bytes[9]])
@@ -1072,19 +1078,10 @@ fn install_received_asset_with_limits(
     let path = cache.path(digest, resource)?;
     let already_cached = read_loose_map_input_bounded(&path, Some(resource.limit()))
         .is_ok_and(|previous| previous.bytes.as_ref() == bytes.as_slice());
-    cache.make_room(&path, if already_cached { 0 } else { length })?;
-    #[cfg(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown"))]
-    if !already_cached {
-        // Validation and cache reservation have completed. The browser VFS
-        // publishes the complete byte buffer in one synchronous replacement,
-        // then schedules the existing /saves persistence callback.
-        crate::util::file_system::write(&path, &bytes)?;
-    }
-    #[cfg(not(all(feature = "wasm-net", target_arch = "wasm32", target_os = "unknown")))]
-    if !already_cached {
-        crate::util::file_system::write_staged(cache.directory(), &bytes, |stage| {
-            std::fs::rename(stage, &path)
-        })?;
+    if already_cached {
+        cache.make_room(&path, 0)?;
+    } else {
+        cache.publish(&path, &bytes)?;
     }
     let source = LoadedMapSource::Loose {
         cache_lease: cache.pin(&path)?,
@@ -1115,6 +1112,92 @@ pub fn kept_map_file_name(host_file: &str) -> Result<String> {
         })
         .ok_or_else(|| anyhow::anyhow!("received map has no file name"))?;
     Ok(format!("{stem}.map"))
+}
+
+/// Pack files follow the existing top-level rows. Walk only inside the
+/// player's Maps directory, using the same relative name for discovery,
+/// lookup and reuse of identical downloads on every platform.
+pub(super) fn nested_map_entries(entries: &[PathBuf], higher: &[&Path]) -> Vec<(PathBuf, String)> {
+    use crate::util::case_insensitive_path::native_listing;
+    let mut files = Vec::new();
+    let mut pending = std::collections::VecDeque::new();
+    for path in entries {
+        if let Some((name, true)) = pack_member(path, "") {
+            pending.push_back((path.clone(), name));
+        }
+    }
+    while let Some((dir, prefix)) = pending.pop_front() {
+        let paths = match native_listing(&dir) {
+            Ok(paths) => paths,
+            Err(error) => {
+                log::warn!("Could not list {}: {error}", dir.display());
+                continue;
+            }
+        };
+        let Some(shadowed) = pack_overrides(higher, &prefix) else {
+            continue;
+        };
+        for path in paths {
+            let Some((name, directory)) = pack_member(&path, &prefix) else {
+                continue;
+            };
+            if directory {
+                pending.push_back((path, name));
+            } else if is_custom_map_name(&path) && !shadowed.contains(&name.to_ascii_lowercase()) {
+                files.push((path, name));
+            }
+        }
+    }
+    files
+}
+
+/// Return a portable relative name and whether to descend into this entry.
+/// In particular, never follow a directory symlink or a Windows junction.
+fn pack_member(path: &Path, prefix: &str) -> Option<(String, bool)> {
+    use crate::util::file_system as fs;
+    let leaf = path.file_name()?.to_str()?;
+    if leaf.starts_with('.') || leaf.contains('\\') {
+        return None;
+    }
+    #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+    let meta = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| !fs::is_link(m))?;
+    #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_dir() && (prefix.is_empty() || !meta.is_file()) {
+        return None;
+    }
+    let name = if prefix.is_empty() {
+        leaf.to_owned()
+    } else {
+        format!("{prefix}/{leaf}")
+    };
+    is_logical_name(&name).then_some((name, meta.is_dir()))
+}
+
+/// Lookup checks the same relative name (then appended map extensions)
+/// under the mod and game roots before trying the player's Maps folder.
+fn pack_overrides(higher: &[&Path], prefix: &str) -> Option<HashSet<String>> {
+    let mut names = HashSet::new();
+    for root in higher {
+        let dir = root.join(prefix);
+        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| crate::util::file_system::is_link(&m)) {
+            return None;
+        }
+        for path in crate::util::case_insensitive_path::native_listing(&dir).unwrap_or_default() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                names.insert(format!("{prefix}/{name}").to_ascii_lowercase());
+            }
+            if is_loose_map_name(&path)
+                && let Some(stem) = path.file_stem().and_then(|n| n.to_str())
+            {
+                names.insert(format!("{prefix}/{stem}").to_ascii_lowercase());
+            }
+        }
+    }
+    Some(names)
 }
 
 /// File types that can hold an ordinary custom map in VERA's Maps folder.
@@ -1165,22 +1248,34 @@ pub struct KeptMapFiles {
 }
 
 struct MapCopy {
+    name: String,
     path: PathBuf,
     digest: std::cell::OnceCell<Option<String>>,
 }
 
 impl KeptMapFiles {
+    /// The last folder is the writable Maps tree. Earlier roots are flat.
     pub fn scan(folders: &[&Path]) -> Self {
         let mut files = Self::default();
-        for folder in folders {
+        let Some((_, higher)) = folders.split_last() else {
+            return files;
+        };
+        for (i, folder) in folders.iter().enumerate() {
             let mut stems = Vec::new();
-            for path in
-                crate::util::case_insensitive_path::native_listing(folder).unwrap_or_default()
-            {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                if is_loose_map_name(&path)
+            let paths =
+                crate::util::case_insensitive_path::native_listing(folder).unwrap_or_default();
+            let packs = if i == higher.len() {
+                nested_map_entries(&paths, higher)
+            } else {
+                Vec::new()
+            };
+            let flat = paths.into_iter().filter_map(|path| {
+                let name = path.file_name()?.to_str()?.to_owned();
+                Some((path, name))
+            });
+            for (path, name) in flat.chain(packs) {
+                if !name.contains('/')
+                    && is_loose_map_name(&path)
                     && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 {
                     stems.push(stem.to_lowercase());
@@ -1188,7 +1283,7 @@ impl KeptMapFiles {
                 if files.names.insert(name.to_lowercase())
                     && is_custom_map_name(&path)
                     && !name.contains('\\')
-                    && kept_map_file_name(name).is_ok()
+                    && kept_map_file_name(&name).is_ok()
                     && let Ok(meta) = crate::util::file_system::metadata(&path)
                     && meta.is_file()
                 {
@@ -1198,6 +1293,7 @@ impl KeptMapFiles {
                         .or_default()
                         .push(MapCopy {
                             path,
+                            name,
                             digest: std::cell::OnceCell::new(),
                         });
                 }
@@ -1229,7 +1325,7 @@ impl KeptMapFiles {
             }
             Some(KeptMap {
                 path: copy.path.clone(),
-                name: copy.path.file_name()?.to_str()?.to_owned(),
+                name: copy.name.clone(),
             })
         })
     }
@@ -1372,38 +1468,9 @@ pub fn try_load_mmx(ra2_dir: &Path, names: &[&str]) -> Result<LoadedMap> {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use super::*;
-    use crate::assets::mix_hash::mix_hash;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-    pub struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        pub fn new(label: &str) -> Self {
-            let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "vera20k-map-source-{label}-{}-{sequence}",
-                std::process::id()
-            ));
-            std::fs::create_dir(&path).expect("create test directory");
-            Self(path)
-        }
-
-        pub fn path(&self) -> &Path {
-            &self.0
-        }
-
-        pub fn write(&self, name: &str, bytes: &[u8]) {
-            std::fs::write(self.0.join(name), bytes).expect("write test file");
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    /// A fresh temporary directory, in `util::test_fixture`.
+    pub use crate::util::test_fixture::TestDirectory;
 
     /// [`install_received_asset`] for an authored map, with its INI.
     pub fn install_received_map(
@@ -1422,43 +1489,27 @@ pub mod test_support {
         Ok(LoadedMapIni { source, ini })
     }
 
-    pub fn make_new_format_mix_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let body_size: usize = entries.iter().map(|(_, body)| body.len()).sum();
-        let mut data = Vec::new();
-        data.extend_from_slice(&0u16.to_le_bytes());
-        data.extend_from_slice(&0u16.to_le_bytes());
-        data.extend_from_slice(
-            &u16::try_from(entries.len())
-                .expect("test MIX entry count")
-                .to_le_bytes(),
-        );
-        data.extend_from_slice(
-            &u32::try_from(body_size)
-                .expect("test MIX body size")
-                .to_le_bytes(),
-        );
-
-        let mut offset = 0u32;
-        for (name, body) in entries {
-            data.extend_from_slice(&mix_hash(name).to_le_bytes());
-            data.extend_from_slice(&offset.to_le_bytes());
-            data.extend_from_slice(
-                &u32::try_from(body.len())
-                    .expect("test MIX entry size")
-                    .to_le_bytes(),
-            );
-            offset += u32::try_from(body.len()).expect("test MIX entry offset");
-        }
-        for (_, body) in entries {
-            data.extend_from_slice(body);
-        }
-        data
-    }
+    /// A new-format MIX with these entries, in `assets::mix_archive`.
+    pub use crate::assets::mix_archive::test_support::make_new_format_mix_bytes;
 }
 
 #[cfg(all(test, tests_map))]
 mod tests {
     use super::test_support::{TestDirectory, make_new_format_mix_bytes};
+
+    #[cfg(all(unix, not(target_os = "horizon")))]
+    #[test]
+    fn map_readers_reject_symlinks_for_regular_files() {
+        let dir = TestDirectory::new("regular-file");
+        dir.write("real.map", b"map");
+        let file = dir.path().join("real.map");
+        let link = dir.path().join("link.map");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(super::cache::open_regular(&file, false, false).is_ok());
+        assert!(crate::util::file_system::regular_file(&file).is_ok());
+        assert!(super::cache::open_regular(&link, false, false).is_err());
+        assert!(crate::util::file_system::regular_file(&link).is_err());
+    }
 
     #[test]
     fn replay_finds_recorded_bytes_behind_a_mods_same_named_map() {
@@ -1557,6 +1608,28 @@ mod tests {
         "889a91e6c8652968c930f40cfe998f2c0f4152d3f4b10b6af1a8c8e9a7c6e814";
 
     #[test]
+    fn nested_map_lookup_loads_and_reuses_the_selected_pack_copy() {
+        let game = TestDirectory::new("pack-game");
+        let maps = TestDirectory::new("pack-maps");
+        let name = "Pack A/雪/Arena.YRM";
+        std::fs::create_dir_all(maps.path().join("Pack A/雪")).unwrap();
+        maps.write("Arena.YRM", b"unrelated root copy");
+        maps.write(name, SOURCE_TEST_MAP);
+
+        let path = local_map_path_in(None, game.path(), Some(maps.path()), name).unwrap();
+        let loaded = decode_map(read_loose_map_input(&path).unwrap()).unwrap();
+        assert_eq!(
+            loaded.source.physical_identity(),
+            Some((SOURCE_TEST_MAP.len(), SOURCE_TEST_MAP_SHA256))
+        );
+        let kept =
+            keep_received_map(maps.path(), game.path(), "renamed.map", SOURCE_TEST_MAP).unwrap();
+        assert_eq!(kept.name, name);
+        assert_eq!(kept.path, path);
+        assert!(!maps.path().join("renamed.map").exists());
+    }
+
+    #[test]
     fn transferred_named_retail_wrappers_keep_description_alignment_and_checksum() {
         let Some((_, assets)) = crate::rules::retail_ini_fixture::retail_assets() else {
             return;
@@ -1639,6 +1712,68 @@ mod tests {
                 validate_network_map_content(&loaded.ini, false).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_loose_map_expands_phobos_directives_in_every_build() {
+        // A map's `[$Include]` and `$Inherits=` are data: they expand in a
+        // stock-way read and on every build, like the rules' own directives.
+        for ares_way in [false, true] {
+            let _ares = crate::rules::ares_switch::read_ares_way(ares_way);
+            let root = TestDirectory::new("map-phobos-directives");
+            let mut bytes = SOURCE_TEST_MAP.to_vec();
+            bytes.extend_from_slice(
+                b"\n[$Include]\n0=child.ini\n\
+                  [Child]\n$Inherits=Base\nOwn=map\n\
+                  [Base]\nInherited=parent\n",
+            );
+            root.write("Shared.map", &bytes);
+            root.write("child.ini", b"[Included]\nValue=child\n");
+            let assets = AssetManager::from_loose_root_for_test(root.path());
+            let ini = read_effective_loose_map_ini(&root.path().join("Shared.map"), &assets)
+                .expect("a loose map with directives");
+            let read = |section: &str, key: &str| {
+                ini.section(section)
+                    .and_then(|section| section.read_name(key, usize::MAX))
+                    .map(str::to_owned)
+            };
+            assert_eq!(read("Included", "Value").as_deref(), Some("child"));
+            assert_eq!(read("Child", "Inherited").as_deref(), Some("parent"));
+            assert_eq!(read("Child", "Own").as_deref(), Some("map"));
+        }
+    }
+
+    #[test]
+    fn an_encrypted_map_that_does_not_open_is_refused_not_read_empty() {
+        use crate::util::content_crypt::testing::{install_xor, seal};
+        install_xor();
+        let root = TestDirectory::new("encrypted-map");
+        let sealed = seal(b"[Basic]\nName=Sealed\n", 16, 9);
+        let mut damaged = sealed.clone();
+        *damaged.last_mut().unwrap() = b'x'; // the last block's tag
+        root.write("sealed.map", &sealed);
+        root.write("damaged.map", &damaged);
+        let assets = AssetManager::from_loose_root_for_test(root.path());
+        let read = load_network_map_ini(root.path(), "sealed.map", &assets).unwrap();
+        assert_eq!(read.ini.section("Basic").and_then(|basic| basic.get_for_test("Name")), Some("Sealed"));
+        assert!(load_network_map_ini(root.path(), "damaged.map", &assets).is_err());
+        let upload = prepare_transfer_map_source(&read.source, &assets).unwrap();
+        assert_eq!(upload.read(&sha256_hex(&sealed), sealed.len()).unwrap(), sealed);
+    }
+
+    #[test]
+    fn encrypted_archive_maps_are_playable_but_never_uploaded_as_plaintext() {
+        use crate::util::content_crypt::testing::{install_xor, seal};
+        install_xor();
+        let directory = TestDirectory::new("sealed-mix-source");
+        let archive = make_new_format_mix_bytes(&[("Hidden.MAP", SOURCE_TEST_MAP)]);
+        directory.write("protected.mix", &seal(&archive, 128, 9));
+        let mut assets = AssetManager::from_loose_root_for_test(directory.path());
+        assets.load_all_disk_mixes().unwrap();
+        let loaded = load_map_by_name_or_path_with_assets(directory.path(), "Hidden.MAP", &assets)
+            .expect("play the encrypted map locally");
+        assert!(matches!(&loaded.source, LoadedMapSource::Mix { .. }));
+        assert!(prepare_transfer_map_source(&loaded.source, &assets).is_err());
     }
 
     #[test]
@@ -1730,5 +1865,7 @@ mod tests {
             }
         );
         assert_ne!(sha256_hex(&archive), SOURCE_TEST_MAP_SHA256);
+        let upload = prepare_transfer_map_source(&loaded.source, &assets).unwrap();
+        assert_eq!(upload.read(SOURCE_TEST_MAP_SHA256, SOURCE_TEST_MAP.len()).unwrap(), SOURCE_TEST_MAP);
     }
 }

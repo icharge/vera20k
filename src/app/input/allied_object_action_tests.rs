@@ -66,11 +66,8 @@ fn object_pair(rules: &RuleSet, actor_kind: &str, relation: &str) -> (Simulation
         )
         .unwrap();
     sim.fog_mut_for_test().reveal_all_for_owner(owner);
-    sim.entity_mut_for_test(actor)
-        .unwrap()
-        .seldom
-        .selection
-        .set_selected_for_test(true);
+    sim.entities_mut_for_test()
+        .set_selected_for_test(actor, true);
     (sim, actor, target)
 }
 
@@ -250,7 +247,8 @@ fn allied_object_ivan_bomb_refusal_matches_native_consumer() {
         assert_eq!(
             ivan_bomb_refused(
                 entity,
-                sim.interner().object_type(entity.type_ref(), &battle.rules)
+                sim.interner().object_type(entity.type_ref(), &battle.rules),
+                sim.has_bomb(target)
             ),
             row["output"]["action"] == 54,
             "{}",

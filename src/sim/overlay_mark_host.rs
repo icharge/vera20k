@@ -17,7 +17,7 @@ use crate::map::overlay_mark::{OverlayCellAnim, OverlayMarkHost};
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid};
 use crate::rules::locomotor_type::{MovementZone, SpeedType};
-use crate::rules::overlay_types::OverlayTypeRegistry;
+use crate::rules::overlay_types::{OverlayId, OverlayTypeRegistry};
 use crate::rules::ruleset::RuleSet;
 use crate::sim::anim_class::AnimStore;
 use crate::sim::anim_class::spawn_anim_at_world_with_constructor;
@@ -41,7 +41,6 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
@@ -96,7 +95,6 @@ pub(crate) struct SimulationMarkHost<'a> {
     sounds: &'a mut FrameChannel<SimSoundEvent>,
     lighting_sources: &'a mut LightingSources,
     projectiles: &'a mut ProjectileStore,
-    waves: &'a mut WaveStore,
     houses: &'a Houses,
     map: &'a mut WorldMap,
     dirty_cells: &'a mut DirtyCells,
@@ -126,7 +124,6 @@ impl<'a> SimulationMarkHost<'a> {
         sounds: &'a mut FrameChannel<SimSoundEvent>,
         lighting_sources: &'a mut LightingSources,
         projectiles: &'a mut ProjectileStore,
-        waves: &'a mut WaveStore,
         houses: &'a Houses,
         map: &'a mut WorldMap,
         dirty_cells: &'a mut DirtyCells,
@@ -139,24 +136,23 @@ impl<'a> SimulationMarkHost<'a> {
             playfield_bounds,
             playfield_size_height,
             object_placement_scope_depth,
-            substrate: &mut *substrate,
-            interner: &mut *interner,
-            terrain_objects: &mut *terrain_objects,
+            substrate,
+            interner,
+            terrain_objects,
             ore_growth_config,
-            ore_growth_state: &mut *ore_growth_state,
+            ore_growth_state,
             session,
             debug_tools,
-            rng: &mut *rng,
-            native_unique_ids_slot: &mut *native_unique_ids_slot,
-            lifecycle_test_events: &mut *lifecycle_test_events,
-            sounds: &mut *sounds,
-            lighting_sources: &mut *lighting_sources,
-            projectiles: &mut *projectiles,
-            waves: &mut *waves,
+            rng,
+            native_unique_ids_slot,
+            lifecycle_test_events,
+            sounds,
+            lighting_sources,
+            projectiles,
             houses,
-            map: &mut *map,
-            dirty_cells: &mut *dirty_cells,
-            alpha_shapes: &mut *alpha_shapes,
+            map,
+            dirty_cells,
+            alpha_shapes,
             rules,
             registry,
             recalc,
@@ -192,6 +188,7 @@ impl<'a> SimulationMarkHost<'a> {
     ) -> Option<R> {
         let playfield_bounds = self.playfield_bounds;
         let mut host = SimulationWallRuntimeHost {
+            buildings: self.substrate.wall_buildings(self.interner, self.rules),
             dirty_cells: &mut *self.dirty_cells,
             zone_grid: &mut self.map.zone_grid,
             path_grid: &mut self.map.path_grid,
@@ -272,7 +269,7 @@ impl OverlayMarkHost for SimulationMarkHost<'_> {
     fn write_identity(
         &mut self,
         cell: NativeCellIdentity,
-        overlay_id: u8,
+        overlay_id: OverlayId,
     ) -> Result<(), RuntimeOverlayError> {
         match self.real_coord(cell) {
             Some((x, y)) => {
@@ -410,16 +407,11 @@ impl OverlayMarkHost for SimulationMarkHost<'_> {
     }
 
     fn wall_cleanup(&mut self, anchor: NativeCellIdentity) -> Result<(), RuntimeOverlayError> {
-        let (x, y) = self.coord(anchor);
         let registry = self.registry;
         self.with_wall_host(|grid, terrain, host| {
-            crate::sim::overlay_grid::refresh_wall_connectivity_after_placement_with_host(
-                grid,
-                registry,
-                Some(terrain),
-                x as u16,
-                y as u16,
-                Some(host as &mut dyn crate::sim::overlay_grid::WallDamageTransactionHost),
+            let target = crate::sim::overlay_grid::WallPointerTarget::from_cell(terrain, anchor);
+            crate::sim::overlay_grid::refresh_wall_connections(
+                grid, registry, terrain, target, host,
             );
         });
         Ok(())
@@ -472,7 +464,6 @@ impl OverlayMarkHost for SimulationMarkHost<'_> {
             &mut *self.lifecycle_test_events,
             &mut *self.sounds,
             &mut *self.projectiles,
-            &mut *self.waves,
             &mut self.map.resolved_terrain,
             &self.map.shared_cell_dummy,
             &mut self.map.overlay_grid,
@@ -483,6 +474,7 @@ impl OverlayMarkHost for SimulationMarkHost<'_> {
             request,
             ground,
             AnimConstructorInput::Runtime,
+            Some(self.houses),
         )?)
     }
 
@@ -637,7 +629,6 @@ impl Simulation {
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
             &mut self.projectiles,
-            &mut self.waves,
             &mut self.map.resolved_terrain,
             &self.map.shared_cell_dummy,
             &mut self.map.overlay_grid,
@@ -648,6 +639,7 @@ impl Simulation {
             request,
             ground,
             constructor,
+            Some(&self.houses),
         )
     }
 }
@@ -670,7 +662,6 @@ pub(crate) fn construct_overlay_cell_anim(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<crate::sim::overlay_grid::OverlayGrid>,
@@ -681,6 +672,7 @@ pub(crate) fn construct_overlay_cell_anim(
     request: OverlayCellAnim<'_>,
     ground: OverlayCellAnimGround,
     constructor: AnimConstructorInput,
+    houses: Option<&Houses>,
 ) -> Result<OverlayCellAnimHandle, AnimSpawnError> {
     let [x, y] = request.anim_xy;
     let ground_z = ground.z;
@@ -711,7 +703,6 @@ pub(crate) fn construct_overlay_cell_anim(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -722,6 +713,7 @@ pub(crate) fn construct_overlay_cell_anim(
         descriptor,
         AnimWorldCoord { x, y, z: ground_z },
         constructor,
+        houses,
     )?;
     Ok(OverlayCellAnimHandle {
         id: anim_id,
@@ -758,12 +750,12 @@ pub(crate) fn tint_overlay_cell_anim(
 impl Simulation {
     /// The Mark body alone at a cell's center, outside any constructor or
     /// Unlimbo: fixtures that stamp an Overlay through the production owner.
-    pub(crate) fn mark_overlay_for_test(
+    pub fn mark_overlay_for_test(
         &mut self,
         rules: &RuleSet,
         registry: &OverlayTypeRegistry,
         cell: (u16, u16),
-        overlay_id: u8,
+        overlay_id: OverlayId,
     ) -> crate::map::overlay_mark::OverlayMarkOutcome {
         use crate::map::overlay_mark::{MarkCrateImages, OverlayMarkRequest, mark_overlay};
         let request = OverlayMarkRequest {
@@ -799,7 +791,6 @@ impl Simulation {
                 &mut self.sound_events,
                 &mut self.lighting_sources,
                 &mut self.projectiles,
-                &mut self.waves,
                 &self.houses,
                 &mut self.map,
                 &mut self.dirty_cells,

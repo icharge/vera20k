@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+use crate::assets::shp_file::ShpFile;
 use crate::rules::flh::Flh;
 use crate::rules::ini_parser::{IniFile, IniSection};
 use crate::rules::native_processing::anim_type_runtime_keys;
@@ -242,6 +243,12 @@ pub fn art_native_crc(art: &IniFile) -> u32 {
     art.native_crc_without(VERA_ART_KEYS)
 }
 
+/// Phobos `OccupierMuzzleFlashes` grows with a building's
+/// `MaxNumberOccupants`. The stock art type holds ten; VERA reads this many so
+/// a Phobos building can address its higher slots. An authored count above
+/// this keeps the last readable slot set.
+pub const MUZZLE_FLASH_SLOTS: usize = 64;
+
 /// Per-object art configuration parsed from an art.ini section.
 #[derive(Debug, Clone)]
 pub struct ArtEntry {
@@ -253,7 +260,7 @@ pub struct ArtEntry {
     /// VERA-only, experimental: `PictureSize=`, with or without `Picture=`:
     /// also the canvas of the interface picture this section is named for
     /// ([`ArtRegistry::picture_size`]).
-    pub(crate) picture_size: Option<[i32; 2]>,
+    pub picture_size: Option<[i32; 2]>,
     /// VERA-only, experimental: `Model=` and `ModelSize=`.
     pub model: Option<ModelDecl>,
     /// Sidebar cameo/image override from `Cameo=`.
@@ -262,19 +269,19 @@ pub struct ArtEntry {
     pub alt_cameo: Option<String>,
     /// Ares 3.0 TechnoType art read1003E81F..1003E856, from ImageFile. Read
     /// in every Rules mode; only Ares' sidebar draws it.
-    pub(crate) cameo_pcx: Option<String>,
-    pub(crate) alt_cameo_pcx: Option<String>,
+    pub cameo_pcx: Option<String>,
+    pub alt_cameo_pcx: Option<String>,
     /// VERA-only, experimental (`docs/en/picture-model-art.md`): `CameoPicture=`
     /// and `AltCameoPicture=`, PNG cameos drawn in place of the SHP or PCX
     /// ones.
-    pub(crate) cameo_picture: Option<String>,
-    pub(crate) alt_cameo_picture: Option<String>,
+    pub cameo_picture: Option<String>,
+    pub alt_cameo_picture: Option<String>,
     /// Ares TechnoTypeExt+0x11C `CameoPalette` (CustomPalette, read from
     /// ImageFile by 1003DFB0 after InitialPayload.Nums): the palette file a
     /// nonempty read names, `~~~` standing for the theater extension.
     /// StripClass_Draw_Main (Ares.dll 1005E390, hook 0x6A9A2A) draws the SHP
     /// cameo with it when it loads, else CAMEO.PAL.
-    pub(crate) cameo_palette: Option<String>,
+    pub cameo_palette: Option<String>,
     /// Replace 2nd char of filename with theater-specific letter.
     pub new_theater: bool,
     /// Use theater file extension (e.g., `.tem`) instead of `.shp`.
@@ -293,8 +300,9 @@ pub struct ArtEntry {
     pub frame_height: u16,
     /// Render as VXL+HVA model (true) or SHP sprite (false).
     pub voxel: bool,
-    /// Optional voxel turret/barrel forward/backward alignment tweak.
-    pub turret_offset: i32,
+    /// Optional voxel turret/barrel alignment offset. Phobos reads the ART
+    /// key as a partial three-axis coordinate; stock games use X only.
+    pub turret_offset: [i32; 3],
     /// Extra Y pixel offset for sprite rendering.
     pub y_draw_offset: i32,
     /// Extra X pixel offset for sprite rendering.
@@ -343,8 +351,34 @@ pub struct ArtEntry {
     pub primary_fire_dual_offset: bool,
     /// Building fire is held behind the SpecialAnim before weapon emission.
     pub is_anim_delayed_fire: bool,
+    /// Phobos `IsAnimDelayedBurst=` (BuildingType ART, default true): a
+    /// building's later burst shots skip the `IsAnimDelayedFire=` charge and
+    /// fire immediately. Native `BuildingClass::Mission_Attack_AnimDelayedFire`
+    /// hook `0x0044B630` reads the current burst index and jumps to `FireAt`
+    /// (`0x0044B6C4`) for every shot after the first when this is false.
+    pub is_anim_delayed_burst: bool,
     /// BuildingType+16A8, ART ReadBool461169, constructor45E0BA false.
     pub silo_damage: bool,
+    /// Phobos `Refinery.UseNormalActiveAnim=` (BuildingType ART, default
+    /// false): a refinery with it fills the ordinary `IdleAnim`/`ActiveAnim`
+    /// slots at opening and keeps them as storage changes, instead of showing
+    /// one storage-tier active anim. Read by
+    /// `BuildingTypeExt::LoadFromINIFile`; consumed by the hooks at
+    /// `0x445FE4` and `0x450DAA` (`src/Ext/Building/Hooks.Refinery.cpp`).
+    pub refinery_use_normal_active_anim: bool,
+    /// Phobos `AircraftDockingDir.DefaultToPoseDir=` (BuildingType ART): an
+    /// optional per-building override of the global `[AudioVisual]` switch.
+    /// `None` inherits the rules INI value; `Some(false)` makes an aircraft
+    /// with no explicit docking direction use the building's current facing.
+    pub phobos_aircraft_docking_dir_default_to_pose_dir: Option<bool>,
+    /// Phobos `ZShapePointMove.OnBuildup=` (BuildingType ART, default false):
+    /// keep the `ZShapePointMove` origin during the Construction and Selling
+    /// buildups, which the original skips at `0x0043D712` after the mission
+    /// compares at `0x0043D6E5`. Read by
+    /// `BuildingTypeExt::LoadFromINIFile`; consumed by the hook at
+    /// `0x43D6E5` (`src/Ext/Building/Hooks.cpp`, Apply `0x43D6EF`). The draw
+    /// owner reads it only when `RuleSet::phobos()` is on.
+    pub z_shape_point_move_on_buildup: bool,
     /// Signed number of Building AI visits used by the delayed-fire latch.
     pub delayed_fire_delay: i32,
     /// SHP vehicle: walk animation frame count per facing (from `WalkFrames=`).
@@ -389,8 +423,8 @@ pub struct ArtEntry {
     /// search (`0x0073ED25..0x0073ED3B`). GAREFN/NAREFN: `4,1`.
     pub queueing_cell: [i32; 2],
     /// `DockingOffset%d` pads by slot index, up to the last one present in
-    /// this art.ini section (at most 8; retail uses up to 4); an absent slot
-    /// before it is a zero pad. The art→rules merge in
+    /// the ART section, within the contact limit. An absent slot before
+    /// it is a zero pad. The art→rules merge in
     /// [`crate::rules::ruleset`] is what applies `NumberOfDocks`-aware sizing —
     /// see `ObjectType::pads` for the merged shape.
     pub pads: Vec<crate::rules::object_type::DockPad>,
@@ -435,6 +469,39 @@ pub struct ArtEntry {
     /// name is [`AnimTypeRuntimeConfig::double_thick`]. A warping building of
     /// such a type draws at 75% translucency, not 50%.
     pub building_double_thick: bool,
+    /// Phobos `TurretShadow=` (TechnoType ART, default inherits
+    /// `[AudioVisual] DrawTurretShadow`): the type also draws a stencil
+    /// shadow of its turret and barrel.
+    pub phobos_turret_shadow: Option<bool>,
+    /// Phobos `ShadowIndices=` (TechnoType ART): the VXL section indices whose
+    /// stencils make up the body shadow. Empty keeps the stock single
+    /// `ShadowIndex=` section.
+    pub phobos_shadow_indices: Vec<i32>,
+    /// Phobos `ShadowIndex.Frame=` (TechnoType ART, default 0): the HVA frame
+    /// the `ShadowIndex=` section's stencil samples.
+    pub phobos_shadow_index_frame: i32,
+    /// Phobos `ShadowIndices.Frame=` (TechnoType ART): the HVA frame per
+    /// `ShadowIndices=` entry, in order. A missing entry, or -1, samples the
+    /// frame the shadow is drawn for: the body's on an aircraft, and frame
+    /// zero on a unit, whose stencil the native draw always sampled at zero.
+    pub phobos_shadow_indices_frames: Vec<i32>,
+    /// Phobos `ShadowSizeCharacteristicHeight=` (TechnoType ART): the flight
+    /// height `[AudioVisual] HeightShadowScaling` divides by, in place of the
+    /// type's own `JumpjetHeight=`/`FlightLevel=`.
+    pub phobos_shadow_size_characteristic_height: Option<i32>,
+}
+
+impl ArtEntry {
+    /// `TurretOffset` in the space the active game uses. Phobos reads the ART
+    /// key as a three-axis coordinate; stock gamemd keeps its original X
+    /// scalar, so a stock game ignores authored Y and Z.
+    pub fn effective_turret_offset(&self, phobos: bool) -> [i32; 3] {
+        if phobos {
+            self.turret_offset
+        } else {
+            [self.turret_offset[0], 0, 0]
+        }
+    }
 }
 
 /// One native building-damage-fire art offset.
@@ -472,6 +539,78 @@ pub struct BuildingAnimVariantConfig {
     pub ping_pong: bool,
 }
 
+/// One `Translucency.KeyframeN=` entry as Phobos `KeyframeDataEntry` stores it:
+/// the percentage is kept as raw `f64` bits so [`AnimTypeRuntimeConfig`] keeps
+/// its `Eq`/manual `Hash` shape, and the value is already mapped through
+/// `TranslucencyLevel`'s 0/25/50/75 operator (other integers become 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PhobosTranslucencyKeyframe {
+    percentage_bits: u64,
+    level: u8,
+}
+
+impl PhobosTranslucencyKeyframe {
+    pub fn percentage(self) -> f64 {
+        f64::from_bits(self.percentage_bits)
+    }
+
+    pub const fn level(self) -> u8 {
+        self.level
+    }
+}
+
+/// One authored keyframe before Phobos `animLength` (the AnimType End) is
+/// known. `Absolute` is a frame index against End; an ART section that omits
+/// `End=` only learns its End when the SHP header binds, so the raw inputs
+/// stay here and [`PhobosTranslucencyAnimation::resolve_absolute`] rebuilds
+/// the active percentages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PhobosTranslucencyKeyframeSource {
+    percentage_bits: Option<u64>,
+    absolute: Option<i32>,
+    value: i32,
+}
+
+/// A Phobos `Animatable<TranslucencyLevel>` keyframe curve:
+/// `Translucency.KeyframeN.{Percentage,Absolute,Value}`,
+/// `Translucency.Keyframe.ResetValues` and `Translucency.Interpolation`.
+/// `base` is `Some(level)` when the plain base key was parsed (only stored for
+/// `Translucency.Cloaked`, whose `HasValues()` distinguishes an absent base
+/// from an explicit zero); the ordinary `Translucency=` base comes from the
+/// stock [`AnimTypeRuntimeConfig::translucency`] field.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct PhobosTranslucencyAnimation {
+    keyframes: Vec<PhobosTranslucencyKeyframe>,
+    interpolation_linear: bool,
+    base: Option<u8>,
+    sources: Vec<PhobosTranslucencyKeyframeSource>,
+}
+
+impl PhobosTranslucencyAnimation {
+    pub fn keyframes(&self) -> &[PhobosTranslucencyKeyframe] {
+        &self.keyframes
+    }
+
+    /// Rebuild the active percentages after the bound AnimType End changes.
+    fn resolve_absolute(&mut self, absolute_length: i32) {
+        self.keyframes = resolve_phobos_translucency_keyframes(&self.sources, absolute_length);
+    }
+
+    pub const fn interpolation_linear(&self) -> bool {
+        self.interpolation_linear
+    }
+
+    pub const fn base(&self) -> Option<u8> {
+        self.base
+    }
+
+    /// Phobos `Animatable::HasValues()`: any keyframe, or a base value that was
+    /// parsed.
+    pub fn has_values(&self) -> bool {
+        !self.keyframes.is_empty() || self.base.is_some()
+    }
+}
+
 /// Native-like metadata used by app-side `AnimClass` runtime slices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnimTypeRuntimeConfig {
@@ -482,10 +621,10 @@ pub struct AnimTypeRuntimeConfig {
     /// ObjectType::ReadINI @ 0x005F933B reads Image from the exact AnimType
     /// section with a 25-byte buffer and the constructor's type ID default.
     /// Keep this animation value separate from generic object-art resolution.
-    image: String,
+    pub image: String,
     /// Inherited ObjectType::ReadINI AlphaImage value (`+0x213`, 25 bytes),
     /// distinct from Image and present only for a type whose ART body was read.
-    pub(crate) alpha_image: String,
+    pub alpha_image: String,
     pub start: i32,
     pub loop_start: i32,
     pub loop_end: i32,
@@ -496,8 +635,8 @@ pub struct AnimTypeRuntimeConfig {
     pub explicit_loop_end: Option<i32>,
     /// Signed SHP frame count read from header offset +6 during asset binding.
     pub raw_shp_frame_count: Option<i32>,
-    /// Resolver427C62's raw-count/2; InitTheater427940 can replace Shape
-    /// without replacing this numeric value. None precedes asset binding.
+    /// YR resolver427C62's raw-count/2, or the largest frame when bound by
+    /// RA2's named constructor. InitTheater can later replace just the image.
     pub middle_frame: Option<i32>,
     /// Signed SHP height read from header offset +4 during asset binding:
     /// `MOVSX [image+4]`, as `LightningStorm::CreateCloudBolt` reads its first
@@ -512,7 +651,7 @@ pub struct AnimTypeRuntimeConfig {
     /// Phobos `AnimTypeExt::HideIfNoOre_Threshold` (`src/Ext/AnimType/Body.h`,
     /// read as a `Valueable<int>` with constructor default 0): the smallest
     /// contained tiberium value at which a `HideIfNoOre=` anim still draws.
-    #[cfg(feature = "phobos")]
+    /// Read in every build; only a game with Phobos on uses it.
     pub hide_if_no_ore_threshold: i32,
     /// Fixed ARTMD `IsAnimatedTiberium=`, AnimType+0x360: constructor427530
     /// defaults false; ReadINI427D00 retains the prior bool on absent input.
@@ -532,26 +671,39 @@ pub struct AnimTypeRuntimeConfig {
     pub make_infantry: i32,
     /// Phobos `AnimTypeExt::MakeInfantryOwner` (`OwnerHouseKind`, default
     /// `Victim`): the House a `MakeInfantry=` animation takes.
-    #[cfg(feature = "phobos")]
-    pub(crate) phobos_make_infantry_owner: crate::rules::ares_warhead::HouseSelector,
+    pub phobos_make_infantry_owner: crate::rules::ares_warhead::HouseSelector,
     /// Ares AnimTypeExt+8 `MakeInfantryOwner` (Valueable<OwnerHouseKind>,
     /// constructor Invoker; LoadFromINI 1000A4B0), the House
     /// AnimTypeExt::SetMakeInfOwner (1000A5F0) gives the anim.
-    pub(crate) ares_make_infantry_owner: crate::rules::ares_warhead::HouseSelector,
+    pub ares_make_infantry_owner: crate::rules::ares_warhead::HouseSelector,
     /// Ares AnimTypeExt+0xC `CustomPalette` (CustomPalette, Temperate
     /// mode): the palette file a nonempty read names, `~~~` standing for
     /// the theater extension (`CustomPalette::LoadFromINI`, 1000A4B0 after
     /// MakeInfantryOwner). AnimClass_Draw_SetPalette (Ares.dll 1000ACE0,
     /// hook 0x4232CE) draws the anim with it, and
     /// BulletClass_Draw_SetAnimPalette (1001A7B0, hook 0x468379) a bullet
-    /// whose Image names this AnimType; `AresCustomPalettes` in the sprite
+    /// whose Image names this AnimType; `CustomPalettes` (Ares branch) in the sprite
     /// atlas loads it for both.
     pub(crate) ares_custom_palette: Option<String>,
+    /// Phobos `AnimTypeExt::Palette` (`Body.cpp:81`) reads the same
+    /// `CustomPalette=` key unconditionally while Phobos plays; its
+    /// `CustomPalette` is constructed in `PaletteMode::Temperate`
+    /// (`Body.h:88`), whose `CreateConvert` is a 53-row Convert
+    /// (`Utilities/Constructs.cpp:104-108`). Kept apart from
+    /// `ares_custom_palette` so the Ares-way reader and its switch accounting
+    /// stay unchanged; the raw read is unrecorded (`phobos_shared_key_read`),
+    /// so the key does not turn Phobos on by itself.
+    pub(crate) phobos_custom_palette: Option<String>,
     /// Phobos `CreateUnit=` + `CreateUnit.Owner` (default `Victim`) +
     /// `CreateUnit.RemapAnim` (default no): `Some` when the animation names a
     /// unit type, which overrides the owner kind and permits remap.
-    #[cfg(feature = "phobos")]
-    pub(crate) phobos_create_unit: Option<(crate::rules::ares_warhead::HouseSelector, bool)>,
+    pub phobos_create_unit: Option<(crate::rules::ares_warhead::HouseSelector, bool)>,
+    /// Phobos `CreateUnit.InheritFacings=` (`New/Type/Affiliated/CreateUnitTypeClass.cpp:9`):
+    /// only a create-unit anim with this key stores the destroyed body facing.
+    pub phobos_create_unit_inherit_facings: bool,
+    /// Phobos `CreateUnit.InheritTurretFacings=` (same source, line 10): only a
+    /// create-unit anim with this key stores the destroyed turret facing.
+    pub phobos_create_unit_inherit_turret_facings: bool,
     pub bouncer: bool,
     pub spawns: Option<String>,
     pub spawn_count: i32,
@@ -634,16 +786,68 @@ pub struct AnimTypeRuntimeConfig {
     /// `SpawnsParticle.RangeMaximum` (Valueable<Leptons>, constructor 0;
     /// LoadFromINI 1000A4B0 through 1000A5D0): either nonzero spreads the
     /// SpawnsParticle particles around the anim (`Simulation::anim_middle`).
-    pub(crate) ares_spawns_particle_range: [i32; 2],
+    pub ares_spawns_particle_range: [i32; 2],
     /// Ares AnimTypeExt+0x24 `Damage.Delay` (Valueable<int>, constructor 0):
     /// above zero, an anim whose `Damage=` is at least 1 delivers its whole
     /// Damage once every this many frames.
-    pub(crate) ares_damage_delay: i32,
+    pub ares_damage_delay: i32,
     /// Ares AnimTypeExt+0x20 `Weapon` (Valueable<WeaponTypeClass*>, Find
     /// only, constructor null): the weapon whose bullet the anim's damage
     /// detonates instead of the area damage. The ordered Rules processor
     /// resolves it with the ART body (`AnimTypeReferences`).
-    pub(crate) ares_weapon: Option<String>,
+    pub ares_weapon: Option<String>,
+    /// Phobos `AnimTypeExt::Layer_UseObjectLayer` (`Nullable<bool>`, unset by
+    /// default): when set for an attached animation, `true` uses the parent's
+    /// current layer and `false` uses the animation type's own `Layer=`. Unset
+    /// keeps stock's Ground layer for attached animations.
+    pub phobos_layer_use_object_layer: Option<bool>,
+    /// Phobos `AnimTypeExt::AttachedAnimPosition` (enum byte, Default = 0):
+    /// `Default` keeps the stock owner-relative location; `Center` anchors at
+    /// the parent's visual coordinates; `Ground` also pins the Z coordinate to
+    /// the cell floor height.
+    pub phobos_attached_anim_position: AttachedAnimPosition,
+    /// Phobos `AnimTypeExt::Weapon` (`Valueable<WeaponTypeClass*>`,
+    /// `Read<true>`): a non-null weapon detonated at the animation's
+    /// coordinates with the applied damage instead of area damage. Read on
+    /// every pass regardless of Ares; the field is consumed only while
+    /// `rules.phobos()` is on.
+    pub phobos_weapon: Option<String>,
+    /// Phobos `AnimTypeExt::Damage_Delay` (`Valueable<int>`, default 0), in
+    /// animation frames. Shared with Ares's `Damage.Delay` only when Phobos is
+    /// off; it does not by itself enable Phobos. Read with Phobos's
+    /// `Valueable<int>` parser (`Parser<int, 1>`).
+    pub phobos_damage_delay: i32,
+    /// Phobos `AnimTypeExt::Damage_DealtByInvoker` (`Nullable<bool>`): overrides
+    /// `[CombatDamage] AnimDamage.DealtByInvoker` for this animation.
+    pub phobos_damage_dealt_by_invoker: Option<bool>,
+    /// Phobos `AnimTypeExt::Damage_ApplyOncePerLoop` (`Valueable<bool>`,
+    /// default false): deliver damage only on the animation's first damage
+    /// frame each loop instead of every frame / every `Damage.Delay` frames.
+    pub phobos_damage_apply_once_per_loop: bool,
+    /// Phobos `AnimTypeExt::Damage_ApplyFirepowerMult` (`Nullable<bool>`):
+    /// overrides `[CombatDamage] AnimDamage.ApplyFirepowerMult` for this
+    /// animation.
+    pub phobos_damage_apply_firepower_mult: Option<bool>,
+    /// Kratos `[AnimType] Damage.Delay=` (AnimDamageData, default 0): frames
+    /// between Kratos anim damage packets.
+    pub kratos_damage_delay: i32,
+    /// Kratos `[AnimType] Damage.InitDelay=` (default `Damage.Delay`),
+    /// read once when the animation's Kratos damage status first updates.
+    pub kratos_damage_init_delay: i32,
+    /// Kratos `[AnimType] Damage.KillByCreater=` (default no): the anim's
+    /// creator gets kill credit and an animation owned by its creator cannot
+    /// hurt it.
+    pub kratos_damage_kill_by_creater: bool,
+    /// Kratos `[AnimType] Warhead.PlayAnim=` (default no): play the stock
+    /// damage animation selected for the warhead after a Kratos warhead hit.
+    pub kratos_warhead_play_anim: bool,
+    /// Kratos `[AnimType] Weapon=` raw value when it is not an empty or
+    /// `none` value; `<none>` stays present so the lookup fails without
+    /// falling back to `Warhead=`, as in Kratos's `IsNotNone`.
+    pub kratos_weapon: Option<String>,
+    /// Kratos `[AnimType] Weapon.AllowDamage=` (default no): use the weapon's
+    /// Damage instead of the animation's Damage.
+    pub kratos_weapon_allow_damage: bool,
     /// art.ini `ShouldFogRemove=`, `AnimTypeClass+0x374`.
     /// Constructor default **true**.
     pub should_fog_remove: bool,
@@ -719,6 +923,68 @@ pub struct AnimTypeRuntimeConfig {
     /// them as it does `StopSound=`. See docs/en/ts-anim-sounds.md.
     pub bounce_sound: Option<String>,
     pub expire_sound: Option<String>,
+    /// Kratos `[AnimType] WakeAnimOnWater=`: `None` keeps `[General] Wake=`;
+    /// an authored name (including one no AnimType resolves) replaces it.
+    pub kratos_wake_anim_on_water: Option<String>,
+    /// Kratos `[AnimType] ExpireAnimOnWater=`: `None` keeps the stock
+    /// `SplashList=` choice; an authored name replaces it.
+    pub kratos_expire_anim_on_water: Option<String>,
+    /// Phobos `AnimTypeExt` fire/water keys (`src/Ext/AnimType/Body.cpp`,
+    /// `LoadFromINIFile`). Read in every ART body; only a game with Phobos on
+    /// consumes them.
+    pub phobos_constrain_fire_anims_to_cell_spots: bool,
+    /// `Nullable<LandTypeFlags>`: `None` selects the `Scorch=`-dependent
+    /// default (`Water|Rock|Beach|Ice` for a scorch, none otherwise).
+    pub phobos_fire_anim_disallowed_land_types: Option<u16>,
+    /// `Nullable<bool>`: `None` selects `Scorch=` (true for scorch, false
+    /// otherwise).
+    pub phobos_attach_fire_anims_to_parent: Option<bool>,
+    /// `Nullable<int>`: `None` selects `1 + Flamer`.
+    pub phobos_small_fire_count: Option<i32>,
+    pub phobos_small_fire_anims: Vec<String>,
+    pub phobos_small_fire_chances: Vec<crate::util::native_x87::NativeF64Bits>,
+    pub phobos_small_fire_distances: Vec<crate::util::native_x87::NativeF64Bits>,
+    pub phobos_large_fire_count: i32,
+    pub phobos_large_fire_anims: Vec<String>,
+    pub phobos_large_fire_chances: Vec<crate::util::native_x87::NativeF64Bits>,
+    pub phobos_large_fire_distances: Vec<crate::util::native_x87::NativeF64Bits>,
+    pub phobos_explode_on_water: bool,
+    pub phobos_warhead_detonate: bool,
+    pub phobos_wake_anim: Vec<String>,
+    /// `NullableVector<AnimTypeClass*>`: `Some` replaces the global
+    /// `[CombatDamage] SplashList=` even when it resolves empty.
+    pub phobos_splash_anims: Option<Vec<String>>,
+    pub phobos_splash_anims_pick_random: bool,
+    pub phobos_extra_shadow: bool,
+    /// Phobos `AnimTypeExt::Crater_DestroyTiberium` (`Nullable<bool>`):
+    /// `None` inherits `[General] AnimCraterDestroyTiberium=`.
+    pub phobos_crater_destroy_tiberium: Option<bool>,
+    /// Phobos `AnimTypeExt::DetachedReport` (`ValueableIdx<VocClass>`, default
+    /// -1): one-shot `VocClass::PlayAt` cue played by `AnimClass::Start`
+    /// (`0x424CF1`) independently of the anim's `StartSound=` handle.
+    pub phobos_detached_report: Option<String>,
+    /// `AltPalette.ApplyLighting=` (Phobos, default false): selects the lit
+    /// shade-count colour-scheme twin (`+1` parity in `ColorScheme::Array`).
+    pub phobos_alt_palette_apply_lighting: bool,
+    /// `AltPalette.UseInvokerFallback=` (Phobos `Nullable<bool>`): overrides
+    /// `[AudioVisual] AnimRemapUseInvokerFallback=` for an ownerless AltPalette
+    /// anim.
+    pub phobos_alt_palette_use_invoker_fallback: Option<bool>,
+    /// `TheaterPalette=` (Phobos `Nullable<bool>`): overrides the runtime
+    /// cell-weather palette choice.
+    pub phobos_theater_palette: Option<bool>,
+    /// `Tiled.Interval=` (Phobos int, default 0): positive values replace the
+    /// tiled column row height with this many pixels.
+    pub phobos_tiled_interval: i32,
+    /// `Tiled.AlignToCenter=` (Phobos bool, default false): omits the half-row
+    /// offset and uses `height` alone as the per-row Z step.
+    pub phobos_tiled_align_to_center: bool,
+    /// `Translucency` Phobos keyframe curve (`Translu` keyframes override the
+    /// stock `Translucency=` base only while Phobos is active).
+    pub phobos_translucency: PhobosTranslucencyAnimation,
+    /// `Translucency.Cloaked` Phobos keyframe/base curve; `has_values()` gates
+    /// its override while the attached Techno is cloaking or cloaked.
+    pub phobos_translucency_cloaked: PhobosTranslucencyAnimation,
 }
 
 /// Every field folds in declaration order, as the derive did, and the Ares
@@ -745,18 +1011,22 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
             tiberium_chain_reaction,
             is_tiberium,
             hide_if_no_ore,
-            #[cfg(feature = "phobos")]
             hide_if_no_ore_threshold,
             is_animated_tiberium,
             tiberium_spread_radius,
             tiberium_spawn_type,
             make_infantry,
-            #[cfg(feature = "phobos")]
-            phobos_make_infantry_owner,
+            // Hashed in `RuleSet::hash_building_slot_config` only when
+            // `rules.phobos()` is on, so stock and Ares-only games stay
+            // unaffected by `MakeInfantryOwner=` / `CreateUnit=`, including
+            // the two `CreateUnit.Inherit…Facings` flags.
+            phobos_make_infantry_owner: _,
             ares_make_infantry_owner,
             ares_custom_palette,
-            #[cfg(feature = "phobos")]
-            phobos_create_unit,
+            phobos_custom_palette: _,
+            phobos_create_unit: _,
+            phobos_create_unit_inherit_facings: _,
+            phobos_create_unit_inherit_turret_facings: _,
             bouncer,
             spawns,
             spawn_count,
@@ -782,6 +1052,23 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
             ares_spawns_particle_range,
             ares_damage_delay,
             ares_weapon,
+            // Phobos anim fields are hashed by `RuleSet` only when Phobos is
+            // on; Ares-only and stock games must keep their old digest.
+            phobos_layer_use_object_layer: _,
+            phobos_attached_anim_position: _,
+            phobos_weapon: _,
+            phobos_damage_delay: _,
+            phobos_damage_dealt_by_invoker: _,
+            phobos_damage_apply_once_per_loop: _,
+            phobos_damage_apply_firepower_mult: _,
+            // Kratos anim damage state is hashed by `RuleSet` only when
+            // Kratos's anim damage takeover is active.
+            kratos_damage_delay: _,
+            kratos_damage_init_delay: _,
+            kratos_damage_kill_by_creater: _,
+            kratos_warhead_play_anim: _,
+            kratos_weapon: _,
+            kratos_weapon_allow_damage: _,
             should_fog_remove,
             should_use_cell_drawer,
             detail_level,
@@ -811,6 +1098,34 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
             stop_sound,
             bounce_sound,
             expire_sound,
+            kratos_wake_anim_on_water,
+            kratos_expire_anim_on_water,
+            phobos_constrain_fire_anims_to_cell_spots: _,
+            phobos_fire_anim_disallowed_land_types: _,
+            phobos_attach_fire_anims_to_parent: _,
+            phobos_small_fire_count: _,
+            phobos_small_fire_anims: _,
+            phobos_small_fire_chances: _,
+            phobos_small_fire_distances: _,
+            phobos_large_fire_count: _,
+            phobos_large_fire_anims: _,
+            phobos_large_fire_chances: _,
+            phobos_large_fire_distances: _,
+            phobos_explode_on_water: _,
+            phobos_warhead_detonate: _,
+            phobos_wake_anim: _,
+            phobos_splash_anims: _,
+            phobos_splash_anims_pick_random: _,
+            phobos_extra_shadow: _,
+            phobos_crater_destroy_tiberium: _,
+            phobos_detached_report: _,
+            phobos_alt_palette_apply_lighting: _,
+            phobos_alt_palette_use_invoker_fallback: _,
+            phobos_theater_palette: _,
+            phobos_tiled_interval: _,
+            phobos_tiled_align_to_center: _,
+            phobos_translucency: _,
+            phobos_translucency_cloaked: _,
         } = self;
         art_body_read.hash(state);
         image.hash(state);
@@ -830,16 +1145,17 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
         tiberium_chain_reaction.hash(state);
         is_tiberium.hash(state);
         hide_if_no_ore.hash(state);
-        #[cfg(feature = "phobos")]
-        hide_if_no_ore_threshold.hash(state);
+        // Phobos `HideIfNoOre.Threshold=`: zero is the constructor default and
+        // leaves the stock `== 0` test, so an absent key adds nothing and a
+        // stock game keeps its configuration identity.
+        if *hide_if_no_ore_threshold != 0 {
+            b"phobos-hide-if-no-ore-threshold-v1".hash(state);
+            hide_if_no_ore_threshold.hash(state);
+        }
         is_animated_tiberium.hash(state);
         tiberium_spread_radius.hash(state);
         tiberium_spawn_type.hash(state);
         make_infantry.hash(state);
-        #[cfg(feature = "phobos")]
-        phobos_make_infantry_owner.hash(state);
-        #[cfg(feature = "phobos")]
-        phobos_create_unit.hash(state);
         bouncer.hash(state);
         spawns.hash(state);
         spawn_count.hash(state);
@@ -893,6 +1209,11 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
             bounce_sound.hash(state);
             expire_sound.hash(state);
         }
+        if kratos_wake_anim_on_water.is_some() || kratos_expire_anim_on_water.is_some() {
+            b"kratos-water-anims-v1".hash(state);
+            kratos_wake_anim_on_water.hash(state);
+            kratos_expire_anim_on_water.hash(state);
+        }
         // YuriNET: only a file that sets it (no retail one does) folds it in.
         if *yurinet_house_remap {
             yurinet_house_remap.hash(state);
@@ -912,6 +1233,46 @@ impl std::hash::Hash for AnimTypeRuntimeConfig {
     }
 }
 
+/// Phobos `AttachedAnimPosition` (BYTE enum; Default = 0).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum AttachedAnimPosition {
+    /// Parent's logical location / stock owner-relative anchor.
+    #[default]
+    Default,
+    /// Parent's visual center as returned by its `GetCoords`.
+    Center,
+    /// Parent's visual center, pinned to the cell floor height on Z.
+    Ground,
+}
+
+impl AttachedAnimPosition {
+    /// Phobos `detail::read<AttachedAnimPosition>` (`AnimType/Body.cpp:222`):
+    /// case-insensitive `default`, `center`/`centre`, `ground`; absent, empty or
+    /// invalid text keeps the current value.
+    pub fn from_ini(section: &IniSection) -> Self {
+        section.read_string_with(
+            "AttachedAnimPosition",
+            2048,
+            Self::Default,
+            |current, value| {
+                if value.eq_ignore_ascii_case("default") {
+                    Self::Default
+                } else if value.eq_ignore_ascii_case("center")
+                    || value.eq_ignore_ascii_case("centre")
+                {
+                    Self::Center
+                } else if value.eq_ignore_ascii_case("ground") {
+                    Self::Ground
+                } else {
+                    current
+                }
+            },
+        )
+    }
+}
+
 /// Display layer used by native object submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnimLayer {
@@ -921,7 +1282,7 @@ pub enum AnimLayer {
 }
 
 impl AnimLayer {
-    fn from_ini(section: &IniSection) -> Self {
+    pub fn from_ini(section: &IniSection) -> Self {
         // AnimType ctor4276D4 defaults Air3. Reader427DF2 ->477050 uses
         // ReadString(capacity128), then the five-name table81DA78 at48E050.
         // Numeric and unknown tokens resolve to -1, not a numeric layer.
@@ -992,7 +1353,7 @@ impl Default for BuildingAnimPowerFlags {
     }
 }
 
-fn read_building_anim_power(section: &IniSection, records: &mut [BuildingAnimPowerFlags; 21]) {
+pub fn read_building_anim_power(section: &IniSection, records: &mut [BuildingAnimPowerFlags; 21]) {
     for &(base, suffixes, first_slot) in BUILDING_ANIM_KEYS {
         for (ordinal, suffix) in suffixes.iter().enumerate() {
             let slot = usize::from(first_slot) + ordinal;
@@ -1062,7 +1423,7 @@ pub fn art_rate_to_delay_ms(ini_rate: i32) -> u32 {
 /// weight is `1 - N/100`, so `Translucency=25` is the *most* opaque of the three
 /// and `Translucency=75` the faintest. Reading the key as "N percent opaque"
 /// inverts every explosion, fire and wake in the game. `AnimClass::DrawIt`
-/// picks the stage per draw ([`crate::sim::anim_class::anim_translucency_selection`]).
+/// picks the stage per draw (`crate::sim::anim_class::anim_translucency_selection`).
 pub const ANIM_DRAW_BITS_OPAQUE: u32 = 0x0;
 /// `Translucency=25` — source contributes three quarters.
 pub const ANIM_DRAW_BITS_TRANSLUCENT_25: u32 = 0x2;
@@ -1127,17 +1488,175 @@ pub const fn anim_translucency_source_alpha(draw_bits: u32) -> f32 {
     }
 }
 
+/// Keys on an AnimType ART section that only Kratos' AnimType reader reads.
+/// `Weapon=` and `Damage.Delay=` are shared with Ares' AnimType reader, so
+/// they never decide the Kratos switch; a mod that only sets those keeps the
+/// stock/Ares reading and needs `[General] Kratos=yes`.
+const KRATOS_ANIM_ONLY_KEYS: [&str; 6] = [
+    "Damage.InitDelay",
+    "Damage.KillByCreater",
+    "Warhead.PlayAnim",
+    "Weapon.AllowDamage",
+    "WakeAnimOnWater",
+    "ExpireAnimOnWater",
+];
+
+fn anim_section_kratos_only_key(section: &IniSection) -> Option<&'static str> {
+    // `peek_value` keeps this scan out of the reader recorder: only the
+    // owning `kratos_read` calls in `parse_anim_runtime_config` mark reads.
+    KRATOS_ANIM_ONLY_KEYS
+        .into_iter()
+        .find(|key| section.peek_value(key).is_some())
+}
+
+fn read_phobos_double_bits_list(
+    section: &IniSection,
+    key: &str,
+) -> Vec<crate::util::native_x87::NativeF64Bits> {
+    section
+        .read_phobos_double_list(key)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|value| crate::util::native_x87::NativeF64Bits::from_bits(value.to_bits()))
+        .collect()
+}
+
 fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
     // The Ares AnimTypeExt keys are read only for Rules read the Ares way.
     let ares_way = crate::rules::ares_switch::ares_way();
     // `End=`/`LoopEnd=` stay unresolved until the image loads; `None` marks an
     // absent key.
+    let kratos_damage_delay =
+        crate::rules::kratos_switch::kratos_read(|| section.read_ares_int("Damage.Delay", 0));
+    let kratos_damage_init_delay = crate::rules::kratos_switch::kratos_read(|| {
+        section.read_ares_int("Damage.InitDelay", kratos_damage_delay)
+    });
+    let kratos_damage_kill_by_creater = crate::rules::kratos_switch::kratos_read(|| {
+        section.read_bool("Damage.KillByCreater", false)
+    });
+    let kratos_warhead_play_anim =
+        crate::rules::kratos_switch::kratos_read(|| section.read_bool("Warhead.PlayAnim", false));
+    let kratos_weapon = crate::rules::kratos_switch::kratos_read(|| {
+        section
+            .read_name("Weapon", 2048)
+            .filter(|name| {
+                let value = name.trim();
+                !value.is_empty() && !value.eq_ignore_ascii_case("none")
+            })
+            .map(str::to_owned)
+    });
+    let kratos_weapon_allow_damage =
+        crate::rules::kratos_switch::kratos_read(|| section.read_bool("Weapon.AllowDamage", false));
     let explicit_end = section
         .is_present("End")
         .then(|| section.read_int("End", 0));
     let explicit_loop_end = section
         .is_present("LoopEnd")
         .then(|| section.read_int("LoopEnd", 0));
+    // `CreateUnit` is a `Nullable<TechnoTypeClass*>`: `none` clears it and an
+    // authored name is a presence signal here. A name no factory resolves is
+    // treated as present (the type itself is not modeled).
+    let (create_unit, inherit_create_unit_facings, inherit_create_unit_turret_facings) =
+        crate::rules::ares_switch::not_ares_read(|| {
+            let create_unit = section
+                .read_name("CreateUnit", 0x80)
+                .filter(|name| !crate::rules::ini_parser::is_native_none_type_name(name))
+                .map(|_| {
+                    (
+                        crate::rules::ares_warhead::HouseSelector::Victim
+                            .read(section, "CreateUnit.Owner"),
+                        section.read_ares_bool("CreateUnit.RemapAnim", false),
+                    )
+                });
+            (
+                create_unit,
+                create_unit.is_some() && section.read_ares_bool("CreateUnit.InheritFacings", false),
+                create_unit.is_some()
+                    && section.read_ares_bool("CreateUnit.InheritTurretFacings", false),
+            )
+        });
+    // Phobos `AnimTypeExt` fire and water-impact keys. Read inside
+    // `phobos_read` so an ART-only mod key is recorded as a Phobos input.
+    let (
+        phobos_constrain_fire_anims_to_cell_spots,
+        phobos_fire_anim_disallowed_land_types,
+        phobos_attach_fire_anims_to_parent,
+        phobos_small_fire_count,
+        phobos_small_fire_anims,
+        phobos_small_fire_chances,
+        phobos_small_fire_distances,
+        phobos_large_fire_count,
+        phobos_large_fire_anims,
+        phobos_large_fire_chances,
+        phobos_large_fire_distances,
+        phobos_explode_on_water,
+        phobos_warhead_detonate,
+        phobos_wake_anim,
+        phobos_splash_anims,
+        phobos_splash_anims_pick_random,
+        phobos_extra_shadow,
+        phobos_crater_destroy_tiberium,
+        phobos_detached_report,
+    ) = crate::rules::phobos_switch::phobos_read(|| {
+        (
+            section.read_phobos_bool("ConstrainFireAnimsToCellSpots", true),
+            section.read_phobos_nullable_land_type_flags("FireAnimDisallowedLandTypes", None),
+            section.read_phobos_nullable_bool("AttachFireAnimsToParent", None),
+            section.read_phobos_nullable_int("SmallFireCount", None),
+            crate::rules::voxel_anim_type::read_anim_name_list(section, "SmallFireAnims")
+                .unwrap_or_default(),
+            read_phobos_double_bits_list(section, "SmallFireChances"),
+            read_phobos_double_bits_list(section, "SmallFireDistances"),
+            section.read_phobos_int("LargeFireCount", 1),
+            crate::rules::voxel_anim_type::read_anim_name_list(section, "LargeFireAnims")
+                .unwrap_or_default(),
+            read_phobos_double_bits_list(section, "LargeFireChances"),
+            read_phobos_double_bits_list(section, "LargeFireDistances"),
+            section.read_phobos_bool("ExplodeOnWater", false),
+            section.read_phobos_bool("Warhead.Detonate", false),
+            crate::rules::voxel_anim_type::read_anim_name_list(section, "WakeAnim")
+                .unwrap_or_default(),
+            match section.read_name("SplashAnims", 0x800) {
+                Some(value) if value.eq_ignore_ascii_case("<default>") => None,
+                _ => crate::rules::voxel_anim_type::read_anim_name_list(section, "SplashAnims"),
+            },
+            section.read_phobos_bool("SplashAnims.PickRandom", false),
+            section.read_phobos_bool("ExtraShadow", true),
+            section.read_phobos_nullable_bool("Crater.DestroyTiberium", None),
+            section
+                .read_name("DetachedReport", 2048)
+                .map(str::to_ascii_uppercase),
+        )
+    });
+    // Phobos animation appearance keys (AltPalette lighting/fallback,
+    // TheaterPalette, Tiled geometry, and the Translucency keyframe curves).
+    // All reads sit inside `phobos_read` so ART-only mods are recorded as
+    // Phobos inputs; `Translucency=` itself stays a stock reader.
+    let (
+        phobos_alt_palette_apply_lighting,
+        phobos_alt_palette_use_invoker_fallback,
+        phobos_theater_palette,
+        phobos_tiled_interval,
+        phobos_tiled_align_to_center,
+        phobos_translucency,
+        phobos_translucency_cloaked,
+    ) = crate::rules::phobos_switch::phobos_read(|| {
+        let absolute_length = explicit_end.unwrap_or(0);
+        (
+            section.read_phobos_bool("AltPalette.ApplyLighting", false),
+            section.read_phobos_nullable_bool("AltPalette.UseInvokerFallback", None),
+            section.read_phobos_nullable_bool("TheaterPalette", None),
+            section.read_phobos_int("Tiled.Interval", 0),
+            section.read_phobos_bool("Tiled.AlignToCenter", false),
+            read_phobos_translucency_animation(section, "Translucency", absolute_length, false),
+            read_phobos_translucency_animation(
+                section,
+                "Translucency.Cloaked",
+                absolute_length,
+                true,
+            ),
+        )
+    });
     AnimTypeRuntimeConfig {
         art_body_read: true,
         image: section.read_string("Image", &section.name, 0x19),
@@ -1158,10 +1677,11 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
         tiberium_chain_reaction: section.read_bool("TiberiumChainReaction", false),
         is_tiberium: section.read_bool("IsTiberium", false),
         hide_if_no_ore: section.read_bool("HideIfNoOre", false),
-        #[cfg(feature = "phobos")]
-        hide_if_no_ore_threshold: crate::rules::ares_switch::not_ares_read(|| {
-            section.read_ares_int("HideIfNoOre.Threshold", 0)
-        }),
+        // Phobos `AnimTypeExt::HideIfNoOre_Threshold` is a `Valueable<int>`
+        // with constructor default 0. Read in every build; ART reads do not
+        // decide the Phobos switch, so a mod that only sets this key asks for
+        // Phobos with `[General] Phobos=yes`.
+        hide_if_no_ore_threshold: section.read_phobos_int("HideIfNoOre.Threshold", 0),
         is_animated_tiberium: section.read_bool("IsAnimatedTiberium", false),
         tiberium_spread_radius: section.read_int("TiberiumSpreadRadius", 0),
         // The Type references (`TiberiumSpawnType=`, `Spawns=`, `Warhead=`,
@@ -1171,7 +1691,6 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
         // [`ArtRegistry::apply_anim_type_references`].
         tiberium_spawn_type: None,
         make_infantry: section.read_int("MakeInfantry", -1),
-        #[cfg(feature = "phobos")]
         phobos_make_infantry_owner: crate::rules::ares_switch::not_ares_read(|| {
             crate::rules::ares_warhead::HouseSelector::Victim.read(section, "MakeInfantryOwner")
         }),
@@ -1187,22 +1706,12 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
         } else {
             None
         },
-        // `CreateUnit` is a `Nullable<TechnoTypeClass*>`: `none` clears it and
-        // an authored name is a presence signal here. A name no factory
-        // resolves is treated as present (the type itself is not modeled).
-        #[cfg(feature = "phobos")]
-        phobos_create_unit: crate::rules::ares_switch::not_ares_read(|| {
-            section
-                .read_name("CreateUnit", 0x80)
-                .filter(|name| !crate::rules::ini_parser::is_native_none_type_name(name))
-                .map(|_| {
-                    (
-                        crate::rules::ares_warhead::HouseSelector::Victim
-                            .read(section, "CreateUnit.Owner"),
-                        section.read_ares_bool("CreateUnit.RemapAnim", false),
-                    )
-                })
+        phobos_custom_palette: crate::rules::phobos_switch::phobos_shared_key_read(|| {
+            section.read_name("CustomPalette", 2048).map(str::to_owned)
         }),
+        phobos_create_unit: create_unit,
+        phobos_create_unit_inherit_facings: inherit_create_unit_facings,
+        phobos_create_unit_inherit_turret_facings: inherit_create_unit_turret_facings,
         bouncer: section.read_bool("Bouncer", false),
         spawns: None,
         spawn_count: section.read_int("SpawnCount", 0).min(SPAWN_COUNT_LIMIT),
@@ -1244,6 +1753,28 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
             0
         },
         ares_weapon: None,
+        // Phobos AnimTypeExt keys. `Layer.UseObjectLayer` is Nullable<bool>;
+        // `Weapon` uses FindOrAllocate (`Read<true>`), so any non-none name is
+        // kept for resolution through the weapon registry; the Damage keys use
+        // the Phobos `TemplateDef` readers. Shared `Weapon=`/`Damage.Delay=`
+        // do not open the Phobos switch by themselves.
+        phobos_layer_use_object_layer: section
+            .read_phobos_nullable_bool("Layer.UseObjectLayer", None),
+        phobos_attached_anim_position: AttachedAnimPosition::from_ini(section),
+        phobos_weapon: section.read_type_name("Weapon", 2048).map(str::to_owned),
+        phobos_damage_delay: section.read_phobos_int("Damage.Delay", 0),
+        phobos_damage_dealt_by_invoker: section
+            .read_phobos_nullable_bool("Damage.DealtByInvoker", None),
+        phobos_damage_apply_once_per_loop: section
+            .read_phobos_bool("Damage.ApplyOncePerLoop", false),
+        phobos_damage_apply_firepower_mult: section
+            .read_phobos_nullable_bool("Damage.ApplyFirepowerMult", None),
+        kratos_damage_delay,
+        kratos_damage_init_delay,
+        kratos_damage_kill_by_creater,
+        kratos_warhead_play_anim,
+        kratos_weapon,
+        kratos_weapon_allow_damage,
         // Both constructor defaults are 1, not 0.
         should_fog_remove: section.read_bool("ShouldFogRemove", true),
         should_use_cell_drawer: section.read_bool("ShouldUseCellDrawer", true),
@@ -1283,7 +1814,257 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
         stop_sound: None,
         bounce_sound: None,
         expire_sound: None,
+        kratos_wake_anim_on_water: crate::rules::kratos_switch::kratos_read(|| {
+            read_kratos_water_anim(section, "WakeAnimOnWater")
+        }),
+        kratos_expire_anim_on_water: crate::rules::kratos_switch::kratos_read(|| {
+            read_kratos_water_anim(section, "ExpireAnimOnWater")
+        }),
+        phobos_constrain_fire_anims_to_cell_spots,
+        phobos_fire_anim_disallowed_land_types,
+        phobos_attach_fire_anims_to_parent,
+        phobos_small_fire_count,
+        phobos_small_fire_anims,
+        phobos_small_fire_chances,
+        phobos_small_fire_distances,
+        phobos_large_fire_count,
+        phobos_large_fire_anims,
+        phobos_large_fire_chances,
+        phobos_large_fire_distances,
+        phobos_explode_on_water,
+        phobos_warhead_detonate,
+        phobos_wake_anim,
+        phobos_splash_anims,
+        phobos_splash_anims_pick_random,
+        phobos_extra_shadow,
+        phobos_crater_destroy_tiberium,
+        phobos_detached_report,
+        phobos_alt_palette_apply_lighting,
+        phobos_alt_palette_use_invoker_fallback,
+        phobos_theater_palette,
+        phobos_tiled_interval,
+        phobos_tiled_align_to_center,
+        phobos_translucency,
+        phobos_translucency_cloaked,
     }
+}
+
+/// Phobos `TranslucencyLevel::operator=(int)`: only exact 0/25/50/75 survive;
+/// every other integer maps to the `None` level (0).
+pub const fn translucency_level_from_int(value: i32) -> u8 {
+    match value {
+        25 => 25,
+        50 => 50,
+        75 => 75,
+        _ => 0,
+    }
+}
+
+/// Phobos `TranslucencyLevel(int, clamp=true)`: threshold clamp to 0/25/50/75.
+pub const fn clamp_translucency_level(value: i32) -> u8 {
+    if value >= 75 {
+        75
+    } else if value >= 50 {
+        50
+    } else if value >= 25 {
+        25
+    } else {
+        0
+    }
+}
+
+/// Phobos `Animatable<TranslucencyLevel>::Get(percentage)` over a parsed
+/// [`PhobosTranslucencyAnimation`]. `base_fallback` is the level used when no
+/// keyframes were authored (`Translucency=` stock base or the parsed
+/// `Translucency.Cloaked` base). The lookup deliberately follows Phobos's
+/// `lower_bound(entry.Percentage < percentage)` then `--it` shape, including
+/// its empty default when the percentage is at or before the first keyframe
+/// (except the single-`0.0` shortcut) and its truncation before the clamp.
+pub fn phobos_translucency_value(
+    animation: &PhobosTranslucencyAnimation,
+    percentage: f64,
+    base_fallback: u8,
+) -> u8 {
+    let keyframes = animation.keyframes();
+    if keyframes.is_empty() {
+        return base_fallback;
+    }
+    if keyframes.len() == 1 && keyframes[0].percentage() == 0.0 {
+        return keyframes[0].level();
+    }
+    let lower = keyframes
+        .iter()
+        .position(|entry| !(entry.percentage() < percentage))
+        .unwrap_or(keyframes.len());
+    let Some(start) = lower.checked_sub(1).and_then(|i| keyframes.get(i)) else {
+        return 0;
+    };
+    let mut level = start.level();
+    if animation.interpolation_linear() {
+        if let Some(next) = keyframes.get(lower) {
+            let span = next.percentage() - start.percentage();
+            let progress = if span == 0.0 {
+                0.0
+            } else {
+                (percentage - start.percentage()) / span
+            };
+            let interpolated = f64::from(start.level())
+                + (f64::from(next.level()) - f64::from(start.level())) * progress;
+            level = clamp_translucency_level(interpolated as i32);
+        }
+    }
+    level
+}
+
+/// Effective Phobos `Translucency`/`Translucency.Cloaked` level for one draw.
+/// `current_frame / config.end` is the percentage Phobos passes to
+/// `Animatable::Get`; `attached_cloaked` is true only for an attached Techno
+/// in cloak state 1 (cloaking) or 2 (cloaked).
+pub fn phobos_anim_translucency_level(
+    config: &AnimTypeRuntimeConfig,
+    current_frame: i32,
+    attached_cloaked: bool,
+) -> u8 {
+    let percentage = f64::from(current_frame) / f64::from(config.end);
+    if attached_cloaked && config.phobos_translucency_cloaked.has_values() {
+        return phobos_translucency_value(
+            &config.phobos_translucency_cloaked,
+            percentage,
+            config.phobos_translucency_cloaked.base().unwrap_or(0),
+        );
+    }
+    phobos_translucency_value(
+        &config.phobos_translucency,
+        percentage,
+        translucency_level_from_int(config.translucency),
+    )
+}
+
+/// Read one Phobos `Animatable<TranslucencyLevel>` field. `require_parsed_fallback`
+/// mirrors `Animatable::Read`'s template flag: `Translucency.Cloaked` passes
+/// `true`, so an absent or non-integer base leaves `has_values()` false and the
+/// cloaked curve does not override the ordinary `Translucency`. The ordinary
+/// `Translucency` passes `false`; its base lives in the stock
+/// [`AnimTypeRuntimeConfig::translucency`] field.
+fn read_phobos_translucency_animation(
+    section: &IniSection,
+    base_key: &str,
+    absolute_length: i32,
+    require_parsed_fallback: bool,
+) -> PhobosTranslucencyAnimation {
+    let _reset_values =
+        section.read_phobos_bool(&format!("{base_key}.Keyframe.ResetValues"), false);
+    let sources = read_phobos_translucency_keyframe_sources(section, base_key);
+    let keyframes = resolve_phobos_translucency_keyframes(&sources, absolute_length);
+    let interpolation_linear = section
+        .read_name(&format!("{base_key}.Interpolation"), 64)
+        .is_some_and(|value| value.eq_ignore_ascii_case("linear"));
+    let base = if keyframes.is_empty() && require_parsed_fallback {
+        section
+            .read_phobos_nullable_int(base_key, None)
+            .map(translucency_level_from_int)
+    } else {
+        None
+    };
+    PhobosTranslucencyAnimation {
+        keyframes,
+        interpolation_linear,
+        base,
+        sources,
+    }
+}
+
+fn read_phobos_translucency_keyframe_sources(
+    section: &IniSection,
+    base_key: &str,
+) -> Vec<PhobosTranslucencyKeyframeSource> {
+    // Bound external input: Phobos loops an unbounded vector but VERA must
+    // never hang on a malformed ART file. 256 keyframes is far beyond any
+    // real animation curve and keeps reading linear.
+    const MAX_KEYFRAMES: usize = 256;
+    let mut sources = Vec::new();
+    for index in 0..MAX_KEYFRAMES {
+        let prefix = format!("{base_key}.Keyframe{index}");
+        let percentage_key = format!("{prefix}.Percentage");
+        let absolute_key = format!("{prefix}.Absolute");
+        if section.peek_value(&percentage_key).is_none()
+            && section.peek_value(&absolute_key).is_none()
+        {
+            break;
+        }
+        let percentage_bits = section
+            .read_phobos_nullable_double(&percentage_key, None)
+            .map(f64::to_bits);
+        let absolute = section.read_phobos_nullable_int(&absolute_key, None);
+        let value = section.read_phobos_int(&format!("{prefix}.Value"), 0);
+        sources.push(PhobosTranslucencyKeyframeSource {
+            percentage_bits,
+            absolute,
+            value,
+        });
+    }
+    sources
+}
+
+fn resolve_phobos_translucency_keyframes(
+    sources: &[PhobosTranslucencyKeyframeSource],
+    absolute_length: i32,
+) -> Vec<PhobosTranslucencyKeyframe> {
+    let mut keyframes: Vec<PhobosTranslucencyKeyframe> = Vec::new();
+    for source in sources {
+        let mut percentage = -1.0;
+        let mut use_non_absolute = true;
+        if absolute_length > 0 {
+            if let Some(absolute) = source.absolute {
+                percentage = f64::from(absolute) / f64::from(absolute_length);
+                use_non_absolute = false;
+            }
+        }
+        if use_non_absolute {
+            match source.percentage_bits.map(f64::from_bits) {
+                Some(value) if value >= 0.0 => percentage = value,
+                // KeyframeDataEntry::Read rejects an entry without a valid
+                // percentage, and KeyframeVector::Read stops there.
+                _ => break,
+            }
+        }
+        if !percentage.is_finite() || percentage < 0.0 {
+            // Phobos fatally rejects negative/NaN percentages; VERA skips the
+            // malformed entry and keeps every valid one.
+            continue;
+        }
+        if keyframes
+            .iter()
+            .any(|entry| entry.percentage() == percentage)
+        {
+            continue;
+        }
+        keyframes.push(PhobosTranslucencyKeyframe {
+            percentage_bits: percentage.to_bits(),
+            level: translucency_level_from_int(source.value),
+        });
+    }
+    keyframes.sort_by(|left, right| left.percentage_cmp(right));
+    keyframes
+}
+
+impl PhobosTranslucencyKeyframe {
+    fn percentage_cmp(self, other: &Self) -> std::cmp::Ordering {
+        self.percentage()
+            .partial_cmp(&other.percentage())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }
+}
+
+/// Kratos `ExpireAnimData::LoadFromINI` replaces the stock water anim only
+/// when `IsNotNone` accepts the value; `none` (and an empty value) falls back.
+/// A non-`none` name that names no AnimType stays `Some` so the landing
+/// spawns nothing instead of falling back.
+fn read_kratos_water_anim(section: &IniSection, key: &str) -> Option<String> {
+    section
+        .read_name(key, 0x80)
+        .filter(|name| !name.eq_ignore_ascii_case("none"))
+        .map(str::to_owned)
 }
 
 /// VERA's bound on an AnimType's or VoxelAnimType's `SpawnCount=`. Each
@@ -1291,6 +2072,10 @@ fn parse_anim_runtime_config(section: &IniSection) -> AnimTypeRuntimeConfig {
 /// child anims one at a time, so a value near `i32::MAX` freezes the match the
 /// first time it fires; retail spawns at most 7 (`METSMALL`).
 pub(crate) const SPAWN_COUNT_LIMIT: i32 = 256;
+
+/// Upper bound on each Phobos `SmallFireCount=`/`LargeFireCount=` loop so a
+/// malformed negative or huge value cannot spawn without limit.
+pub const PHOBOS_FIRE_ANIM_COUNT_LIMIT: i32 = 64;
 
 /// VERA's bound on `NumParticles=`: an anim with `SpawnsParticle=` births
 /// that many particles at once, so a value near `i32::MAX` freezes the match
@@ -1363,6 +2148,38 @@ pub struct ResolvedObjectArt<'a> {
     pub entry: Option<&'a ArtEntry>,
 }
 
+fn docking_offsets(section: &IniSection) -> Vec<crate::rules::object_type::DockPad> {
+    use crate::rules::object_type::{DOCK_CONTACT_LIMIT, DockPad};
+
+    let mut pads = Vec::new();
+    for key in section.keys() {
+        let Some(suffix) = key.strip_prefix("DockingOffset") else {
+            continue;
+        };
+        // Only canonical decimal keys match, so 03 and +3 cannot replace slot 3.
+        if suffix.starts_with('+') || (suffix.len() > 1 && suffix.starts_with('0')) {
+            continue;
+        }
+        let Ok(index) = suffix.parse::<usize>() else {
+            continue;
+        };
+        if index < DOCK_CONTACT_LIMIT as usize
+            && let Some([x, y, z]) = section.read_coord3_value(key)
+        {
+            if index >= pads.len() {
+                pads.resize(
+                    index + 1,
+                    DockPad {
+                        lepton_offset: (0, 0, 0),
+                    },
+                );
+            }
+            pads[index].lepton_offset = (x, y, z);
+        }
+    }
+    pads
+}
+
 /// Lookup table for art.ini rendering data.
 #[derive(Debug, Clone)]
 pub struct ArtRegistry {
@@ -1387,11 +2204,26 @@ pub struct ArtRegistry {
     /// anim reads its type's here each frame, through an
     /// [`AnimConfigHandle`] the simulation keeps per interned name.
     anim_runtime_configs: AnimConfigs,
+    /// `(ART section, deciding key)` for each section holding a key only
+    /// Kratos' AnimType reader reads. `RuleSet::install_art_data` keeps the
+    /// ones whose section is a registered AnimType for the automatic switch
+    /// and logs the deciding key, since ART is parsed after the ordered Rules
+    /// processing (`kratos_switch`).
+    kratos_anim_keys: Vec<(String, String)>,
     /// Each native Anim slot's immutable image projection. Unlike orphan
     /// ART metadata, these requests came from the retained ProcessedType.
     anim_type_images: HashMap<String, crate::rules::object_image::ObjectImageState>,
+    /// Whether Phobos plays in this game (`RuleSet::phobos`), set by
+    /// `RuleSet::install_art_data`. Phobos-only ART keys and the shared
+    /// `Weapon=`/`Damage.Delay=` keys only reach play through Phobos when it
+    /// is true; Ares/Kratos keep their own reads.
+    phobos: bool,
+    /// Whether Kratos plays in this game (`RuleSet::kratos`), set by
+    /// `RuleSet::install_art_data`; Kratos's reads of the shared keys count
+    /// toward play only while it is true.
+    kratos: bool,
     /// Fresh AnimType `(Theater, NewTheater)` after the Image and own ART reads.
-    anim_theater_flags: HashMap<String, (bool, bool)>,
+    pub anim_theater_flags: HashMap<String, (bool, bool)>,
     /// Full deterministic Next/Trailer closure reachable from scheduler-owned roots.
     scheduler_anim_types: BTreeSet<String>,
     /// Derived from `anim_runtime_configs`: the keys whose anim, or an anim
@@ -1401,9 +2233,9 @@ pub struct ArtRegistry {
     /// every insert, rebuilds it with
     /// [`ArtRegistry::refresh_anim_types_affecting_play`].
     anim_types_affecting_play: LookupSet<String>,
-    /// VERA: by AnimType key, the game-folder files whose SHP has another
-    /// frame count than the copy a retail install reads
-    /// (`retail_sources::FolderFiles`), and the ones whose image has another
+    /// VERA: by AnimType key, the game-folder files whose SHP frame count or
+    /// bound middle frame differs from the retail copy (`retail_sources::FolderFiles`),
+    /// and the ones whose image has another
     /// height: what its bound frame count, bounds and height came from.
     anim_folder_files: BTreeMap<String, AnimFolderFiles>,
     /// VERA: the game-folder files whose middle frame puts a smudging
@@ -1423,7 +2255,7 @@ pub struct AnimConfigHandle(u32);
 /// give ([`ArtRegistry::anim_folder_files`]).
 #[derive(Debug, Clone, Default)]
 struct AnimFolderFiles {
-    /// Another frame count than the retail copy's.
+    /// Files that change the frame count or the bound middle frame.
     frames: BTreeSet<String>,
     /// Another image height than the retail copy's.
     height: BTreeSet<String>,
@@ -1433,7 +2265,7 @@ struct AnimFolderFiles {
 /// animation's middle frame (`AnimClass::Middle`, as
 /// `sim::smudge_grid::pick_smudge_candidate` ports it): wider than `0x3C` and
 /// taller than `0x32` takes any smudge, else a 1x1 one.
-pub(crate) const fn smudge_frame_is_large(width: i32, height: i32) -> bool {
+pub const fn smudge_frame_is_large(width: i32, height: i32) -> bool {
     0x3C < width && 0x32 < height
 }
 
@@ -1522,7 +2354,7 @@ impl AnimConfigs {
         handle
     }
 
-    fn iter(&self) -> impl Iterator<Item = (&String, &AnimTypeRuntimeConfig)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &AnimTypeRuntimeConfig)> {
         self.by_key
             .iter()
             .map(|(key, &handle)| (key, self.by_handle(handle)))
@@ -1573,6 +2405,62 @@ const fn header_end(raw_count: i32, shadow: bool) -> i32 {
 }
 
 impl AnimTypeRuntimeConfig {
+    /// Phobos `FireAnimDisallowedLandTypes.Get(Scorch ? DefaultDisallowed : None)`:
+    /// Water (bit 2), Rock (3), Beach (6) and Ice (8) for a scorch anim.
+    pub fn phobos_fire_disallowed_land_types(&self) -> u16 {
+        self.phobos_fire_anim_disallowed_land_types
+            .unwrap_or_else(|| {
+                if self.scorch {
+                    1 << 2 | 1 << 3 | 1 << 6 | 1 << 8
+                } else {
+                    0
+                }
+            })
+    }
+
+    /// Phobos `AttachFireAnimsToParent.Get(Scorch)`: defaults to the
+    /// type's `Scorch=` flag.
+    pub fn phobos_attach_fire_anims_to_parent(&self) -> bool {
+        self.phobos_attach_fire_anims_to_parent
+            .unwrap_or(self.scorch)
+    }
+
+    /// Phobos `SmallFireCount.Get(1 + Flamer)`, clamped to the fire spawn
+    /// budget.
+    pub fn phobos_small_fire_count(&self) -> usize {
+        let count = self
+            .phobos_small_fire_count
+            .unwrap_or(1 + i32::from(self.flamer));
+        count.clamp(0, PHOBOS_FIRE_ANIM_COUNT_LIMIT) as usize
+    }
+
+    /// Phobos `LargeFireCount`, clamped to the fire spawn budget.
+    pub fn phobos_large_fire_count(&self) -> usize {
+        self.phobos_large_fire_count
+            .clamp(0, PHOBOS_FIRE_ANIM_COUNT_LIMIT) as usize
+    }
+
+    /// Whether any Phobos fire/water-impact key leaves its stock default and
+    /// therefore makes the type simulation-relevant.
+    pub(crate) fn phobos_fire_behavior_custom(&self) -> bool {
+        !self.phobos_constrain_fire_anims_to_cell_spots
+            || self.phobos_fire_anim_disallowed_land_types.is_some()
+            || self.phobos_attach_fire_anims_to_parent.is_some()
+            || self.phobos_small_fire_count.is_some()
+            || !self.phobos_small_fire_anims.is_empty()
+            || !self.phobos_small_fire_chances.is_empty()
+            || !self.phobos_small_fire_distances.is_empty()
+            || self.phobos_large_fire_count != 1
+            || !self.phobos_large_fire_anims.is_empty()
+            || !self.phobos_large_fire_chances.is_empty()
+            || !self.phobos_large_fire_distances.is_empty()
+            || self.phobos_explode_on_water
+            || self.phobos_warhead_detonate
+            || !self.phobos_wake_anim.is_empty()
+            || self.phobos_splash_anims.is_some()
+            || self.phobos_splash_anims_pick_random
+    }
+
     /// AnimType `End` (`+0x2C0`), which `AnimClass::DrawIt`'s `Translucent=`
     /// ladder divides (`0x004230AC`). A bound type carries the loaded value;
     /// for one not yet bound, it is what binding would load from a SHP of
@@ -1586,6 +2474,22 @@ impl AnimTypeRuntimeConfig {
             .unwrap_or(header_end(shp_frame_count, self.shadow))
     }
 
+    /// Re-resolve `Absolute=` keyframe percentages once the bound End is
+    /// known. Phobos `AnimTypeExt::Read` calls `Animatable::Read(..., End)` after
+    /// `OwnerObject()->End` is resolved; VERA's ART parse precedes SHP header
+    /// binding, so an omitted `End=` must use the bound value here.
+    fn resolve_phobos_translucency_bounds(&mut self) {
+        let end = self.end;
+        self.phobos_translucency.resolve_absolute(end);
+        self.phobos_translucency_cloaked.resolve_absolute(end);
+    }
+
+    /// Whether Kratos's anim damage takeover can make this type produce
+    /// damage (its `Weapon=` arm, or its stock `Damage=`/`Warhead=` pair).
+    pub fn kratos_anim_damage_candidate(&self) -> bool {
+        self.kratos_weapon.is_some() || (self.damage.bits() & !(1 << 63) != 0)
+    }
+
     /// The Ares `CustomPalette=` file an animation draws through, if it
     /// authored one. Ares resolves `~~~` against the active theater; the atlas
     /// loads the file itself, so this is the unresolved name.
@@ -1593,20 +2497,35 @@ impl AnimTypeRuntimeConfig {
         self.ares_custom_palette.as_deref()
     }
 
+    /// The Phobos `AnimTypeExt::Palette` `CustomPalette=` name, read
+    /// unconditionally in the ART file. Phobos only consumes it through its
+    /// Tiled-draw hook (`0x004236F0`) and only while `phobos` is on; the name
+    /// remains unresolved (`~~~` stands for the theater extension).
+    pub fn phobos_custom_palette(&self) -> Option<&str> {
+        self.phobos_custom_palette.as_deref()
+    }
+
     /// Whether this type itself reads a key whose AnimClass effect reaches
     /// the simulation, or keeps unread constructor state; the keys are
     /// listed at [`ArtRegistry::anim_presentation_only`], which also follows
     /// its chain.
-    fn affects_play(&self) -> bool {
+    fn affects_play(&self, phobos: bool, kratos: bool) -> bool {
         let damage = self.damage.bits() & !(1 << 63) != 0;
-        #[cfg(feature = "phobos")]
-        let creates_unit = self.phobos_create_unit.is_some();
-        #[cfg(not(feature = "phobos"))]
-        let creates_unit = false;
+        let creates_unit = phobos && self.phobos_create_unit.is_some();
+        let phobos_keys = phobos
+            && (self.phobos_layer_use_object_layer.is_some()
+                || self.phobos_attached_anim_position != AttachedAnimPosition::Default
+                || self.phobos_weapon.is_some()
+                || self.phobos_damage_delay != 0
+                || self.phobos_damage_dealt_by_invoker.is_some()
+                || self.phobos_damage_apply_once_per_loop
+                || self.phobos_damage_apply_firepower_mult.is_some());
         !self.art_body_read
             || damage
             || self.ares_damage_delay != 0
             || self.ares_weapon.is_some()
+            || phobos_keys
+            || (kratos && self.kratos_anim_damage_candidate())
             || self.warhead.is_some()
             || self.spawns.is_some()
             || self.spawns_particle.is_some()
@@ -1628,6 +2547,9 @@ impl AnimTypeRuntimeConfig {
             || self.is_flaming_guy
             || self.random_rate_logic_frames.is_some()
             || self.random_loop_delay.is_some()
+            || self.kratos_wake_anim_on_water.is_some()
+            || self.kratos_expire_anim_on_water.is_some()
+            || self.phobos_fire_behavior_custom()
     }
 }
 
@@ -1644,7 +2566,7 @@ const NEW_THEATER_GENERIC_LETTER: char = 'G';
 /// current field, with no clamp or cast; every reached pass reads them
 /// ([`crate::rules::object_type::InfantryArt`]).
 /// Original execution: tools/spatial_oracle/infantry_discharge_rules.json.
-pub(crate) fn read_infantry_discharge_frames(section: &IniSection, frames: &mut [i32; 4]) {
+pub fn read_infantry_discharge_frames(section: &IniSection, frames: &mut [i32; 4]) {
     frames[0] = section.read_int("FireUp", frames[0]);
     frames[1] = section.read_int("FireProne", frames[1]);
     frames[2] = section.read_int("SecondaryFire", frames[2]);
@@ -1661,6 +2583,7 @@ impl ArtRegistry {
         let mut can_hide_things: HashMap<String, bool> = HashMap::new();
         let mut occupy_heights: HashMap<String, i32> = HashMap::new();
         let mut anim_runtime_configs = AnimConfigs::default();
+        let mut kratos_anim_keys = Vec::new();
         let mut anim_theater_flags = HashMap::new();
 
         for section_name in ini.section_names() {
@@ -1693,7 +2616,7 @@ impl ArtRegistry {
             let crater: bool = section.read_bool("Crater", false);
             let force_big_craters: bool = section.read_bool("ForceBigCraters", false);
             let voxel: bool = section.read_bool("Voxel", false);
-            let turret_offset: i32 = section.read_int("TurretOffset", 0);
+            let turret_offset: [i32; 3] = section.read_phobos_coord3("TurretOffset", [0; 3]);
             let y_draw_offset: i32 = section.read_int("YDrawOffset", 0);
             let x_draw_offset: i32 = section.read_int("XDrawOffset", 0);
             let building_anims: Vec<BuildingAnimConfig> = parse_building_anims(section, ini);
@@ -1739,6 +2662,11 @@ impl ArtRegistry {
             // preserves the signed delay verbatim. The runtime consumer is
             // BuildingClass::Mission_Attack @ 0x0044ACF0.
             let is_anim_delayed_fire = section.read_bool("IsAnimDelayedFire", false);
+            // Phobos `IsAnimDelayedBurst=`; absent means the original always
+            // charges, including every shot of a burst.
+            let is_anim_delayed_burst = crate::rules::phobos_switch::phobos_read(|| {
+                section.read_bool("IsAnimDelayedBurst", true)
+            });
             let delayed_fire_delay = section.read_int("DelayedFireDelay", 0);
 
             // SHP vehicle frame tags (only meaningful when Voxel=no for vehicles).
@@ -1752,6 +2680,9 @@ impl ArtRegistry {
             let standing_frames: Option<u16> = present_frames("StandingFrames");
             let shp_facings: u8 = section.read_int("Facings", 8).clamp(1, 32) as u8;
             let anim_runtime_config = parse_anim_runtime_config(section);
+            if let Some(key) = anim_section_kratos_only_key(section) {
+                kratos_anim_keys.push((section.name.clone(), key.to_owned()));
+            }
             // ObjectType::ReadINI5F92D0 selects the one-hop Image25 ART.
             // This is a fresh AnimType: its base reader skips LoadSHP for
             // RTTI5 (428E50), and427D00 can read its own theater flags before
@@ -1768,29 +2699,9 @@ impl ArtRegistry {
             let (anim_theater, anim_new_theater) = (anim_image.theater(), anim_image.new_theater());
             let extra_light: i32 = section.read_int("ExtraLight", 0);
             let queueing_cell = section.read_minmax("QueueingCell", [0, 0]);
-            // Native sizes the pad array by NumberOfDocks, zero-fills new slots
-            // (0x0046496F..0x0046499B), then reads each `DockingOffset%d=` by
-            // its slot index with the slot as default (Read3Int at 0x00464A02,
-            // loop 0x004649AF..0x00464A41), so an absent key keeps a zero pad
-            // at its index. NumberOfDocks is a rules key, so this reads slots
-            // 0..7 up to the last present one and the art→rules merge in
-            // ruleset.rs truncates or zero-pads to NumberOfDocks. RESIDUAL: a
-            // mod with NumberOfDocks > 8 loses DockingOffset8+ (retail uses 4).
-            let offsets: [Option<[i32; 3]>; 8] =
-                std::array::from_fn(|i| section.read_coord3_value(&format!("DockingOffset{i}")));
-            let present = offsets
-                .iter()
-                .rposition(Option::is_some)
-                .map_or(0, |last| last + 1);
-            let pads: Vec<crate::rules::object_type::DockPad> = offsets[..present]
-                .iter()
-                .map(|offset| {
-                    let [x, y, z] = offset.unwrap_or([0, 0, 0]);
-                    crate::rules::object_type::DockPad {
-                        lepton_offset: (x, y, z),
-                    }
-                })
-                .collect();
+            // The pad number is the aircraft's contact slot. Only inspect
+            // authored keys here, then apply NumberOfDocks at rules binding.
+            let pads = docking_offsets(section);
             // `DamageFireOffset%d=` (`0x0046039D..0x0046046B`): ReadMinMax over
             // a `0xFFFF,0xFFFF` sentinel, stopping at the first slot that
             // keeps it.
@@ -1835,9 +2746,11 @@ impl ArtRegistry {
             // `MuzzleFlash%d=` is ReadMinMax (`0x0046033F`) for every index
             // below MaxNumberOccupants (`0x00460285..0x00460382`): it reads
             // past a missing index, and (0xFFFF, 0xFFFF), the default, becomes
-            // (0, 0). The type holds ten. Residual: a MaxNumberOccupants above
-            // ten overruns that array natively; no retail type sets one.
-            let muzzle_flash_positions: Vec<(i32, i32)> = (0..10)
+            // (0, 0). The stock type holds ten; Phobos' OccupierMuzzleFlashes
+            // grows with MaxNumberOccupants. Read 64 slots for that extension;
+            // an authored count above 64 keeps stock's ten-slot tail. No
+            // retail type sets one above ten.
+            let muzzle_flash_positions: Vec<(i32, i32)> = (0..MUZZLE_FLASH_SLOTS)
                 .map(
                     |i| match section.read_minmax(&format!("MuzzleFlash{i}"), [0xFFFF, 0xFFFF]) {
                         [0xFFFF, 0xFFFF] => (0, 0),
@@ -1911,7 +2824,14 @@ impl ArtRegistry {
                     secondary_fire_pixel_offset,
                     primary_fire_dual_offset,
                     is_anim_delayed_fire,
+                    is_anim_delayed_burst,
                     silo_damage: section.read_bool("SiloDamage", false),
+                    refinery_use_normal_active_anim: section
+                        .read_bool("Refinery.UseNormalActiveAnim", false),
+                    phobos_aircraft_docking_dir_default_to_pose_dir: section
+                        .read_phobos_nullable_bool("AircraftDockingDir.DefaultToPoseDir", None),
+                    z_shape_point_move_on_buildup: section
+                        .read_bool("ZShapePointMove.OnBuildup", false),
                     delayed_fire_delay,
                     walk_frames,
                     firing_frames,
@@ -1936,6 +2856,16 @@ impl ArtRegistry {
                     z_shape_point_move,
                     normal_z_adjust,
                     building_double_thick: section.read_bool("DoubleThick", false),
+                    phobos_turret_shadow: section.read_phobos_nullable_bool("TurretShadow", None),
+                    phobos_shadow_indices: section
+                        .read_phobos_int_list("ShadowIndices")
+                        .unwrap_or_default(),
+                    phobos_shadow_index_frame: section.read_phobos_int("ShadowIndex.Frame", 0),
+                    phobos_shadow_indices_frames: section
+                        .read_phobos_int_list("ShadowIndices.Frame")
+                        .unwrap_or_default(),
+                    phobos_shadow_size_characteristic_height: section
+                        .read_phobos_nullable_int("ShadowSizeCharacteristicHeight", None),
                 },
             );
         }
@@ -1949,7 +2879,10 @@ impl ArtRegistry {
             can_hide_things,
             occupy_heights,
             anim_runtime_configs,
+            kratos_anim_keys,
             anim_type_images: HashMap::new(),
+            phobos: false,
+            kratos: false,
             anim_theater_flags,
             scheduler_anim_types: BTreeSet::new(),
             anim_types_affecting_play: LookupSet::default(),
@@ -1970,7 +2903,10 @@ impl ArtRegistry {
             can_hide_things: HashMap::new(),
             occupy_heights: HashMap::new(),
             anim_runtime_configs: AnimConfigs::default(),
+            kratos_anim_keys: Vec::new(),
             anim_type_images: HashMap::new(),
+            phobos: false,
+            kratos: false,
             anim_theater_flags: HashMap::new(),
             scheduler_anim_types: BTreeSet::new(),
             anim_types_affecting_play: LookupSet::default(),
@@ -1996,7 +2932,7 @@ impl ArtRegistry {
     /// present value came from that shared reader during construction; missing
     /// retains its supplied current index. No visual case folding participates.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn read_foundation(&self, section: &str, current: u8) -> u8 {
+    pub fn read_foundation(&self, section: &str, current: u8) -> u8 {
         self.entries
             .get(section)
             .and_then(|entry| entry.foundation)
@@ -2010,6 +2946,35 @@ impl ArtRegistry {
     /// binders and the processing receipt write it.
     pub fn anim_runtime_config(&self, image_id: &str) -> Option<&AnimTypeRuntimeConfig> {
         with_ascii_uppercase(image_id, |key| self.anim_runtime_configs.get(key))
+    }
+
+    /// The first `(section, key)` on a section whose name is a registered
+    /// AnimType, for the automatic Kratos switch and its deciding-input log
+    /// when ART is installed after the Rules passes.
+    pub fn kratos_anim_damage_key(
+        &self,
+        anim_type_names: &BTreeSet<String>,
+    ) -> Option<(&str, &str)> {
+        self.kratos_anim_keys.iter().find_map(|(section, key)| {
+            with_ascii_uppercase(section, |name| anim_type_names.contains(name))
+                .then_some((section.as_str(), key.as_str()))
+        })
+    }
+
+    /// [`Self::kratos_anim_damage_key`] straight from an ART INI, without
+    /// building the full registry. Startup rules use it so the multiplayer
+    /// digest and rules parts see the same ART-only automatic switch that
+    /// [`Self::from_ini`] later hands to `RuleSet::install_art_data`.
+    pub fn kratos_anim_damage_key_in_ini<'a>(
+        ini: &'a IniFile,
+        anim_type_names: &BTreeSet<String>,
+    ) -> Option<(&'a str, &'static str)> {
+        ini.section_names().into_iter().find_map(|section_name| {
+            let section = ini.section(section_name)?;
+            let key = anim_section_kratos_only_key(section)?;
+            with_ascii_uppercase(&section.name, |name| anim_type_names.contains(name))
+                .then_some((section.name.as_str(), key))
+        })
     }
 
     /// VERA: what an AnimType's SHP decides for the simulation once bound:
@@ -2175,6 +3140,22 @@ impl ArtRegistry {
     /// A name with no AnimType constructs nothing, in the simulation or out of
     /// it, so it counts as presentation only; so does a type that reaches
     /// itself again down its chain without meeting one that affects play.
+    /// Record whether Phobos plays in this game and rebuild the play set:
+    /// Phobos-only keys and the shared `Weapon=`/`Damage.Delay=` keys count
+    /// toward play only while it does. `RuleSet::install_art_data` calls this
+    /// after the rules switch is decided.
+    /// Record which extension switches play in this game and rebuild the
+    /// play set. Shared `Weapon=`/`Damage.Delay=` reads count toward play
+    /// only while Phobos or Kratos plays; `RuleSet::install_art_data` calls
+    /// this after both switches are decided.
+    pub(crate) fn set_play_switches(&mut self, phobos: bool, kratos: bool) {
+        if self.phobos != phobos || self.kratos != kratos {
+            self.phobos = phobos;
+            self.kratos = kratos;
+            self.refresh_anim_types_affecting_play();
+        }
+    }
+
     pub fn anim_presentation_only(&self, image_id: &str) -> bool {
         with_ascii_uppercase(image_id, |key| {
             !self.anim_types_affecting_play.contains(key)
@@ -2192,7 +3173,7 @@ impl ArtRegistry {
         let mut parents: LookupMap<String, Vec<&str>> = LookupMap::default();
         let mut pending = Vec::new();
         for (key, config) in self.anim_runtime_configs.iter() {
-            if config.affects_play() {
+            if config.affects_play(self.phobos, self.kratos) {
                 pending.push(key.as_str());
             }
             for child in [
@@ -2267,7 +3248,7 @@ impl ArtRegistry {
 
     /// None is an unregistered resource consumer; Some(empty) is a real
     /// native AnimType whose image loader has not been reached.
-    pub(crate) fn anim_image_loads(
+    pub fn anim_image_loads(
         &self,
         name: &str,
     ) -> Option<&[crate::rules::object_image::ObjectImageLoad]> {
@@ -2335,12 +3316,13 @@ impl ArtRegistry {
         config.middle_frame = Some(raw_count / 2);
         config.end = loaded_end;
         config.loop_end = loaded_loop_end;
+        config.resolve_phobos_translucency_bounds();
         self.scheduler_anim_types.insert(key);
     }
 
     /// The SHP header height `+4` asset binding would read for `name`.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn bind_anim_shp_height_for_test(&mut self, name: &str, raw_height: i32) {
+    pub fn bind_anim_shp_height_for_test(&mut self, name: &str, raw_height: i32) {
         self.anim_runtime_configs
             .get_mut(&name.to_ascii_uppercase())
             .expect("test animation section must exist")
@@ -2349,11 +3331,9 @@ impl ArtRegistry {
 
     /// Bind registered combat-explosion roots to the common animation runtime.
     /// Canonical processing records whether each AnimType reached fixed-ART
-    /// ReadINI. Unread types retain constructor End0/LoopEnd0/Rate1:427D22 exits
-    /// before427DDD's image loader, and the lazy bounds gates require End=-1.
-    /// They still construct real AnimClass identities and enter Logic; the
-    /// first-AI guard runs before their later expiration. Orphan SHP files do
-    /// not authorize asset loading or drawing for these types.
+    /// ReadINI. For an unread type, RA2's named constructor resolves the
+    /// own-name SHP and sets the frame bounds. YR keeps End0/LoopEnd0/Rate1:
+    /// 427D22 exits before 427DDD's image loader. Both types enter Logic.
     ///
     /// Missing registered ART is therefore handled by the canonical receipt,
     /// not this loader. A name with no AnimType stays unbound and is counted
@@ -2416,9 +3396,15 @@ impl ArtRegistry {
             theater_ext,
             theater_name,
         );
-        // VERA-only: a section of only VERA's drawing keys declares the
-        // picture of a type whose ART body is never read, as the own-name
-        // SHP such a type still loads (AnimTypeLoad428855).
+        let bounds_loads = self
+            .anim_type_images
+            .get(name)
+            .and_then(|image| image.anim_bounds_loads());
+        // RA2 retains the constructor's bounds when the fixed ART reader is
+        // skipped or its blank Image skips the bounds resolver at 425710.
+        let constructor_bounds =
+            bounds_loads.is_some() && (!config.art_body_read || config.image.is_empty());
+        // A declared picture supplies the same frame and height inputs as the SHP.
         if let Some(decl) = self
             .declared_entry(name)
             .and_then(|(_, entry)| entry.picture.clone())
@@ -2430,6 +3416,7 @@ impl ArtRegistry {
                 &candidates,
                 asset_manager,
                 theater_name,
+                constructor_bounds,
             );
             return;
         }
@@ -2465,8 +3452,8 @@ impl ArtRegistry {
                 .unwrap_or(0)
         };
         let raw_count = header_word(data, 6);
-        if !config.art_body_read {
-            // AnimTypeLoad428855 binds physical bytes without427B50: keep
+        if !config.art_body_read && !constructor_bounds {
+            // YR AnimTypeLoad428855 binds physical bytes without427B50: keep
             // constructor End/LoopEnd/Middle0, including after resave/load.
             let bound = self.anim_runtime_configs.get_mut(name).unwrap();
             bound.raw_shp_frame_count = Some(raw_count);
@@ -2478,16 +3465,23 @@ impl ArtRegistry {
         // Read_Map4AD092 / MouseLoad5BE689 -> InitTheater427940 can replace
         // Shape after427B50 wrote End/LoopEnd/Middle. Bind that earlier image
         // for those numbers; drawing and image dimensions use the final one.
-        let bounds_data = match self
-            .anim_type_images
-            .get(name)
-            .and_then(|image| image.anim_bounds_loads())
-        {
+        let middle_frame = |bytes: &[u8]| {
+            if constructor_bounds {
+                ShpFile::largest_frame_from_bytes(bytes)
+            } else {
+                i32::from(word(bytes, 6).unwrap_or(0)) / 2
+            }
+        };
+        let bounds_data = match bounds_loads {
             Some(loads) => loads
                 .iter()
                 .flat_map(|load| load.shp_names(theater_ext, theater_name))
                 .find_map(|candidate| {
-                    folder.read_noting(&candidate, |bytes| word(bytes, 6), &mut folder_files.frames)
+                    folder.read_noting(
+                        &candidate,
+                        |bytes| (word(bytes, 6), middle_frame(bytes)),
+                        &mut folder_files.frames,
+                    )
                 }),
             None => data,
         };
@@ -2507,7 +3501,7 @@ impl ArtRegistry {
                 config.explicit_loop_end.unwrap_or(0),
             )
         };
-        let mut middle = bounds_count / 2;
+        let mut middle = bounds_data.map_or(0, middle_frame);
         if let Some(loads) = self
             .anim_type_images
             .get(name)
@@ -2538,6 +3532,7 @@ impl ArtRegistry {
         bound.middle_frame = Some(middle);
         bound.end = loaded_end;
         bound.loop_end = loaded_loop_end;
+        bound.resolve_phobos_translucency_bounds();
         self.note_anim_folder_files(name, folder_files);
     }
 
@@ -2557,10 +3552,9 @@ impl ArtRegistry {
     /// picture's own, for the header's `+4`; the SHP is never opened. A picture
     /// that is missing or unreadable binds as a missing SHP does. A type whose
     /// ART body was never read (its section holds only VERA's drawing keys)
-    /// binds it as such a type binds its SHP: the count and height, Middle 0,
-    /// the constructor's End and LoopEnd. The picture is noted where its
-    /// frame count or height is not that of the first of the SHP
-    /// `candidates` a retail install ships.
+    /// binds the count and height. In RA2 its constructor also sets End and
+    /// LoopEnd to the frame count. The picture is noted when its frame count,
+    /// middle frame or height differs from the first shipped SHP candidate.
     fn bind_one_anim_picture(
         &mut self,
         name: &str,
@@ -2569,6 +3563,7 @@ impl ArtRegistry {
         candidates: &[String],
         asset_manager: &crate::assets::asset_manager::AssetManager,
         theater_name: &str,
+        constructor_bounds: bool,
     ) {
         let section = self
             .declared_entry(name)
@@ -2576,6 +3571,17 @@ impl ArtRegistry {
         let header = self.picture_header(&section, decl, asset_manager, theater_name);
         let folder = crate::rules::retail_sources::FolderFiles::new(asset_manager);
         let file = header.as_ref().map_or(&decl.file, |header| &header.file);
+        let picture_middle = header
+            .as_ref()
+            .filter(|header| constructor_bounds && header.frames > 1)
+            .and_then(|header| {
+                crate::assets::picture_file::largest_drawn_frame(
+                    &asset_manager.get_shared(&header.file)?,
+                    header.size,
+                )
+            })
+            .unwrap_or(0);
+
         // The SHP header's signed frame and height words (`+6`, `+4`).
         fn word(bytes: &[u8], offset: usize) -> Option<i32> {
             bytes
@@ -2585,9 +3591,22 @@ impl ArtRegistry {
         let mut folder_files = AnimFolderFiles::default();
         folder.note_stand_in(
             file,
-            header.as_ref().map(|header| header.frames),
+            header
+                .as_ref()
+                .map(|header| (header.frames, picture_middle)),
             candidates,
-            |bytes| word(bytes, 6),
+            |bytes| {
+                word(bytes, 6).map(|frames| {
+                    (
+                        frames,
+                        if constructor_bounds {
+                            ShpFile::largest_frame_from_bytes(bytes)
+                        } else {
+                            0
+                        },
+                    )
+                })
+            },
             &mut folder_files.frames,
         );
         folder.note_stand_in(
@@ -2606,7 +3625,12 @@ impl ArtRegistry {
             let bound = self.anim_runtime_configs.get_mut(name).unwrap();
             bound.raw_shp_frame_count = Some(raw_count);
             bound.raw_shp_height = Some(header.as_ref().map_or(0, |header| header.size[1]));
-            bound.middle_frame = Some(0);
+            bound.middle_frame = Some(picture_middle);
+            if constructor_bounds {
+                bound.end = raw_count;
+                bound.loop_end = raw_count;
+                bound.resolve_phobos_translucency_bounds();
+            }
             return;
         }
         let (loaded_end, loaded_loop_end) = if header.is_some() {
@@ -2625,9 +3649,14 @@ impl ArtRegistry {
         let bound = self.anim_runtime_configs.get_mut(name).unwrap();
         bound.raw_shp_frame_count = Some(raw_count);
         bound.raw_shp_height = Some(header.as_ref().map_or(0, |header| header.size[1]));
-        bound.middle_frame = Some(raw_count / 2);
+        bound.middle_frame = Some(if constructor_bounds {
+            picture_middle
+        } else {
+            raw_count / 2
+        });
         bound.end = loaded_end;
         bound.loop_end = loaded_loop_end;
+        bound.resolve_phobos_translucency_bounds();
     }
 
     /// Whether any art section declares `Picture=`. Without one, no object
@@ -2873,25 +3902,12 @@ impl ArtRegistry {
         asset_manager: &crate::assets::asset_manager::AssetManager,
         theater_name: &str,
     ) -> Option<PictureFacts> {
-        #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
-        let Some((file, bytes)) = self.find_picture(section, decl, theater_name, |file| {
-            asset_manager.get_ref(file)
-        }) else {
-            log::warn!("[{section}] {} is not found; it has no frames", decl.file);
-            crate::rules::art_problems::report(
-                section,
-                &format!("Picture={}", decl.file),
-                "the file is not found",
-                "it draws nothing",
-            );
-            return None;
-        };
-        // The browser build reads the file for its header alone: a borrowed
-        // lookup would have its archive keep every picture the binders ask
-        // about (each building's body for its rubble, every animation's) in
-        // wasm memory, which never shrinks, though the atlases read the
-        // pictures they draw again through shares of their own.
-        #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+        // The file is read for its header alone, through a share dropped
+        // here: a borrowed lookup would have its store keep every picture
+        // the binders ask about (each building's body for its rubble, every
+        // animation's) for good, though the atlases read the pictures they
+        // draw again through shares of their own. A share of a large loose
+        // file is a map the store does not keep (`AssetStore::get_shared`).
         let Some((file, shared)) = self.find_picture(section, decl, theater_name, |file| {
             asset_manager.get_shared(file)
         }) else {
@@ -2904,7 +3920,6 @@ impl ArtRegistry {
             );
             return None;
         };
-        #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
         let bytes: &[u8] = &shared;
         let header = match crate::assets::picture_file::PictureHeader::read(bytes) {
             Ok(header) => header,
@@ -3068,9 +4083,12 @@ impl ArtRegistry {
     /// 0x20, on `0x00887180` under `ESI = this+0x1F8` (`0x007157B5`,
     /// `0x0071582B..0x0071584B`); the constructor clears it (`0x007116A7`).
     pub fn techno_palette(&self, image: &str) -> Option<&str> {
-        self.entries
-            .get(image)
-            .and_then(|entry| entry.palette.as_deref())
+        // Phobos `TerrainTypeExt` reads this same ART key from the TerrainType's
+        // image section (`Ext/TerrainType/Body.cpp`,
+        // `PaletteFile.Read(..., "Palette")`). ART sections resolve
+        // case-insensitively (`CCINIClass::GetString` folds the section), and a
+        // rules `Image=` need not repeat the ART section's spelling.
+        self.get(image).and_then(|entry| entry.palette.as_deref())
     }
 
     /// Hidden-occupancy height from art.ini `OccupyHeight=`.
@@ -4284,8 +5302,338 @@ mod anim_runtime_metadata_tests {
         assert_eq!(resolve_loaded_bounds(64, true, Some(7), None), (7, 32),);
         assert_eq!(resolve_loaded_bounds(64, true, Some(0), Some(-1)), (0, -1),);
     }
+
+    #[test]
+    fn phobos_translucency_absolute_without_end_resolves_when_shp_binds() {
+        let ini = IniFile::from_str(
+            "[ABS]\n\
+             Translucency.Keyframe0.Absolute=5\nTranslucency.Keyframe0.Value=50\n\
+             Translucency.Keyframe1.Absolute=10\nTranslucency.Keyframe1.Value=75\n\
+             [CLOAK]\n\
+             Translucency.Cloaked.Keyframe0.Absolute=4\n\
+             Translucency.Cloaked.Keyframe0.Value=25\n",
+        );
+        let mut reg = ArtRegistry::from_ini(&ini);
+        // End is not authored and the ART parse cannot know the SHP header:
+        // Absolute frames wait for binding, as Phobos reads after End is set.
+        assert!(
+            reg.anim_runtime_config("ABS")
+                .unwrap()
+                .phobos_translucency
+                .keyframes()
+                .is_empty()
+        );
+        reg.bind_anim_frame_count_for_test("ABS", 20);
+        reg.bind_anim_frame_count_for_test("CLOAK", 8);
+
+        let abs = reg.anim_runtime_config("ABS").expect("ABS");
+        assert_eq!(abs.end, 20);
+        let percentages: Vec<f64> = abs
+            .phobos_translucency
+            .keyframes()
+            .iter()
+            .map(|entry| entry.percentage())
+            .collect();
+        assert_eq!(percentages, vec![0.25, 0.5]);
+        assert_eq!(
+            phobos_translucency_value(&abs.phobos_translucency, 0.6, 0),
+            75
+        );
+        let cloak = reg.anim_runtime_config("CLOAK").expect("CLOAK");
+        assert_eq!(cloak.end, 8);
+        assert!(cloak.phobos_translucency_cloaked.has_values());
+        assert_eq!(
+            cloak.phobos_translucency_cloaked.keyframes()[0].percentage(),
+            0.5
+        );
+    }
+
+    #[test]
+    fn phobos_anim_appearance_keys_parse_and_keep_stock_defaults() {
+        let ini = IniFile::from_str(
+            "[BARE]\nAltPalette=yes\n\
+             [ENH]\nAltPalette=yes\nAltPalette.ApplyLighting=yes\n\
+             AltPalette.UseInvokerFallback=yes\nTheaterPalette=no\n\
+             Tiled=yes\nTiled.Interval=40\nTiled.AlignToCenter=yes\n\
+             CustomPalette=axes~~~.pal\n\
+             Translucency.Cloaked=50\n\
+             Translucency.Keyframe0.Percentage=0\nTranslucency.Keyframe0.Value=25\n\
+             Translucency.Keyframe1.Percentage=0.5\nTranslucency.Keyframe1.Value=75\n\
+             Translucency.Interpolation=linear\n",
+        );
+        let reg = ArtRegistry::from_ini(&ini);
+        let bare = reg.anim_runtime_config("BARE").expect("BARE");
+        assert!(!bare.phobos_alt_palette_apply_lighting);
+        assert_eq!(bare.phobos_alt_palette_use_invoker_fallback, None);
+        assert_eq!(bare.phobos_theater_palette, None);
+        assert_eq!(bare.phobos_tiled_interval, 0);
+        assert!(!bare.phobos_tiled_align_to_center);
+        assert_eq!(bare.phobos_custom_palette(), None);
+        assert!(!bare.phobos_translucency.has_values());
+        assert!(!bare.phobos_translucency_cloaked.has_values());
+
+        let enh = reg.anim_runtime_config("ENH").expect("ENH");
+        assert!(enh.phobos_alt_palette_apply_lighting);
+        assert_eq!(enh.phobos_alt_palette_use_invoker_fallback, Some(true));
+        assert_eq!(enh.phobos_theater_palette, Some(false));
+        assert_eq!(enh.phobos_tiled_interval, 40);
+        assert!(enh.phobos_tiled_align_to_center);
+        assert_eq!(enh.phobos_custom_palette(), Some("axes~~~.pal"));
+        assert_eq!(
+            enh.custom_palette(),
+            None,
+            "the raw Phobos CustomPalette read does not populate the Ares field"
+        );
+        assert_eq!(enh.phobos_translucency_cloaked.base(), Some(50));
+        assert!(enh.phobos_translucency.has_values());
+        assert_eq!(enh.phobos_translucency.keyframes().len(), 2);
+        assert!(enh.phobos_translucency.interpolation_linear());
+    }
+
+    #[test]
+    fn phobos_translucency_absolute_and_invalid_values_map_like_phobos() {
+        let ini = IniFile::from_str(
+            "[ABS]\nEnd=100\n\
+             Translucency.Keyframe0.Absolute=25\nTranslucency.Keyframe0.Value=75\n\
+             [BAD]\nEnd=100\n\
+             Translucency.Keyframe0.Percentage=-1\nTranslucency.Keyframe0.Value=25\n\
+             Translucency.Cloaked=10\n\
+             [NONNUM]\nTranslucency.Cloaked=abc\n",
+        );
+        let reg = ArtRegistry::from_ini(&ini);
+        let abs = reg.anim_runtime_config("ABS").expect("ABS");
+        assert_eq!(abs.phobos_translucency.keyframes().len(), 1);
+        assert_eq!(abs.phobos_translucency.keyframes()[0].percentage(), 0.25);
+        assert_eq!(
+            phobos_translucency_value(&abs.phobos_translucency, 0.26, 0),
+            75,
+            "a single non-zero keyframe resolves once past its percentage"
+        );
+        assert_eq!(
+            phobos_translucency_value(&abs.phobos_translucency, 0.25, 0),
+            0,
+            "Phobos lower_bound then --it returns the empty default at the first keyframe"
+        );
+        let bad = reg.anim_runtime_config("BAD").expect("BAD");
+        assert!(bad.phobos_translucency.keyframes().is_empty());
+        // An integer outside 0/25/50/75 maps to None(0) but still counts as
+        // parsed, so `Translucency.Cloaked` HasValues() stays true.
+        assert_eq!(bad.phobos_translucency_cloaked.base(), Some(0));
+        assert!(bad.phobos_translucency_cloaked.has_values());
+        let nonnum = reg.anim_runtime_config("NONNUM").expect("NONNUM");
+        assert!(!nonnum.phobos_translucency_cloaked.has_values());
+    }
+
+    #[test]
+    fn phobos_translucency_interpolation_truncates_then_clamps() {
+        let ini = IniFile::from_str(
+            "[LOW]\nEnd=1000\n\
+             Translucency.Keyframe0.Percentage=0\nTranslucency.Keyframe0.Value=0\n\
+             Translucency.Keyframe1.Percentage=1\nTranslucency.Keyframe1.Value=75\n\
+             Translucency.Interpolation=linear\n\
+             [HIGH]\nEnd=1000\n\
+             Translucency.Keyframe0.Percentage=0\nTranslucency.Keyframe0.Value=50\n\
+             Translucency.Keyframe1.Percentage=1\nTranslucency.Keyframe1.Value=75\n\
+             Translucency.Interpolation=linear\n",
+        );
+        let reg = ArtRegistry::from_ini(&ini);
+        let low = reg.anim_runtime_config("LOW").expect("LOW");
+        // 0.02 * 75 = 1.5; (int) truncates to 1, which clamps to 0.
+        assert_eq!(phobos_anim_translucency_level(low, 20, false), 0);
+        let high = reg.anim_runtime_config("HIGH").expect("HIGH");
+        // 0.261 * 25 + 50 = 56.525; (int) truncates to 56, which clamps to 50.
+        assert_eq!(phobos_anim_translucency_level(high, 261, false), 50);
+        assert_eq!(phobos_anim_translucency_level(high, 1000, false), 75);
+    }
+
+    #[test]
+    fn phobos_cloaked_translucency_overrides_only_when_attached_cloaked() {
+        let ini = IniFile::from_str(
+            "[C]\nEnd=100\nTranslucency=25\nTranslucency.Cloaked=75\n\
+             [C0]\nEnd=100\nTranslucency=25\nTranslucency.Cloaked=0\n\
+             [N]\nEnd=100\nTranslucency=25\n",
+        );
+        let reg = ArtRegistry::from_ini(&ini);
+        let c = reg.anim_runtime_config("C").expect("C");
+        assert_eq!(phobos_anim_translucency_level(c, 50, false), 25);
+        assert_eq!(phobos_anim_translucency_level(c, 50, true), 75);
+        // Explicit zero is a valid level None: Phobos falls through to the
+        // instance ramp mapping (0 -> no flag), not the plain Translucency.
+        let c0 = reg.anim_runtime_config("C0").expect("C0");
+        assert_eq!(phobos_anim_translucency_level(c0, 50, true), 0);
+        let n = reg.anim_runtime_config("N").expect("N");
+        assert_eq!(phobos_anim_translucency_level(n, 50, true), 25);
+    }
 }
 
 #[cfg(all(test, tests_rules_a_n))]
-#[path = "art_data_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::rules::ini_parser::IniFile;
+
+    #[test]
+    fn muzzle_flash_positions_read_past_the_stock_ten_slots() {
+        let ini = IniFile::from_str(
+            "[TEST]\nMuzzleFlash9=9,9\nMuzzleFlash10=11,12\nMuzzleFlash63=63,64\n",
+        );
+        let art = ArtRegistry::from_ini(&ini);
+        let positions = &art.get("TEST").expect("TEST art").muzzle_flash_positions;
+        assert_eq!(positions[9], (9, 9));
+        assert_eq!(positions[10], (11, 12));
+        assert_eq!(positions[63], (63, 64));
+    }
+
+    /// The TechnoType ART keys the VXL shadow and light feature adds: absent
+    /// keys keep their defaults, present ones replace them.
+    #[test]
+    fn phobos_shadow_and_turret_keys_read_with_their_defaults() {
+        let plain = ArtRegistry::from_ini(&IniFile::from_str("[TEST]\nImage=TEST\n"));
+        let entry = plain.get("TEST").expect("TEST art");
+        assert_eq!(entry.phobos_turret_shadow, None);
+        assert!(entry.phobos_shadow_indices.is_empty());
+        assert_eq!(entry.phobos_shadow_index_frame, 0);
+        assert!(entry.phobos_shadow_indices_frames.is_empty());
+        assert_eq!(entry.phobos_shadow_size_characteristic_height, None);
+
+        let tuned = ArtRegistry::from_ini(&IniFile::from_str(
+            "[TEST]\nTurretShadow=yes\nShadowIndices=1,2\nShadowIndex.Frame=4\n\
+             ShadowIndices.Frame=7,-1\nShadowSizeCharacteristicHeight=1200\n",
+        ));
+        let entry = tuned.get("TEST").expect("TEST art");
+        assert_eq!(entry.phobos_turret_shadow, Some(true));
+        assert_eq!(entry.phobos_shadow_indices, vec![1, 2]);
+        assert_eq!(entry.phobos_shadow_index_frame, 4);
+        assert_eq!(entry.phobos_shadow_indices_frames, vec![7, -1]);
+        assert_eq!(entry.phobos_shadow_size_characteristic_height, Some(1200));
+    }
+
+    #[test]
+    fn phobos_fire_and_water_anim_keys_read_with_their_defaults() {
+        let art = ArtRegistry::from_ini(&IniFile::from_str("[FIRE]\nScorch=yes\n"));
+        let scorch = art.anim_runtime_config("FIRE").expect("FIRE art");
+        assert!(scorch.phobos_constrain_fire_anims_to_cell_spots);
+        assert_eq!(scorch.phobos_fire_anim_disallowed_land_types, None);
+        assert_eq!(
+            scorch.phobos_fire_disallowed_land_types(),
+            (1 << 2) | (1 << 3) | (1 << 6) | (1 << 8)
+        );
+        assert!(scorch.phobos_attach_fire_anims_to_parent());
+        assert_eq!(scorch.phobos_small_fire_count(), 1);
+        assert_eq!(scorch.phobos_large_fire_count(), 1);
+        assert!(!scorch.phobos_explode_on_water);
+        assert!(!scorch.phobos_warhead_detonate);
+        assert!(scorch.phobos_wake_anim.is_empty());
+        assert_eq!(scorch.phobos_splash_anims, None);
+        assert!(!scorch.phobos_splash_anims_pick_random);
+        assert!(scorch.phobos_extra_shadow);
+        assert!(!scorch.phobos_fire_behavior_custom());
+        let shadow_only = ArtRegistry::from_ini(&IniFile::from_str("[FILE]\nExtraShadow=no\n"));
+        let shadow = shadow_only.anim_runtime_config("FILE").expect("FILE art");
+        assert!(!shadow.phobos_extra_shadow);
+        assert!(
+            !shadow.phobos_fire_behavior_custom(),
+            "ExtraShadow is presentation-only and does not enter the simulation hash fold"
+        );
+
+        let art = ArtRegistry::from_ini(&IniFile::from_str("[FLAME]\nFlamer=yes\n"));
+        let flamer = art.anim_runtime_config("FLAME").expect("FLAME art");
+        assert_eq!(flamer.phobos_fire_disallowed_land_types(), 0);
+        assert!(!flamer.phobos_attach_fire_anims_to_parent());
+        assert_eq!(flamer.phobos_small_fire_count(), 2);
+
+        let art = ArtRegistry::from_ini(&IniFile::from_str(
+            "[FIRE]\nScorch=yes\nConstrainFireAnimsToCellSpots=no\n\
+             FireAnimDisallowedLandTypes=none\nAttachFireAnimsToParent=no\n\
+             SmallFireCount=3\nSmallFireAnims=A,B\n\
+             SmallFireChances=25%,0.5,bad,0.75\nSmallFireDistances=0.25,0.625\n\
+             LargeFireCount=2\nLargeFireAnims=L\nLargeFireChances=0.5,1.0\n\
+             LargeFireDistances=1.5\nExplodeOnWater=yes\nWarhead.Detonate=yes\n\
+             WakeAnim=W1,W2\nSplashAnims=S1,S2\nSplashAnims.PickRandom=yes\n\
+             ExtraShadow=no\n",
+        ));
+        let fire = art.anim_runtime_config("FIRE").expect("tuned FIRE art");
+        assert!(!fire.phobos_constrain_fire_anims_to_cell_spots);
+        assert_eq!(fire.phobos_fire_anim_disallowed_land_types, Some(0));
+        assert_eq!(fire.phobos_attach_fire_anims_to_parent, Some(false));
+        assert_eq!(fire.phobos_small_fire_count(), 3);
+        assert_eq!(fire.phobos_small_fire_anims, ["A", "B"]);
+        let chances: Vec<f64> = fire
+            .phobos_small_fire_chances
+            .iter()
+            .map(|bits| f64::from_bits(bits.bits()))
+            .collect();
+        assert_eq!(chances, [0.25, 0.5, 0.75]);
+        let distances: Vec<f64> = fire
+            .phobos_small_fire_distances
+            .iter()
+            .map(|bits| f64::from_bits(bits.bits()))
+            .collect();
+        assert_eq!(distances, [0.25, 0.625]);
+        assert_eq!(fire.phobos_large_fire_count, 2);
+        assert_eq!(fire.phobos_large_fire_anims, ["L"]);
+        assert!(fire.phobos_explode_on_water);
+        assert!(fire.phobos_warhead_detonate);
+        assert_eq!(fire.phobos_wake_anim, ["W1", "W2"]);
+        assert_eq!(
+            fire.phobos_splash_anims,
+            Some(vec!["S1".into(), "S2".into()])
+        );
+        assert!(fire.phobos_splash_anims_pick_random);
+        assert!(!fire.phobos_extra_shadow);
+        assert!(fire.phobos_fire_behavior_custom());
+
+        // `Nullable<LandTypeFlags>::Read<false, true>`: only `<default>` clears;
+        // `none` is an explicit empty disallow set.
+        let art = ArtRegistry::from_ini(&IniFile::from_str(
+            "[FIRE]\nScorch=yes\nFireAnimDisallowedLandTypes=<default>\nSplashAnims=<default>\n",
+        ));
+        let fire = art.anim_runtime_config("FIRE").expect("default FIRE art");
+        assert_eq!(fire.phobos_fire_anim_disallowed_land_types, None);
+        assert_eq!(fire.phobos_splash_anims, None);
+        let art = ArtRegistry::from_ini(&IniFile::from_str(
+            "[FIRE]\nSplashAnims=<none>\nSmallFireCount=none\n",
+        ));
+        let fire = art.anim_runtime_config("FIRE").expect("none FIRE art");
+        assert_eq!(fire.phobos_splash_anims, Some(Vec::new()));
+        assert_eq!(fire.phobos_small_fire_count, None);
+    }
+
+    #[test]
+    fn phobos_anim_keys_only_affect_play_when_phobos_plays() {
+        let ini = IniFile::from_str(
+            "[SHARED]\nDamage=0\nWeapon=WZAP\nDamage.Delay=2\n\
+             [ONLY]\nDamage=0\nLayer.UseObjectLayer=yes\nAttachedAnimPosition=ground\n\
+             Damage.DealtByInvoker=yes\nDamage.ApplyOncePerLoop=yes\n\
+             Damage.ApplyFirepowerMult=yes\n",
+        );
+        let mut art = ArtRegistry::from_ini(&ini);
+        assert!(art.anim_presentation_only("SHARED"));
+        assert!(art.anim_presentation_only("ONLY"));
+        art.set_play_switches(true, false);
+        assert!(!art.anim_presentation_only("SHARED"));
+        assert!(!art.anim_presentation_only("ONLY"));
+        art.set_play_switches(false, true);
+        assert!(
+            !art.anim_presentation_only("SHARED"),
+            "Kratos's existing read of Weapon= stays play-affecting while Kratos plays"
+        );
+        art.set_play_switches(false, false);
+        assert!(art.anim_presentation_only("SHARED"));
+        assert!(art.anim_presentation_only("ONLY"));
+
+        // The same shared keys retain Ares's existing play classification once
+        // the processed AnimType publishes its Ares `Weapon=`.
+        let mut ares_art =
+            ArtRegistry::from_ini(&IniFile::from_str("[ARES_ANIM]\nDamage=0\nWeapon=WZAP\n"));
+        ares_art
+            .anim_runtime_configs
+            .get_mut("ARES_ANIM")
+            .unwrap()
+            .ares_weapon = Some("WZAP".to_owned());
+        ares_art.refresh_anim_types_affecting_play();
+        assert!(
+            !ares_art.anim_presentation_only("ARES_ANIM"),
+            "Ares reads Weapon= on its own path even with Phobos and Kratos off"
+        );
+    }
+}

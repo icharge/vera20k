@@ -9,7 +9,6 @@
 //! compiles those seams. Items gated otherwise stay scanned.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use super::{
     ENGINE, blank_comments_and_literals, closing, count_identifier, engine_production_files,
@@ -45,6 +44,29 @@ fn pool_entry_count(code: &str) -> usize {
 /// world (`for_each_mut` hands out its own items).
 const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
     (
+        "app/presentation/display_members.rs",
+        1,
+        "never stamps the Dummy: each run's Display members are filed from the \
+         frame's records and stored coordinates, an anim's owner through \
+         `object_get_coords`, which reads cells by index",
+    ),
+    (
+        "app/presentation/frame.rs",
+        3,
+        "Display order and anim coordinates read captured positions. Scene queries are detached and a retired frame is dropped on the pool.",
+    ),
+    (
+        "app/presentation/frame/records.rs",
+        1,
+        "Frame records use the isolated cell query held by the capture.",
+    ),
+    (
+        "app/presentation/sidebar_render.rs",
+        1,
+        "never stamps the Dummy: the objects' loop-sound coordinates are stored \
+         positions and `object_get_coords`, which reads cells by index",
+    ),
+    (
         "assets/mix_archive.rs",
         1,
         "never looks a cell up: a read-ahead thread touches a mapped file's pages",
@@ -68,16 +90,59 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
          stamp the Dummy enter the pool",
     ),
     (
+        "sim/anim_class/parallel_anim.rs",
+        1,
+        "never looks a cell up: Phase 4b pure Anim evaluation reads only AnimStore, \
+         PendingDeleteQueue, and AnimTypeRuntimeConfig, deferring cell/world anims",
+    ),
+    ("sim/base/lib.rs", 1, "re-exports the `parallel` module"),
+    ("sim/execution/lib.rs", 1, "declares the `parallel` module"),
+    (
         "sim/combat/greatest_threat.rs",
         1,
         "detached: `flat_scores` scores each candidate inside `detached_stamps` and \
          scores the list again one by one when any candidate stamped",
     ),
     (
-        "sim/entity_store.rs",
-        7,
-        "defines `par_select`, `par_map` and `par_filter_map`, whose closures are \
-         their callers' (pinned here); its own debug check reads held Anims only",
+        "sim/anim_class/store.rs",
+        1,
+        "Disjoint animation clock runs update local counters and ids without cell queries. \
+         Events still run on the simulation thread.",
+    ),
+    (
+        "sim/combat/parallel_bullets.rs",
+        1,
+        "detached: Phase 4a projectile flight and collision probing wraps every task \
+         in `detached_stamps` and defers any bullet that stamped or targeted DummyCell",
+    ),
+    (
+        "sim/combat/parallel_fire/changes.rs",
+        1,
+        "Each worker detaches the shared cell before planning cadence and firing. A stamp \
+         forces the ordered visit.",
+    ),
+    (
+        "sim/entity_store/walks.rs",
+        6,
+        "Defines the three parallel entity walks. The paired picture columns read the same components.",
+    ),
+    (
+        "sim/entity_store/indexes.rs",
+        1,
+        "The debug membership check reads held animations only.",
+    ),
+    (
+        "sim/entity_store/ground_motion.rs",
+        1,
+        "Only disjoint entity rows, their local motion and precomputed updates are \
+         accessed. There is no map input.",
+    ),
+    (
+        "sim/entity_store/rest.rs",
+        1,
+        "mark_resting_after_pass reads entity rows and types. The Behind indicator \
+         reads a real bridge deck via `native_fixed_cell_index` and ground via \
+         `ground_fields_at`. Both return None off the map without stamping the Dummy.",
     ),
     (
         "sim/house_threat.rs",
@@ -92,16 +157,39 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
     ),
     ("sim/mod.rs", 1, "declares the `parallel` module"),
     (
+        "sim/movement/foot_approach.rs",
+        1,
+        "detached: parallel `ApproachBatch` ring-search precompute wraps every task \
+         in `detached_stamps` and drops any task that stamped",
+    ),
+    (
+        "sim/movement/parallel_pass/stream.rs",
+        1,
+        "A worker checks every movement decision in scope_stamps and defers the visit if \
+         it stamped a cell.",
+    ),
+    (
         "sim/movement/path_batch.rs",
         1,
-        "detached: each batched search runs inside `detached`; outside it a task \
-         reads only its step counters. The work the pass answers beside its \
-         searches is its caller's (`world/object_turn.rs`)",
+        "Each batched search is detached. Concurrent actor work is covered by world/actor_pass.rs.",
+    ),
+    (
+        "sim/movement/path_schedule.rs",
+        3,
+        "The worker selects route requests from ordered registrations and cursors alone. \
+         Parallel slot-range enlist reads the same immutable registrations and slot map \
+         and writes only its own scratch. Map synchronization stays on the caller.",
     ),
     (
         "sim/parallel.rs",
-        13,
-        "the pool builder configures worker stacks and names; tasks run at their pinned callers",
+        15,
+        "the pool builder configures worker stacks and names, pool_threads \
+         reports the pool size, and tasks run at their pinned callers",
+    ),
+    (
+        "sim/pathfinding/lib.rs",
+        1,
+        "re-exports `parallel` from vera20k-sim-base",
     ),
     (
         "sim/pathfinding/zone_build.rs",
@@ -126,9 +214,45 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
          thread of its own, for its stack",
     ),
     (
-        "sim/state_hasher.rs",
-        3,
-        "never looks a cell up: digests of the items its callers hash",
+        "sim/particles/gas/flight.rs",
+        2,
+        "Vertical motion reads regular interior indices only. Destination probes track \
+         detached touches and fall back to the ordered visit.",
+    ),
+    (
+        "sim/particles/smoke.rs",
+        1,
+        "Each system prepares its local members inside detached_touches. A touch retains \
+         the full ordered visit.",
+    ),
+    (
+        "sim/pathfinding/zone_map_history.rs",
+        2,
+        "Reads stored zone, block and component data by index with no fallback cell query.",
+    ),
+    (
+        "sim/team_script_vm/parallel_team.rs",
+        1,
+        "Recruit indexing reads object and team fields without looking up cells.",
+    ),
+    (
+        "sim/team_script_vm/parallel_team/pages.rs",
+        1,
+        "Team centers and patrol scans run in separate detached scopes on the same \
+         worker. A stamped answer falls back to the ordered turn.",
+    ),
+    (
+        "sim/vera_commander/mod.rs",
+        1,
+        "detached: each due house's commander analysis runs inside \
+         `terrain.detach_cell_dummy()` unconditionally on an immutable \
+         `&Simulation` and commits results serially in house order",
+    ),
+    (
+        "sim/vera_commander/view.rs",
+        1,
+        "Each worker detaches the terrain dummy while reading its part of the survey. \
+         Reports and force totals are published in stable slot order.",
     ),
     (
         "sim/vision/planes.rs",
@@ -137,54 +261,62 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
          applied with no `NativeCellQuery`",
     ),
     (
+        "sim/world/display_registry.rs",
+        1,
+        "Layer sorting reads submission order and stored coordinates. Attached effects resolve owners by ID.",
+    ),
+    (
+        "sim/world/actor_pass.rs",
+        1,
+        "Actor admission and target scans run with detached stamp tracking. A shared-cell \
+         write leaves the actor for ordered evaluation.",
+    ),
+    (
         "sim/world/expiry_listeners.rs",
         2,
         "never looks a cell up: re-reads the ids an object record names",
     ),
     (
-        "sim/world/mod.rs",
+        "sim/world/presentation.rs",
         1,
-        "never looks a cell up: syncs the presentation copy's parts side by side",
+        "The caller forks the shared cell before workers copy stores or drop the previous frame. \
+         No task looks up a cell.",
     ),
     (
-        "sim/world/object_turn.rs",
+        "sim/world/substrate.rs",
         1,
-        "detached: the live object pass's target scans, answered beside its path \
-         searches or by themselves. Each scan runs inside `detached_stamps`, one \
-         that stamped is dropped for its turn, and the due check before it reads \
-         the object (`techno_ai::scan_batch`)",
-    ),
-    (
-        "sim/world/sim_construction.rs",
-        4,
-        "the workers sync and clone the presentation stores and drop the old copy without \
-         looking up a cell. The new copy then forks its Dummy",
-    ),
-    (
-        "sim/world/steady_ai.rs",
-        1,
-        "never looks a cell up: the quiet and steady questions asked after the \
-         object pass read each object's record and type. The Behind indicator's \
-         coordinate resolves a bridge deck with `native_fixed_cell_index` and its \
-         ground with `cell()`, which answers `None` off the map",
-    ),
-    (
-        "sim/world/techno_ai/scan_batch.rs",
-        1,
-        "detached: the team step's patrol scans. Each runs inside `detached_stamps`, \
-         and one that stamped is dropped for its team's update",
+        "Workers copy draw records and synchronize occupancy by index without looking up a cell.",
     ),
     (
         "sim/world/world_hash.rs",
         5,
-        "never looks a cell up: the fog and entity digests and the retained-Dummy \
-         scans, which resolve cells with `native_fixed_cell_index`",
+        "Navigation reads only stored zone rows and the graph. The part, House, fog and \
+         entity workers and retained-Dummy scans read coordinates and fixed cell indices. \
+         The calling thread hashes the shared dummy itself.",
+    ),
+    (
+        "sim/world/world_map.rs",
+        1,
+        "The copy synchronizes changed grid storage by index and forks the terrain's own fallback \
+         cell without querying or stamping the live one.",
+    ),
+    (
+        "util/logging.rs",
+        1,
+        "never looks a cell up: the log-writer thread writes formatted lines and \
+         rolls the log file over",
+    ),
+    (
+        "util/content_crypt.rs",
+        1,
+        "never looks a cell up: a thread writes the content decoder's handoff to a \
+         child process's standard input",
     ),
 ];
 
 #[test]
 fn pool_entries_say_how_their_tasks_treat_the_cell_dummy() {
-    let roots = [ENGINE, &["render/radar/"]].concat();
+    let roots = [ENGINE, &["render/radar/", "app/presentation/"]].concat();
     let found: BTreeMap<&str, usize> = production_files_in(&roots)
         .into_iter()
         .map(|(file, production)| (file, pool_entry_count(production)))
@@ -199,6 +331,349 @@ fn pool_entries_say_how_their_tasks_treat_the_cell_dummy() {
          src/map/resolved_terrain/native_cell.rs. Pin the file with its entry count \
          and the reason its tasks keep that rule.",
     );
+}
+
+/// The game draw reads the live world whenever no world copy stands
+/// (`SimHost::presentation`), and a lookup that misses stamps the Dummy,
+/// which is simulation state: a peer that draws a frame and one that does
+/// not would part. `render_game` holds the process's Dummy detached from its
+/// first statement, so whatever the draw looks up on its thread stays
+/// private to it.
+#[test]
+fn the_game_draw_holds_the_process_dummy_detached() {
+    const DETACH: &str = "let _drawing = state.process_assets.shared_cell_dummy.detach();";
+    let files = production_files_in(&["app/presentation/render/mod.rs"]);
+    let (_, text) = files.first().expect("the game draw's file");
+    let draw = &text[text.find("pub fn render_game<").expect("render_game")..];
+    let opens = draw
+        .find(") -> Result<GameRenderOutput> {")
+        .expect("its body");
+    let body = &draw[opens..];
+    let first = body
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("//"))
+        .expect("a statement");
+    assert_eq!(
+        first, DETACH,
+        "render_game must open with the process Dummy's detached run; see the \
+         `SharedCellDummy` doc in src/map/resolved_terrain/native_cell.rs"
+    );
+}
+
+/// The questions asked of the live world just before a tick is lent (the
+/// placement preview, the cursor's kept answers, the frame for the draws
+/// beside the tick) hold the process's Dummy detached as the draw does, and
+/// let it go before the world leaves.
+#[test]
+fn the_questions_before_a_lend_hold_the_process_dummy_detached() {
+    const DETACH: &str = "let asking = state.process_assets.shared_cell_dummy.detach();";
+    let files = production_files_in(&["app/match_runtime/sim_tick_driver.rs"]);
+    let (_, text) = files.first().expect("the tick driver");
+    let opens = text.find(DETACH).expect("the questions' detached run");
+    let closes = opens + text[opens..].find("drop(asking);").expect("its end");
+    let asked = &text[opens..closes];
+    for question in [
+        "update_building_placement_preview(",
+        "answer_kept_questions(",
+        "request_frame_data(",
+        "prepare_lend(",
+    ] {
+        assert!(asked.contains(question), "{question} is asked detached");
+    }
+    assert!(
+        !asked.contains("lend_prepared("),
+        "the world leaves after the run ends"
+    );
+    assert!(
+        text[closes..].contains("lend_prepared("),
+        "the world is lent after the run"
+    );
+}
+
+/// Client presentation, radar, and input code must never construct a canonical
+/// `NativeCellQuery` directly: any missing-cell lookup would stamp the
+/// simulation's shared fallback cell on only the local peer.
+#[test]
+fn app_and_render_never_construct_canonical_cell_queries() {
+    let violations: Vec<&str> = production_files_in(&["app/", "render/"])
+        .into_iter()
+        .filter(|(_, production)| {
+            blank_comments_and_literals(production).contains("NativeCellQuery::canonical")
+        })
+        .map(|(file, _)| file)
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "use NativeCellQuery::isolated in client/render code instead of canonical: {violations:#?}"
+    );
+}
+
+/// Extract a balanced `{ ... }` block from comment-and-literal-blanked source
+/// starting at the byte offset of its opening `{`.
+fn extract_braced_block(clean: &str, open_brace: usize) -> &str {
+    assert_eq!(clean.as_bytes()[open_brace], b'{');
+    let mut depth = 0usize;
+    for (offset, ch) in clean[open_brace..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &clean[open_brace..=open_brace + offset];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced braces starting at offset {open_brace}");
+}
+
+/// First non-empty statement line immediately inside a balanced `{ ... }` block
+/// (from comment-and-literal-blanked source).
+fn first_block_stmt(block: &str) -> &str {
+    block[1..block.len() - 1]
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .expect("non-empty block body")
+}
+
+/// Byte offset of `needle` at the top level (`depth == 1`) of a balanced
+/// `{ ... }` block (never matching inside nested blocks or comments).
+fn top_level_offset(block: &str, needle: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, ch) in block.char_indices() {
+        if depth == 1 && block[offset..].starts_with(needle) {
+            return Some(offset);
+        }
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Live in-game cursor, mouse, gameplay key, post-tick local input policy,
+/// laser tracking, and client UI-module passes read the live world on only the
+/// local peer, so each holds the process's fallback cell detached just as
+/// `render_game` and pre-lend queries do.
+#[test]
+fn in_game_input_and_local_passes_hold_the_process_dummy_detached() {
+    const INPUT_DETACH: &str = "let _input = state.process_assets.shared_cell_dummy.detach();";
+    const LASER_DETACH: &str = "let _laser = state.process_assets.shared_cell_dummy.detach();";
+    const UI_MOD_DETACH: &str =
+        "let _ui_modules = state.process_assets.shared_cell_dummy.detach();";
+
+    let input_files = production_files_in(&["app/input_driver.rs"]);
+    let (_, raw_input) = input_files.first().expect("app/input_driver.rs");
+    let input_clean = blank_comments_and_literals(raw_input);
+
+    let cursor_sig = input_clean
+        .find("pub(crate) fn handle_cursor_moved_in_game(")
+        .expect("cursor fn");
+    let cursor_open = cursor_sig + input_clean[cursor_sig..].find('{').expect("cursor open");
+    let cursor_body = extract_braced_block(&input_clean, cursor_open);
+    assert_eq!(
+        first_block_stmt(cursor_body),
+        INPUT_DETACH,
+        "handle_cursor_moved_in_game must open with shared_cell_dummy.detach()"
+    );
+
+    let mouse_sig = input_clean
+        .find("fn handle_mouse_input_inner(")
+        .expect("mouse fn");
+    let mouse_open = mouse_sig + input_clean[mouse_sig..].find('{').expect("mouse open");
+    let mouse_body = extract_braced_block(&input_clean, mouse_open);
+    let ui_btn_call = mouse_body
+        .find("crate::app::ui_modules::pointer_button(")
+        .expect("ui_modules::pointer_button call");
+    let detached_before_ui_btn = mouse_body[..ui_btn_call]
+        .rfind("state.process_assets.shared_cell_dummy.detached(|| {")
+        .expect("ui_modules::pointer_button must run detached");
+    let ui_btn_block = extract_braced_block(
+        mouse_body,
+        detached_before_ui_btn
+            + mouse_body[detached_before_ui_btn..]
+                .find('{')
+                .expect("detached closure brace"),
+    );
+    assert!(
+        ui_btn_block.contains("crate::app::ui_modules::pointer_button("),
+        "ui_modules::pointer_button must remain inside shared_cell_dummy.detached(...)"
+    );
+    let skirmish_pos = top_level_offset(
+        mouse_body,
+        "if skirmish_spawn_mouse(state, button, pressed)",
+    )
+    .expect("top-level skirmish_spawn_mouse gate");
+    let mouse_detach = top_level_offset(mouse_body, INPUT_DETACH)
+        .expect("top-level detach in handle_mouse_input_inner");
+    let tactical_pos = mouse_body
+        .find("tactical_mouse(")
+        .expect("tactical_mouse dispatch");
+    assert!(
+        skirmish_pos < mouse_detach && mouse_detach < tactical_pos,
+        "handle_mouse_input_inner must detach at top level after skirmish_spawn_mouse and before tactical_mouse"
+    );
+
+    let key_sig = input_clean
+        .find("pub(crate) fn in_game_key_edge(")
+        .expect("key fn");
+    let key_open = key_sig + input_clean[key_sig..].find('{').expect("key open");
+    let key_body = extract_braced_block(&input_clean, key_open);
+    let chat_pos = top_level_offset(key_body, "if chat_key_edge(state, &edge)")
+        .expect("top-level chat_key_edge gate");
+    let key_detach = top_level_offset(key_body, INPUT_DETACH)
+        .expect("top-level detach in in_game_key_edge");
+    let hotkey_pos = key_body
+        .find("handle_hotkey_pressed(")
+        .expect("handle_hotkey_pressed dispatch");
+    assert!(
+        chat_pos < key_detach && key_detach < hotkey_pos,
+        "in_game_key_edge must detach at top level after chat_key_edge and before handle_hotkey_pressed"
+    );
+
+    let tick_files = production_files_in(&["app/match_runtime/sim_tick_driver.rs"]);
+    let (_, raw_tick) = tick_files
+        .first()
+        .expect("app/match_runtime/sim_tick_driver.rs");
+    let tick_clean = blank_comments_and_literals(raw_tick);
+
+    let laser_arm = tick_clean
+        .find("LifecycleOutput::LaserUpdate")
+        .expect("LaserUpdate lifecycle arm");
+    let laser_open = laser_arm + tick_clean[laser_arm..].find("=> {").expect("laser arm body") + 3;
+    let laser_body = extract_braced_block(&tick_clean, laser_open);
+    assert_eq!(
+        first_block_stmt(laser_body),
+        LASER_DETACH,
+        "LifecycleOutput::LaserUpdate must open with shared_cell_dummy.detach()"
+    );
+    assert!(
+        laser_body.contains("laser_tracking_update("),
+        "laser_tracking_update must stay inside the detached LaserUpdate arm"
+    );
+
+    let planning_pass = tick_clean
+        .find("crate::app::input::planning_mode::frame_pass(")
+        .expect("post-tick planning_mode::frame_pass");
+    let post_tick_if = tick_clean[..planning_pass]
+        .rfind("if frame_committed {")
+        .expect("post-tick if frame_committed block");
+    let post_tick_open = post_tick_if + tick_clean[post_tick_if..].find('{').expect("if brace");
+    let post_tick_block = extract_braced_block(&tick_clean, post_tick_open);
+    assert_eq!(
+        first_block_stmt(post_tick_block),
+        INPUT_DETACH,
+        "post-tick local input policy block must open with shared_cell_dummy.detach()"
+    );
+    for pass in [
+        "crate::app::input::planning_mode::frame_pass(",
+        "crate::app::input::ferry::frame_pass(",
+        "crate::app::input::guard_zone::frame_pass(",
+        "crate::app::input::auto_repair::frame_pass(",
+        "crate::app::input::primary_rotation::frame_pass(",
+    ] {
+        assert!(
+            post_tick_block.contains(pass),
+            "{pass} must stay inside the detached post-tick frame_committed block"
+        );
+    }
+
+    let frame_files = production_files_in(&["app/frame.rs"]);
+    let (_, raw_frame) = frame_files.first().expect("app/frame.rs");
+    let frame_clean = blank_comments_and_literals(raw_frame);
+    let ui_detach = frame_clean
+        .find(UI_MOD_DETACH)
+        .expect("ui_modules detach in app/frame.rs");
+    let ui_block_open = frame_clean[..ui_detach]
+        .rfind('{')
+        .expect("ui_modules block opening brace");
+    let ui_block = extract_braced_block(&frame_clean, ui_block_open);
+    assert_eq!(
+        first_block_stmt(ui_block),
+        UI_MOD_DETACH,
+        "ui_modules render/command block must open with shared_cell_dummy.detach()"
+    );
+    assert!(
+        ui_block.contains("crate::app::ui_modules::render_frame("),
+        "ui_modules::render_frame must stay inside the detached ui_modules block"
+    );
+    assert!(
+        ui_block.contains("crate::app::in_game_dispatch::run_button_command("),
+        "module command dispatch must stay inside the detached ui_modules block"
+    );
+}
+
+/// Every client startup path that installs `AppState` onto `App` must store a
+/// live `guard_canonical_writes()` token on `App::canonical_dummy_guard` inside
+/// its `InitializationStep::Ready` arm before installing `AppState`, so any
+/// unattached live fallback-cell write fails in debug builds and is dropped in
+/// release builds.
+#[test]
+fn client_app_arms_the_canonical_dummy_write_guard() {
+    let compact = |source: &str| -> String {
+        source
+            .chars()
+            .filter(|ch| !ch.is_ascii_whitespace())
+            .collect::<String>()
+            .replace(",)", ")")
+    };
+
+    let mut state_install_files: Vec<&str> = production_files_in(&["app/"])
+        .into_iter()
+        .filter(|(_, raw)| {
+            let stripped = compact(&blank_comments_and_literals(raw));
+            stripped.contains(".state=Some(")
+        })
+        .map(|(file, _)| file)
+        .collect();
+    state_install_files.sort_unstable();
+    assert_eq!(
+        state_install_files,
+        vec!["app/handler.rs", "app/headless.rs"],
+        "any new AppState installation path in src/app/ must also arm App::canonical_dummy_guard"
+    );
+
+    for (path, guard_assign, state_assign) in [
+        (
+            "app/handler.rs",
+            "self.canonical_dummy_guard=Some(state.process_assets.shared_cell_dummy.guard_canonical_writes());",
+            "self.state=Some(state);",
+        ),
+        (
+            "app/headless.rs",
+            "app.canonical_dummy_guard=Some(state.process_assets.shared_cell_dummy.guard_canonical_writes());",
+            "app.state=Some(*state);",
+        ),
+    ] {
+        let files = production_files_in(&[path]);
+        let (_, raw) = files.first().expect(path);
+        let clean = blank_comments_and_literals(raw);
+        let ready = clean
+            .find("InitializationStep::Ready(")
+            .unwrap_or_else(|| panic!("{path} missing InitializationStep::Ready arm"));
+        let arm_open = ready
+            + clean[ready..]
+                .find("=> {")
+                .unwrap_or_else(|| panic!("{path} missing InitializationStep::Ready arm block"))
+            + 3;
+        let arm_compact = compact(extract_braced_block(&clean, arm_open));
+        let guard_pos = top_level_offset(&arm_compact, guard_assign).unwrap_or_else(|| {
+            panic!("{path} must store guard_canonical_writes() on canonical_dummy_guard at top level of InitializationStep::Ready")
+        });
+        let state_pos = top_level_offset(&arm_compact, state_assign).unwrap_or_else(|| {
+            panic!("{path} missing top-level {state_assign} in InitializationStep::Ready")
+        });
+        assert!(
+            guard_pos < state_pos,
+            "{path} must arm canonical_dummy_guard before installing AppState"
+        );
+    }
 }
 
 /// `found` (file -> count) against `pins` (file, count, reason).
@@ -297,10 +772,17 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "map/resolved_terrain/native_cell.rs",
-        27,
+        31,
         "`SharedCellDummy`, native's one aliased fallback CellClass: lookups through \
-         `&` stamp it, and pooled stamps go to a thread-local copy (`detached`); \
+         `&` stamp it, pooled/client stamps go to a thread-local copy (`detached`), \
+         and the client thread guards canonical writes behind `attach_canonical`; \
          see its doc",
+    ),
+    (
+        "map/resolved_terrain/recalc_catalog.rs",
+        2,
+        "transient lock-free `RecalcNoopTable` atomic cell memo on `TerrainCells`; \
+         cleared on terrain mutation or clone and never saved or hashed",
     ),
     (
         "map/rmg/build.rs",
@@ -356,6 +838,31 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
          that no simulation state reads",
     ),
     (
+        "sim/game_entity/legacy_bomb_wire.rs",
+        11,
+        "old save migration scratch shared by serde field callbacks on the decoding thread; the snapshot takes the decoded bombs before play",
+    ),
+    (
+        "sim/game_entity/legacy_miner_wire.rs",
+        6,
+        "old save migration scratch shared by serde field callbacks on the decoding thread; the snapshot takes the decoded miners before play",
+    ),
+    (
+        "sim/game_entity/legacy_slave_wire.rs",
+        6,
+        "old save migration scratch shared by serde field callbacks on the decoding thread; the snapshot takes the decoded managers before play",
+    ),
+    (
+        "sim/game_entity/legacy_spawn_wire.rs",
+        6,
+        "old save migration scratch shared by serde field callbacks on the decoding thread; the snapshot takes the decoded spawn managers before play",
+    ),
+    (
+        "sim/game_entity/save_order.rs",
+        8,
+        "scoped serde field adapters on the save thread. Only the hot row owns a live timer",
+    ),
+    (
         "sim/intern.rs",
         2,
         "a process-unique serial per interner, never hashed or saved",
@@ -363,15 +870,14 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
     (
         "sim/movement/foot_path.rs",
         3,
-        "one search's own-cell mark and last real cell: A* and path finishing \
+        "one search's own-cell mark, approach and last real cell: A* and path finishing \
          hold the entry's marker overlay by `&` across every class question, \
          so the entry is shared, never lent `&mut`",
     ),
     (
         "sim/movement/path_batch.rs",
-        6,
-        "a batch's per-search expansion counts, read across workers by the re-path \
-         budget cut, and one search's stop flag",
+        2,
+        "A search owns its stop flag. Its read-only expansion callback marks only that flag.",
     ),
     (
         "sim/pathfinding/core.rs",
@@ -381,7 +887,7 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "sim/pathfinding/zone_hierarchy.rs",
-        7,
+        6,
         "the precheck memo path-batch workers share, whose answers are exact whatever \
          order fills it, and this thread's precheck scratch",
     ),
@@ -399,10 +905,46 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
          its Main as a plain `SimRng`",
     ),
     (
+        "sim/vera_commander/model.rs",
+        4,
+        "this thread's Lanchester battle scratch: reset before each fight, never hashed",
+    ),
+    (
+        "sim/vera_commander/route.rs",
+        4,
+        "this thread's commander route A* scratch: generation-stamped and reset before \
+         each search, never hashed",
+    ),
+    (
+        "sim/world/world_hash.rs",
+        2,
+        "an invocation-local monotone OR of dummy references across disjoint digest jobs. \
+         Read after join, it only determines whether to include the saved coordinate",
+    ),
+    (
         "sim/world/entry_facts.rs",
-        8,
-        "a path batch's facts table, each entry kept once and read by every worker; \
-         emptied each batch, never saved or hashed",
+        10,
+        "workers publish cell and blocker facts for one immutable world. A bitset \
+         tracks blockers with timers. Each chain answer and its generation fit \
+         in one atomic word. All tables are local scratch, discarded on load",
+    ),
+    (
+        "sim/world/hash_profile.rs",
+        6,
+        "the opt-in `unit-ai-split` benchmark counters for `state_hash`, read only by \
+         `sim-bench`; wall time that no simulation state reads",
+    ),
+    (
+        "sim/world/per_cell_profile.rs",
+        10,
+        "the opt-in `unit-ai-split` benchmark counters for `per_cell_process`, read \
+         only by `sim-bench`; wall time and call counts that no simulation state reads",
+    ),
+    (
+        "sim/world/unit_ai_profile.rs",
+        6,
+        "the opt-in `unit-ai-split` benchmark counters for per-object AI visits, read \
+         only by `sim-bench`; wall time that no simulation state reads",
     ),
 ];
 
@@ -475,11 +1017,6 @@ const DEREF_TYPES: &[(&str, &str, &str)] = &[
         "no client, one or a shared list, read as one slice of clients",
     ),
     (
-        "Forked",
-        "util/forked.rs",
-        "a copy-on-write world field: `deref_mut` notes the write and gives a fork its own copy",
-    ),
-    (
         "ModFolder",
         "util/mod_package.rs",
         "a mod folder's path, which owns the prepared directory it names while it lives",
@@ -513,7 +1050,7 @@ const DEREF_TYPES: &[(&str, &str, &str)] = &[
 
 #[test]
 fn deref_impls_are_smart_pointers_or_guards() {
-    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src_root = super::src_root();
     let files = source_files(&src_root);
     let gated = test_gated_files(files);
     let found: BTreeSet<(String, &str)> = files

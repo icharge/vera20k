@@ -71,8 +71,10 @@ fn query(sim: &Simulation, rules: &RuleSet) -> Option<[i32; 3]> {
 }
 
 fn coord(sim: &Simulation, id: u64) -> [i32; 3] {
+    let (entity, status) = sim.substrate.entities.get_with_status(id).unwrap();
     let point = object_get_coords(
-        sim.substrate.entities.get(id).unwrap(),
+        entity,
+        status.on_bridge(),
         sim.map.resolved_terrain.as_ref(),
     );
     [point.x, point.y, point.z]
@@ -104,16 +106,26 @@ fn home_uses_native_reverse_yard_primary_limbo_and_other_building_priorities() {
     assert_eq!(query(&sim, &rules), Some(coord(&sim, first)));
     sim.substrate
         .entities
-        .get_mut(first)
+        .status_mut_for_test(first)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     assert_eq!(query(&sim, &rules), Some(coord(&sim, second)));
     {
-        let first = sim.substrate.entities.get_mut(first).unwrap();
-        first.lifecycle.set_in_limbo_for_test(false);
-        first.lifecycle.set_object_alive_for_test(false);
-        first.health.set_for_test(0);
+        let (_, mut first_hot) = sim
+            .substrate
+            .entities
+            .hot_slot_mut_for_test(first)
+            .unwrap();
+        first_hot
+            .status_mut()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
+        first_hot
+            .status_mut()
+            .lifecycle_mut_for_test()
+            .set_object_alive_for_test(false);
+        first_hot.health_mut().set_for_test(0);
     }
     assert_eq!(
         query(&sim, &rules),
@@ -122,15 +134,15 @@ fn home_uses_native_reverse_yard_primary_limbo_and_other_building_priorities() {
     );
     sim.substrate
         .entities
-        .get_mut(first)
+        .status_mut_for_test(first)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     sim.substrate
         .entities
-        .get_mut(second)
+        .status_mut_for_test(second)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     assert_eq!(
         query(&sim, &rules),
@@ -165,9 +177,9 @@ fn home_base_units_use_retained_count_rule_membership_and_existing_human_player_
     assert_eq!(query(&sim, &rules), Some(coord(&sim, last)));
     sim.substrate
         .entities
-        .get_mut(last)
+        .status_mut_for_test(last)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     assert_eq!(
         query(&sim, &rules),
@@ -207,6 +219,28 @@ fn home_base_units_use_retained_count_rule_membership_and_existing_human_player_
     assert_eq!(query(&empty_owner, &rules), None);
 }
 
+/// Original RA2 reads its centre coordinate (`HouseClass+0x53BC`) itself:
+/// the centre cell's centre at height 0, with no alternate centre, and cell
+/// (0,0)'s centre is not the empty coordinate (Which_Zone `0x004EAD40`,
+/// PickRandomCellInZone `0x004ECA50`).
+#[test]
+fn ra2_base_coordinate_is_the_centre_at_height_zero() {
+    let (mut sim, _, _, houses) = fixture();
+    let house = sim.houses.get_mut(&houses[0]).unwrap();
+    house.set_base_center((18, 19));
+    house.set_alternate_base_center_for_test((19, 20));
+    assert_eq!(
+        house_base_coordinate(&sim.houses, houses[0], None, true),
+        [18 * 256 + 128, 19 * 256 + 128, 0]
+    );
+    let house = sim.houses.get_mut(&houses[0]).unwrap();
+    house.set_base_center((0, 0));
+    assert_eq!(
+        house_base_coordinate(&sim.houses, houses[0], None, true),
+        [128, 128, 0]
+    );
+}
+
 #[test]
 fn home_base_fallback_is_shared_and_local_input_cannot_write_simulation_dummy() {
     let (mut sim, rules, _, houses) = fixture();
@@ -221,7 +255,7 @@ fn home_base_fallback_is_shared_and_local_input_cannot_write_simulation_dummy() 
         .resolved_terrain
         .as_ref()
         .map(NativeCellQuery::canonical);
-    let base = house_base_coordinate(&sim.houses, houses[0], cells.as_ref());
+    let base = house_base_coordinate(&sim.houses, houses[0], cells.as_ref(), false);
     assert_eq!(
         query(&sim, &rules),
         Some(base),
@@ -237,7 +271,7 @@ fn home_base_fallback_is_shared_and_local_input_cannot_write_simulation_dummy() 
         .resolved_terrain
         .as_ref()
         .map(NativeCellQuery::canonical);
-    let alternate = house_base_coordinate(&sim.houses, houses[0], cells.as_ref());
+    let alternate = house_base_coordinate(&sim.houses, houses[0], cells.as_ref(), false);
     assert_ne!(alternate, base);
     assert_eq!(query(&sim, &rules), Some(alternate));
     let yard = spawn(&mut sim, &rules, "YARD", "Local", 17, 15);
@@ -289,6 +323,7 @@ fn home_base_fallback_is_shared_and_local_input_cannot_write_simulation_dummy() 
         sim.map.resolved_terrain.as_ref(),
         houses[0],
         [100, 100, 0],
+        false,
     );
     assert_eq!(
         dummy.snapshot().coord,
@@ -338,9 +373,9 @@ fn opening_view_averages_player_technos_else_takes_the_base() {
     let limbo = spawn(&mut sim, &rules, "BASEUNIT", "Local", 18, 17);
     sim.substrate
         .entities
-        .get_mut(limbo)
+        .status_mut_for_test(limbo)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_in_limbo_for_test(true);
     let location = |sim: &Simulation, id: u64| {
         crate::sim::movement::ground_pose::position_world_xy(
@@ -376,14 +411,18 @@ fn opening_view_averages_player_technos_else_takes_the_base() {
     );
 
     for id in [unit, building] {
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
-        entity.lifecycle.set_in_limbo_for_test(true);
+        sim.substrate
+            .entities
+            .status_mut_for_test(id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(true);
     }
     sim.houses
         .get_mut(&houses[0])
         .unwrap()
         .set_base_center((18, 19));
-    let [x, y, _] = house_base_coordinate(&sim.houses, houses[0], None);
+    let [x, y, _] = house_base_coordinate(&sim.houses, houses[0], None, false);
     assert_eq!(
         opening_view_on_player_technos(&sim.substrate.entities, &sim.session, &sim.houses, None),
         Some(([x, y, 0], (18, 19)))

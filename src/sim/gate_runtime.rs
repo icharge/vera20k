@@ -4,8 +4,6 @@
 //! owns transitions and completes in the object's Techno AI turn. Only the
 //! separate Building +604 hold clock belongs to the Gate owner.
 
-use std::hash::{Hash, Hasher};
-
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
@@ -16,7 +14,7 @@ use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::authority::mission_queue_exact;
-use crate::sim::mission::{MissionId, MissionTimer, MissionType};
+use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::world::FrameChannel;
@@ -24,33 +22,7 @@ use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::Simulation;
 use crate::sim::world::building_enter_idle_mode;
 
-/// Stable-open hold timer (+604), distinct from Door+350 and dispatch+C8.
-/// Every Gate seed writes duration+60C and nominal+610 to the same value;
-/// subsequent reads leave both untouched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BuildingGateRuntime {
-    hold_timer: MissionTimer,
-}
-
-impl Default for BuildingGateRuntime {
-    fn default() -> Self {
-        Self::at_frame(0)
-    }
-}
-
-impl BuildingGateRuntime {
-    /// Building constructor43B7CB..43B7DD anchors +604 at construction.
-    pub(crate) fn at_frame(frame: u32) -> Self {
-        Self {
-            hold_timer: MissionTimer::armed(frame, 0),
-        }
-    }
-
-    pub(crate) fn hash_state(self, hasher: &mut impl Hasher) {
-        self.hold_timer.duration().hash(hasher);
-        self.hold_timer.start_frame().hash(hasher);
-    }
-}
+pub(crate) use vera20k_sim_world::sim::gate_runtime_state::BuildingGateRuntime;
 
 /// Map578AD0: walk Ground +E4 in list order, skipping the mover. The Gate
 /// owner's directional alliance chooses Building452540 or4525F0. Only the
@@ -84,9 +56,10 @@ pub(crate) fn request_gate_open_for_cell(
     }
     let candidates: Vec<u64> = others().collect();
     for candidate_id in candidates {
-        let Some(candidate) = substrate.entities.get(candidate_id) else {
+        let Some((candidate, candidate_hot)) = substrate.entities.get_with_hot(candidate_id) else {
             continue;
         };
+        let candidate_mission = candidate_hot.mission();
         if candidate.category() != EntityCategory::Structure
             || !interner
                 .object_type(candidate.type_ref(), rules)
@@ -97,7 +70,7 @@ pub(crate) fn request_gate_open_for_cell(
         if alliances.is_allied(interner, candidate.owner(), mover_owner) {
             //4525B8..4525D6: Assign(-1), Queue(Open,false), Commence.
             //Read actual MissionCom and Door, never a Gate-local latch.
-            if candidate.mission.effective().known() != Some(MissionType::Open)
+            if candidate_mission.effective().known() != Some(MissionType::Open)
                 || matches!(
                     candidate.door_phase(),
                     DoorPhase::Closing | DoorPhase::ClosedStable
@@ -109,6 +82,7 @@ pub(crate) fn request_gate_open_for_cell(
                 let _ = mission_queue_exact(
                     &substrate.occupancy,
                     &mut substrate.entities,
+                    &mut substrate.miners,
                     interner,
                     houses,
                     terrain,
@@ -122,9 +96,9 @@ pub(crate) fn request_gate_open_for_cell(
                 let _ = substrate.mission_commence_exact(candidate_id, now);
                 return false;
             }
-            return candidate.is_open_gate();
+            return candidate.is_open_gate(candidate_mission);
         }
-        if candidate.is_open_gate() {
+        if candidate.is_open_gate(candidate_mission) {
             return true;
         }
     }
@@ -189,7 +163,7 @@ pub(crate) fn mission_open(
     id: u64,
     rules: &RuleSet,
 ) -> i32 {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, hot)) = substrate.entities.get_with_hot(id) else {
         return 0;
     };
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
@@ -203,6 +177,7 @@ pub(crate) fn mission_open(
         let _ = mission_queue_exact(
             &substrate.occupancy,
             &mut substrate.entities,
+            &mut substrate.miners,
             interner,
             houses,
             terrain,
@@ -215,7 +190,7 @@ pub(crate) fn mission_open(
         );
         return 1;
     }
-    let status = entity.mission.handler_state();
+    let status = hot.mission().handler_state();
     let phase = entity.door_phase();
     let deploy_ticks = object.deploy_time_ticks;
     let hold_ticks = object.gate_close_delay_ticks;
@@ -223,15 +198,14 @@ pub(crate) fn mission_open(
         0 => {
             //44E46D..44E5CE: open enters hold; otherwise open, retain an
             //opening transition, or reverse a closing one.
-            let entity = substrate.entities.get_mut(id).unwrap();
+            let (entity, mission) = substrate.entities.get_mut_with_mission(id).unwrap();
             if phase == DoorPhase::OpenStable {
-                entity.mission.set_handler_state(2);
+                mission.set_handler_state(2);
                 entity
                     .building
                     .building_gate
                     .get_or_insert_with(Default::default)
-                    .hold_timer
-                    .arm(now, hold_ticks);
+                    .hold(now, hold_ticks);
                 return Simulation::mission_rate_epilogue_for(
                     &mut *rng,
                     &*substrate,
@@ -249,13 +223,12 @@ pub(crate) fn mission_open(
             } else {
                 false
             };
-            entity.mission.set_handler_state(1);
+            mission.set_handler_state(1);
             entity
                 .building
                 .building_gate
                 .get_or_insert_with(Default::default)
-                .hold_timer
-                .arm(now, hold_ticks);
+                .hold(now, hold_ticks);
             //44E550 plays GateDown after starting the door; a game without
             // Ares leaves that stock sound and its redraw a residual.
             if ares && opened {
@@ -276,9 +249,9 @@ pub(crate) fn mission_open(
             //opening wait observes stable-open and enters state2.
             if status == 1
                 && phase == DoorPhase::OpenStable
-                && let Some(entity) = substrate.entities.get_mut(id)
+                && let Some(mission) = substrate.entities.mission_mut(id)
             {
-                entity.mission.set_handler_state(2);
+                mission.set_handler_state(2);
             }
             if phase == DoorPhase::ClosedStable {
                 //44E70C: canonical Building44D6A0(0,1), then state5.
@@ -286,6 +259,7 @@ pub(crate) fn mission_open(
                 building_enter_idle_mode(
                     &substrate.occupancy,
                     &mut substrate.entities,
+                    &substrate.miners,
                     interner,
                     object_placement_scope_depth,
                     buildup_bypass,
@@ -296,8 +270,8 @@ pub(crate) fn mission_open(
                     false,
                     rules,
                 );
-                if let Some(entity) = substrate.entities.get_mut(id) {
-                    entity.mission.set_handler_state(5);
+                if let Some(mission) = substrate.entities.mission_mut(id) {
+                    mission.set_handler_state(5);
                 }
             }
             //GateStage+703, dirty+80 and sound remain presentation residuals;
@@ -311,16 +285,16 @@ pub(crate) fn mission_open(
                 id,
                 &object.foundation,
             );
-            let entity = substrate.entities.get_mut(id).unwrap();
+            let (entity, mission) = substrate.entities.get_mut_with_mission(id).unwrap();
             let gate = entity
                 .building
                 .building_gate
                 .get_or_insert_with(Default::default);
             if obstructed {
                 //44E69F: reseed; never decrement/reanchor on a read.
-                gate.hold_timer.arm(now, hold_ticks);
-            } else if gate.hold_timer.due(now) {
-                entity.mission.set_handler_state(3);
+                gate.hold(now, hold_ticks);
+            } else if gate.hold_timer().due(now) {
+                mission.set_handler_state(3);
             }
             Simulation::mission_rate_epilogue_for(
                 &mut *rng,
@@ -332,9 +306,9 @@ pub(crate) fn mission_open(
         }
         3 => {
             //44E5DA: Close, state4, no cadence RNG; then44E61E's GateUp.
-            let entity = substrate.entities.get_mut(id).unwrap();
+            let (entity, mission) = substrate.entities.get_mut_with_mission(id).unwrap();
             entity.close_door(deploy_ticks, now);
-            entity.mission.set_handler_state(4);
+            mission.set_handler_state(4);
             if ares {
                 play_gate_sound(
                     &substrate.entities,
@@ -376,11 +350,15 @@ fn play_gate_sound(
         .building_type_ext()
         .gate_sound(up)
         .unwrap_or(rules.general.gate_sound(up));
-    let (Some(sound), Some(entity)) = (sound, entities.get(id)) else {
+    let (Some(sound), Some((entity, status))) = (sound, entities.get_with_status(id)) else {
         return;
     };
-    let event =
-        crate::sim::world::SimSoundEvent::voc_at_location(rules.sound_name(sound), entity, terrain);
+    let event = crate::sim::world::SimSoundEvent::voc_at_location(
+        rules.sound_name(sound),
+        entity,
+        status.on_bridge(),
+        terrain,
+    );
     sounds.emit(event);
 }
 
@@ -442,7 +420,7 @@ mod tests {
         sim.session.set_binary_frame_for_test(frame);
         let owner = sim.interner.intern("Americans");
         let ty = sim.interner.intern("GATE");
-        let mut gate = GameEntity::new_at_frame_for_test(
+        let (mut gate, mut gate_hot) = GameEntity::new_at_frame_for_test(
             GATE,
             12,
             12,
@@ -471,13 +449,11 @@ mod tests {
             other => panic!("unknown native phase {other}"),
         }
         let hold = &row["initial"]["hold"];
-        gate.building.building_gate = Some(BuildingGateRuntime {
-            hold_timer: MissionTimer::armed(
-                hold[0].as_i64().unwrap() as u32,
-                hold[1].as_i64().unwrap() as u32,
-            ),
-        });
-        gate.mission.apply_test_fixture(MissionTestFixture {
+        gate.building.building_gate = Some(BuildingGateRuntime::held_for_test(
+            hold[0].as_i64().unwrap() as u32,
+            hold[1].as_i64().unwrap() as u32,
+        ));
+        gate_hot.mission_mut_for_test().apply_test_fixture(MissionTestFixture {
             current: MissionId::from_raw(input["current"].as_i64().unwrap_or(24) as i32),
             suspended: MissionId::NONE,
             queued: MissionId::from_raw(input["queue"].as_i64().unwrap_or(-1) as i32),
@@ -491,14 +467,15 @@ mod tests {
             .set_building_ready_latch(input["ready"].as_u64().unwrap_or(0) as u8);
         // The native fixture supplies an already admitted cell-list object;
         // class construction/reveal is outside this comparison boundary.
-        gate.lifecycle.set_in_limbo_for_test(false);
-        gate.lifecycle.set_cell_marked_for_test(true);
-        gate.set_in_playfield(true);
-        sim.substrate.entities.insert(gate);
+        let gate_id = sim.substrate.entities.insert_pair((gate, gate_hot));
+        let gate_status = sim.substrate.entities.status_mut_for_test(gate_id).unwrap();
+        gate_status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
+        gate_status.lifecycle_mut_for_test().set_cell_marked_for_test(true);
+        gate_status.set_in_playfield_for_test(true);
         let mover_type = sim.interner.intern("MTNK");
         sim.substrate
             .entities
-            .insert(GameEntity::new_at_frame_for_test(
+            .insert_pair(GameEntity::new_at_frame_for_test(
                 MOVER,
                 8,
                 8,
@@ -529,9 +506,8 @@ mod tests {
         if let Some(blocker) = input["blocker"].as_str() {
             sim.substrate
                 .entities
-                .get_mut(MOVER)
+                .health_mut_for_test(MOVER)
                 .unwrap()
-                .health
                 .set_for_test(input["blocker_health"].as_i64().unwrap_or(1000) as i32);
             sim.substrate.occupancy.add(
                 12,
@@ -546,31 +522,32 @@ mod tests {
                 CellListInsertion::PrependNonBuilding,
             );
         }
-        *sim.main_rng = SimRng::new(seed);
-        *sim.scenario_rng = SimRng::new(seed);
-        *sim.mapgen_rng = SimRng::new(seed);
+        sim.main_rng = SimRng::new(seed);
+        sim.scenario_rng = SimRng::new(seed);
+        sim.mapgen_rng = SimRng::new(seed);
         (sim, rules)
     }
 
     fn assert_native_state(entities: &EntityStore, native: &Value, context: &str) {
-        let entity = entities.get(GATE).unwrap();
+        let (entity, hot) = entities.get_with_hot(GATE).unwrap();
+        let mission = hot.mission();
         assert_eq!(
-            entity.mission.current(),
+            mission.current(),
             native_mission(&native["mission"]),
             "{context}: current"
         );
         assert_eq!(
-            entity.mission.queued(),
+            mission.queued(),
             native_mission(&native["queued"]),
             "{context}: queue"
         );
         assert_eq!(
-            entity.mission.handler_state(),
+            mission.handler_state(),
             native["status"].as_i64().unwrap() as u32,
             "{context}: handler cursor"
         );
         assert_eq!(
-            entity.mission.mission_start_frame(),
+            mission.mission_start_frame(),
             native["mission_start"].as_u64().unwrap() as u32,
             "{context}: mission start"
         );
@@ -587,7 +564,7 @@ mod tests {
             native["door"],
             "{context}: Door timer"
         );
-        let hold = entity.building.building_gate.unwrap().hold_timer;
+        let hold = entity.building.building_gate.unwrap().hold_timer();
         // Native+610 is a separate nominal value, but every Gate writer
         // seeds it identically with60C and no retained read mutates either.
         assert_eq!(
@@ -599,14 +576,14 @@ mod tests {
             native["hold"],
             "{context}: hold clock and nominal value"
         );
-        let timer = entity.mission.dispatch_timer();
+        let timer = mission.dispatch_timer();
         assert_eq!(
             json!([timer.start_frame(), timer.delay()]),
             native["timer"],
             "{context}: dispatch timer"
         );
         assert_eq!(
-            entity.mission.ai_counter(),
+            entities.mission_ai_counter(GATE).unwrap(),
             native["counter"].as_u64().unwrap() as u32,
             "{context}: mission counter"
         );
@@ -718,14 +695,7 @@ mod tests {
             .unwrap()
             .mission_leaf
             .set_building_ready_latch(1);
-        crate::sim::world::set_logic_order_for_test(
-            &mut sim.substrate,
-            &mut sim.terrain_objects,
-            &mut sim.projectiles,
-            &mut sim.waves,
-            sim.map.smudge_grid.as_ref(),
-            vec![GATE],
-        );
+        sim.set_logic_order_for_test(vec![GATE]);
         assert_eq!(
             u64::from(request_gate_open_for_cell(
                 &mut sim.substrate,
@@ -806,11 +776,18 @@ mod tests {
                 &rules,
             );
             let entity = sim.substrate.entities.get(GATE).unwrap();
-            // GameSnapshot serializes this same entity. This focused wire
+            let hot = sim.substrate.entities.hot_of(GATE).unwrap();
+            // GameSnapshot serializes this entity through EntityStore's
+            // GameEntityWireRef/GameEntityWire adapter. This focused wire
             // check deliberately excludes load's process RNG reset/caches.
-            let bytes = crate::util::save_codec::serialize(entity).unwrap();
-            let restored: GameEntity = crate::util::save_codec::deserialize(&bytes).unwrap();
-            assert_eq!(restored.mission, entity.mission, "{name}: MissionCom");
+            let wire = crate::sim::game_entity::GameEntityWireRef::from_parts(entity, hot);
+            let bytes = crate::util::save_codec::serialize(&wire).unwrap();
+            let (restored, restored_hot) = crate::util::save_codec::deserialize::<
+                crate::sim::game_entity::GameEntityWire,
+            >(&bytes)
+            .unwrap()
+            .into_parts();
+            assert_eq!(restored_hot.mission(), hot.mission(), "{name}: MissionCom");
             assert_eq!(
                 restored.door_phase(),
                 entity.door_phase(),
@@ -826,7 +803,11 @@ mod tests {
                 "{name}: hold"
             );
             let initial_hold = entity.building.building_gate;
-            let serialized = serde_json::to_value(entity).unwrap();
+            let serialized = serde_json::to_value(&wire).unwrap();
+            assert!(
+                serialized.get("door").is_some(),
+                "{name}: shared Door serialized on wire"
+            );
             assert_eq!(
                 serialized["building"]["building_gate"]
                     .as_object()
@@ -838,8 +819,7 @@ mod tests {
                 "{name}: no copied Door or mission fields"
             );
             let hash = sim.state_hash();
-            let timer = &mut sim
-                .substrate
+            sim.substrate
                 .entities
                 .get_mut(GATE)
                 .unwrap()
@@ -847,8 +827,7 @@ mod tests {
                 .building_gate
                 .as_mut()
                 .unwrap()
-                .hold_timer;
-            timer.set_start_frame_for_test(timer.start_frame().wrapping_add(1));
+                .shift_hold_start_for_test(1);
             assert_ne!(sim.state_hash(), hash, "{name}: hold anchor in world hash");
             sim.substrate
                 .entities
@@ -888,7 +867,7 @@ mod tests {
         );
         gate.building.building_gate = Some(BuildingGateRuntime::default());
         sim.substrate.entities.insert(gate);
-        *sim.interner = test_interner();
+        sim.interner = test_interner();
         sim.substrate.occupancy.add(
             10,
             10,
@@ -909,16 +888,19 @@ mod tests {
     fn a_gate_draws_its_door_progress_while_open() {
         let (mut sim, _) = fixture();
         let frame_at = |sim: &Simulation, frame: u32| {
+            let (entity, hot) = sim.substrate.entities.get_with_hot(GATE).unwrap();
             crate::sim::building_art::gate_open_body_frame(
-                sim.substrate.entities.get(GATE).unwrap(),
+                entity,
+                hot.health(),
+                hot.mission(),
                 9,
                 1000,
                 0.5,
                 frame,
             )
         };
-        let gate = sim.substrate.entities.get_mut(GATE).unwrap();
-        gate.health = Health::new(1000);
+        let (gate, health) = sim.substrate.entities.get_mut_with_health(GATE).unwrap();
+        *health = Health::new(1000);
         gate.open_door(10, 0);
         assert_eq!(frame_at(&sim, 5), None, "not on Mission Open");
         sim.substrate
@@ -935,8 +917,7 @@ mod tests {
         for (frame, stage) in [(20, 8), (21, 8), (25, 5), (29, 1), (30, 0)] {
             assert_eq!(frame_at(&sim, frame), Some(stage), "closing at {frame}");
         }
-        let gate = sim.substrate.entities.get_mut(GATE).unwrap();
-        gate.health = Health::new(500);
+        *sim.substrate.entities.health_mut_for_test(GATE).unwrap() = Health::new(500);
         assert_eq!(frame_at(&sim, 25), Some(15), "yellow health");
         let gate = sim.substrate.entities.get_mut(GATE).unwrap();
         gate.advance_door(30);
@@ -950,7 +931,7 @@ mod tests {
     #[test]
     fn an_open_gates_cell_admits_an_infantry_sublocation() {
         let (mut sim, rules) = fixture();
-        *sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(
+        sim.map.resolved_terrain = Some(crate::map::resolved_terrain::test_grid(
             32,
             32,
             crate::map::resolved_terrain::test_loader_clear_cell,
@@ -1004,7 +985,8 @@ mod tests {
         let gate = sim.substrate.entities.get_mut(100).unwrap();
         gate.open_door(0, 0);
         gate.advance_door(0);
-        assert!(sim.substrate.entities.get(100).unwrap().is_open_gate());
+        let (gate, hot) = sim.substrate.entities.get_with_hot(100).unwrap();
+        assert!(gate.is_open_gate(hot.mission()));
         let rng = sim.scenario_rng.logical_state();
         assert_eq!(pick(&mut sim, 200, 40), Some((2, false)));
         assert_eq!(sim.scenario_rng.logical_state(), rng, "NE draws nothing");
@@ -1038,7 +1020,7 @@ mod tests {
         sim.session.set_binary_frame_for_test(100);
         let owner = sim.interner.intern("Americans");
         let ty = sim.interner.intern("GATE");
-        let mut gate = GameEntity::new_at_frame_for_test(
+        let (gate, mut gate_hot) = GameEntity::new_at_frame_for_test(
             GATE,
             12,
             12,
@@ -1053,7 +1035,7 @@ mod tests {
             false,
             100,
         );
-        gate.mission.apply_test_fixture(MissionTestFixture {
+        gate_hot.mission_mut_for_test().apply_test_fixture(MissionTestFixture {
             current: MissionId::from_known(MissionType::Open),
             suspended: MissionId::NONE,
             queued: MissionId::NONE,
@@ -1063,7 +1045,7 @@ mod tests {
             ai_counter: 0,
             dispatch_timer: MissionDispatchTimer::from_raw(100, 0),
         });
-        sim.substrate.entities.insert(gate);
+        sim.substrate.entities.insert_pair((gate, gate_hot));
         let played = |sim: &mut Simulation| {
             sim.sound_events
                 .take_for_test()
@@ -1095,9 +1077,8 @@ mod tests {
         assert_eq!(played(&mut sim), ["Down"]);
         sim.substrate
             .entities
-            .get_mut(GATE)
+            .mission_mut_for_test(GATE)
             .unwrap()
-            .mission
             .set_handler_state(3);
         mission_open(
             sim.object_placement_scope_depth(),

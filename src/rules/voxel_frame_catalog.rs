@@ -15,6 +15,7 @@ use crate::assets::hva_file::HvaFile;
 use crate::rules::art_data;
 use crate::rules::object_type::{ObjectCategory, ObjectType};
 use crate::rules::ruleset::RuleSet;
+use crate::rules::voxel_asset_catalog::{LoadedVoxelModel, VoxelModels, VoxelPart};
 
 /// Which part of a multi-part voxel model an entity/atlas entry represents.
 ///
@@ -37,6 +38,12 @@ pub enum VxlLayer {
     /// flattened onto z = 0 and shifted by the shadow light vector, always at
     /// motion frame 0. See `render::vxl_raster::render_vxl_shadow`.
     Shadow,
+    /// Phobos `TurretShadow=`: the stencil of the turret part at the turret's
+    /// own facing, drawn beside the body shadow.
+    TurretShadow,
+    /// The stencil of the barrel part at the turret's facing and the barrel's
+    /// pitch, drawn beside the body shadow.
+    BarrelShadow,
 }
 
 pub const NO_SPAWN_ALT_SUFFIX: &str = "WO";
@@ -58,14 +65,19 @@ pub fn unit_atlas_variants(type_id: &str, rules: Option<&RuleSet>) -> Vec<String
         variants.push(unloading_type.to_string());
     }
 
-    if object.is_some_and(ObjectType::no_spawn_alt) {
+    if let Some(object) = object.filter(|object| object.no_spawn_alt()) {
         // Native stores the `%sWO` pair in the same AuxVoxel slot used by
         // turrets. Stock NoSpawnAlt types therefore render it as one
         // composite body and cannot also own a turret. Ares gives the pair
         // its own slot (hooks 0x5F8277, 0x5F848C) and draws it as the body
         // (UnitClass_DrawVXL_NoSpawnAlt 10041460, hook 0x73B6E3), so a
         // Turret=yes type keeps its turret there; this composite omits it.
-        variants.push(format!("{type_id}{NO_SPAWN_ALT_SUFFIX}"));
+        //
+        // The pair is named `%sWO` from the voxel image, not the section:
+        // 0x005F8110 formats every model name from ImageFile, so a type that
+        // reuses another type's art through `Image=` draws that art's `WO`
+        // file (`voxel_model_plan::load_generic` loads the same name).
+        variants.push(object_no_spawn_alt_variant_id(object, rules));
     }
 
     if rules.is_some_and(RuleSet::ares) {
@@ -100,19 +112,47 @@ pub fn voxel_image_id(type_id: &str, rules: Option<&RuleSet>) -> String {
     let Some(rules) = rules else {
         return type_id.trim().to_uppercase();
     };
-    let object = rules.object(type_id);
-    let image = match object.and_then(ObjectType::voxel_image_load) {
+    let Some(object) = rules.object(type_id) else {
+        // A name with no section of its own (a `%sWO` pair) keeps its spelling;
+        // only Phobos' art swap can still rename it.
+        let image = if rules.phobos() && rules.general.art_image_swap {
+            rules.art().resolve_effective_image_id(type_id, type_id)
+        } else {
+            type_id.to_owned()
+        };
+        return image.trim().to_uppercase();
+    };
+    object_voxel_image_id(object, Some(rules))
+}
+
+/// [`voxel_image_id`] of a type already in hand: the same name without the
+/// by-name lookup the draw would otherwise repeat every frame.
+pub fn object_voxel_image_id(object: &ObjectType, rules: Option<&RuleSet>) -> String {
+    let image = match object.voxel_image_load() {
         Some(retained) => retained.to_owned(),
-        None => {
-            let rules_image = object.map_or(type_id, |object| object.image.as_str());
-            if rules.general.art_image_swap {
-                rules.art().resolve_effective_image_id(type_id, rules_image)
-            } else {
-                rules_image.to_owned()
+        None => match rules {
+            Some(rules) if rules.phobos() && rules.general.art_image_swap => {
+                rules.art().resolve_effective_image_id(&object.id, &object.image)
             }
-        }
+            _ => object.image.clone(),
+        },
     };
     image.trim().to_uppercase()
+}
+
+/// The `%sWO` model id a `NoSpawnAlt=yes` type selects while no spawn is
+/// docked: its voxel image plus `WO`. Both loaders format the pair from
+/// ImageFile (`0x005F8110`; `voxel_model_plan::load_generic`), so a type that
+/// reuses another type's art through `Image=` draws that art's `WO` file
+/// rather than a section-named one that need not exist.
+pub fn no_spawn_alt_variant_id(type_id: &str, rules: Option<&RuleSet>) -> String {
+    format!("{}{}", voxel_image_id(type_id, rules), NO_SPAWN_ALT_SUFFIX)
+}
+
+/// [`no_spawn_alt_variant_id`] of a type already in hand, without the by-name
+/// lookup its image form would take.
+pub fn object_no_spawn_alt_variant_id(object: &ObjectType, rules: Option<&RuleSet>) -> String {
+    format!("{}{}", object_voxel_image_id(object, rules), NO_SPAWN_ALT_SUFFIX)
 }
 
 /// Unit draw's indexed count: `TurretCount > 0 && !IsGattling` (73B8D9).
@@ -169,8 +209,8 @@ pub fn object_draws_turret_parts(object: Option<&ObjectType>, current: i32) -> b
 /// suffix; positive indices append their decimal value after TUR or BARL.
 pub fn voxel_gun_basename(image: &str, layer: VxlLayer, index: i32) -> String {
     let part = match layer {
-        VxlLayer::Turret => "TUR",
-        VxlLayer::Barrel => "BARL",
+        VxlLayer::Turret | VxlLayer::TurretShadow => "TUR",
+        VxlLayer::Barrel | VxlLayer::BarrelShadow => "BARL",
         _ => unreachable!("only gun layers have a gun basename"),
     };
     if index == 0 {
@@ -245,52 +285,77 @@ pub fn seed_layers_for(
     type_id: &str,
     rules: Option<&RuleSet>,
 ) -> Vec<(VxlLayer, i32)> {
-    let Some(model) = super::voxel_asset_catalog::load_voxel_model(asset_manager, type_id, rules)
-    else {
+    let mut source = VoxelModels::new(asset_manager, rules);
+    frame_layers(
+        source.resolve(type_id).as_deref(),
+        asset_manager,
+        type_id,
+        rules,
+    )
+    .into_iter()
+    .map(|(layer, gun, _)| (layer, gun))
+    .collect()
+}
+
+/// Report every physically present layer with the animation length of the
+/// part that will actually be drawn. Gun shadows share their gun's count.
+pub fn frame_layers(
+    model: Option<&LoadedVoxelModel>,
+    assets: &AssetManager,
+    type_id: &str,
+    rules: Option<&RuleSet>,
+) -> Vec<(VxlLayer, i32, u32)> {
+    let Some(model) = model else {
         return Vec::new();
     };
-    let building = rules
-        .and_then(|rules| rules.object(type_id))
-        .is_some_and(|object| object.category == ObjectCategory::Building);
-    if building {
-        let mut layers = Vec::new();
-        if model.auxiliary().is_some() {
-            layers.push((VxlLayer::Turret, 0));
-        }
-        if model.barrel().is_some() {
-            layers.push((VxlLayer::Barrel, 0));
-        }
-        return layers;
-    }
-    if !draws_turret_parts(type_id, rules, 0) {
-        return model
-            .main()
-            .map_or_else(Vec::new, |_| vec![(VxlLayer::Composite, 0)]);
-    }
+    let object = rules.and_then(|rules| rules.object(type_id));
+    let building = object.is_some_and(|o| o.category == ObjectCategory::Building);
     let mut layers = Vec::new();
-    if model.main().is_some() {
-        layers.push((VxlLayer::Body, 0));
+    if !building {
+        if !object_draws_turret_parts(object, 0) {
+            if let Some(body) = model.main() {
+                let frames = if object.is_some() {
+                    part_frames(body)
+                } else {
+                    // A standalone image can use a separate art override.
+                    detect_hva_frame_count(assets, type_id, VxlLayer::Composite, 0, rules)
+                };
+                layers.push((VxlLayer::Composite, 0, frames));
+            }
+            return layers;
+        }
+        if let Some(body) = model.main() {
+            layers.push((VxlLayer::Body, 0, part_frames(body)));
+        }
     }
-    let count = indexed_turret_count(type_id, rules);
-    if count > 0 {
-        for i in 0..model.indexed_count() {
-            let (t, b) = model.indexed_parts(i);
-            if t.is_some() {
-                layers.push((VxlLayer::Turret, i as i32));
+    let shadow = !building && rules.is_some_and(|rules| rules.phobos_turret_shadow(type_id));
+    let mut guns = |gun, turret: Option<&VoxelPart>, barrel: Option<&VoxelPart>| {
+        for (piece, layer, stencil) in [
+            (turret, VxlLayer::Turret, VxlLayer::TurretShadow),
+            (barrel, VxlLayer::Barrel, VxlLayer::BarrelShadow),
+        ] {
+            if let Some(piece) = piece {
+                let count = part_frames(piece);
+                layers.push((layer, gun, count));
+                if shadow {
+                    layers.push((stencil, gun, count));
+                }
             }
-            if b.is_some() {
-                layers.push((VxlLayer::Barrel, i as i32));
-            }
+        }
+    };
+    if !building && indexed_turret_count(type_id, rules) > 0 {
+        for index in 0..model.indexed_count() {
+            let (turret, barrel) = model.indexed_parts(index);
+            guns(index as i32, turret, barrel);
         }
     } else {
-        if model.auxiliary().is_some() {
-            layers.push((VxlLayer::Turret, 0));
-        }
-        if model.barrel().is_some() {
-            layers.push((VxlLayer::Barrel, 0));
-        }
+        guns(0, model.auxiliary(), model.barrel());
     }
     layers
+}
+
+fn part_frames(part: &VoxelPart) -> u32 {
+    part.hva().map_or(1, |hva| hva.frame_count.max(1))
 }
 
 /// Detect the HVA animation frame count for a given (type_id, layer) combo.
@@ -308,27 +373,24 @@ pub fn detect_hva_frame_count(
         return 1;
     }
     if rules.and_then(|rules| rules.object(type_id)).is_some() {
-        let Some(model) =
-            super::voxel_asset_catalog::load_voxel_model(asset_manager, type_id, rules)
-        else {
+        let mut source = VoxelModels::new(asset_manager, rules);
+        let Some(model) = source.resolve(type_id) else {
             return 1;
         };
         let indexed = indexed_turret_count(type_id, rules) > 0;
         let part = match layer {
             VxlLayer::Body | VxlLayer::Composite => model.main(),
-            VxlLayer::Turret if indexed => usize::try_from(turret_index)
+            VxlLayer::Turret | VxlLayer::TurretShadow if indexed => usize::try_from(turret_index)
                 .ok()
                 .and_then(|i| model.indexed_parts(i).0),
-            VxlLayer::Barrel if indexed => usize::try_from(turret_index)
+            VxlLayer::Barrel | VxlLayer::BarrelShadow if indexed => usize::try_from(turret_index)
                 .ok()
                 .and_then(|i| model.indexed_parts(i).1),
-            VxlLayer::Turret => model.auxiliary(),
-            VxlLayer::Barrel => model.barrel(),
+            VxlLayer::Turret | VxlLayer::TurretShadow => model.auxiliary(),
+            VxlLayer::Barrel | VxlLayer::BarrelShadow => model.barrel(),
             VxlLayer::Shadow => None,
         };
-        return part
-            .and_then(|part| part.hva())
-            .map_or(1, |hva| hva.frame_count.max(1));
+        return part.map_or(1, part_frames);
     }
     let hva_name: String = if let Some((turret, barrel)) = building_voxel_names(type_id, rules) {
         let image = match layer {
@@ -344,7 +406,7 @@ pub fn detect_hva_frame_count(
         let image = voxel_image_id(type_id, rules);
         match layer {
             VxlLayer::Composite | VxlLayer::Body => art_data::voxel_asset_names(&image).1,
-            VxlLayer::Turret | VxlLayer::Barrel => {
+            VxlLayer::Turret | VxlLayer::Barrel | VxlLayer::TurretShadow | VxlLayer::BarrelShadow => {
                 format!("{}.HVA", voxel_gun_basename(&image, layer, turret_index))
             }
             // The shadow is rendered from motion frame 0 regardless of the body's

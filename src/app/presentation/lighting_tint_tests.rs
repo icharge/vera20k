@@ -302,6 +302,7 @@ fn live_tag_rgb_overrides_reach_packets_and_survive_ambient_writes_during_storm(
             false,
             None,
             brightness,
+            false,
         ),
         PaletteLight::new([1000; 3], 1, brightness, true)
     );
@@ -318,12 +319,44 @@ fn live_tag_rgb_overrides_reach_packets_and_survive_ambient_writes_during_storm(
                 crate::sim::intern::InternedId::default()
             )),
             brightness,
+            false,
         ),
         expected
     );
     assert_eq!(
-        anim_palette_light(&lights.grid, (0, 0), None, false, None, brightness),
+        anim_palette_light(&lights.grid, (0, 0), None, false, None, brightness, false),
         PaletteLight::plain(53, brightness)
+    );
+    // Phobos raises AltPalette's N1 Convert to 53 rows (0x68C4C4) and selects
+    // the owner/default scheme (0x4232E2). `AltPalette.ApplyLighting=` picks
+    // the lit N53 parity; VERA models that as the grid RGB profile while the
+    // default keeps neutral RGB with the same 53-row/brightness shape.
+    let glowing = ArtRegistry::from_ini(&IniFile::from_str(
+        "[ALT]\nAltPalette=yes\nAltPalette.ApplyLighting=yes\n",
+    ));
+    assert_eq!(
+        anim_palette_light(
+            &lights.grid,
+            (0, 0),
+            glowing.anim_runtime_config("ALT"),
+            false,
+            None,
+            brightness,
+            true,
+        ),
+        PaletteLight::new([1200, 800, 600], 53, brightness, true)
+    );
+    assert_eq!(
+        anim_palette_light(
+            &lights.grid,
+            (0, 0),
+            art.anim_runtime_config("ALT"),
+            false,
+            None,
+            brightness,
+            true,
+        ),
+        PaletteLight::new([1000; 3], 53, brightness, true)
     );
     //555E50 constructs a new Convert with Storm RGB even though the
     // preceding normal operation switched existing Converts out of Ion.
@@ -394,8 +427,6 @@ fn ambient_action_relights_no_cell_before_the_fade() {
 
 /// A radiation site's bound type drives the field's cell light: the same
 /// scene lights purple for a `255,0,255` type and green for the default one.
-/// Phobos builds only: other builds never read `[RadiationTypes]`.
-#[cfg(feature = "phobos")]
 #[test]
 fn a_bound_radiation_type_tints_the_field_with_its_own_color() {
     let rules = crate::rules::ruleset::RuleSet::from_ini(&IniFile::from_str(
@@ -465,5 +496,8 @@ fn the_module_tint_folds_into_the_custom_tint() {
         with_module_tint((0x001F, 250), Some(([0xFF, 0x00, 0x00], 0.5))),
         (0xF81F, 750)
     );
-    assert_eq!(with_module_tint((0, 0), Some(([0, 0, 0], -0.25))), (0, -250));
+    assert_eq!(
+        with_module_tint((0, 0), Some(([0, 0, 0], -0.25))),
+        (0, -250)
+    );
 }

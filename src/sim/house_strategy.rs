@@ -20,6 +20,18 @@
 //!    all distances are zero and the first house in HouseClass::Array that is
 //!    not the house, not passive and not defeated takes one anger point,
 //!    ally or not. The anger rescan ([`update_anger_nodes`]) picks the enemy.
+//!    Original RA2 (game.exe `0x004E8990`) reads each candidate's own centre
+//!    coordinate, so the strictly nearest one takes the point, ally or not
+//!    ([`ra2_nearest_peer`]); a house without a centre has none (no
+//!    alternate centre there).
+//!    Fix Original Gameplay Bugs
+//!    ([`RuleSet::fixes_original_ai_enemy_search`]), for every computer
+//!    house: the three reads (`0x004FD63A`, `0x004FD649`, `0x004FD651`) take
+//!    the candidate's centre, so the strictly nearest house takes the point
+//!    ([`yr_nearest_peer`]), and in both modes the search passes the house's
+//!    allies, which the rescan never takes as the enemy. When every
+//!    candidate is an ally the original's choice stands. Ties and
+//!    Computer_Paranoid stay as the original has them.
 //!    Its own per-house timer (`+0x5640`/`+0x5648`) starts from
 //!    `AIHateDelays[difficulty]` during non-campaign Post_Map_Init
 //!    (`0x00686A12..0x00686A2B`); Strategy never restarts it.
@@ -33,7 +45,9 @@
 //!    state four sells everything and sends everyone hunting.
 //! 5. In a nonzero game mode, a house outside state three with no live
 //!    building whose type has `Factory=` sells everything and sends everyone
-//!    hunting as well (`0x004FD879..0x004FD904`); then a house that must
+//!    hunting as well (`0x004FD879..0x004FD904`); in original RA2 only one
+//!    with a tracked building (game.exe `0x004E8C53..0x004E8CD4`, `+0x230`);
+//!    then a house that must
 //!    rebuild its economy (Check_Build_Need, asked first) runs
 //!    Manage_Build_Queue (`sim::ai_build_need`). Phobos
 //!    `[General] AIFireSale=`/`AIAllToHunt=` gate only these two last-legs
@@ -56,6 +70,7 @@
 use crate::sim::world::FrameEffects;
 
 use crate::map::entities::EntityCategory;
+use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::rule_policy::RulePolicy;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
@@ -68,7 +83,6 @@ use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::production::{SellOrder, sell_back};
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::leave_team;
 use crate::sim::world::Simulation;
 
 /// `0x004FD918..0x004FD928`: `RandomRanged(1, 7) + 105`.
@@ -107,6 +121,96 @@ pub(crate) fn update_strategy(
     }
 }
 
+/// Phobos `HouseClass_AIHouseUpdate_CheckAIBaseCenter @ 0x4FD538`:
+/// `AIBiasSpawnCell=yes` re-centres the base on the living Construction Yard
+/// nearest the house's spawn waypoint when it has more than one, outside a
+/// campaign. Distances compare squared against native's `131072.0` start, so a
+/// yard farther than that leaves the centre alone.
+fn bias_base_center_to_spawn(sim: &mut Simulation, rules: &RuleSet, owner: InternedId) {
+    // `SessionClass::IsCampaign` never biases: a campaign world keeps the
+    // authored centre. A multiplayer or skirmish admission does not.
+    if !rules.phobos() || !rules.general.ai_bias_spawn_cell || sim.session.uses_campaign_world() {
+        return;
+    }
+    // `0x4FD530` jumps to `0x4FD723` while the enemy-search timer runs, so the
+    // centre check at `0x4FD538` is reached only once it expires.
+    let frame = sim.session.binary_frame() as i32;
+    if !sim
+        .houses
+        .get(&owner)
+        .is_some_and(|house| house.enemy_search_timer().expired(frame))
+    {
+        return;
+    }
+    // `HouseClass::GetSpawnPosition`: the start-slot table the launch built
+    // (``SessionClass`` state, saved and hashed); a house without a start
+    // answers the native -1.
+    let Some(waypoint) = sim
+        .session
+        .start_slot_houses()
+        .iter()
+        .find_map(|(&slot, &house)| (house == owner).then_some(slot))
+    else {
+        return;
+    };
+    let Ok(waypoint) = i32::try_from(waypoint) else {
+        return;
+    };
+    let Some((cx, cy)) = sim.session.waypoint_cell(waypoint) else {
+        return;
+    };
+    let (Ok(cx), Ok(cy)) = (u16::try_from(cx), u16::try_from(cy)) else {
+        return;
+    };
+    let mut yards = 0usize;
+    let mut nearest: Option<(u16, u16)> = None;
+    let mut nearest_distance = 131_072_i64;
+    for (_, entity, core) in sim.substrate.entities.iter_with_core() {
+        let status = core.status();
+        // `ConYards` holds `BuildingClass` objects; a unit whose type carries
+        // `ConstructionYard=` is not one of them.
+        if entity.owner() != owner
+            || entity.category() != EntityCategory::Structure
+            || !status.is_object_alive()
+            || status.in_limbo()
+        {
+            continue;
+        }
+        let Some(ty) = sim.interner.object_type(entity.type_ref(), rules) else {
+            continue;
+        };
+        if !ty.construction_yard {
+            continue;
+        }
+        yards += 1;
+        // Native's nearest pick repeats `Health > 0` on top of the vector's
+        // alive, non-limbo entries.
+        if !core.is_alive() {
+            continue;
+        }
+        let (rx, ry) = (entity.position.rx(), entity.position.ry());
+        let dx = i64::from(rx) - i64::from(cx);
+        let dy = i64::from(ry) - i64::from(cy);
+        let distance = dx * dx + dy * dy;
+        if distance < nearest_distance {
+            nearest_distance = distance;
+            nearest = Some((rx, ry));
+        }
+    }
+    if yards <= 1 {
+        return;
+    }
+    // Native keeps the spawn cell itself when the nearest yard is farther than
+    // the 131072-squared start or stands on it.
+    if let Some(cell) = nearest
+        && cell != (cx, cy)
+        && let Some(house) = sim.houses.get_mut(&owner)
+    {
+        house.set_base_center(cell);
+        house.anchor_base_plan(cell);
+    }
+}
+
 /// `HouseClass::AI_Building_Strategy @ 0x004FD500` for an existing house:
 /// the module doc's steps; returns the timer's next delay.
 fn building_strategy(
@@ -117,6 +221,9 @@ fn building_strategy(
     frame_effects: &mut FrameEffects<'_>,
 ) -> i32 {
     let policy = sim.session.rule_policy();
+    // Phobos `HouseClass_AIHouseUpdate_CheckAIBaseCenter @ 0x4FD538`, ahead
+    // of the enemy search.
+    bias_base_center_to_spawn(sim, rules, owner);
     pick_enemy(
         &sim.interner,
         &sim.session,
@@ -124,7 +231,9 @@ fn building_strategy(
         &mut sim.houses,
         owner,
         rules.ares_form(),
-        rules.general.ai_nearest_enemy,
+        NearestEnemy::of(rules, sim.map.resolved_terrain.as_ref()),
+        rules.ra2(),
+        NearestEnemy::fixed_search(rules, sim.map.resolved_terrain.as_ref()),
     );
     forget_defeated_enemy(
         &sim.interner,
@@ -133,7 +242,7 @@ fn building_strategy(
         owner,
         policy,
         rules.ares_form(),
-        rules.general.ai_nearest_enemy,
+        NearestEnemy::of(rules, sim.map.resolved_terrain.as_ref()),
     );
     // `0x004FD77C..0x004FD79B`: a signed IQ (`+0x24C`) compare.
     if policy.runs_ai_strategy()
@@ -153,20 +262,44 @@ fn building_strategy(
         .houses
         .get_mut(&owner)
         .is_some_and(|house| house.strategy_emergency_mut().advance(frame, || money));
-    if emergency {
+    // Let the commander weigh recovery and sell in stages. The standard
+    // emergency action cancels even productive queues and disbands the army.
+    let directs_collapse = sim.houses.get(&owner).is_some_and(|house| {
+        house.plays_commander()
+            && house
+                .ai_rules(rules)
+                .vera_brain_tuning()
+                .is_some_and(|t| t.next_gen)
+    }) && [
+        vera20k_wasm_ext_abi::DOMAIN_FORCES,
+        vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
+    ]
+    .into_iter()
+    .all(|domain| !module_claims(&sim.houses, &sim.ext_modules, owner, domain));
+    if emergency && !directs_collapse {
         sell_off_and_hunt(sim, rules, owner, "state four", registry, frame_effects);
     }
 
     // `0x004FD848..0x004FD911`: urgency slot 0 is the missing factory (4),
     // slot 1 Check_Build_Need's answer (0 or 1), both asked before either
     // acts; from level 4 down, slot 0's sells off and hunts and slot 1's
-    // runs Manage_Build_Queue.
-    let no_factory = policy.runs_ai_strategy()
-        && sim
-            .houses
-            .get(&owner)
-            .is_some_and(|house| house.strategy_emergency().mode() != 3)
+    // runs Manage_Build_Queue. Original RA2 (game.exe `0x004E8C53..0x004E8CD4`)
+    // sets slot 0 only for a house with a tracked building (`+0x230`, the
+    // `+0x2F0` here), and asks the same again before it sells and hunts.
+    let no_factory = !directs_collapse
+        && policy.runs_ai_strategy()
+        && sim.houses.get(&owner).is_some_and(|house| {
+            house.strategy_emergency().mode() != 3
+                && (!rules.ra2() || house.tracking().buildings() >= 1)
+        })
         && !has_live_factory(
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.houses,
+            rules,
+            owner,
+        )
+        && !commander_has_live_mcv(
             &sim.substrate.entities,
             &sim.interner,
             &sim.houses,
@@ -174,6 +307,10 @@ fn building_strategy(
             owner,
         );
     let build_need = policy.runs_ai_strategy()
+        && !sim
+            .houses
+            .get(&owner)
+            .is_some_and(|house| house.commander_last_stand())
         && crate::sim::ai_build_need::check_build_need(
             &sim.substrate.entities,
             &sim.interner,
@@ -193,7 +330,7 @@ fn building_strategy(
             &sim.houses,
             &sim.ext_modules,
             owner,
-            vera20k_wasm_ext::DOMAIN_PRODUCTION,
+            vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
         )
     {
         crate::sim::ai_build_need::manage_build_queue(sim, rules, owner, registry, frame_effects);
@@ -223,7 +360,7 @@ fn sell_off_and_hunt(
         &sim.houses,
         &sim.ext_modules,
         owner,
-        vera20k_wasm_ext::DOMAIN_PRODUCTION,
+        vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
     ) {
         fire_sale(sim, rules, owner, registry, frame_effects);
     }
@@ -231,7 +368,7 @@ fn sell_off_and_hunt(
         &sim.houses,
         &sim.ext_modules,
         owner,
-        vera20k_wasm_ext::DOMAIN_FORCES,
+        vera20k_wasm_ext_abi::DOMAIN_FORCES,
     ) {
         all_to_hunt(sim, rules, owner, registry, frame_effects);
     }
@@ -291,7 +428,7 @@ fn phobos_last_legs_actions(
                 &sim.houses,
                 &sim.ext_modules,
                 owner,
-                vera20k_wasm_ext::DOMAIN_PRODUCTION,
+                vera20k_wasm_ext_abi::DOMAIN_PRODUCTION,
             )
         {
             log::debug!("{} sells off on its last legs", sim.interner.resolve(owner));
@@ -303,7 +440,7 @@ fn phobos_last_legs_actions(
             &sim.houses,
             &sim.ext_modules,
             owner,
-            vera20k_wasm_ext::DOMAIN_FORCES,
+            vera20k_wasm_ext_abi::DOMAIN_FORCES,
         )
     {
         all_to_hunt(sim, rules, owner, registry, frame_effects);
@@ -318,7 +455,9 @@ fn pick_enemy(
     houses: &mut Houses,
     owner: InternedId,
     ares: bool,
-    nearest_enemy: bool,
+    nearest_enemy: Option<NearestEnemy<'_>>,
+    ra2: bool,
+    fixed_search: Option<NearestEnemy<'_>>,
 ) {
     let policy = session.rule_policy();
     if !policy.runs_ai_strategy() {
@@ -327,42 +466,79 @@ fn pick_enemy(
     let Some(house) = houses.get(&owner) else {
         return;
     };
+    // RA2 tests its own centre coordinate against the empty one
+    // (`0x004E89F1..0x004E8A25`); it has no alternate centre.
+    let no_center = if ra2 {
+        house.base_center().is_none()
+    } else {
+        house.base_origin() == (0, 0)
+    };
     if !house
         .enemy_search_timer()
         .expired(session.binary_frame() as i32)
         || house.enemy_house().is_some()
         || house.multiplay_passive()
-        || house.base_origin() == (0, 0)
+        || no_center
     {
         return;
     }
-    let first = houses.order().iter().copied().find(|&peer| {
-        peer != owner
-            && houses
-                .get(&peer)
-                .is_some_and(|peer| !peer.multiplay_passive() && !peer.is_defeated())
-    });
     // VERA `[General] AINearestEnemy=` (off by default; the original's
     // distances are all zero, see the module doc): the candidate that is no
-    // ally and whose base centre is nearest, the earlier house on a tie.
-    let nearest = nearest_enemy
-        .then(|| {
-            let origin = house.base_origin();
-            houses
-                .order()
-                .iter()
-                .copied()
-                .filter(|&peer| {
-                    peer != owner
-                        && houses
-                            .get(&peer)
-                            .is_some_and(|peer| !peer.multiplay_passive() && !peer.is_defeated())
-                        && !house_alliances.is_allied(interner, owner, peer)
-                })
-                .min_by_key(|peer| base_distance_squared(origin, houses[peer].base_origin()))
-        })
-        .flatten();
-    if let Some(peer) = nearest.or(first) {
+    // ally and whose base centre is nearest ([`NearestEnemy::distance`]),
+    // the earlier house on a tie.
+    let nearest = nearest_enemy.and_then(|nearest| {
+        let origin = nearest.centre(house);
+        houses
+            .order()
+            .iter()
+            .copied()
+            .filter(|&peer| {
+                peer != owner
+                    && houses
+                        .get(&peer)
+                        .is_some_and(|peer| !peer.multiplay_passive() && !peer.is_defeated())
+                    && !house_alliances.is_allied(interner, owner, peer)
+            })
+            .min_by_key(|peer| nearest.distance(origin, &houses[peer]))
+    });
+    let allied = |peer: InternedId| house_alliances.is_allied(interner, owner, peer);
+    // Fix Original Gameplay Bugs: the search as it means to run, which also
+    // passes the house's allies. The search runs only while the house has no
+    // enemy, to give it one, and the anger rescan never takes an ally
+    // ([`update_anger_nodes`]; game.exe `0x004EEC0D..0x004EEC2E`): an ally's
+    // point leaves the house without an enemy, and the next search angers
+    // the same ally again. When every candidate is an ally, the mode's
+    // normal search below decides, as without the fix. With
+    // `AINearestEnemy=` set, its own search decides and its fallback is the
+    // normal search too.
+    let fixed = fixed_search
+        .filter(|_| nearest_enemy.is_none())
+        .and_then(|measure| {
+            if ra2 {
+                ra2_nearest_peer(houses, owner, allied)
+            } else {
+                yr_nearest_peer(houses, owner, measure, allied)
+            }
+        });
+    // Without either, this mode's normal search.
+    let pick = nearest.or(fixed).or_else(|| {
+        if ra2 {
+            // VERA's RA2 Mode lobby teams (game.exe's lobby has none): any
+            // computer slot on a team keeps Computer_Paranoid off, and the
+            // search passes the computer's allies, which would take the anger
+            // and leave it no enemy.
+            let teams = session.computer_slot_has_team();
+            ra2_nearest_peer(houses, owner, |peer| teams && allied(peer))
+        } else {
+            houses.order().iter().copied().find(|&peer| {
+                peer != owner
+                    && houses
+                        .get(&peer)
+                        .is_some_and(|peer| !peer.multiplay_passive() && !peer.is_defeated())
+            })
+        }
+    });
+    if let Some(peer) = pick {
         update_anger_nodes(
             houses,
             house_alliances,
@@ -374,7 +550,90 @@ fn pick_enemy(
             ares,
             nearest_enemy,
         );
+        // The seed is the only place a house's first enemy appears, and a
+        // spectator match has no human to be angry at: without this line a
+        // dashboard showing two idle armies gives no clue whom they picked.
+        if let Some(enemy) = houses.get(&owner).and_then(|house| house.enemy_house()) {
+            log::info!(
+                "Enemy seed: {} takes {} as its enemy",
+                interner.resolve(owner),
+                interner.resolve(enemy)
+            );
+        }
     }
+}
+
+/// gamemd's enemy search (`0x004FD5EB..0x004FD715`) as it means to run,
+/// under Fix Original Gameplay Bugs
+/// ([`RuleSet::fixes_original_ai_enemy_search`]): the three reads at
+/// `0x004FD63A`, `0x004FD649` and `0x004FD651` take the candidate's centre
+/// (`ESI`) where the original takes the searching house's (`EBX`). The
+/// intent shows in the search itself, which measures each distance
+/// (`0x004FD6A5..0x004FD6F1`) and keeps the least (`0x004FD6F6..0x004FD6FC`),
+/// and in game.exe's same search (`0x004E8990`), which reads the candidate.
+/// The rest is the original's: of the houses in HouseClass::Array order that
+/// are not `owner`, not passive and not defeated, the first whose centre
+/// ([`NearestEnemy::centre`]) lies strictly nearest `owner`'s; none past
+/// `i32::MAX`. A house `passed` answers true for is no candidate.
+fn yr_nearest_peer(
+    houses: &Houses,
+    owner: InternedId,
+    measure: NearestEnemy<'_>,
+    passed: impl Fn(InternedId) -> bool,
+) -> Option<InternedId> {
+    let origin = measure.centre(houses.get(&owner)?);
+    let mut nearest = None;
+    let mut least = i32::MAX;
+    for &peer in houses.order() {
+        let Some(house) = houses.get(&peer) else {
+            continue;
+        };
+        if peer == owner || house.multiplay_passive() || house.is_defeated() || passed(peer) {
+            continue;
+        }
+        let distance = measure.distance(origin, house);
+        if distance < least {
+            least = distance;
+            nearest = Some(peer);
+        }
+    }
+    nearest
+}
+
+/// game.exe's enemy search (`0x004E8A2B..0x004E8AF7`): of the houses in
+/// HouseClass::Array order that are not `owner`, not passive and not
+/// defeated (allies included), the first whose centre lies strictly nearest
+/// `owner`'s ([`ra2_center_distance`]); none past `i32::MAX`. A house
+/// `passed` answers true for is no candidate.
+fn ra2_nearest_peer(
+    houses: &Houses,
+    owner: InternedId,
+    passed: impl Fn(InternedId) -> bool,
+) -> Option<InternedId> {
+    let origin = houses.get(&owner)?.ra2_center_coord();
+    let mut nearest = None;
+    let mut least = i32::MAX;
+    for &peer in houses.order() {
+        let Some(house) = houses.get(&peer) else {
+            continue;
+        };
+        if peer == owner || house.multiplay_passive() || house.is_defeated() || passed(peer) {
+            continue;
+        }
+        let distance = ra2_center_distance(origin, house.ra2_center_coord());
+        if distance < least {
+            least = distance;
+            nearest = Some(peer);
+        }
+    }
+    nearest
+}
+
+/// `0x004E8A6E..0x004E8ACA`: the three deltas squared and summed on the
+/// x87 stack, through `Sqrt_Approx` (`0x004BA410`) and `ftol`
+/// (`0x0077F110`).
+fn ra2_center_distance(origin: [i32; 3], peer: [i32; 3]) -> i32 {
+    crate::util::native_x87::distance_3d_leptons(peer, origin)
 }
 
 /// `0x004FD723..0x004FD772`: a defeated enemy's anger node is cancelled
@@ -386,7 +645,7 @@ fn forget_defeated_enemy(
     owner: InternedId,
     policy: RulePolicy,
     ares: bool,
-    nearest_enemy: bool,
+    nearest_enemy: Option<NearestEnemy<'_>>,
 ) {
     let Some(enemy) = houses.get(&owner).and_then(|house| house.enemy_house()) else {
         return;
@@ -427,14 +686,48 @@ fn has_live_factory(
 ) -> bool {
     houses.get(&owner).is_some_and(|house| {
         house.base_projection().buildings().iter().any(|&id| {
-            entities.get(id).is_some_and(|building| {
-                building.is_ai_alive()
-                    && !building.lifecycle.in_limbo()
+            entities.get_with_core(id).is_some_and(|(building, core)| {
+                building.is_ai_alive_with(core.status(), core.health())
+                    && !core.status().in_limbo()
                     && interner
                         .object_type(building.type_ref(), rules)
                         .is_some_and(|ty| ty.has_factory())
             })
         })
+    })
+}
+
+/// For VERA commander houses (`ExpandBases=yes`), a live MCV driving to deploy
+/// a Construction Yard (such as a frame-0 coastal start or a relocated yard)
+/// should not trigger last-legs `All_To_Hunt` / `Fire_Sale`.
+fn commander_has_live_mcv(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    houses: &Houses,
+    rules: &RuleSet,
+    owner: InternedId,
+) -> bool {
+    let Some(house) = houses.get(&owner) else {
+        return false;
+    };
+    if !house.commander_expands_bases(rules) {
+        return false;
+    }
+    entities.iter_with_core().any(|(_, entity, core)| {
+        entity.owner() == owner
+            && entity.category() == EntityCategory::Unit
+            && entity.is_ai_alive_with(core.status(), core.health())
+            && !core.status().in_limbo()
+            && interner
+                .object_type(entity.type_ref(), rules)
+                .and_then(|ty| ty.deploys_into.as_deref())
+                .and_then(|name| {
+                    rules.object_in_category(
+                        crate::rules::object_type::ObjectCategory::Building,
+                        name,
+                    )
+                })
+                .is_some_and(|yard| yard.build_const_eligible())
     })
 }
 
@@ -464,9 +757,11 @@ pub(crate) fn fire_sale(
         else {
             break;
         };
-        let sells = sim.substrate.entities.get(id).is_some_and(|building| {
-            !building.lifecycle.in_limbo() && building.health.current() > 0
-        });
+        let sells = sim
+            .substrate
+            .entities
+            .core_of(id)
+            .is_some_and(|core| !core.status().in_limbo() && core.is_alive());
         if sells {
             sell_back(sim, rules, id, SellOrder::Computer, registry, frame_effects);
         }
@@ -508,11 +803,10 @@ pub(crate) fn all_to_hunt(
         let Some(id) = sim.substrate.entities.techno_registry_at(index) else {
             continue;
         };
-        let Some(techno) = sim.substrate.entities.get(id) else {
+        let Some((techno, status)) = sim.substrate.entities.get_with_status(id) else {
             continue;
         };
-        if techno.owner() != owner || !techno.lifecycle.cell_marked() || techno.lifecycle.in_limbo()
-        {
+        if techno.owner() != owner || !status.cell_marked() || status.in_limbo() {
             continue;
         }
         let dominated_strength = (techno.seldom.mind_control.permanent() && !human)
@@ -549,12 +843,13 @@ pub(crate) fn all_to_hunt(
             );
             continue;
         }
-        leave_team(
-            sim.object_placement_scope_depth(),
+        let placement_scope_depth = sim.object_placement_scope_depth();
+        crate::sim::teams::leave_team(
+            placement_scope_depth,
             &mut sim.substrate.entities,
             &mut sim.substrate.call_follow_ups,
             &sim.session,
-            &mut sim.team_script_vm,
+            &mut *sim.team_script_vm,
             &sim.houses,
             &mut sim.trigger_runtime,
             id,
@@ -588,8 +883,9 @@ pub(crate) fn all_to_hunt(
 /// still runs. `ares` is the caller's `rules.ares_form()`.
 ///
 /// VERA `[General] AINearestEnemy=` (`nearest_enemy`, off by default): among
-/// peers of equal anger the one whose base centre is nearer wins, instead of
-/// the earlier house.
+/// peers of equal anger the one whose base centre is strictly nearer
+/// ([`NearestEnemy::distance`]) wins, instead of the earlier house; a house
+/// without a centre of its own finds every peer equally far.
 pub(crate) fn update_anger_nodes(
     houses: &mut crate::sim::houses::Houses,
     alliances: &HouseAlliances,
@@ -599,7 +895,7 @@ pub(crate) fn update_anger_nodes(
     delta: i32,
     policy: RulePolicy,
     ares: bool,
-    nearest_enemy: bool,
+    nearest_enemy: Option<NearestEnemy<'_>>,
 ) {
     let passive_peer = ares
         && policy.runs_ai_strategy()
@@ -615,38 +911,90 @@ pub(crate) fn update_anger_nodes(
     let Some(house) = houses.get(&owner) else {
         return;
     };
-    let origin = house.base_origin();
+    let origin = nearest_enemy
+        .filter(|nearest| nearest.has_centre(house))
+        .map(|nearest| (nearest, nearest.centre(house)));
     let mut best_score = 0;
-    let mut best_distance = u64::MAX;
-    let mut best_house = None;
-    for &candidate_id in houses.order() {
-        if candidate_id == owner {
-            continue;
+    let mut best_distance = i32::MAX;
+    let mut best_house: Option<InternedId> = None;
+    let mut fast_decided = false;
+    if origin.is_none() {
+        // Untouched peers are absent from the sparse grudge map and have
+        // score 0, which cannot beat `best_score = 0`. Scan the map once
+        // (sequential BTreeMap order is cheaper than one lookup per house in
+        // registration order). A unique positive maximum that passes the same
+        // gates picks the winner; ties and rejected maxima fall through to
+        // the registration-order scan.
+        let mut max_score = 0;
+        let mut max_id = owner;
+        let mut multiple_maxima = false;
+        for (&candidate_id, &score) in house.grudge_scores() {
+            if candidate_id == owner || score <= 0 {
+                continue;
+            }
+            if score > max_score {
+                max_score = score;
+                max_id = candidate_id;
+                multiple_maxima = false;
+            } else if score == max_score {
+                multiple_maxima = true;
+            }
         }
-        let Some(candidate) = houses.get(&candidate_id) else {
-            continue;
-        };
-        let score = house
-            .grudge_scores()
-            .get(&candidate_id)
-            .copied()
-            .unwrap_or(0);
-        let distance = if nearest_enemy {
-            base_distance_squared(origin, candidate.base_origin())
-        } else {
-            0
-        };
-        let nearer_tie = nearest_enemy
-            && best_house.is_some()
-            && score == best_score
-            && distance < best_distance;
-        if (score > best_score || nearer_tie)
+        if max_score <= 0 {
+            fast_decided = true;
+        } else if !multiple_maxima
+            && houses.order().contains(&max_id)
+            && let Some(candidate) = houses.get(&max_id)
             && !candidate.is_defeated()
-            && !alliances.is_allied(interner, owner, candidate_id)
+            && !alliances.is_allied(interner, owner, max_id)
         {
-            best_score = score;
-            best_distance = distance;
-            best_house = Some(candidate_id);
+            best_house = Some(max_id);
+            fast_decided = true;
+        }
+    }
+    if !fast_decided {
+        for &candidate_id in houses.order() {
+            if candidate_id == owner {
+                continue;
+            }
+            let score = house
+                .grudge_scores()
+                .get(&candidate_id)
+                .copied()
+                .unwrap_or(0);
+            // A peer wins with more anger than the best, or with as much from
+            // strictly nearer. Without a centre to measure from every distance
+            // is 0, so only more anger wins: a peer without it is passed before
+            // its lookup.
+            let may_tie = best_house.is_some() && score == best_score;
+            if origin.is_none() && score <= best_score {
+                continue;
+            }
+            let Some(candidate) = houses.get(&candidate_id) else {
+                continue;
+            };
+            let distance = match origin {
+                Some((nearest, origin)) => {
+                    // Every peer's centre is read, in order: its cell lookup may
+                    // stamp the shared Dummy. Only the root of one that cannot
+                    // win is skipped.
+                    let centre = nearest.centre(candidate);
+                    if score <= best_score && !may_tie {
+                        continue;
+                    }
+                    NearestEnemy::distance_to(centre, origin)
+                }
+                None => 0,
+            };
+            let nearer_tie = may_tie && distance < best_distance;
+            if (score > best_score || nearer_tie)
+                && !candidate.is_defeated()
+                && !alliances.is_allied(interner, owner, candidate_id)
+            {
+                best_score = score;
+                best_distance = distance;
+                best_house = Some(candidate_id);
+            }
         }
     }
     if let Some(house) = houses.get_mut(&owner) {
@@ -654,19 +1002,85 @@ pub(crate) fn update_anger_nodes(
     }
 }
 
-/// VERA `AINearestEnemy=`: the squared cell distance between two base
-/// centres. A house without one (`(0, 0)`) is the farthest; with no centre
-/// of its own every peer is equally far and house order decides.
-fn base_distance_squared(origin: (u16, u16), peer: (u16, u16)) -> u64 {
-    if origin == (0, 0) {
-        return 0;
+/// VERA `[General] AINearestEnemy=`, when set: the distances its search
+/// and its equal-anger rule compare, what gamemd's search
+/// (`0x004FD538..0x004FD71E`) means to measure. In RA2 mode they are
+/// game.exe's own ([`HouseState::ra2_center_coord`], [`ra2_center_distance`]).
+#[derive(Clone, Copy)]
+pub(crate) struct NearestEnemy<'t> {
+    /// The map's cells, for their ground height; a map-less fixture reads
+    /// each centre at height 0.
+    terrain: Option<&'t ResolvedTerrainGrid>,
+    /// RA2 mode: game.exe's centre coordinates.
+    ra2: bool,
+}
+
+impl<'t> NearestEnemy<'t> {
+    /// The option as `rules` sets it, on the map of `terrain`.
+    pub(crate) fn of(rules: &RuleSet, terrain: Option<&'t ResolvedTerrainGrid>) -> Option<Self> {
+        rules.general.ai_nearest_enemy.then_some(Self {
+            terrain,
+            ra2: rules.ra2(),
+        })
     }
-    if peer == (0, 0) {
-        return u64::MAX;
+
+    /// The enemy search as it means to run, under Fix Original Gameplay Bugs
+    /// ([`RuleSet::fixes_original_ai_enemy_search`]); `None` without it.
+    /// Outside RA2 mode its distances are the ones gamemd's search means to
+    /// measure ([`yr_nearest_peer`]); in RA2 mode game.exe's, whose search
+    /// already reads each candidate ([`ra2_nearest_peer`]). Both pass the
+    /// house's allies.
+    pub(crate) fn fixed_search(
+        rules: &RuleSet,
+        terrain: Option<&'t ResolvedTerrainGrid>,
+    ) -> Option<Self> {
+        rules.fixes_original_ai_enemy_search().then_some(Self {
+            terrain,
+            ra2: rules.ra2(),
+        })
     }
-    let dx = u64::from(origin.0.abs_diff(peer.0));
-    let dy = u64::from(origin.1.abs_diff(peer.1));
-    dx * dx + dy * dy
+
+    /// Whether `house` has a centre to measure from: in RA2 mode its base
+    /// centre (`0x004E89F1..0x004E8A25`), else its base cell
+    /// ([`HouseState::base_origin`]).
+    fn has_centre(self, house: &HouseState) -> bool {
+        if self.ra2 {
+            house.base_center().is_some()
+        } else {
+            house.base_origin() != (0, 0)
+        }
+    }
+
+    /// A house's centre: its base cell ([`HouseState::base_origin`], the
+    /// alternate unless empty, `0x0050E470`) through CellClass `vt+0x48`,
+    /// ground height included (`0x004FD680..0x004FD6A2`); the empty
+    /// coordinate (`0x00A8EFF8`, zero) without one (`0x004FD66D`). In RA2
+    /// mode, game.exe's centre coordinate ([`HouseState::ra2_center_coord`]).
+    fn centre(self, house: &HouseState) -> [i32; 3] {
+        if self.ra2 {
+            return house.ra2_center_coord();
+        }
+        let (x, y) = house.base_origin();
+        if (x, y) == (0, 0) {
+            return [0; 3];
+        }
+        let cells = self
+            .terrain
+            .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
+        let coord = crate::sim::movement::target_cell_coord(x, y, cells.as_ref());
+        [coord.x, coord.y, coord.z]
+    }
+
+    /// `ftol(Sqrt_Approx(dx² + dy² + dz²))` from `origin` to `peer`'s centre
+    /// (`0x004FD6A5..0x004FD6F1`: `0x004CAC40`, `0x007C5F00`).
+    fn distance(self, origin: [i32; 3], peer: &HouseState) -> i32 {
+        Self::distance_to(self.centre(peer), origin)
+    }
+
+    /// [`Self::distance`] to a centre already read.
+    fn distance_to(centre: [i32; 3], origin: [i32; 3]) -> i32 {
+        crate::util::native_x87::distance_3d_leptons(centre, origin)
+    }
 }
 
 /// Exact `House+0x249` decision consumed by native

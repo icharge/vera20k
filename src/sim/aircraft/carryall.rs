@@ -60,7 +60,6 @@ use crate::sim::power_system::PowerStates;
 use crate::sim::production::production_spawn::is_weapons_factory;
 use crate::sim::radio::{RadioMessage, RadioResponse};
 use crate::sim::scenario_session::ScenarioSession;
-use crate::sim::team_script_vm::team_add_member;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
 use crate::sim::world::CallFollowUps;
@@ -75,25 +74,7 @@ use crate::sim::world::refresh_object_sight_border;
 use crate::sim::world::unlimbo_class_entry;
 use crate::sim::world::{FrameEffects, PlacementEvidence, Simulation, UninitContext};
 
-/// `FootClass+0x424` IsOnCarryall: the cargo a Carryall took aboard
-/// (`0x00417297`) until its drop (`0x00416C66`) or an ordinary aircraft
-/// unload (`0x00415548`) clears it; the constructor clears it (`0x006F2FF3`).
-/// The aircraft unload's team gate reads it (`0x0041556A`), and the Unit and
-/// Techno drawing (`0x0073C36C`, `0x00706481`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct OnCarryall(bool);
-
-impl OnCarryall {
-    /// Whether a Carryall carries the object.
-    pub const fn get(self) -> bool {
-        self.0
-    }
-
-    pub(crate) fn set(&mut self, carried: bool) {
-        self.0 = carried;
-    }
-}
+pub use vera20k_sim_world::sim::aircraft::carryall_state::OnCarryall;
 
 /// What a Carryall's What_Action makes of an allied Unit
 /// ([`Simulation::carryall_tote_action`]).
@@ -313,15 +294,12 @@ pub fn carryall_tote_action(
     rules: &RuleSet,
 ) -> Option<CarryallTote> {
     let carrier = entities.get(aircraft)?;
-    let unit = entities.get(target)?;
-    if !is_carryall(entities, interner, aircraft, rules)
-        || !control_projection(session, houses).can_order(carrier.owner())
-        || !mutually_allied(interner, alliances, carrier.owner(), unit.owner())
-        || carrier.passenger_role().passenger_count() != 0
-        || unit.category() != crate::map::entities::EntityCategory::Unit
+    if !control_projection(session, houses).can_order(carrier.owner())
+        || !carryall_tote_ready(entities, interner, alliances, aircraft, target, rules)
     {
         return None;
     }
+    let unit = entities.get(target)?;
     if rules.ares_form() && !ares_carryall_can_lift(entities, interner, aircraft, target, rules) {
         return Some(CarryallTote::Kept);
     }
@@ -361,7 +339,7 @@ pub(crate) fn ares_carryall_can_lift(
     ) else {
         return false;
     };
-    if unit.parasite.eater().is_some() {
+    if unit.parasite().eater().is_some() {
         return false;
     }
     let liftable = unit_type
@@ -389,6 +367,26 @@ fn mutually_allied(
         crate::sim::combat::combat_weapon::is_ally_by_object(Some(alliances), interner, x, y)
     };
     allied(a, b) && allied(b, a)
+}
+
+/// The base Tote rung's conditions, shared by [`carryall_tote_action`] and the
+/// Phobos pickup voice (`AircraftClass::What_Action_OnObject @ 0x00417CC0`): a
+/// `Carryall=` aircraft, its hold empty (`+0x118`), and an allied Unit target.
+pub(crate) fn carryall_tote_ready(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    alliances: &HouseAlliances,
+    aircraft: u64,
+    target: u64,
+    rules: &RuleSet,
+) -> bool {
+    let (Some(carrier), Some(unit)) = (entities.get(aircraft), entities.get(target)) else {
+        return false;
+    };
+    is_carryall(entities, interner, aircraft, rules)
+        && carrier.passenger_role().passenger_count() == 0
+        && unit.category() == crate::map::entities::EntityCategory::Unit
+        && mutually_allied(interner, alliances, carrier.owner(), unit.owner())
 }
 
 impl Simulation {
@@ -462,8 +460,8 @@ pub(crate) fn carryall_board_unit(
     unit: u64,
     rules: &RuleSet,
 ) -> Option<f64> {
-    let cargo = entities.get_mut(unit)?;
-    cargo.on_bridge.store(false);
+    let (cargo, status) = entities.get_mut_with_status(unit)?;
+    status.on_bridge_mut().store(false);
     cargo.seldom.on_carryall.set(true);
     let size = interner
         .object_type(cargo.type_ref(), rules)
@@ -506,13 +504,12 @@ pub(crate) fn carryall_carry_cargo(
     if !is_carryall(&substrate.entities, interner, aircraft, rules) {
         return;
     }
-    let Some(carrier) = substrate
-        .entities
-        .get(aircraft)
-        .filter(|carrier| carrier.lifecycle.object_alive())
-    else {
+    let Some((carrier, status)) = substrate.entities.get_with_status(aircraft) else {
         return;
     };
+    if !status.is_object_alive() {
+        return;
+    }
     let Some(&cargo) = carrier
         .passenger_role()
         .cargo()
@@ -521,12 +518,15 @@ pub(crate) fn carryall_carry_cargo(
         return;
     };
     let facing = carrier.barrel_facing;
-    let location =
-        crate::sim::movement::ground_pose::object_location(carrier, resolved_terrain.as_ref());
+    let location = crate::sim::movement::ground_pose::object_location(
+        carrier,
+        status.on_bridge(),
+        resolved_terrain.as_ref(),
+    );
     if let Some(facing) = facing
-        && let Some(cargo) = substrate.entities.get_mut(cargo)
+        && let Some((cargo, body_facing)) = substrate.entities.get_mut_with_body_facing(cargo)
     {
-        cargo.body_facing = facing;
+        *body_facing = facing;
         if cargo.barrel_facing.is_some() {
             cargo.barrel_facing = Some(facing);
         }
@@ -582,10 +582,14 @@ impl Simulation {
         effects: &mut FrameEffects<'_>,
     ) {
         let terrain = self.map.resolved_terrain.as_ref();
-        let Some(carrier) = self.substrate.entities.get(aircraft) else {
+        let Some((carrier, status)) = self.substrate.entities.get_with_status(aircraft) else {
             return;
         };
-        let location = crate::sim::movement::ground_pose::object_location(carrier, terrain);
+        let location = crate::sim::movement::ground_pose::object_location(
+            carrier,
+            status.on_bridge(),
+            terrain,
+        );
         let mut coord = location;
         coord.z = crate::sim::movement::ground_pose::ground_surface_z_at(
             [location.x, location.y],
@@ -630,8 +634,8 @@ impl Simulation {
                     .get(cargo)
                     .and_then(|entity| entity_object_type(&sim.interner, entity, rules).cloned())
                     .ok_or(DepartureFailure::MissingPassenger)?;
-                if let Some(entity) = sim.substrate.entities.get_mut(cargo) {
-                    entity.on_bridge.store(bridge);
+                if let Some((entity, status)) = sim.substrate.entities.get_mut_with_status(cargo) {
+                    status.on_bridge_mut().store(bridge);
                     entity.locomotor = Some(
                         crate::sim::movement::locomotor::LocomotorState::from_object_type(
                             &object, frame,
@@ -643,7 +647,7 @@ impl Simulation {
                     sim.object_placement_scope_depth(),
                     &sim.substrate.occupancy,
                     &sim.substrate.raw_cell_occupation,
-                    &mut sim.substrate.entities,
+                    &mut sim.substrate.entities, &mut sim.substrate.slave_managers,
                     &sim.interner,
                     &sim.terrain_objects,
                     &sim.session,
@@ -651,7 +655,7 @@ impl Simulation {
                     &mut sim.scenario_rng,
                     &sim.fog,
                     &sim.house_alliances,
-                    &sim.team_script_vm,
+                    &*sim.team_script_vm,
                     &sim.houses,
                     sim.map.path_grid.as_deref(),
                     sim.map.resolved_terrain.as_ref(),
@@ -760,8 +764,8 @@ impl Simulation {
             ) {
                 log::warn!("Carryall cargo {cargo} arrival: {cause:?}");
             }
-            if let Some(entity) = self.substrate.entities.get_mut(cargo)
-                && entity.deactivated.is_offline()
+            if let Some((entity, status)) = self.substrate.entities.get_mut_with_status(cargo)
+                && status.is_offline()
                 && let Some(locomotor) = entity.locomotor.as_mut()
                 && locomotor.is_powered()
             {
@@ -802,34 +806,8 @@ impl Simulation {
             .and_then(|entity| entity.seldom.radio_contacts.slot(0))
             == Some(cargo)
         {
-            crate::sim::radio::transmit_object_message_to_contact(
-                &mut self.substrate,
-                &self.interner,
-                &self.house_alliances,
-                &self.houses,
-                &self.ares_tunnels,
-                &self.terrain_objects,
-                self.map.resolved_terrain.as_ref(),
-                self.session.binary_frame(),
-                &mut self.lifecycle_test_events,
-                aircraft,
-                RadioMessage::Untether,
-                rules,
-            );
-            crate::sim::radio::transmit_object_message_to_contact(
-                &mut self.substrate,
-                &self.interner,
-                &self.house_alliances,
-                &self.houses,
-                &self.ares_tunnels,
-                &self.terrain_objects,
-                self.map.resolved_terrain.as_ref(),
-                self.session.binary_frame(),
-                &mut self.lifecycle_test_events,
-                aircraft,
-                RadioMessage::Break,
-                rules,
-            );
+            self.transmit_object_message_to_contact(aircraft, RadioMessage::Untether, rules);
+            self.transmit_object_message_to_contact(aircraft, RadioMessage::Break, rules);
         }
         // Ares 3.0 AircraftClass_Carryall_Unload_Guard (100489D0, hook
         // 0x416CF4): the cargo's Transporter (`+0x11C`) cleared, Guard queued
@@ -846,11 +824,13 @@ impl Simulation {
                 &crate::sim::mission::authority::LiveReadyInputProvider { rules },
             );
             if let Some(team) = self.team_script_vm.team_of(cargo) {
-                team_add_member(
-                    self.playfield_bounds(),
+                let playfield_bounds = self.playfield_bounds();
+                self.team_script_vm.team_add_member(
+                    playfield_bounds,
                     &self.substrate.occupancy,
                     &self.substrate.raw_cell_occupation,
                     &mut self.substrate.entities,
+                    &mut self.substrate.slave_managers,
                     &mut self.substrate.call_follow_ups,
                     &self.substrate.voxel_anims,
                     &self.interner,
@@ -861,7 +841,6 @@ impl Simulation {
                     &self.object_placement_scope,
                     &self.fog,
                     &self.house_alliances,
-                    &mut self.team_script_vm,
                     &self.houses,
                     &self.map,
                     &self.ares_firestorm,
@@ -898,7 +877,7 @@ fn ares_destroy_refused_carryall(
     aircraft: u64,
     rules: &RuleSet,
 ) {
-    let Some(health) = entities.get(aircraft).map(|entity| entity.health.current()) else {
+    let Some(health) = entities.health(aircraft).map(crate::sim::combat::Health::current) else {
         return;
     };
     let warhead = interner.intern(&rules.bridge_warheads.c4_name);

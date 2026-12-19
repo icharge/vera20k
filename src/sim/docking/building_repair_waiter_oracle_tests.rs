@@ -10,7 +10,6 @@ use crate::sim::docking::building_dock::try_pending_entry;
 use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::movement::infantry_entry::InfantryEntryArgs;
 use crate::sim::movement::set_unit_null_destination;
-use crate::sim::world::object_entry::foot_can_enter;
 
 fn waiter_corpus() -> &'static Value {
     crate::test_fixture::json("tools/spatial_oracle/building_repair.depot_waiters.json")
@@ -29,7 +28,12 @@ fn waiter_scene(golden: &Value, case: &Value, control: &Value) -> Scene {
 }
 
 fn compare_foot(scene: &Scene, expected: &Value) {
-    let actor = scene.sim.substrate.entities.get(scene.tank).unwrap();
+    let (actor, actor_status) = scene
+        .sim
+        .substrate
+        .entities
+        .get_with_status(scene.tank)
+        .unwrap();
     let path = actor.navigation.path_runtime();
     let drive = actor
         .locomotor
@@ -55,7 +59,7 @@ fn compare_foot(scene: &Scene, expected: &Value) {
             "retries_left": path.retries_left(), "path_blocked": path.path_blocked(),
             "nav_queue_count": actor.navigation.nav_queue().len(), "path": words,
             "head": [head.x, head.y, head.z], "selector": drive.track().turn_index(),
-            "valid": u8::from(drive.track_valid()), "in_playfield": actor.in_playfield(),
+            "valid": u8::from(drive.track_valid()), "in_playfield": actor_status.in_playfield(),
             "mission_only": actor.is_mission_only()
         }),
         *expected,
@@ -92,33 +96,19 @@ fn native_marked_foundation_entry_parking_and_retry_match_shared_owners() {
         for entry in case["entry_cells"].as_array().unwrap() {
             let at = &entry["cell"];
             let terrain = marked.sim.map.resolved_terrain.as_ref().unwrap();
-            let result = foot_can_enter(
-                marked.sim.playfield_bounds(),
-                marked.sim.object_placement_scope_depth(),
-                &marked.sim.substrate.occupancy,
-                &marked.sim.substrate.raw_cell_occupation,
-                &marked.sim.substrate.entities,
-                &marked.sim.interner,
-                &marked.sim.terrain_objects,
-                &marked.sim.session,
-                &marked.sim.debug_tools,
-                &marked.sim.fog,
-                &marked.sim.house_alliances,
-                &marked.sim.team_script_vm,
-                &marked.sim.houses,
-                marked.sim.map.resolved_terrain.as_ref(),
-                marked.sim.map.overlay_grid.as_ref(),
-                &marked.sim.ares_firestorm,
-                marked.tank,
-                terrain.native_cell_identity((int(&at[0]) as i16, int(&at[1]) as i16)),
-                InfantryEntryArgs {
-                    direction: int(&entry["args"][0]),
-                    height: int(&entry["args"][1]),
-                    previous_cell: None,
-                },
-                &marked.rules,
-            )
-            .unwrap();
+            let result = marked
+                .sim
+                .entry_reads(&marked.rules)
+                .foot_can_enter(
+                    marked.tank,
+                    terrain.native_cell_identity((int(&at[0]) as i16, int(&at[1]) as i16)),
+                    InfantryEntryArgs {
+                        direction: int(&entry["args"][0]),
+                        height: int(&entry["args"][1]),
+                        previous_cell: None,
+                    },
+                )
+                .unwrap();
             assert_eq!(
                 u64::from(result),
                 entry["result"].as_u64().unwrap(),
@@ -200,7 +190,7 @@ fn native_marked_foundation_entry_parking_and_retry_match_shared_owners() {
                         &scene.sim.house_alliances,
                         &mut scene.sim.lifecycle_test_events,
                         &mut scene.sim.sound_events,
-                        &scene.sim.team_script_vm,
+                        &*scene.sim.team_script_vm,
                         &scene.sim.houses,
                         &scene.sim.map,
                         &scene.sim.ares_firestorm,
@@ -237,7 +227,7 @@ fn native_marked_foundation_entry_parking_and_retry_match_shared_owners() {
                         &scene.sim.house_alliances,
                         &mut scene.sim.lifecycle_test_events,
                         &mut scene.sim.sound_events,
-                        &scene.sim.team_script_vm,
+                        &*scene.sim.team_script_vm,
                         &scene.sim.houses,
                         scene.sim.map.zone_grid.as_ref(),
                         &scene.sim.map.path_grid,
@@ -259,9 +249,8 @@ fn native_marked_foundation_entry_parking_and_retry_match_shared_owners() {
                     .sim
                     .substrate
                     .entities
-                    .get(scene.tank)
+                    .mission(scene.tank)
                     .unwrap()
-                    .mission
                     .dispatch_timer();
                 assert_eq!(
                     json!([timer.start_frame(), timer.delay()]),
@@ -291,7 +280,7 @@ fn native_actual_ally_entry_near_stop_preserves_pending_until_foundation_refusal
     // Native supplies an admitted peer plus its original Drive constructor,
     // excluding complete Unit construction. Bind the actual pre-Process RNG
     // after Rust constructs that same prepared occupant; no spawn-RNG claim.
-    *scene.sim.scenario_rng =
+    scene.sim.scenario_rng =
         SimRng::from_native_state_hex_for_test(native["rng_before"]["scenario"].as_str().unwrap());
     assert!(
         scene
@@ -305,40 +294,31 @@ fn native_actual_ally_entry_near_stop_preserves_pending_until_foundation_refusal
             .is_none()
     );
     let terrain = scene.sim.map.resolved_terrain.as_ref().unwrap();
-    let entry = foot_can_enter(
-        scene.sim.playfield_bounds(),
-        scene.sim.object_placement_scope_depth(),
-        &scene.sim.substrate.occupancy,
-        &scene.sim.substrate.raw_cell_occupation,
-        &scene.sim.substrate.entities,
-        &scene.sim.interner,
-        &scene.sim.terrain_objects,
-        &scene.sim.session,
-        &scene.sim.debug_tools,
-        &scene.sim.fog,
-        &scene.sim.house_alliances,
-        &scene.sim.team_script_vm,
-        &scene.sim.houses,
-        scene.sim.map.resolved_terrain.as_ref(),
-        scene.sim.map.overlay_grid.as_ref(),
-        &scene.sim.ares_firestorm,
-        scene.tank,
-        terrain.native_cell_identity((8, 12)),
-        InfantryEntryArgs {
-            direction: 4,
-            height: 4,
-            previous_cell: None,
-        },
-        &scene.rules,
-    )
-    .unwrap();
+    let entry = scene
+        .sim
+        .entry_reads(&scene.rules)
+        .foot_can_enter(
+            scene.tank,
+            terrain.native_cell_identity((8, 12)),
+            InfantryEntryArgs {
+                direction: 4,
+                height: 4,
+                previous_cell: None,
+            },
+        )
+        .unwrap();
     assert_eq!(
         u64::from(entry),
         native["stationary_ally_entry"].as_u64().unwrap()
     );
     {
         // Exact pre-Process native route/facing priors; no prior travel claim.
-        let actor = scene.sim.substrate.entities.get_mut(scene.tank).unwrap();
+        let (actor, body_facing) = scene
+            .sim
+            .substrate
+            .entities
+            .get_mut_with_body_facing(scene.tank)
+            .unwrap();
         actor.navigation.set_path_replay_for_test({
             let mut value = FootPathQueue::default();
             value.set_directions_for_test(
@@ -351,7 +331,7 @@ fn native_actual_ally_entry_near_stop_preserves_pending_until_foundation_refusal
             );
             value
         });
-        actor.body_facing = crate::sim::movement::FacingClass::new(0x8000, 0);
+        *body_facing = crate::sim::movement::FacingClass::new(0x8000, 0);
     }
     compare_foot(&scene, &native["foot_before"]);
     scene.compare(&native["before"], "blocked-goal prepared prestate");
@@ -410,7 +390,7 @@ fn native_actual_ally_entry_near_stop_preserves_pending_until_foundation_refusal
         &scene.sim.house_alliances,
         &mut scene.sim.lifecycle_test_events,
         &mut scene.sim.sound_events,
-        &scene.sim.team_script_vm,
+        &*scene.sim.team_script_vm,
         &scene.sim.houses,
         &scene.sim.map,
         &scene.sim.ares_firestorm,

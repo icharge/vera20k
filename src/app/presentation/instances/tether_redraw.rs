@@ -35,8 +35,8 @@ pub(crate) fn assign_tether_redraws(frame: &PresentationFrame, planned: &mut Pla
         let Some(record) = frame.object(object.parent.id) else {
             continue;
         };
-        object.tether_redraws = record.tether_draw.redraws.to_vec();
-        object.drawn_by_tether = record.tether_draw.drawn_by_tether;
+        object.tether_redraws = record.details().tether_draw.redraws.to_vec();
+        object.drawn_by_tether = record.details().tether_draw.drawn_by_tether;
     }
 }
 
@@ -52,42 +52,48 @@ pub(crate) struct TetherDraw {
 
 /// `entity`'s tether draws in the world of `entities`.
 pub(crate) fn tether_draw(entity: &GameEntity, entities: &EntityStore) -> TetherDraw {
-    if entity.seldom.tether.partner().is_none() {
+    if !entity.is_tethered() {
         return TetherDraw::default();
     }
     match entity.category() {
-        EntityCategory::Structure if gets_unload(entity) => TetherDraw {
-            redraws: entity
-                .seldom
-                .radio_contacts
-                .iter_live()
-                .filter(|&contact| {
-                    entities.get(contact).is_some_and(|contact| {
-                        !contact.lifecycle.in_limbo()
-                            && contact.category() != EntityCategory::Structure
+        EntityCategory::Structure
+            if entities.mission(entity.stable_id()).is_some_and(gets_unload) =>
+        {
+            TetherDraw {
+                redraws: entity
+                    .seldom
+                    .radio_contacts
+                    .iter_live()
+                    .filter(|&contact| {
+                        entities
+                            .get_with_status(contact)
+                            .is_some_and(|(contact, status)| {
+                                !status.in_limbo()
+                                    && contact.category() != EntityCategory::Structure
+                            })
                     })
-                })
-                .collect(),
-            drawn_by_tether: false,
-        },
+                    .collect(),
+                drawn_by_tether: false,
+            }
+        }
         EntityCategory::Unit => TetherDraw {
             redraws: Box::default(),
             drawn_by_tether: entity
                 .seldom
                 .radio_contacts
                 .slot(0)
-                .and_then(|contact| entities.get(contact))
-                .is_some_and(|building| {
+                .and_then(|contact| entities.get_with_core_and_mission(contact))
+                .is_some_and(|(building, _, mission)| {
                     building.category() == EntityCategory::Structure
-                        && (gets_unload(building)
-                            || building.mission.queued().known() == Some(MissionType::Unload))
+                        && (gets_unload(*mission)
+                            || mission.queued().known() == Some(MissionType::Unload))
                 }),
         },
         _ => TetherDraw::default(),
     }
 }
 
-/// Get_Mission (vt+0x184) is Unload.
-fn gets_unload(entity: &GameEntity) -> bool {
-    entity.mission.effective().known() == Some(MissionType::Unload)
+/// Effective mission is Unload.
+fn gets_unload(mission: crate::sim::mission::MissionCom) -> bool {
+    mission.effective().known() == Some(MissionType::Unload)
 }

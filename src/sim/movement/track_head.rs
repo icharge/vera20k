@@ -15,17 +15,21 @@ use crate::util::direction_tables::lepton::LEPTON_DELTAS;
 /// physical owner X/Y (Z is ignored). Read the selected instance even when a
 /// caller is testing a suspended Drive. Orders, power and track cursors are
 /// not inputs. Original comparisons: locomotor_moving.{py,json,meta.json}.
+#[inline]
+pub(crate) fn motion_state_with_loco(
+    entity: &GameEntity,
+    loco: Option<&LocomotorState>,
+    family: TrackFamily,
+) -> (bool, bool) {
+    loco.and_then(|loco| loco.track_motion(family))
+        .map_or((false, false), |motion| {
+            motion.motion_at(super::ground_pose::position_world_xy(&entity.position))
+        })
+}
+
+#[inline]
 pub(crate) fn motion_state(entity: &GameEntity, family: TrackFamily) -> (bool, bool) {
-    let (destination, head) = entity.locomotor.as_ref().map_or((None, None), |loco| {
-        (loco.track_destination(family), loco.track_head(family))
-    });
-    let nonnull = |c: &DriveCoord| c.x != 0 || c.y != 0 || c.z != 0;
-    let head = head.filter(nonnull);
-    let current = super::ground_pose::position_world_xy(&entity.position);
-    (
-        destination.is_some_and(|c| nonnull(&c)) || head.is_some_and(|c| [c.x, c.y] != current),
-        head.is_some(),
-    )
+    motion_state_with_loco(entity, entity.locomotor.as_ref(), family)
 }
 
 /// One original direction-table addition; no terrain or cell-center sampling.
@@ -75,9 +79,7 @@ pub(super) fn active_track_family(
 ) -> Option<super::track_process::TrackFamily> {
     let loco = entity.locomotor.as_ref()?;
     let family = TrackFamily::from_kind(loco.active_kind())?;
-    let valid = loco.track_valid(family)?;
-    let selector = loco.track_progress(family)?.turn_index();
-    (valid && selector != -1).then_some(family)
+    loco.track_motion(family)?.active().then_some(family)
 }
 
 /// The active Drive/Ship selector and retained head identify a committed segment.
@@ -85,9 +87,10 @@ pub(super) fn active_track_family(
 pub(crate) fn committed_track_head(entity: &GameEntity) -> Option<DriveCoord> {
     let loco = entity.locomotor.as_ref()?;
     let family = TrackFamily::from_kind(loco.active_kind())?;
-    let head = loco.track_head(family)?;
-    let track = loco.track_progress(family)?;
-    (track.turn_index() >= 0).then_some(head)
+    let motion = loco.track_motion(family)?;
+    motion
+        .head_to()
+        .filter(|_| motion.track().turn_index() >= 0)
 }
 
 #[cfg(all(test, tests_sim_movement))]

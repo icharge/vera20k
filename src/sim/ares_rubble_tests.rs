@@ -49,11 +49,7 @@ fn arrive(sim: &mut Simulation, rules: &RuleSet, building: u64, selected: bool) 
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(engineer)
-        .unwrap()
-        .seldom
-        .selection
-        .set_selected_for_test(selected);
+        .set_selected_for_test(engineer, selected);
     sim.substrate
         .mission_assign_exact(engineer, MissionId::from_known(MissionType::Capture), 0)
         .unwrap();
@@ -107,9 +103,8 @@ fn engineer_repairable_no_keeps_engineers_off_a_damaged_building() {
         .unwrap();
     sim.substrate
         .entities
-        .get_mut(shed)
+        .health_mut_for_test(shed)
         .unwrap()
-        .health
         .set_for_test(100);
     let probe = sim
         .spawn_object("ENGI", "Americans", 4, 4, 0, &rules)
@@ -119,14 +114,8 @@ fn engineer_repairable_no_keeps_engineers_off_a_damaged_building() {
     let engineer = arrive(&mut sim, &rules, shed, false);
 
     assert_eq!(
-        sim.substrate.entities.get(shed).unwrap().health.current(),
+        sim.substrate.entities.health(shed).unwrap().current(),
         100
     );
-    assert!(
-        sim.substrate
-            .entities
-            .get(engineer)
-            .unwrap()
-            .is_object_alive()
-    );
+    assert!(sim.substrate.entities.is_object_alive(engineer));
 }

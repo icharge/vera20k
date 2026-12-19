@@ -166,9 +166,7 @@ fn all_five_original_stop_controls_only_mark_alive_same_cell_systems() {
                 &mut sim.native_unique_ids,
                 &mut sim.lifecycle_test_events,
                 &mut sim.projectiles,
-                &mut sim.waves,
                 sim.map.resolved_terrain.as_ref(),
-                sim.map.smudge_grid.as_ref(),
                 &mut sim.alpha_shapes,
                 crate::rules::particle_system_type::ParticleSystemTypeId((index % 2) as u32),
                 IVec3::from_array(position),
@@ -249,7 +247,7 @@ fn retail_smoke_stop_keeps_existing_children_and_saved_flag_until_their_shared_r
     // The existing loader reseeds Scenario. Supply the same continuation
     // RNG boundary as the established Smoke snapshot test; do not claim a
     // whole-load RNG parity result or change that independent load policy.
-    *restored.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
+    restored.scenario_rng = crate::sim::rng::SimRng::from_native_state_hex_for_test(
         &sim.scenario_rng.native_state_hex(),
     );
     let mut retired = false;

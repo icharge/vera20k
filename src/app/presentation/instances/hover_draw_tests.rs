@@ -59,7 +59,7 @@ fn committed_unit_shadow(
     let record = on(terrain, entity);
     let geometry =
         VehicleGeometry::read(&record, EntityDrawBand::Air, 0, None, None, None, || true);
-    lifted_unit_shadow_pose(&record, terrain, &geometry, 0)
+    lifted_unit_shadow_pose(&record, terrain, &geometry)
 }
 
 fn body_slope(
@@ -70,7 +70,6 @@ fn body_slope(
     unit_render_slope_state(
         Some(terrain),
         &on(terrain, entity),
-        0,
         EntityDrawBand::Ground,
         angles,
     )
@@ -96,7 +95,7 @@ fn a_teleporter_draws_level_on_a_ramp_and_its_shadow_lies_on_it() {
     assert_eq!(
         unit_shadow_slope(
             Some(&NativeCellQuery::isolated(&terrain)),
-            miner.on_bridge(),
+            false,
             [
                 i32::from(CELL.0) * 256 + 128,
                 i32::from(CELL.1) * 256 + 128,
@@ -134,8 +133,11 @@ fn a_robot_crossing_the_shore_draws_its_height_lean_and_shadow_at_one_phase() {
         crate::rules::terrain_rules::LandType::Water.as_index();
     terrain.cell_mut_for_test(11, 10).unwrap().slope_type = RAMP;
     let mut robot = hover_on_ramp(&terrain, "ROBO", 80);
-    robot.lifecycle.set_object_alive_for_test(true);
-    robot.lifecycle.set_in_limbo_for_test(false);
+    let mut status = crate::sim::entity_store::HotStatus::default();
+    status
+        .lifecycle_mut_for_test()
+        .set_object_alive_for_test(true);
+    status.lifecycle_mut_for_test().set_in_limbo_for_test(false);
     let from = DriveCoord {
         x: 10 * 256 + 232,
         y: 10 * 256 + 128,
@@ -145,7 +147,13 @@ fn a_robot_crossing_the_shore_draws_its_height_lean_and_shadow_at_one_phase() {
     let mut motion = UnitMotion::default();
     let band = EntityDrawBand::Ground;
     motion.begin_draw(7, Some(1.), 2.);
-    let previous = on(&terrain, &robot);
+    let previous = ObjectRecord::of_test_in_with_hot(
+        &robot,
+        crate::sim::movement::FacingClass::default(),
+        status,
+        Some(&terrain),
+        crate::rules::ruleset::RuleSet::empty_for_test(),
+    );
     let start = VehicleGeometry::read(&previous, band, 7, None, None, Some(&motion), || true);
     motion.drawn(robot.stable_id(), start.sample.unwrap());
     motion.commit_presented();
@@ -155,13 +163,18 @@ fn a_robot_crossing_the_shore_draws_its_height_lean_and_shadow_at_one_phase() {
         z: 144,
         ..from
     });
-    robot.rocking = Some(crate::sim::rocking::RockingState::default());
+    robot.set_rocking(Some(crate::sim::rocking::RockingState::default()));
     robot
-        .rocking
-        .as_mut()
+        .rocking_if_stored_mut()
         .unwrap()
         .set_angle_sideways(crate::util::fixed_math::SimFixed::from_num(0.5));
-    let current = on(&terrain, &robot);
+    let current = ObjectRecord::of_test_in_with_hot(
+        &robot,
+        crate::sim::movement::FacingClass::default(),
+        status,
+        Some(&terrain),
+        crate::rules::ruleset::RuleSet::empty_for_test(),
+    );
     motion.begin_draw(8, Some(0.25), 2.);
     let mid = VehicleGeometry::read(&current, band, 8, None, None, Some(&motion), || true);
     assert_eq!(mid.xyz, [from.x + 16, from.y, 96]);
@@ -174,7 +187,7 @@ fn a_robot_crossing_the_shore_draws_its_height_lean_and_shadow_at_one_phase() {
     )
     .unwrap();
     assert_eq!(hull.angles, [0.125, 0.]);
-    let shadow = lifted_unit_shadow_pose(&current, &terrain, &mid, 8).unwrap();
+    let shadow = lifted_unit_shadow_pose(&current, &terrain, &mid).unwrap();
     assert_eq!(shadow.slope, 0, "the shadow has not reached the ramp yet");
     assert_eq!(shadow.anchor[0], mid.pose.screen[0]);
     assert!(shadow.anchor[1] > mid.pose.screen[1]);
@@ -223,7 +236,7 @@ fn a_rocking_hover_tilts_its_level_facing_matrix_through_the_ground_pose() {
     ] {
         let mut rocking = crate::sim::rocking::RockingState::default();
         rocking.set_angles_native_for_test(angles);
-        hover.rocking = Some(rocking);
+        hover.set_rocking(Some(rocking));
         let slope = body_slope(&terrain, &hover, angles);
         let pose = ground_pose_with_angles(&ObjectRecord::of_test(&hover), slope, 0, angles);
         assert_eq!(pose.is_some(), tilted, "{angles:?}");
@@ -254,7 +267,7 @@ fn hover_rocking_matrix_is_the_shared_ground_owner_at_slope_zero() {
     use crate::map::voxel_pose::{
         ground_locomotor_matrix, voxel_body_facing, voxel_tilt_applies, voxel_tilt_frame,
     };
-    use crate::render::vxl_raster::ship_pose_tests::{native_drive_corpus, native_ground_pose};
+    use crate::render::ship_pose_tests::{native_drive_corpus, native_ground_pose};
     let bits = |matrix: glam::Mat4| {
         (0..3)
             .flat_map(|row| (0..4).map(move |col| matrix.col(col)[row].to_bits()))

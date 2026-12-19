@@ -28,8 +28,7 @@ use crate::sim::radio::RadioMessage;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::slave_manager::reset_slave_manager;
-use crate::sim::team_script_vm::TeamScriptVm;
-use crate::sim::team_script_vm::leave_team;
+use crate::sim::teams::TeamRoster;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
@@ -64,7 +63,7 @@ pub(crate) fn begin_megamission_retask(
     object_placement_scope: &ObjectPlacementScope,
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
-    teams: &mut TeamScriptVm,
+    teams: &mut dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_tunnels: &AresTunnels,
@@ -90,12 +89,12 @@ pub(crate) fn begin_megamission_retask(
             .seldom
             .radio_contacts
             .slot(0)
-            .and_then(|contact| substrate.entities.get(contact))
-            .filter(|contact| {
-                contact.is_object_alive()
+            .and_then(|contact| substrate.entities.get_with_status(contact))
+            .filter(|(contact, status)| {
+                status.is_object_alive()
                     && contact.category() == crate::map::entities::EntityCategory::Structure
             })
-            .and_then(|contact| interner.object_type(contact.type_ref(), rules))
+            .and_then(|(contact, _)| interner.object_type(contact.type_ref(), rules))
             .is_some_and(|object| object.dock_unload);
     if !tethered || break_tether {
         crate::sim::radio::transmit_object_message_to_contact(
@@ -116,15 +115,15 @@ pub(crate) fn begin_megamission_retask(
     if let Some(entity) = substrate.entities.get_mut(id) {
         if break_tether {
             // `0x004C7342`.
-            entity.seldom.tether.release();
+            entity.release_tether();
         }
         // `0x004C7353`.
-        entity.pending_entry.clear();
+        entity.clear_pending_entry();
     }
     // Native4C735D..4C7380: Foot membership removal without an idle
     // order, except Unload. The existing Team owner checks membership.
     if foot && mission != MissionType::Unload {
-        leave_team(
+        crate::sim::teams::leave_team(
             object_placement_scope.depth(),
             &mut substrate.entities,
             &mut substrate.call_follow_ups,
@@ -174,7 +173,7 @@ impl Simulation {
             &self.house_alliances,
             &mut self.lifecycle_test_events,
             &mut self.sound_events,
-            &self.team_script_vm,
+            &*self.team_script_vm,
             &self.houses,
             &self.map,
             &self.ares_firestorm,
@@ -208,7 +207,7 @@ pub(crate) fn reset_orders_to_guard(
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
-    teams: &TeamScriptVm,
+    teams: &dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_firestorm: &FirestormHouses,
@@ -272,6 +271,92 @@ pub(crate) fn reset_orders_to_guard(
     let _ = substrate.mission_assign_exact(id, MissionId::from_known(MissionType::Guard), now);
 }
 
+/// game.exe's capture (`CaptureManagerClass::Capture @ 0x00467FF0`,
+/// RA2 Mode) orders its victim as [`reset_orders_to_guard`] does
+/// (`vt+0x410(0, 1)`, `vt+0x370(0)`, ArchiveTarget cleared at
+/// `0x006D6E50`) but queues Guard and commences it (`vt+0x1D0(5, 1)`,
+/// Queue_Mission) in place of Assign_Mission. Leaves the null destination,
+/// target clear, archive clear and Guard queue-and-commence notes in
+/// order so `Ready_To_Commence` reads the cleared target when the caller
+/// applies them, matching game.exe (`0x004680D1..0x004680F5`).
+pub(crate) fn queue_guard_orders(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    substrate: &mut crate::sim::world::ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    object_placement_scope: &ObjectPlacementScope,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    teams: &dyn TeamRoster,
+    houses: &Houses,
+    map: &WorldMap,
+    ares_firestorm: &FirestormHouses,
+    ares_tunnels: &AresTunnels,
+    triggers: &TriggerRuntime,
+    id: u64,
+    rules: &crate::rules::ruleset::RuleSet,
+) {
+    assign_null_destination(
+        playfield_bounds,
+        playfield_size_height,
+        object_placement_scope.depth(),
+        substrate,
+        interner,
+        terrain_objects,
+        session,
+        debug_tools,
+        rng,
+        fog,
+        alliances,
+        lifecycle_test_events,
+        sounds,
+        teams,
+        houses,
+        map.zone_grid.as_ref(),
+        &map.path_grid,
+        &map.resolved_terrain,
+        &map.shared_cell_dummy,
+        map.overlay_grid.as_ref(),
+        ares_firestorm,
+        ares_tunnels,
+        triggers,
+        id,
+        rules,
+    );
+    let _ = crate::sim::mission::authority::leave_target_represented(
+        &substrate.entities,
+        &mut substrate.call_follow_ups,
+        &substrate.voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        map.resolved_terrain.as_ref(),
+        map.overlay_grid.as_ref(),
+        id,
+        None,
+        rules,
+        false,
+    );
+    substrate
+        .call_follow_ups
+        .push(crate::sim::world::CallFollowUp::ArchiveTarget { id, target: None });
+    substrate
+        .call_follow_ups
+        .push(crate::sim::world::CallFollowUp::QueueMission {
+            id,
+            mission: MissionType::Guard,
+            commence: true,
+        });
+}
+
 impl Simulation {
     /// Retask `id` onto a fresh `mission`: queue the mission through the
     /// exact authority with `commence_now = 0` — the
@@ -289,6 +374,7 @@ impl Simulation {
         queue_order_mission(
             &self.substrate.occupancy,
             &mut self.substrate.entities,
+            &self.substrate.miners,
             &self.interner,
             &self.houses,
             self.map.resolved_terrain.as_ref(),
@@ -310,6 +396,7 @@ impl Simulation {
 pub fn queue_order_mission(
     occupancy: &OccupancyGrid,
     entities: &mut EntityStore,
+    miners: &crate::sim::miner::MinerStore,
     interner: &StringInterner,
     houses: &Houses,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -324,6 +411,7 @@ pub fn queue_order_mission(
     let _ = mission_queue_exact(
         occupancy,
         entities,
+        miners,
         interner,
         houses,
         terrain,
@@ -391,7 +479,7 @@ pub(crate) fn queue_megamission(
     object_placement_scope: &ObjectPlacementScope,
     alliances: &HouseAlliances,
     lifecycle_test_events: &mut LifecycleTestEvents,
-    teams: &mut TeamScriptVm,
+    teams: &mut dyn TeamRoster,
     houses: &Houses,
     map: &WorldMap,
     ares_tunnels: &AresTunnels,
@@ -429,6 +517,7 @@ pub(crate) fn queue_megamission(
     queue_order_mission(
         &substrate.occupancy,
         &mut substrate.entities,
+        &substrate.miners,
         interner,
         houses,
         map.resolved_terrain.as_ref(),
@@ -477,9 +566,9 @@ pub fn commit_stop_miner_guard(
     rules: &crate::rules::ruleset::RuleSet,
 ) {
     let is_stoppable_miner = substrate.entities.get(id).is_some_and(|entity| {
-        entity.is_harvester()
+        entity.is_harvester(substrate.miners.get(id))
             && matches!(
-                entity.mission.current().known(),
+                substrate.entities.mission(id).and_then(|m| m.current().known()),
                 Some(MissionType::Harvest) | Some(MissionType::Return)
             )
     });
@@ -490,6 +579,7 @@ pub fn commit_stop_miner_guard(
     let _ = mission_queue_exact(
         &substrate.occupancy,
         &mut substrate.entities,
+        &mut substrate.miners,
         interner,
         houses,
         terrain,

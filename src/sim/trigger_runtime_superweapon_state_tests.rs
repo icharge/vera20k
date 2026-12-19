@@ -79,9 +79,9 @@ fn all03_inputs() -> Option<(RuleSet, MapFile)> {
 
 fn seeded_rngs(sim: &mut Simulation, data: &Value) {
     let seeds = &data["rng_seed_states"];
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
-    *sim.scenario_rng = SimRng::from_native_state_hex_for_test(seeds["scenario"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
+    sim.main_rng = SimRng::from_native_state_hex_for_test(seeds["main"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(seeds["scenario"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(seeds["mapgen"].as_str().unwrap());
 }
 
 fn rng_hashes(sim: &Simulation) -> Value {
@@ -159,7 +159,7 @@ fn all03_authored_nuke_order_preserves_current_timer_and_recharges_at_override()
         sim.session.install_waypoints(&map.waypoints);
         install_team_ai_registry(
             &mut sim.interner,
-            &mut sim.team_script_vm,
+            &mut *sim.team_script_vm,
             &mut sim.trigger_runtime,
             &teams,
             &rules,
@@ -200,7 +200,7 @@ fn all03_authored_nuke_order_preserves_current_timer_and_recharges_at_override()
         let power = sim.power_states.house_mut(owner);
         power.set_total_drain_for_test(0);
         power.set_is_low_power_for_test(false);
-        let tag_type = sim.trigger_runtime.definitions.tag_type(tag_name).unwrap();
+        let tag_type = sim.trigger_runtime.tag_type_for_test(tag_name).unwrap();
         let tag = shared_trigger_tag(
             &sim.session,
             &mut sim.scenario_rng,
@@ -285,7 +285,7 @@ fn all03_authored_nuke_order_preserves_current_timer_and_recharges_at_override()
                 }
                 _ if stage.starts_with("execute") => {
                     let action =
-                        sim.trigger_runtime.definitions.trigger_types[typ].actions[ordinal].clone();
+                        sim.trigger_runtime.tables().trigger_types[typ].actions[ordinal].clone();
                     let parsed = crate::map::actions::parse_actions(
                         &crate::rules::ini_parser::IniFile::from_str(&format!(
                             "[Actions]\nROW=1,{}\n",

@@ -30,10 +30,9 @@ fn categories() -> [(ObjectCategory, &'static str); 4] {
 }
 
 fn supply_rng(sim: &mut Simulation, states: &Value) {
-    *sim.scenario_rng =
-        SimRng::from_native_state_hex_for_test(states["scenario"].as_str().unwrap());
-    *sim.main_rng = SimRng::from_native_state_hex_for_test(states["main"].as_str().unwrap());
-    *sim.mapgen_rng = SimRng::from_native_state_hex_for_test(states["mapgen"].as_str().unwrap());
+    sim.scenario_rng = SimRng::from_native_state_hex_for_test(states["scenario"].as_str().unwrap());
+    sim.main_rng = SimRng::from_native_state_hex_for_test(states["main"].as_str().unwrap());
+    sim.mapgen_rng = SimRng::from_native_state_hex_for_test(states["mapgen"].as_str().unwrap());
 }
 
 fn assert_rng(sim: &Simulation, states: &Value) {
@@ -82,7 +81,7 @@ fn build_type_events_match_native_house_selection_persistence_and_rng() {
                 integer(&case["value"])
             ),
         );
-        let typ = sim.trigger_runtime.definitions.tag_type("TAG").unwrap();
+        let typ = sim.trigger_runtime.tag_type_for_test("TAG").unwrap();
         let tag = shared_trigger_tag(
             &sim.session,
             &mut sim.scenario_rng,
@@ -91,8 +90,9 @@ fn build_type_events_match_native_house_selection_persistence_and_rng() {
         );
         let live = sim.trigger_runtime.tag(tag).unwrap().triggers[0];
         let trigger_type = sim.trigger_runtime.trigger(live).unwrap().type_index;
-        sim.trigger_runtime.definitions.trigger_types[trigger_type].events[0].retained_house =
-            Some(houses[2]);
+        sim.trigger_runtime
+            .definitions
+            .retain_house(trigger_type, 0, Some(houses[2]));
         let timer = sim.trigger_runtime.trigger(live).unwrap().timer;
         supply_rng(&mut sim, &native["predicate_rng"]["full_seed31"]);
         let mut persistence = integer(&case["initial_persistence"]) != 0;
@@ -102,7 +102,7 @@ fn build_type_events_match_native_house_selection_persistence_and_rng() {
                 &sim.substrate.entities,
                 &sim.interner,
                 &sim.session,
-                &sim.team_script_vm,
+                &*sim.team_script_vm,
                 &sim.houses,
                 sim.map.resolved_terrain.as_ref(),
                 &sim.power_states,
@@ -129,7 +129,7 @@ fn build_type_events_match_native_house_selection_persistence_and_rng() {
         assert_eq!(case["timer_after"], case["timer_before"]);
         assert_eq!(sim.trigger_runtime.trigger(live).unwrap().timer, timer);
         assert_eq!(
-            sim.trigger_runtime.definitions.trigger_types[trigger_type].events[0].retained_house,
+            sim.trigger_runtime.tables().trigger_types[trigger_type].events[0].retained_house,
             Some(houses[2])
         );
         assert_rng(&sim, &native["predicate_rng"]["full_after"]);
@@ -207,7 +207,7 @@ fn build_type_event_latches_before_elapsed_time_as_in_native_register_history() 
         "[Triggers]\nBUILT=Country0,<none>,Built,0,1,1,1,0\n\
          [Events]\nBUILT=2,13,0,10,19,0,7\n[Tags]\nTAG=0,Built,BUILT\n",
     );
-    let tag_type = sim.trigger_runtime.definitions.tag_type("TAG").unwrap();
+    let tag_type = sim.trigger_runtime.tag_type_for_test("TAG").unwrap();
     let tag = shared_trigger_tag(
         &sim.session,
         &mut sim.scenario_rng,
@@ -217,12 +217,14 @@ fn build_type_event_latches_before_elapsed_time_as_in_native_register_history() 
     let live = sim.trigger_runtime.tag(tag).unwrap().triggers[0];
     let typ = sim.trigger_runtime.trigger(live).unwrap().type_index;
     assert_eq!(
-        sim.trigger_runtime.definitions.trigger_types[typ].events[0]
+        sim.trigger_runtime.tables().trigger_types[typ].events[0]
             .condition
             .kind,
         19
     );
-    sim.trigger_runtime.definitions.trigger_types[typ].events[0].retained_house = Some(houses[0]);
+    sim.trigger_runtime
+        .definitions
+        .retain_house(typ, 0, Some(houses[0]));
     sim.trigger_runtime.triggers[live]
         .as_mut()
         .unwrap()
@@ -245,7 +247,7 @@ fn build_type_event_latches_before_elapsed_time_as_in_native_register_history() 
             &sim.interner,
             &sim.session,
             &mut sim.scenario_rng,
-            &sim.team_script_vm,
+            &*sim.team_script_vm,
             &sim.houses,
             sim.map.resolved_terrain.as_ref(),
             &sim.power_states,
@@ -328,10 +330,10 @@ fn building_discovery_updates_last_type_only_after_admission_outside_init() {
         let context = UninitContext::new(&rules);
         let returned = if integer(&row["scenario_init"]) == 2 {
             sim.with_object_placement_scope(|sim| {
-                sim.with_object_placement_scope(|sim| sim.discover_techno(id, viewer, context))
+                sim.with_object_placement_scope(|sim| sim.discover_techno_for_test(id, viewer, context))
             })
         } else {
-            sim.discover_techno(id, viewer, context)
+            sim.discover_techno_for_test(id, viewer, context)
         };
         assert_eq!(returned, integer(&row["returned"]) != 0, "{row}");
         assert_eq!(
@@ -441,7 +443,7 @@ fn build_type_retail_all07_placement_reaches_house_poll_and_eva_once() {
         &mut sim.trigger_runtime,
         &rules,
     );
-    let tag_type = sim.trigger_runtime.definitions.tag_type(tag_id).unwrap();
+    let tag_type = sim.trigger_runtime.tag_type_for_test(tag_id).unwrap();
     let tag = shared_trigger_tag(
         &sim.session,
         &mut sim.scenario_rng,

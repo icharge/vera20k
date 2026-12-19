@@ -3,15 +3,6 @@
 //! drain removes entities and anims together.
 
 use super::*;
-use crate::sim::world::lifecycle::conceal_particle_system;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::lifecycle::register_live_object;
-use crate::sim::world::lifecycle::reveal_particle_system;
-use crate::sim::world::sim_navigation_rebuild::rebuild_logic_membership;
-use crate::sim::world::sim_object_admission::debug_assert_logic_membership_consistent;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::sim_object_admission::set_logic_order_for_test;
-
 #[test]
 fn lifecycle_authority_reveal_mark_failure_keeps_adjusted_coords_alive_limbo() {
     let mut sim = Simulation::new();
@@ -21,7 +12,7 @@ fn lifecycle_authority_reveal_mark_failure_keeps_adjusted_coords_alive_limbo() {
         sim.try_reveal_entity(1, request(10, 20, PlacementEvidence::MarkFailed)),
         RevealOutcome::Failed(RevealFailure::MarkFailed)
     );
-    let entity = sim.substrate.entities.get(1).unwrap();
+    let (entity, status) = sim.substrate.entities.get_with_status(1).unwrap();
     assert_eq!(
         (
             entity.position.rx(),
@@ -30,10 +21,10 @@ fn lifecycle_authority_reveal_mark_failure_keeps_adjusted_coords_alive_limbo() {
         ),
         (10, 20, 2)
     );
-    assert!(entity.lifecycle.object_alive());
-    assert!(entity.lifecycle.in_limbo());
-    assert!(!entity.lifecycle.cell_marked());
-    assert!(!entity.seldom.in_logic_vector.is_member());
+    assert!(status.is_object_alive());
+    assert!(status.in_limbo());
+    assert!(!status.cell_marked());
+    assert!(!sim.in_logic_vector(entity.stable_id()));
     assert_eq!(
         *sim.lifecycle_test_events,
         vec![
@@ -54,12 +45,12 @@ fn lifecycle_authority_reveal_early_reject_commits_nothing() {
         sim.try_reveal_entity(1, request(10, 20, PlacementEvidence::RejectedEarly)),
         RevealOutcome::Failed(RevealFailure::RejectedEarly)
     );
-    let entity = sim.substrate.entities.get(1).unwrap();
+    let (entity, status) = sim.substrate.entities.get_with_status(1).unwrap();
     assert_eq!(
         (entity.position.rx(), entity.position.ry()),
         (before.rx(), before.ry())
     );
-    assert!(entity.lifecycle.in_limbo());
+    assert!(status.in_limbo());
     assert!(sim.lifecycle_test_events.is_empty());
 }
 
@@ -70,134 +61,56 @@ fn lifecycle_authority_reveal_rejects_an_already_marked_limbo_object() {
     let before = sim.substrate.entities.get(1).unwrap().position;
     sim.substrate
         .entities
-        .get_mut(1)
+        .status_mut_for_test(1)
         .unwrap()
-        .lifecycle
+        .lifecycle_mut_for_test()
         .set_cell_marked_for_test(true);
 
     assert_eq!(
         sim.try_reveal_entity(1, request(10, 20, PlacementEvidence::MarkSucceeded)),
         RevealOutcome::Failed(RevealFailure::RejectedEarly)
     );
-    let entity = sim.substrate.entities.get(1).unwrap();
+    let (entity, status) = sim.substrate.entities.get_with_status(1).unwrap();
     assert_eq!(
         (entity.position.rx(), entity.position.ry()),
         (before.rx(), before.ry())
     );
-    assert!(entity.lifecycle.in_limbo());
-    assert!(entity.lifecycle.cell_marked());
+    assert!(status.in_limbo());
+    assert!(status.cell_marked());
     assert!(sim.lifecycle_test_events.is_empty());
 }
 
 #[test]
-fn lifecycle_authority_logic_append_failure_leaves_flag_clear() {
+fn lifecycle_authority_logic_append_failure_leaves_the_object_unscheduled() {
     let mut sim = Simulation::new();
     insert_entity(&mut sim, 1, EntityCategory::Unit);
     sim.substrate.logic.force_next_insert_failure_for_test();
-
-    register_live_object(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.lifecycle_test_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        1,
-    );
+    assert!(!sim.register_live_object(1));
     assert!(sim.live_object_order_snapshot().is_empty());
-    assert!(
-        !sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .seldom
-            .in_logic_vector
-            .is_member()
-    );
+    assert!(sim.substrate.entities.contains(1) && !sim.in_logic_vector(1));
     assert!(sim.lifecycle_test_events.is_empty());
+    assert!(sim.register_live_object(1));
+    assert_eq!(sim.live_object_order_snapshot(), vec![1]);
 }
 
 #[test]
-fn particle_logic_membership_uses_the_object_local_guard_and_rebuilds_it() {
+fn particle_registration_is_idempotent_before_and_after_order_restore() {
     let mut sim = Simulation::new();
     insert_particle_system(&mut sim, 7);
-
-    assert!(reveal_particle_system(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.lifecycle_test_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        7
-    ));
-    assert!(
-        sim.substrate
-            .particle_systems
-            .get(7)
-            .unwrap()
-            .in_logic_vector()
-    );
+    for _ in 0..2 {
+        assert!(sim.reveal_particle_system(7));
+        assert!(sim.in_logic_vector(7));
+        assert_eq!(sim.live_object_order_snapshot(), vec![7]);
+    }
+    sim.set_logic_order_for_test(vec![7]);
+    assert!(sim.in_logic_vector(7));
+    assert!(sim.reveal_particle_system(7));
     assert_eq!(sim.live_object_order_snapshot(), vec![7]);
+    sim.object_stores_for_test().debug_assert_membership();
 
-    assert!(reveal_particle_system(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.lifecycle_test_events,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        7
-    ));
-    assert_eq!(sim.live_object_order_snapshot(), vec![7]);
-
-    sim.substrate
-        .particle_systems
-        .get_mut(7)
-        .unwrap()
-        .set_in_logic_vector_for_test(false);
-    rebuild_logic_membership(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-    );
-    assert!(
-        sim.substrate
-            .particle_systems
-            .get(7)
-            .unwrap()
-            .in_logic_vector()
-    );
-    debug_assert_logic_membership_consistent(
-        &sim.substrate.logic,
-        &sim.substrate.entities,
-        &sim.substrate.anims,
-        &sim.substrate.voxel_anims,
-        &sim.substrate.spotlights,
-        &sim.substrate.particle_systems,
-        &sim.terrain_objects,
-        &sim.projectiles,
-        &sim.waves,
-        sim.map.smudge_grid.as_ref(),
-    );
-
-    assert!(conceal_particle_system(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        7
-    ));
-    assert!(
-        !sim.substrate
-            .particle_systems
-            .get(7)
-            .unwrap()
-            .in_logic_vector()
-    );
+    assert!(sim.substrate.withdraw_non_actor(7));
+    assert!(sim.substrate.particle_systems.contains_key(7));
+    assert!(!sim.in_logic_vector(7));
     assert!(sim.live_object_order_snapshot().is_empty());
 }
 
@@ -233,106 +146,20 @@ fn lifecycle_authority_uninit_removal_boundary_sees_alive_marked_target() {
 }
 
 #[test]
-fn lifecycle_authority_set_logic_order_for_test_synchronizes_all_membership_flags() {
+fn replacing_turn_order_updates_every_lookup() {
     let mut sim = Simulation::new();
     insert_entity(&mut sim, 1, EntityCategory::Unit);
     insert_entity(&mut sim, 2, EntityCategory::Unit);
     insert_anim(&mut sim, 3, false);
     insert_particle_system(&mut sim, 4);
 
-    set_logic_order_for_test(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        vec![3, 4, 1],
-    );
-    assert_eq!(sim.live_object_order_snapshot(), vec![3, 4, 1]);
-    assert!(sim.substrate.anims.get(3).unwrap().in_logic_vector());
-    assert!(
-        sim.substrate
-            .particle_systems
-            .get(4)
-            .unwrap()
-            .in_logic_vector()
-    );
-    assert!(
-        sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .seldom
-            .in_logic_vector
-            .is_member()
-    );
-    assert!(
-        !sim.substrate
-            .entities
-            .get(2)
-            .unwrap()
-            .seldom
-            .in_logic_vector
-            .is_member()
-    );
-    debug_assert_logic_membership_consistent(
-        &sim.substrate.logic,
-        &sim.substrate.entities,
-        &sim.substrate.anims,
-        &sim.substrate.voxel_anims,
-        &sim.substrate.spotlights,
-        &sim.substrate.particle_systems,
-        &sim.terrain_objects,
-        &sim.projectiles,
-        &sim.waves,
-        sim.map.smudge_grid.as_ref(),
-    );
-
-    set_logic_order_for_test(
-        &mut sim.substrate,
-        &mut sim.terrain_objects,
-        &mut sim.projectiles,
-        &mut sim.waves,
-        sim.map.smudge_grid.as_ref(),
-        vec![2],
-    );
-    assert_eq!(sim.live_object_order_snapshot(), vec![2]);
-    assert!(!sim.substrate.anims.get(3).unwrap().in_logic_vector());
-    assert!(
-        !sim.substrate
-            .particle_systems
-            .get(4)
-            .unwrap()
-            .in_logic_vector()
-    );
-    assert!(
-        !sim.substrate
-            .entities
-            .get(1)
-            .unwrap()
-            .seldom
-            .in_logic_vector
-            .is_member()
-    );
-    assert!(
-        sim.substrate
-            .entities
-            .get(2)
-            .unwrap()
-            .seldom
-            .in_logic_vector
-            .is_member()
-    );
-    debug_assert_logic_membership_consistent(
-        &sim.substrate.logic,
-        &sim.substrate.entities,
-        &sim.substrate.anims,
-        &sim.substrate.voxel_anims,
-        &sim.substrate.spotlights,
-        &sim.substrate.particle_systems,
-        &sim.terrain_objects,
-        &sim.projectiles,
-        &sim.waves,
-        sim.map.smudge_grid.as_ref(),
-    );
+    for order in [vec![3, 4, 1], vec![2]] {
+        sim.set_logic_order_for_test(order.clone());
+        assert_eq!(sim.live_object_order_snapshot(), order);
+        for id in 1..=4 {
+            assert!(sim.object_stores_for_test().get(id).is_some());
+            assert_eq!(sim.in_logic_vector(id), order.contains(&id));
+        }
+        sim.object_stores_for_test().debug_assert_membership();
+    }
 }

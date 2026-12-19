@@ -1,0 +1,1085 @@
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
+
+//! Thin bridge in `vera20k-sim` for VERA AI's commander (`vera20k-sim-commander`).
+//!
+//! Owns the composition-root slots (`CommanderDriverSlot`,
+//! `CommanderProfilesSlot`), the commander's tally of enemy losses
+//! during the object pass, and the small `player_can_build` / `is_refinery`
+//! checks used by `ai_unit_choice`. All commander planning and army logic
+//! lives above `vera20k-sim` in `vera20k-sim-commander`.
+//!
+//! The commander reads the match through public state and the questions
+//! below, which keep the engine routines they ask crate-private.
+
+use std::any::Any;
+
+use crate::rules::locomotor_type::{MovementZone, SpeedType};
+use crate::rules::object_type::ObjectType;
+use crate::rules::ruleset::RuleSet;
+use crate::sim::base_plan::BasePlanNode;
+use crate::sim::commander_state::{Mode, PROGRESS_CELLS, distance_sq};
+use crate::sim::entity_store::EntityStore;
+use crate::sim::ext_modules::ExtModules;
+use crate::sim::find_nearby_cell::{NearbyArgs, NearbyFootprint, PassabilityArgs};
+use crate::sim::game_entity::GameEntity;
+use crate::sim::houses::Houses;
+use crate::sim::intern::{InternedId, StringInterner};
+use crate::sim::production::{ProductionState, buildable_by_player, find_factory};
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::trigger_runtime::TriggerRuntime;
+use crate::sim::world::gated::DebugTools;
+use crate::sim::world::{FrameEffects, Simulation, TypeTechLevels};
+
+/// Tick entry point provided by `vera20k-sim-commander`.
+pub type CommanderTickFn = fn(&mut Simulation, &RuleSet, &mut FrameEffects<'_>) -> bool;
+
+/// Owner slot holding the attached VERA AI commander driver. Never serialized
+/// or hashed; `Clone` preserves the attached driver function pointer.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CommanderDriverSlot {
+    tick: Option<CommanderTickFn>,
+    /// A commander without a driver was reported for this world.
+    reported: bool,
+    /// A test runs this world's commanders idle on purpose
+    /// ([`Simulation::run_commanders_idle_for_test`]).
+    #[cfg(any(test, feature = "test-support"))]
+    idle_on_purpose: bool,
+}
+
+impl CommanderDriverSlot {
+    /// Attach the VERA AI commander tick driver.
+    pub(crate) fn attach(&mut self, tick: CommanderTickFn) {
+        self.tick = Some(tick);
+    }
+
+    /// Return the attached tick driver, if any.
+    #[inline]
+    pub(crate) fn tick_fn(&self) -> Option<CommanderTickFn> {
+        self.tick
+    }
+
+    /// Whether a missing driver is still to be reported for this world;
+    /// true once.
+    pub(crate) fn report_missing(&mut self) -> bool {
+        !std::mem::replace(&mut self.reported, true)
+    }
+
+    /// Whether a test runs this world's commanders idle on purpose.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn idle_on_purpose(&self) -> bool {
+        self.idle_on_purpose
+    }
+
+    /// Runs this world's commanders idle on purpose
+    /// ([`Simulation::run_commanders_idle_for_test`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn run_idle_for_test(&mut self) {
+        self.idle_on_purpose = true;
+    }
+}
+
+/// Opaque owner slot for the commanders' cached `ProfilesCache`, kept between
+/// thinks. Never serialized or hashed; a cloned world starts empty so the
+/// presentation copy keeps no cache.
+#[derive(Default)]
+pub struct CommanderProfilesSlot {
+    inner: Option<Box<dyn Any + Send + Sync>>,
+}
+
+impl Clone for CommanderProfilesSlot {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl CommanderProfilesSlot {
+    /// Borrow the stored cache as `T`, initializing with `init` if empty or of
+    /// a different type.
+    pub fn get_or_insert_with<T: 'static + Send + Sync>(
+        &mut self,
+        init: impl FnOnce() -> T,
+    ) -> &mut T {
+        let needs_init = !self.inner.as_deref().is_some_and(|boxed| boxed.is::<T>());
+        if needs_init {
+            self.inner = Some(Box::new(init()));
+        }
+        self.inner
+            .as_deref_mut()
+            .and_then(|boxed| boxed.downcast_mut::<T>())
+            .expect("just initialized CommanderProfilesSlot")
+    }
+
+    /// Borrow the stored cache as `T`, if present.
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        self.inner
+            .as_deref()
+            .and_then(|boxed| boxed.downcast_ref::<T>())
+    }
+}
+
+/// Whether `owner`'s VERA AI commander drops its paratroopers itself
+/// (`ParaDrops=`): the House AI then leaves them (`superweapon::ai_fire`).
+/// Not while a module holds the house's Forces or SuperWeapons.
+pub fn commander_drops_paradrops(
+    houses: &Houses,
+    ext_modules: &ExtModules,
+    rules: &RuleSet,
+    owner: InternedId,
+) -> bool {
+    houses.get(&owner).is_some_and(|house| {
+        house.plays_commander()
+            && house
+                .ai_rules(rules)
+                .vera_brain_tuning()
+                .is_some_and(|tuning| tuning.para_drops)
+    }) && !crate::sim::ext_modules::module_claims(
+        houses,
+        ext_modules,
+        owner,
+        vera20k_wasm_ext_abi::DOMAIN_FORCES,
+    ) && !crate::sim::ext_modules::module_claims(
+        houses,
+        ext_modules,
+        owner,
+        vera20k_wasm_ext_abi::DOMAIN_SUPER_WEAPONS,
+    )
+}
+
+/// Whether the commander drops the superweapon `name` itself: a free
+/// paradrop launched at the cell it picks. A paid or draining one, or one
+/// Ares aims by its own AI targeting, stays the House AI's.
+pub fn commander_takes_paradrop(rules: &RuleSet, name: &str) -> bool {
+    use crate::rules::superweapon_type::SuperWeaponKind;
+    let ext = rules.ares_form() || rules.phobos();
+    rules.super_weapon(name).is_some_and(|sw| {
+        matches!(
+            sw.kind,
+            SuperWeaponKind::ParaDrop | SuperWeaponKind::AmerParaDrop
+        ) && !sw.use_charge_drain
+            && !(ext && (sw.money_amount != 0 || rules.super_weapon_uses_ai_targeting(name)))
+    })
+}
+
+/// Whether `building` counts as a refinery in VERA AI rules.
+#[inline]
+pub fn is_refinery(rules: &RuleSet, building: &ObjectType) -> bool {
+    building.refinery || rules.build_refinery_types.contains(&building.id)
+}
+
+/// `house`'s fire in percent of a house whose `Firepower=` and `ROF=` are 1:
+/// its damage (`HouseClass+0x188`) over the delay between its shots
+/// (`+0x1A8`), as its difficulty and country set them. 100 for a value
+/// that cannot scale a shot.
+pub fn house_fire_percent(house: &crate::sim::house_state::HouseState) -> i64 {
+    let firepower = f64::from_bits(house.firepower_bias().bits());
+    let rof = f64::from_bits(house.rof_bias().bits());
+    if !(firepower.is_finite() && rof.is_finite() && rof > 0.0 && firepower >= 0.0) {
+        return 100;
+    }
+    ((100.0 * firepower / rof).round() as i64).clamp(1, 10_000)
+}
+
+/// Best unserved ore value at an admissible refinery site for `owner`, at
+/// least `min_value` (`crate::sim::ai_base_building::refinery_ore_site_and_value`).
+pub fn refinery_field_best_value(
+    sim: &Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    building: &ObjectType,
+    min_value: i64,
+) -> Option<i64> {
+    crate::sim::ai_base_building::refinery_ore_site_and_value(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &sim.substrate,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.house_alliances,
+        &sim.houses,
+        &sim.map,
+        rules,
+        owner,
+        building,
+        min_value,
+    )
+    .map(|(_, value)| value)
+}
+
+/// Pre-collected factory roster for one house, reused across repeated
+/// [`player_can_build_with_roster`] checks within a commander think.
+pub struct PlayerBuildRoster<'a> {
+    owner: InternedId,
+    player_rules: bool,
+    roster: Option<crate::sim::production::FactoryRoster<'a>>,
+}
+
+impl<'a> PlayerBuildRoster<'a> {
+    pub fn of(sim: &'a Simulation, rules: &'a RuleSet, owner: InternedId) -> Self {
+        let player_rules = sim
+            .houses()
+            .get(&owner)
+            .is_some_and(|house| house.commander_uses_player_rules(sim.session().rule_policy()));
+        let roster = crate::sim::production::FactoryRoster::of(
+            sim.entities(),
+            sim.interner(),
+            sim.houses(),
+            rules,
+            owner,
+        );
+        Self {
+            owner,
+            player_rules,
+            roster,
+        }
+    }
+
+    pub fn can_build(&self, sim: &Simulation, rules: &RuleSet, object: &ObjectType) -> bool {
+        let Some(roster) = self.roster.as_ref() else {
+            return false;
+        };
+        if self.player_rules {
+            return crate::sim::production::player_factory_for_new_order_among(
+                sim.entities(),
+                sim.interner(),
+                sim.type_tech_levels(),
+                sim.production(),
+                sim.session(),
+                sim.debug_tools(),
+                sim.houses(),
+                sim.trigger_runtime(),
+                sim.ext_modules(),
+                rules,
+                self.owner,
+                roster,
+                object,
+            )
+            .is_some();
+        }
+        buildable_by_player(
+            sim.entities(),
+            sim.interner(),
+            sim.type_tech_levels(),
+            sim.production(),
+            sim.session(),
+            sim.debug_tools(),
+            sim.houses(),
+            sim.trigger_runtime(),
+            sim.ext_modules(),
+            rules,
+            self.owner,
+            object,
+        ) && crate::sim::production::find_factory_among(
+            sim.entities(),
+            sim.interner(),
+            sim.type_tech_levels(),
+            sim.production(),
+            sim.session(),
+            sim.debug_tools(),
+            sim.houses(),
+            sim.trigger_runtime(),
+            sim.ext_modules(),
+            rules,
+            self.owner,
+            roster,
+            object,
+            false,
+            false,
+            false,
+        )
+        .is_some()
+    }
+}
+
+/// VERA improvement (docs/en/vera-ai.md, `RefineriesPerField=`): whether a
+/// refinery of type `building` that `owner` builds would go by ore worth at
+/// least `min_value` that no refinery of it serves yet
+/// ([`crate::sim::ai_base_building::refinery_ore_site`]). `false` for a house
+/// without `RefineryAtOre=`.
+pub fn refinery_field_open(
+    sim: &Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    building: &ObjectType,
+    min_value: i64,
+) -> bool {
+    refinery_field_best_value(sim, rules, owner, building, min_value).is_some()
+}
+
+/// A player-rules commander needs an online producer and permission to start
+/// another copy. Historical commanders keep their recorded prerequisite and
+/// factory checks, including the sidebar's treatment of a type at its limit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "narrow owner inputs matching production::player_factory_for_new_order"
+)]
+pub fn player_can_build(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    production: &ProductionState,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    houses: &Houses,
+    triggers: &TriggerRuntime,
+    ext_modules: &ExtModules,
+    rules: &RuleSet,
+    owner: InternedId,
+    object: &ObjectType,
+) -> bool {
+    if houses
+        .get(&owner)
+        .is_some_and(|house| house.commander_uses_player_rules(session.rule_policy()))
+    {
+        return crate::sim::production::player_factory_for_new_order(
+            entities,
+            interner,
+            type_tech_levels,
+            production,
+            session,
+            debug_tools,
+            houses,
+            triggers,
+            ext_modules,
+            rules,
+            owner,
+            object,
+        )
+        .is_some();
+    }
+    buildable_by_player(
+        entities,
+        interner,
+        type_tech_levels,
+        production,
+        session,
+        debug_tools,
+        houses,
+        triggers,
+        ext_modules,
+        rules,
+        owner,
+        object,
+    ) && find_factory(
+        entities,
+        interner,
+        type_tech_levels,
+        production,
+        session,
+        debug_tools,
+        houses,
+        triggers,
+        ext_modules,
+        rules,
+        owner,
+        object,
+        false,
+        false,
+        false,
+    )
+    .is_some()
+}
+
+/// Where a Construction Yard of `owner` would place a Naval Yard now
+/// (`HouseClass__AI_FindBasePlacement @ 0x005060B0`, naval branch).
+pub fn naval_base_placement(
+    sim: &Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+) -> Option<(u16, u16)> {
+    crate::sim::naval_base_placement::find_naval_base_placement(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        &sim.substrate.occupancy,
+        &sim.substrate.raw_cell_occupation,
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.houses,
+        sim.map.zone_grid.as_ref(),
+        sim.map.path_grid.as_deref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        rules,
+        owner,
+    )
+}
+
+/// The cell nearest `seed` where a floating object of `width` by `height`
+/// cells fits: the engine's plain nearby-cell search (bridges allowed, no
+/// occupancy test, no target cell) for `SpeedType::Float` in
+/// `MovementZone::Normal`.
+pub fn nearby_floating_cell(
+    sim: &Simulation,
+    seed: (i32, i32),
+    width: i32,
+    height: i32,
+) -> Option<(u16, u16)> {
+    crate::sim::find_nearby_cell::nearby_passable_cell(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        &sim.substrate.occupancy,
+        &sim.substrate.raw_cell_occupation,
+        &sim.substrate.entities,
+        &sim.terrain_objects,
+        sim.map.zone_grid.as_ref(),
+        sim.map.path_grid.as_deref(),
+        sim.map.resolved_terrain.as_ref(),
+        sim.map.overlay_grid.as_ref(),
+        sim.session.binary_frame(),
+        seed,
+        NearbyArgs::plain(
+            PassabilityArgs {
+                speed_type: SpeedType::Float,
+                required_zone_id: None,
+                movement_zone: MovementZone::Normal,
+                bridge_aware_zone: false,
+            },
+            NearbyFootprint::new(width, height),
+        ),
+    )
+}
+
+/// `owner`'s building standing on base plan `node`: one of the node's type
+/// whose top-left cell is the node's (`BaseClass @ 0x0042E820`).
+pub fn base_node_building(sim: &Simulation, owner: InternedId, node: &BasePlanNode) -> Option<u64> {
+    crate::sim::ai_base_building::node_building(&sim.substrate, owner, node)
+}
+
+impl Simulation {
+    /// The commanders' profile cache, kept between thinks.
+    pub fn commander_profiles_mut(&mut self) -> &mut CommanderProfilesSlot {
+        &mut self.commander_profiles
+    }
+
+    /// `owner`'s saved VERA AI commander state, which the commander updates
+    /// after a think; `None` for a house that does not play VERA AI.
+    pub fn vera_commander_mut(
+        &mut self,
+        owner: InternedId,
+    ) -> Option<&mut crate::sim::commander_state::CommanderState> {
+        self.houses.get_mut(&owner)?.vera_commander_mut()
+    }
+
+    /// The VERA commander's dice for one think: one draw of the scenario
+    /// random stream (`ScenarioClass::Random`), which the AI's choices share
+    /// with the triggers. The commander is the only other crate that draws
+    /// from it.
+    pub fn draw_commander_dice_seed(&mut self) -> u32 {
+        self.scenario_rng.next_u32()
+    }
+
+    /// VERA AI's commander lets `owner` choose naval buildings again, once
+    /// a Construction Yard can place a Naval Yard.
+    pub fn allow_naval_production(&mut self, owner: InternedId) {
+        if let Some(house) = self.houses.get_mut(&owner) {
+            house.ai_production_mut().allow_naval();
+        }
+    }
+
+    /// VERA AI's commander gives `owner`'s unbuilt base plan nodes of the
+    /// types `wanted` admits whose sites failed `tries` times or more
+    /// another try: they start counting again.
+    pub fn forgive_failed_base_sites(
+        &mut self,
+        owner: InternedId,
+        tries: i32,
+        wanted: impl Fn(i32) -> bool,
+    ) {
+        if let Some(house) = self.houses.get_mut(&owner) {
+            house.base_plan_mut().forgive_failed_sites(tries, wanted);
+        }
+    }
+
+    /// VERA AI's commander has `owner`'s base plan build BuildingType
+    /// `wanted` next: the first node of that type not standing, at or after
+    /// the first open node (neither filled nor standing), moves to that open
+    /// node's place, or a new node goes there. Nothing changes without an
+    /// open node.
+    pub fn bring_base_building_forward(&mut self, owner: InternedId, wanted: i32) {
+        let view: &Simulation = self;
+        let Some(house) = view.houses.get(&owner) else {
+            return;
+        };
+        let stands = |node: &BasePlanNode| base_node_building(view, owner, node).is_some();
+        let nodes = house.base_plan().nodes();
+        let Some(open) = nodes.iter().position(|node| !node.filled && !stands(node)) else {
+            return;
+        };
+        let at = nodes
+            .iter()
+            .enumerate()
+            .skip(open)
+            .find(|(_, node)| node.type_or_control == wanted && !stands(node))
+            .map(|(index, _)| index);
+        if at == Some(open) {
+            return;
+        }
+        let Some(house) = self.houses.get_mut(&owner) else {
+            return;
+        };
+        match at {
+            Some(at) => house.base_plan_mut().move_ahead(at, open),
+            None => house.base_plan_mut().insert(
+                open,
+                BasePlanNode {
+                    type_or_control: wanted,
+                    packed_cell: 0,
+                    filled: false,
+                    retry_count: 0,
+                },
+            ),
+        }
+    }
+}
+
+/// Whether one of the commander's own structures counts for Short Game.
+pub fn sustains_base(sim: &Simulation, rules: &RuleSet, id: u64) -> bool {
+    sim.entities().get(id).is_some_and(|entity| {
+        entity.category() == crate::map::entities::EntityCategory::Structure
+            && entity.tracking_facts().sustains_base(rules.ares_form())
+    })
+}
+
+/// Whether `entity` deploys where it stands, as a simple deployer.
+pub fn deploys_in_place(sim: &Simulation, entity: &GameEntity, rules: &RuleSet) -> bool {
+    crate::sim::unit_simple_deploy::is_simple_deployer(&sim.interner, entity, rules)
+}
+
+/// An occupied `building`'s weapon reach in cells: half its foundation's
+/// shorter side plus `[CombatDamage] OccupyWeaponRange=`, or under Red
+/// Alert 2 rules, which have no such key, its Primary weapon's Range.
+pub fn occupied_reach_cells(building: &ObjectType, rules: &RuleSet) -> i32 {
+    crate::sim::combat::combat_weapon::occupied_reach_cells(building, rules)
+}
+
+/// Whether `infantry_id` may enter `building_id` as an occupant
+/// (`BuildingClass::CanBeOccupiedBy`).
+pub fn occupant_can_enter(
+    sim: &Simulation,
+    rules: &RuleSet,
+    building_id: u64,
+    infantry_id: u64,
+) -> bool {
+    crate::sim::passenger::building_can_be_occupied_by(
+        sim.playfield_bounds(),
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.type_tech_levels,
+        &sim.house_alliances,
+        &sim.houses,
+        sim.map.resolved_terrain.as_ref(),
+        rules,
+        building_id,
+        infantry_id,
+    )
+}
+
+/// Whether map building `building` of type `object` passes between the
+/// civilian house and its first occupant's house.
+pub fn garrison_passes_ownership(
+    sim: &Simulation,
+    building: &GameEntity,
+    object: &ObjectType,
+) -> bool {
+    crate::sim::passenger::uses_civilian_garrison_ownership(&sim.type_tech_levels, building, object)
+}
+
+/// The match's civilian-side house: the first house, in house order, whose
+/// country is of the `Civilian` side.
+pub fn civilian_house(sim: &Simulation, rules: &RuleSet) -> Option<InternedId> {
+    crate::sim::world::civilian_side_house(&sim.interner, &sim.houses, rules)
+}
+
+/// Classify a contact once before distributing the survey or loss report.
+/// Only concealed contacts need the individual observer's detection.
+pub fn needs_identification(entity: &GameEntity, invisible: bool) -> bool {
+    invisible || entity.cloak().is_some() || entity.active_disguise().is_some()
+}
+
+pub fn identified_by(
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &crate::sim::vision::FogState,
+    alliances: &crate::sim::house_diplomacy::HouseAlliances,
+    entity: &GameEntity,
+    rules: &RuleSet,
+    viewer: InternedId,
+) -> bool {
+    crate::sim::world::object_visible_on_known_cell(
+        interner, session, fog, alliances, entity, rules, viewer,
+    ) && !entity.is_disguised_to(viewer, Some(fog), Some(alliances), interner)
+}
+
+/// Whether object `id` belongs to a team (`FootClass+0x5D4`).
+pub fn in_team(sim: &Simulation, id: u64) -> bool {
+    sim.team_script_vm.team_of(id).is_some()
+}
+
+/// Whether infantry `entity` is playing its deploy action (`DO_DEPLOY`).
+pub fn infantry_deploying(entity: &GameEntity) -> bool {
+    entity
+        .mission_leaf
+        .as_infantry()
+        .is_some_and(|leaf| leaf.doing() == crate::sim::movement::infantry_action::DO_DEPLOY)
+}
+
+/// Commanders observe terminal enemy losses across the map. A hidden or
+/// disguised unit still needs detection. Sales, conversions and temporary
+/// changes of allegiance are not losses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn report_enemy_loss(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    alliances: &crate::sim::house_diplomacy::HouseAlliances,
+    session: &ScenarioSession,
+    fog: &crate::sim::vision::FogState,
+    houses: &mut Houses,
+    rules: &RuleSet,
+    id: u64,
+) {
+    if !houses.values().any(|house| house.plays_commander()) {
+        return;
+    }
+    let Some((victim, status)) = entities.get_with_status(id) else {
+        return;
+    };
+    let building = victim.category() == crate::map::entities::EntityCategory::Structure;
+    if status.in_limbo()
+        || victim.tracking_facts().dont_score()
+        || (building && victim.building_loss_index() == -1)
+        || houses
+            .get(&victim.owner())
+            .is_none_or(|house| house.multiplay_passive())
+    {
+        return;
+    }
+    let Some(ty) = interner.object_type(victim.type_ref(), rules) else {
+        return;
+    };
+    if ty.insignificant || ty.wall || ty.cost <= 0 {
+        return;
+    }
+    let cell = (victim.position.rx(), victim.position.ry());
+    let cost = i64::from(ty.cost);
+    let check = needs_identification(victim, ty.invisible || (building && ty.invisible_in_game));
+    for (&owner, house) in houses.iter_mut() {
+        if !house.plays_commander()
+            || house.is_defeated()
+            || alliances.is_allied(interner, owner, victim.owner())
+            || (check && !identified_by(interner, session, fog, alliances, victim, rules, owner))
+        {
+            continue;
+        }
+        let Some(commander) = house.vera_commander_mut() else {
+            continue;
+        };
+        commander.memory.objects.remove(&id);
+        commander.memory.destroyed += cost;
+        if !building {
+            commander.memory.destroyed_units += cost;
+        }
+        let army = &mut commander.army;
+        if army.mode != Mode::Advance {
+            continue;
+        }
+        let (mut sx, mut sy, mut count) = (0i64, 0i64, 0i64);
+        for &member in &army.wave {
+            if let Some((unit, core)) = entities.get_with_core(member)
+                && core.is_alive()
+                && !core.status().in_limbo()
+                && unit.owner() == owner
+            {
+                sx += i64::from(unit.position.rx());
+                sy += i64::from(unit.position.ry());
+                count += 1;
+            }
+        }
+        if count > 0 {
+            let center = ((sx / count) as u16, (sy / count) as u16);
+            if distance_sq(cell, center) <= PROGRESS_CELLS * PROGRESS_CELLS {
+                army.progress_frame = session.binary_frame();
+                army.progress_destroyed = commander.memory.destroyed;
+            }
+        }
+    }
+}
+
+/// Setups and readings the commander's tests use; sim keeps the routines
+/// behind them crate-private in other builds.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures {
+    use crate::rules::object_type::ObjectType;
+    use crate::rules::ruleset::RuleSet;
+    use crate::sim::combat::{KillCallback, KillSource};
+    use crate::sim::game_entity::GameEntity;
+    use crate::sim::house_state::HouseState;
+    use crate::sim::intern::InternedId;
+    use crate::sim::superweapon::SuperWeaponInstance;
+    use crate::sim::world::{FrameEffects, Simulation, UninitContext};
+
+    /// Infantry's deploy action (`DO_DEPLOY`).
+    pub const DO_DEPLOY: i32 = crate::sim::movement::infantry_action::DO_DEPLOY;
+    /// Infantry's deployed action (`DO_DEPLOYED`).
+    pub const DO_DEPLOYED: i32 = crate::sim::movement::infantry_action::DO_DEPLOYED;
+
+    /// Records `victim`'s kill as the warhead kill path does.
+    pub fn record_kill(
+        sim: &mut Simulation,
+        victim: u64,
+        source: KillSource,
+        callback: KillCallback,
+        lethal_warhead: i32,
+        context: UninitContext<'_>,
+    ) {
+        sim.record_the_kill_by_warhead(victim, source, callback, lethal_warhead, context);
+    }
+
+    /// Gives `owner` superweapon `instance` of type `id`.
+    pub fn insert_super_weapon(
+        sim: &mut Simulation,
+        owner: InternedId,
+        id: InternedId,
+        instance: SuperWeaponInstance,
+    ) {
+        sim.super_weapons
+            .map_mut_for_test()
+            .entry(owner)
+            .or_default()
+            .insert(id, instance);
+    }
+
+    /// Runs `owner`'s AI strategy update with no overlay registry.
+    pub fn update_strategy(
+        sim: &mut Simulation,
+        rules: &RuleSet,
+        owner: InternedId,
+        effects: &mut FrameEffects<'_>,
+    ) {
+        crate::sim::house_strategy::update_strategy(sim, rules, owner, None, effects);
+    }
+
+    /// Where `owner`'s AI would place ordinary building `ty` (`0x00505F80`).
+    pub fn base_building_site(
+        sim: &Simulation,
+        rules: &RuleSet,
+        owner: InternedId,
+        ty: &ObjectType,
+    ) -> (i16, i16) {
+        crate::sim::ai_base_site::find_base_building_site(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &sim.substrate.occupancy,
+            &sim.substrate.raw_cell_occupation,
+            &sim.substrate.base_reservations,
+            &sim.substrate.entities,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &sim.houses,
+            sim.map.zone_grid.as_ref(),
+            sim.map.path_grid.as_deref(),
+            sim.map.resolved_terrain.as_ref(),
+            sim.map.overlay_grid.as_ref(),
+            rules,
+            owner,
+            ty,
+            crate::sim::ai_base_site::SiteKey::Ordinary,
+        )
+    }
+
+    /// Puts full ore on each of `cells` of a 64-cell arena whose rules carry
+    /// [`crate::sim::tiberium::test_support::tiberium_rules_text`], as a
+    /// map's ore lies.
+    pub fn place_ore(sim: &mut Simulation, cells: impl IntoIterator<Item = (u16, u16)>) {
+        for cell in cells {
+            crate::sim::tiberium::test_support::place_tiberium_on_map(
+                sim,
+                cell,
+                crate::sim::miner::ResourceType::Ore,
+                11,
+            );
+        }
+    }
+
+    /// Sets the house's AI production mode, building choice and naval switch.
+    pub fn set_ai_production(
+        house: &mut HouseState,
+        mode: i32,
+        building_choice: i32,
+        naval_allowed: bool,
+    ) {
+        house
+            .ai_production_mut()
+            .set_for_test(mode, building_choice, naval_allowed);
+    }
+
+    /// Stops the house choosing naval buildings.
+    pub fn forbid_naval(house: &mut HouseState) {
+        house.ai_production_mut().forbid_naval();
+    }
+
+    /// Sets what the house has spent.
+    pub fn set_spent(house: &mut HouseState, spent: i32) {
+        house.economy_mut().set_spent_for_test(spent);
+    }
+
+    /// Sets the house's base center.
+    pub fn set_base_center(house: &mut HouseState, cell: (u16, u16)) {
+        house.set_base_center(cell);
+    }
+
+    /// Anchors the house's base plan at `cell`.
+    pub fn anchor_base_plan(house: &mut HouseState, cell: (u16, u16)) {
+        house.anchor_base_plan(cell);
+    }
+
+    /// How many of `owner`'s superweapons of type `sw` one House AI
+    /// superweapon pass (`AI_TryFireSW`) sends down its tail arm.
+    pub fn house_ai_tail_arms(
+        sim: &mut Simulation,
+        rules: &RuleSet,
+        owner: InternedId,
+        sw: InternedId,
+    ) -> usize {
+        use crate::sim::superweapon::ai_fire::{AI_FIRE_LOG, AiFireEvent, try_fire};
+        AI_FIRE_LOG.set(Some(Vec::new()));
+        try_fire(sim, rules, owner, None, &mut Default::default());
+        AI_FIRE_LOG
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| matches!(event, AiFireEvent::TailArm(_, id) if *id == sw))
+            .count()
+    }
+
+    /// Puts `node` at `at` in `house`'s base plan.
+    pub fn insert_base_plan_node(
+        house: &mut HouseState,
+        at: usize,
+        node: crate::sim::base_plan::BasePlanNode,
+    ) {
+        house.base_plan_mut().insert(at, node);
+    }
+
+    /// Cuts `owner`'s power output for `frames` frames from now, as a Spy
+    /// in a power plant does.
+    pub fn start_blackout(sim: &mut Simulation, owner: InternedId, frames: i32) {
+        let frame = sim.session().binary_frame();
+        if let Some(power) = sim.power_states_mut_for_test().get_mut(&owner) {
+            power.start_blackout(frame, frames);
+        }
+    }
+
+    /// Settles whether the house is a passive multiplayer house.
+    pub fn resolve_multiplay_passive(
+        house: &mut HouseState,
+        rules: &RuleSet,
+        country: Option<&str>,
+    ) {
+        house.resolve_multiplay_passive(rules, country);
+    }
+
+    /// Keeps the house's team AI on.
+    pub fn keep_team_ai(house: &mut HouseState) {
+        house.keep_team_ai();
+    }
+
+    /// Whether `entity` is in a chrono warp.
+    pub fn in_chrono_warp(entity: &GameEntity) -> bool {
+        entity.chrono_warp().is_some()
+    }
+
+    /// Puts `entity` at world `xy`.
+    pub fn put_world_xy(entity: &mut GameEntity, xy: [i32; 2]) {
+        entity.position.put_world_xy(xy);
+    }
+
+    /// Sells building `entity` without a sale loss.
+    pub fn suppress_building_sale_loss(entity: &mut GameEntity) {
+        entity.suppress_building_sale_loss();
+    }
+
+    /// Asks aircraft `entity` to land for its deploy.
+    pub fn request_landing_for_deploy(entity: &mut GameEntity) {
+        entity.request_landing_for_deploy();
+    }
+
+    /// Clears aircraft `entity`'s landing for a deploy.
+    pub fn clear_landing_for_deploy(entity: &mut GameEntity) {
+        entity.clear_landing_for_deploy();
+    }
+
+    /// Sets unit `entity`'s raw deployed state.
+    pub fn set_unit_deployed(entity: &mut GameEntity, raw: u8) {
+        entity.mission_leaf.set_unit_deployed(raw);
+    }
+
+    /// Puts `entity` inside transport `transport_id`.
+    pub fn set_inside_transport(entity: &mut GameEntity, transport_id: u64, open_topped: bool) {
+        entity
+            .passenger_role_mut()
+            .set_inside_transport(transport_id, open_topped);
+    }
+}
+
+#[cfg(all(test, tests_sim_c_g))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_sight_still_limits_the_players_map() {
+        use crate::sim::arena_fixture::{OPEN_PLAYFIELD, clear_ground_ini, rival_arena_with_size};
+
+        let mut rules = RuleSet::from_ini(&clear_ground_ini(
+            "[VehicleTypes]\n0=SCOUT\n[SCOUT]\nStrength=100\nSight=30\nSpeed=7\nOwner=Americans\n",
+        ))
+        .unwrap();
+        rules.set_ares_for_test(true);
+        let mut sim = rival_arena_with_size(&rules, 7, 128);
+        sim.set_playfield_bounds_for_test(Some(crate::sim::cell_rect::PlayfieldBounds {
+            base: 64,
+            ..OPEN_PLAYFIELD
+        }));
+        sim.set_playfield_size_height_for_test(Some(64));
+        sim.fog = crate::sim::vision::FogState::new(128, 128);
+        let owner = sim.interner.get("Americans").unwrap();
+        sim.session.set_current_house_for_test(Some(owner));
+        let id = sim
+            .spawn_object("SCOUT", "Americans", 63, 63, 0, &rules)
+            .unwrap();
+        let coverage = &sim.fog.sight_admissions_for_test()[&(id, owner)];
+        assert_eq!(coverage.radius, 30);
+        assert_eq!(coverage.cells.len(), 2521);
+        let cells = [
+            ((93, 63), true),
+            ((93, 64), true),
+            ((94, 63), false),
+            ((85, 83), false),
+        ];
+        for (cell, visible) in cells {
+            assert_eq!(coverage.cells.contains(&cell), visible);
+            assert_eq!(sim.fog.is_cell_visible(owner, cell.0, cell.1), visible);
+        }
+    }
+
+    #[test]
+    fn vera_and_adaptive_see_remote_losses_through_gaps_but_exclude_allies() {
+        use crate::rules::vera_ai::AiProfile;
+        use crate::sim::arena_fixture::{clear_ground_ini, rival_arena_with_size};
+        use crate::sim::combat::{KillCallback, KillSource};
+        use crate::sim::house_state::{HouseDifficulty, HouseState};
+        use crate::sim::world::UninitContext;
+
+        let rules = RuleSet::from_ini(&clear_ground_ini(
+            "[Countries]\n0=Americans\n1=Russians\n2=Confederation\n3=Africans\n\
+         [Americans]\nSide=GDI\n[Russians]\nSide=Nod\n\
+         [Confederation]\nSide=Nod\n[Africans]\nSide=Nod\n\
+         [VehicleTypes]\n0=MTNK\n\
+         [MTNK]\nStrength=300\nCost=700\nSpeed=7\nSight=8\n\
+         Owner=Americans,Russians,Confederation,Africans\n\
+         [BuildingTypes]\n0=GAGAP\n\
+         [GAGAP]\nStrength=600\nCost=1000\nSight=5\nPower=-100\nOwner=Americans\n\
+         GapGenerator=yes\nGapRadiusInCells=8\n",
+        ))
+        .unwrap();
+        let mut sim = rival_arena_with_size(&rules, 73, 64);
+        sim.fog = crate::sim::vision::FogState::new(64, 64);
+        sim.intern_rule_type_ids(&rules);
+        sim.resolve_type_handles(&rules);
+        for name in ["Confederation", "Africans"] {
+            let id = sim.interner.intern(name);
+            sim.houses
+                .register(HouseState::new(id, 1, None, false, 0, 10));
+        }
+        let [sighted, satellite, blind] =
+            ["Russians", "Confederation", "Africans"].map(|name| sim.interner.get(name).unwrap());
+        for owner in [sighted, satellite, blind] {
+            let house = sim.houses.get_mut(&owner).unwrap();
+            house.set_difficulty_for_test(HouseDifficulty::Hard);
+            let profile = if owner == blind {
+                AiProfile::Adaptive
+            } else {
+                AiProfile::Vera
+            };
+            house.play_ai_profile(profile, &rules, 0, 0);
+            assert!(house.plays_commander());
+        }
+        sim.houses
+            .get_mut(&satellite)
+            .unwrap()
+            .set_spy_sat_active_for_test(true);
+        // The Russians' tank sees (52, 50) at its Sight='s edge, inside the
+        // Americans' gap; (10, 55) is far from it and from the gap.
+        let _watcher = sim
+            .spawn_object("MTNK", "Russians", 52, 42, 0, &rules)
+            .unwrap();
+        let _ = sim
+            .spawn_object("GAGAP", "Americans", 50, 50, 0, &rules)
+            .unwrap();
+        let destroyed = |sim: &Simulation| {
+            [sighted, satellite, blind].map(|owner| {
+                sim.houses[&owner]
+                    .vera_commander()
+                    .unwrap()
+                    .memory
+                    .destroyed
+            })
+        };
+        let kill = |sim: &mut Simulation, cell: (u16, u16), frame: u32, cloaked: bool| {
+            let tank = sim
+                .spawn_object("MTNK", "Americans", cell.0, cell.1, 0, &rules)
+                .unwrap();
+            if cloaked {
+                let mut cloak = crate::sim::cloak_disguise::CloakRuntime::new(frame as i32);
+                cloak.set_state_for_test(2);
+                sim.entity_mut_for_test(tank)
+                    .unwrap()
+                    .install_cloak(Some(Box::new(cloak)));
+            }
+            sim.session.set_binary_frame_for_test(frame);
+            sim.record_the_kill_by_warhead(
+                tank,
+                KillSource::Techno(None),
+                KillCallback::Terminal,
+                -1,
+                UninitContext::new(&rules),
+            );
+            sim.substrate.entities.remove(tank);
+        };
+
+        kill(&mut sim, (52, 50), 100, false);
+        assert_eq!(destroyed(&sim), [700; 3]);
+        sim.session.game_options_mut_for_test().fog_of_war = true;
+        kill(&mut sim, (10, 55), 110, false);
+        assert_eq!(destroyed(&sim), [1400; 3]);
+        sim.install_house_alliances(
+            crate::sim::house_diplomacy::HouseAllianceAdmission::Admitted(
+                crate::map::houses::HouseAllianceMap::from([(
+                    "AFRICANS".to_string(),
+                    ["AMERICANS".to_string()].into(),
+                )]),
+            ),
+            &rules,
+        );
+        assert!(sim.house_alliances.is_allied(
+            &sim.interner,
+            blind,
+            sim.interner.get("Americans").unwrap()
+        ));
+        kill(&mut sim, (51, 49), 120, false);
+        assert_eq!(destroyed(&sim), [2100, 2100, 1400]);
+        // A satellite cannot identify a cloaked unit on its own.
+        sim.fog.sensors_add_at(sighted, (17, 53), 3);
+        assert!(sim.fog.has_sensor_for_house(sighted, 17, 53));
+        assert!(!sim.fog.has_sensor_for_house(satellite, 17, 53));
+        kill(&mut sim, (17, 53), 130, true);
+        assert_eq!(destroyed(&sim), [2800, 2100, 1400]);
+    }
+}

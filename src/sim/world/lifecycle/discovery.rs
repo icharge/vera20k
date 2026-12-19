@@ -202,6 +202,16 @@ impl Simulation {
     pub fn observe(&mut self) -> bool {
         observe(&mut self.session, &self.frame_continuation)
     }
+
+    /// Set the replay's local observer view while keeping its recorded House
+    /// and command stream.
+    pub fn set_replay_observer(&mut self, shown: bool) {
+        if shown {
+            self.session.enter_replay_observer_view();
+        } else {
+            self.session.leave_replay_observer_view();
+        }
+    }
 }
 
 /// VERA watching: the watcher shows the observer's sidebar, Tab's stop
@@ -267,13 +277,13 @@ pub(crate) fn techno_discovered_by_viewer(
     };
     if session.execution_topology().is_lockstep() {
         network_discovery_view_bit(session, houses, viewer)
-            .map_or(entity.seldom.discovery.network_other_discovery, |bit| {
-                entity.seldom.discovery.network_human_discovery & bit != 0
+            .map_or(entity.seldom.discovery.network_other_discovery(), |bit| {
+                entity.seldom.discovery.network_human_discovery() & bit != 0
             })
     } else if session.current_house() == Some(viewer) {
-        entity.seldom.discovery.discovered_by_current_house
+        entity.seldom.discovery.discovered_by_current_house()
     } else {
-        entity.seldom.discovery.discovered_by_other_house
+        entity.seldom.discovery.discovered_by_other_house()
     }
 }
 
@@ -296,13 +306,17 @@ pub(crate) fn update_techno_discovery_from_shroud(
     let (Some(player), Some(terrain)) = (session.current_house(), resolved_terrain) else {
         return;
     };
-    let Some(entity) = entities.get(id) else {
+    let Some((entity, status)) = entities.get_with_status(id) else {
         return;
     };
-    if entity.seldom.discovery.discovered_by_current_house {
+    if entity.seldom.discovery.discovered_by_current_house() {
         return;
     }
-    let coords = crate::sim::movement::ground_pose::object_get_coords(entity, Some(terrain));
+    let coords = crate::sim::movement::ground_pose::object_get_coords(
+        entity,
+        status.on_bridge(),
+        Some(terrain),
+    );
     let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
     if !crate::sim::vision::point_is_shrouded(fog, &cells, player, coords) {
         entities
@@ -310,7 +324,7 @@ pub(crate) fn update_techno_discovery_from_shroud(
             .expect("queried Techno remains stored")
             .seldom
             .discovery
-            .discovered_by_current_house = true;
+            .discover_by_current_house();
     }
 }
 
@@ -360,15 +374,15 @@ pub(super) fn record_techno_discovery(
         .current_house()
         .and_then(|view| network_discovery_view_bit(session, &*houses, view));
     let seen = if admitted_network_views != 0 {
-        history.network_human_discovery & admitted_network_views == admitted_network_views
+        history.network_human_discovery() & admitted_network_views == admitted_network_views
     } else if network {
-        network_view.map_or(history.network_other_discovery, |bit| {
-            history.network_human_discovery & bit != 0
+        network_view.map_or(history.network_other_discovery(), |bit| {
+            history.network_human_discovery() & bit != 0
         })
     } else if current {
-        history.discovered_by_current_house
+        history.discovered_by_current_house()
     } else {
-        history.discovered_by_other_house
+        history.discovered_by_other_house()
     };
     if seen {
         return DiscoveryOutcome::Known;
@@ -383,41 +397,47 @@ pub(super) fn record_techno_discovery(
     let owned = if network {
         owner == viewer
     } else {
-        history.owned_by_current_house
+        history.owned_by_current_house()
     };
-    let entity = entities.get_mut(stable_id).expect("discovered Techno");
+    let (entity, mission) = entities
+        .get_mut_with_mission(stable_id)
+        .expect("discovered Techno");
     if admitted_network_views != 0 {
         // One native noncampaign CellPUT is known by every represented
         // PlayerPtr. Stamp those admissions before callbacks, so an
         // opening's RevealToAll cannot reenter the same shared opening
         // through another logical view whose CellPUT is still pending.
-        entity.seldom.discovery.network_human_discovery |= admitted_network_views;
+        entity
+            .seldom
+            .discovery
+            .admit_network_views(admitted_network_views);
         if actual_view.is_some_and(|bit| admitted_network_views & bit != 0) {
-            entity.seldom.discovery.discovered_by_current_house = true;
+            entity.seldom.discovery.discover_by_current_house();
         }
         if admitted_network_views & !actual_view.unwrap_or(0) != 0 {
-            entity.seldom.discovery.discovered_by_other_house = true;
+            entity.seldom.discovery.discover_by_other_house();
         }
     } else if network {
         if let Some(bit) = network_view {
-            entity.seldom.discovery.network_human_discovery |= bit;
+            entity.seldom.discovery.admit_network_views(bit);
         } else {
-            entity.seldom.discovery.network_other_discovery = true;
+            entity.seldom.discovery.discover_by_network_other();
         }
     }
     if !actual_current {
         // 6F4990 precedes base discovery and the mission inquiry.
-        entity.seldom.discovery.discovered_by_other_house = true;
+        entity.seldom.discovery.discover_by_other_house();
     }
     if actual_current {
-        entity.seldom.discovery.discovered_by_current_house = true;
+        entity.seldom.discovery.discover_by_current_house();
     }
     if !controlled
-        && entity.mission.effective().known()
+        && mission.effective().known()
             == Some(crate::rules::mission_data::MissionType::Ambush)
     {
         crate::sim::mission::authority::queue_entity_mission_deferred(
             entity,
+            mission,
             crate::sim::mission::MissionId::from_known(
                 crate::rules::mission_data::MissionType::Hunt,
             ),
@@ -526,8 +546,9 @@ fn building_discovery_tail(
     // Both arms ask Get_Mission (vt+0x184 = 0x005B3040: current, else
     // queued; the computer arm's at 0x0044D679), so a placed building
     // whose Unlimbo queued Construction stays shut until it is built.
-    let effective_construction = entity.mission.effective().known() == construction;
-    let queued_construction = entity.mission.queued().known() == construction;
+    let mission = entities.mission(id)?;
+    let effective_construction = mission.effective().known() == construction;
+    let queued_construction = mission.queued().known() == construction;
     let controlled = houses
         .get(&owner)
         .is_some_and(|house| house.is_controlled_by_human(session.rule_policy()));
@@ -665,8 +686,8 @@ impl Simulation {
     /// Tag event or Grand_Opening,
     /// [`crate::sim::world::CallFollowUp::Discovery`]) applies
     /// right after it.
-    #[cfg(test)]
-    pub(crate) fn discover_techno(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn discover_techno_for_test(
         &mut self,
         id: u64,
         viewer: InternedId,
@@ -953,6 +974,39 @@ pub(crate) fn leave_player_discovery(
         rules,
         views,
     );
+}
+
+/// Read-only check matching [`leave_player_discovery`]: returns `true` when
+/// placing `id` at `cell` triggers no player discovery updates.
+pub(crate) fn player_discovery_is_noop(
+    entities: &EntityStore,
+    session: &ScenarioSession,
+    fog: &FogState,
+    houses: &Houses,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+    cell: (u16, u16),
+) -> bool {
+    let Some((viewer, views)) = player_discovery_viewer(
+        entities,
+        session,
+        fog,
+        houses,
+        resolved_terrain,
+        id,
+        Some(cell),
+        None,
+    ) else {
+        return true;
+    };
+    // In lockstep multiplayer `player_discovery_viewer` already filters out
+    // viewers that have discovered `id`, so `views != 0` always records a new
+    // discovery. Outside lockstep (`views == 0`), `record_techno_discovery`
+    // returns `DiscoveryOutcome::Known` (a complete no-op) once `id` has
+    // already been discovered by `viewer` or `viewer` is absent.
+    views == 0
+        && (houses.get(&viewer).is_none()
+            || techno_discovered_by_viewer(entities, session, houses, id, viewer))
 }
 
 /// The viewer DiscoveredBy(PlayerPtr) discovers `id` for, with the other

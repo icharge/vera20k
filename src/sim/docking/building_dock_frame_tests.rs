@@ -20,8 +20,6 @@ use crate::sim::mission::MissionType;
 use crate::sim::occupancy::BUILDING_OCCUPATION_BIT;
 use crate::sim::world::Simulation;
 use crate::sim::world::intern_rule_type_ids;
-#[cfg(any(test, feature = "test-support"))]
-use crate::sim::world::set_logic_order_for_test;
 
 fn linked(sim: &Simulation, depot: u64, tank: u64) -> bool {
     sim.substrate
@@ -101,7 +99,7 @@ fn retail_shipyard_repairs_and_releases_a_damaged_destroyer() {
     );
     let strength = rules.object("DEST").unwrap().strength;
     assert_eq!(
-        sim.substrate.entities.get(ship).unwrap().health.current(),
+        sim.substrate.entities.health(ship).unwrap().current(),
         strength - 200
     );
     assert!(sim.apply_command(
@@ -125,24 +123,24 @@ fn retail_shipyard_repairs_and_releases_a_damaged_destroyer() {
     );
     for _ in 0..2000 {
         advance(&mut sim, rules);
-        let unit = sim.substrate.entities.get(ship).unwrap();
-        if unit.health.current() == strength && !linked(&sim, yard, ship) {
+        let (unit, unit_core) = sim.substrate.entities.get_with_core(ship).unwrap();
+        if unit_core.health().current() == strength && !linked(&sim, yard, ship) {
             assert!(unit.locomotor.as_ref().unwrap().is_powered());
             assert!(sim.houses.get(&owner).unwrap().economy().credits() < 20_000);
             return;
         }
     }
-    let unit = sim.substrate.entities.get(ship).unwrap();
-    let building = sim.substrate.entities.get(yard).unwrap();
+    let (unit, unit_hot) = sim.substrate.entities.get_with_hot(ship).unwrap();
+    let (building, building_hot) = sim.substrate.entities.get_with_hot(yard).unwrap();
     panic!(
         "frame={} ship HP={} cell={:?} nav={:?} mission={:?}; yard mission={:?} state={} online={} linked={}",
         sim.session.binary_frame(),
-        unit.health.current(),
+        unit_hot.health().current(),
         (unit.position.rx(), unit.position.ry()),
         unit.navigation.nav_com(),
-        unit.mission.current(),
-        building.mission.current(),
-        building.mission.handler_state(),
+        unit_hot.mission().current(),
+        building_hot.mission().current(),
+        building_hot.mission().handler_state(),
         building.building_online(),
         linked(&sim, yard, ship)
     );
@@ -188,7 +186,7 @@ fn constructed_depot_waiters_take_the_freed_slot_in_live_logic_order() {
                 &mut crate::sim::world::FrameEffects::default(),
             );
             assert_eq!(
-                sim.substrate.entities.get(tank).unwrap().health.current(),
+                sim.substrate.entities.health(tank).unwrap().current(),
                 100
             );
         }
@@ -206,8 +204,8 @@ fn constructed_depot_waiters_take_the_freed_slot_in_live_logic_order() {
                 );
             }
         }
-        let building = sim.substrate.entities.get(depot).unwrap();
-        assert!(building.lifecycle.cell_marked() && building.seldom.in_logic_vector.is_member());
+        let (building, building_status) = sim.substrate.entities.get_with_status(depot).unwrap();
+        assert!(building_status.cell_marked() && sim.in_logic_vector(building.stable_id()));
         // Constructors register the starting tanks before the later depot.
         // The second case explicitly changes only the prepared Logic order,
         // proving that stable IDs/storage order do not decide admission.
@@ -216,14 +214,7 @@ fn constructed_depot_waiters_take_the_freed_slot_in_live_logic_order() {
             let second = order.iter().position(|id| *id == tanks[1]).unwrap();
             let third = order.iter().position(|id| *id == tanks[2]).unwrap();
             order.swap(second, third);
-            set_logic_order_for_test(
-                &mut sim.substrate,
-                &mut sim.terrain_objects,
-                &mut sim.projectiles,
-                &mut sim.waves,
-                sim.map.smudge_grid.as_ref(),
-                order,
-            );
+            sim.set_logic_order_for_test(order);
         }
         let waiter_order = if reverse_waiter_visits {
             [tanks[2], tanks[1]]
@@ -264,12 +255,7 @@ fn constructed_depot_waiters_take_the_freed_slot_in_live_logic_order() {
             "first tank completes service and releases its contacts"
         );
         assert_eq!(
-            sim.substrate
-                .entities
-                .get(tanks[0])
-                .unwrap()
-                .health
-                .current(),
+            sim.substrate.entities.health(tanks[0]).unwrap().current(),
             rules.object("MTNK").unwrap().strength
         );
         // Both pending Foot turns preceded this Building release. Their next
@@ -285,7 +271,15 @@ fn constructed_depot_waiters_take_the_freed_slot_in_live_logic_order() {
         assert!(!linked(&sim, depot, waiter_order[1]));
         let admitted = sim.substrate.entities.get(waiter_order[0]).unwrap();
         assert_eq!(admitted.pending_entry(), None);
-        assert_eq!(admitted.mission.current().known(), Some(MissionType::Enter));
+        assert_eq!(
+            sim.substrate
+                .entities
+                .mission(waiter_order[0])
+                .unwrap()
+                .current()
+                .known(),
+            Some(MissionType::Enter)
+        );
         assert_eq!(
             admitted.navigation.nav_com(),
             Some(NavTargetRef::Object { id: depot })
@@ -302,8 +296,8 @@ fn constructed_depot_waiters_take_the_freed_slot_in_live_logic_order() {
         for _ in 0..6000 {
             advance(&mut sim, rules);
             if tanks.iter().all(|tank| {
-                let unit = sim.substrate.entities.get(*tank).unwrap();
-                unit.health.current() == rules.object("MTNK").unwrap().strength
+                let (unit, unit_core) = sim.substrate.entities.get_with_core(*tank).unwrap();
+                unit_core.health().current() == rules.object("MTNK").unwrap().strength
                     && unit.pending_entry().is_none()
                     && !linked(&sim, depot, *tank)
                     && !((10..13).contains(&unit.position.rx())

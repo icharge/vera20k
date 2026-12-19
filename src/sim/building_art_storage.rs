@@ -4,7 +4,6 @@ use super::Simulation;
 use super::{RuleSet, requested_damage_state};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::map::resolved_terrain::SharedCellDummy;
-use crate::sim::ares_tiberium_storage::TiberiumStore;
 use crate::sim::ares_tiberium_storage::ares_ledger_store;
 use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::set_building_anim_slot;
@@ -31,77 +30,11 @@ use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::SimSoundEvent;
 use crate::sim::world::gated::LifecycleTestEvents;
-use crate::util::native_x87::{MaskedX87Chop53 as X87, NativeF32Bits, NativeF64Bits};
+#[cfg(test)]
+use crate::util::native_x87::NativeF32Bits;
 
-/// Four retained Techno StorageClass float slots and Building's last refinery
-/// tier+6F0. Building load reads the raw body; placement construction preserves
-/// this owner. Ordinary construction6C95E0/43B9AF starts with all zeros.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub(crate) struct BuildingStorage {
-    amounts: [NativeF32Bits; 4],
-    refinery_tier: i32,
-}
+pub(crate) use vera20k_sim_world::sim::building_art_state::BuildingStorage;
 
-impl BuildingStorage {
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_amounts_for_test(&mut self, amounts: [NativeF32Bits; 4]) {
-        self.amounts = amounts;
-    }
-
-    /// A fixture's value.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_refinery_tier_for_test(&mut self, refinery_tier: i32) {
-        self.refinery_tier = refinery_tier;
-    }
-}
-impl Default for BuildingStorage {
-    fn default() -> Self {
-        Self {
-            amounts: [NativeF32Bits::POSITIVE_ZERO; 4],
-            refinery_tier: 0,
-        }
-    }
-}
-impl super::BuildingArt {
-    /// The store leaves the building for its House at Added_To_Game
-    /// (`sim::ares_tiberium_storage`, while the money takes its Ares form).
-    pub(crate) fn take_storage_amounts(&mut self) -> [NativeF32Bits; 4] {
-        std::mem::replace(&mut self.storage.amounts, [NativeF32Bits::POSITIVE_ZERO; 4])
-    }
-
-    /// The store comes back from its House at Removed_From_Game.
-    pub(crate) fn restore_storage_amounts(&mut self, amounts: [NativeF32Bits; 4]) {
-        self.storage.amounts = amounts;
-    }
-}
-impl BuildingStorage {
-    /// `StorageClass::GetTotalAmount @ 0x006C9650` of these four slots, through
-    /// its one port ([`TiberiumStore::total_amount`]).
-    fn total(self) -> i32 {
-        TiberiumStore::from_amounts(self.amounts).total_amount()
-    }
-    /// gamemd's IDIV (445FE4, 450DAA, 450E12) traps on `Storage=0` under a
-    /// stored total (and on MIN/-1); VERA carries on with the empty tier.
-    fn tier(self, capacity: i32) -> i32 {
-        let total = self.total();
-        if total == 0 {
-            return 0;
-        }
-        total.wrapping_shl(2).checked_div(capacity).unwrap_or(0)
-    }
-    fn silo_frame(self, capacity: i32) -> i32 {
-        if capacity <= 0 {
-            return 0;
-        }
-        let numerator = self.total().wrapping_shl(2);
-        X87::ftol_i32_low_masked(X87::add(
-            X87::div(X87::load_i32(numerator), X87::load_i32(capacity)),
-            X87::load_f64(NativeF64Bits::HALF),
-        ))
-        .clamp(0, 3)
-    }
-}
 fn active_slot(tier: i32) -> Option<u8> {
     match tier {
         i32::MIN..=-1 => None,
@@ -115,12 +48,9 @@ fn active_slot(tier: i32) -> Option<u8> {
 /// in game (only while the money takes its Ares form) comes from that
 /// House ([`Simulation::ares_ledger_store`]).
 fn storage_view(entities: &EntityStore, houses: &Houses, id: u64) -> Option<BuildingStorage> {
-    let storage = entities.get(id)?.building_art.storage;
+    let storage = *entities.get(id)?.building_art.storage();
     if let Some(store) = ares_ledger_store(entities, houses, id) {
-        return Some(BuildingStorage {
-            amounts: store.amounts(),
-            ..storage
-        });
+        return Some(storage.with_amounts(store.amounts()));
     }
     Some(storage)
 }
@@ -155,14 +85,14 @@ fn allocate_storage_slot(
     slot: u8,
     rules: &RuleSet,
 ) {
-    let Some(entity) = substrate.entities.get(id) else {
+    let Some((entity, core)) = substrate.entities.get_with_core(id) else {
         return;
     };
     let Some(object) = interner.object_type(entity.type_ref(), rules) else {
         return;
     };
     let damaged = requested_damage_state(
-        entity.health,
+        core.health(),
         object.strength,
         rules.general.condition_yellow,
     );
@@ -245,8 +175,7 @@ pub(super) fn initialize_refinery_storage_anim(
         .get_mut(id)
         .expect("storage_view found the building just above")
         .building_art
-        .storage
-        .refinery_tier = tier;
+        .show_refinery_tier(tier);
     if let Some(slot) = active_slot(tier) {
         allocate_storage_slot(
             object_placement_scope_depth,
@@ -331,9 +260,7 @@ pub(crate) fn update_building_storage_anims(
                 &mut *fog,
                 &mut *sounds,
                 &mut *projectiles,
-                &mut *waves,
                 &mut *expiry_listeners,
-                smudge_grid_slot.as_ref(),
                 &mut *alpha_shapes,
                 id,
                 10,
@@ -344,7 +271,7 @@ pub(crate) fn update_building_storage_anims(
                     .get(id)
                     .expect("building checked live at the top of this update")
                     .building_art
-                    .anim_slots[10]
+                    .anim_slots()[10]
             };
             if slot_anim(&substrate.entities).is_none() {
                 allocate_storage_slot(
@@ -392,25 +319,23 @@ pub(crate) fn update_building_storage_anims(
             }
         }
     }
-    if !refinery {
+    if !refinery || object.refinery_use_normal_active_anim(rules) {
         return;
     }
     let storage = storage_view(&substrate.entities, houses, id)
         .expect("building checked live at the top of this update");
     let tier = storage.tier(capacity);
-    if tier == storage.refinery_tier {
+    if tier == storage.refinery_tier() {
         return;
     }
-    if let Some(slot) = active_slot(storage.refinery_tier) {
+    if let Some(slot) = active_slot(storage.refinery_tier()) {
         clear_building_anim_slot(
             &mut *substrate,
             &mut *terrain_objects,
             &mut *fog,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut *expiry_listeners,
-            smudge_grid_slot.as_ref(),
             &mut *alpha_shapes,
             id,
             slot,
@@ -425,8 +350,7 @@ pub(crate) fn update_building_storage_anims(
         .get_mut(id)
         .expect("building checked live at the top of this update")
         .building_art
-        .storage
-        .refinery_tier = tier;
+        .show_refinery_tier(tier);
     if let Some(slot) = active_slot(tier) {
         allocate_storage_slot(
             object_placement_scope_depth,
@@ -502,13 +426,20 @@ mod tests {
         );
         entity.set_type_ref_for_test(sim.interner.intern("B"));
         entity.set_owner_for_test(sim.interner.intern("A"));
-        entity.health.set_for_test(100);
-        entity.lifecycle.set_in_limbo_for_test(false);
-        entity.building_art.storage = BuildingStorage {
-            amounts: [NativeF32Bits::from_bits(50.0f32.to_bits()); 4],
-            refinery_tier: 0,
-        };
+        *entity.building_art.storage_mut_for_test() =
+            BuildingStorage::from_raw_for_test([NativeF32Bits::from_bits(50.0f32.to_bits()); 4], 0);
         sim.substrate.entities.insert(entity);
+        sim.substrate
+            .entities
+            .health_mut_for_test(id)
+            .unwrap()
+            .set_for_test(100);
+        sim.substrate
+            .entities
+            .status_mut_for_test(id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
         for _ in 0..2 {
             update_building_storage_anims(
                 sim.object_placement_scope_depth(),
@@ -540,10 +471,159 @@ mod tests {
             );
         }
         assert_eq!(
-            sim.entities().get(id).unwrap().building_art.anim_slots[10],
+            sim.entities().get(id).unwrap().building_art.anim_slots()[10],
             None
         );
         assert_eq!(sim.substrate.anims.iter().count(), 0);
+    }
+
+    /// ART `Refinery.UseNormalActiveAnim=` (Phobos): a refinery opens with the
+    /// ordinary `IdleAnim`/`ActiveAnim`..`Four` slots and keeps them as the
+    /// storage total changes. The BuildingType ART key is the feature's own
+    /// switch; without it the same building swaps one storage-tier slot
+    /// (`0x445FE4`, `0x450DAA`).
+    fn refinery_active_anim_rules(use_normal: bool, phobos: bool) -> RuleSet {
+        let ini = IniFile::from_str(&format!(
+            "[General]\n{}\n[BuildingTypes]\n0=B\n[B]\nStrength=100\nStorage=100\nRefinery=yes\n[Animations]\n0=N\n1=D\n",
+            if phobos { "Phobos=yes" } else { "" }
+        ));
+        let art = IniFile::from_str(&format!(
+            "[B]\nRefinery.UseNormalActiveAnim={}\nActiveAnim=N\nActiveAnimDamaged=D\nActiveAnimTwo=N\nActiveAnimTwoDamaged=D\nActiveAnimThree=N\nActiveAnimThreeDamaged=D\nActiveAnimFour=N\nActiveAnimFourDamaged=D\nIdleAnim=N\nIdleAnimDamaged=D\n[N]\nRate=300\nLoopCount=-1\n[D]\nRate=300\nLoopCount=-1\n",
+            if use_normal { "yes" } else { "no" }
+        ));
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+        let mut registry = ArtRegistry::from_ini(&art);
+        for name in ["N", "D"] {
+            registry.bind_anim_frame_count_for_test(name, 100);
+        }
+        rules.install_art_data(registry);
+        rules
+    }
+
+    fn refinery_storage_animation(
+        phobos: bool,
+        use_normal: bool,
+    ) -> ([Option<u64>; 21], [Option<u64>; 21], i32) {
+        let rules = refinery_active_anim_rules(use_normal, phobos);
+        let mut sim = Simulation::new();
+        let id = sim.substrate.allocate_stable_id();
+        let mut entity = GameEntity::test_default_of_category(
+            id,
+            "B",
+            "A",
+            2,
+            2,
+            crate::map::entities::EntityCategory::Structure,
+        );
+        entity.set_type_ref_for_test(sim.interner.intern("B"));
+        entity.set_owner_for_test(sim.interner.intern("A"));
+        sim.substrate.entities.insert(entity);
+        sim.substrate
+            .entities
+            .health_mut_for_test(id)
+            .unwrap()
+            .set_for_test(100);
+        sim.substrate
+            .entities
+            .status_mut_for_test(id)
+            .unwrap()
+            .lifecycle_mut_for_test()
+            .set_in_limbo_for_test(false);
+        sim.grand_opening(
+            id,
+            false,
+            true,
+            &rules,
+            None,
+            &mut crate::sim::world::FrameEffects::default(),
+        );
+        let opening = *sim.entities().get(id).unwrap().building_art.anim_slots();
+        // A full store: total 100 over Storage=100 is tier 4, slot 6.
+        sim.substrate
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .building_art
+            .storage_mut_for_test()
+            .set_amounts_for_test([NativeF32Bits::from_bits(25.0f32.to_bits()); 4]);
+        update_building_storage_anims(
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.building_upgrade_art_names,
+            &mut sim.terrain_objects,
+            &sim.ore_growth_config,
+            &mut sim.ore_growth_state,
+            &sim.session,
+            &mut sim.scenario_rng,
+            &mut sim.native_unique_ids,
+            &mut sim.fog,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &mut sim.projectiles,
+            &mut sim.waves,
+            &sim.houses,
+            &mut sim.expiry_listeners,
+            &mut sim.map.resolved_terrain,
+            &sim.map.shared_cell_dummy,
+            &mut sim.map.overlay_grid,
+            &mut sim.map.smudge_grid,
+            &mut sim.dirty_cells,
+            &sim.power_states,
+            &mut sim.alpha_shapes,
+            id,
+            &rules,
+        );
+        let entity = sim.entities().get(id).unwrap();
+        (
+            opening,
+            *entity.building_art.anim_slots(),
+            entity.building_art.storage().refinery_tier(),
+        )
+    }
+
+    #[test]
+    fn refinery_use_normal_active_anim_keeps_the_opening_slots() {
+        // Phobos on and the ART key: the ordinary fill, untouched by storage.
+        let (opening, after, tier) = refinery_storage_animation(true, true);
+        for slot in [18, 3, 4, 5, 6] {
+            assert!(opening[slot].is_some(), "slot {slot}: {opening:?}");
+        }
+        assert_eq!(after, opening, "a storage change leaves the slots alone");
+        assert_eq!(tier, 0, "the storage tier is never written");
+        // Phobos on, key absent: the original single storage-tier slot.
+        let (opening, after, tier) = refinery_storage_animation(true, false);
+        assert!(opening[3].is_some());
+        for slot in [4, 5, 6, 18] {
+            assert!(opening[slot].is_none(), "slot {slot}: {opening:?}");
+        }
+        assert_eq!(after[3], None, "the old tier slot is cleared");
+        assert!(after[6].is_some(), "the full store takes slot 6");
+        assert_eq!(tier, 4, "a full store still switches the storage tier");
+        // Key present, Phobos off: the ART key is the feature's own switch, so
+        // it keeps the ordinary slots too.
+        let (opening, after, tier) = refinery_storage_animation(false, true);
+        for slot in [18, 3, 4, 5, 6] {
+            assert!(opening[slot].is_some(), "slot {slot}: {opening:?}");
+        }
+        assert_eq!(after, opening, "a storage change leaves the slots alone");
+        assert_eq!(tier, 0, "the storage tier is never written");
+    }
+
+    #[test]
+    fn refinery_normal_active_anim_joins_the_phobos_config_hash() {
+        let stock_plain = refinery_active_anim_rules(false, false).simulation_config_hash();
+        let stock_key = refinery_active_anim_rules(true, false).simulation_config_hash();
+        let phobos_plain = refinery_active_anim_rules(false, true).simulation_config_hash();
+        let phobos_key = refinery_active_anim_rules(true, true).simulation_config_hash();
+        assert_ne!(
+            stock_plain, stock_key,
+            "the ART key alone changes the animation, so it changes the identity"
+        );
+        assert_ne!(
+            phobos_key, phobos_plain,
+            "the key changes the game whether or not Phobos is otherwise on"
+        );
     }
 
     #[test]
@@ -581,54 +661,35 @@ mod tests {
             );
             entity.set_type_ref_for_test(sim.interner.intern("B"));
             entity.set_owner_for_test(sim.interner.intern("A"));
-            entity.health.set_for_test(current);
-            entity.lifecycle.set_in_limbo_for_test(false);
-            entity.building_art.damage_state_active = current <= 50;
-            entity.building_art.storage = BuildingStorage {
-                amounts: std::array::from_fn(|i| {
+            entity
+                .building_art
+                .set_damage_state_active_for_test(current <= 50);
+            *entity.building_art.storage_mut_for_test() = BuildingStorage::from_raw_for_test(
+                std::array::from_fn(|i| {
                     NativeF32Bits::from_bits(
                         u32::from_str_radix(input["amount_bits"][i].as_str().unwrap(), 16).unwrap(),
                     )
                 }),
-                refinery_tier: tier,
-            };
+                tier,
+            );
             sim.substrate.entities.insert(entity);
+            sim.substrate
+                .entities
+                .health_mut_for_test(id)
+                .unwrap()
+                .set_for_test(current);
+            sim.substrate
+                .entities
+                .status_mut_for_test(id)
+                .unwrap()
+                .lifecycle_mut_for_test()
+                .set_in_limbo_for_test(false);
             let old = if source == "update" {
                 active_slot(tier).map(|slot| {
                     (
                         slot,
-                        crate::sim::building_art::set_building_anim_slot(
-                            sim.object_placement_scope_depth(),
-                            &mut sim.substrate,
-                            &mut sim.interner,
-                            &sim.building_upgrade_art_names,
-                            &mut sim.terrain_objects,
-                            &sim.ore_growth_config,
-                            &mut sim.ore_growth_state,
-                            &sim.session,
-                            &mut sim.scenario_rng,
-                            &mut sim.native_unique_ids,
-                            &mut sim.fog,
-                            &mut sim.lifecycle_test_events,
-                            &mut sim.sound_events,
-                            &mut sim.projectiles,
-                            &mut sim.waves,
-                            &mut sim.expiry_listeners,
-                            &mut sim.map.resolved_terrain,
-                            &sim.map.shared_cell_dummy,
-                            &mut sim.map.overlay_grid,
-                            &mut sim.map.smudge_grid,
-                            &mut sim.dirty_cells,
-                            &sim.power_states,
-                            &mut sim.alpha_shapes,
-                            id,
-                            slot,
-                            current <= 50,
-                            false,
-                            0,
-                            rules,
-                        )
-                        .unwrap(),
+                        sim.set_building_anim_slot(id, slot, current <= 50, false, 0, rules)
+                            .unwrap(),
                     )
                 })
             } else {
@@ -688,8 +749,8 @@ mod tests {
                     .get(id)
                     .unwrap()
                     .building_art
-                    .storage
-                    .refinery_tier,
+                    .storage()
+                    .refinery_tier(),
                 output["tier"].as_i64().unwrap() as i32,
                 "tier row{index}"
             );
@@ -728,7 +789,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(actual, expected, "allocation row{index}");
-            let silo_frame = sim.entities().get(id).unwrap().building_art.anim_slots[10]
+            let silo_frame = sim.entities().get(id).unwrap().building_art.anim_slots()[10]
                 .map(|a| sim.anim(a).unwrap().runtime().current_frame);
             assert_eq!(
                 silo_frame,

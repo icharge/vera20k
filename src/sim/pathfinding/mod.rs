@@ -7,6 +7,9 @@
 //! - Part of sim/ — depends on map/ (terrain, resolved_terrain).
 //! - sim/ NEVER depends on render/, ui/, audio/, net/.
 
+mod blockers;
+pub use blockers::{BlockerNeighborCounts, BlockerSource, BlockerView};
+
 // Core A* algorithm, PathGrid, PathCell
 mod core;
 // Search scratch shared by the cell A* and the zone precheck
@@ -21,17 +24,11 @@ pub mod passability;
 pub mod terrain_speed;
 
 // Zone connectivity (flood-fill zones, hierarchy, zone-aware search)
-pub(crate) mod zone_build;
+pub mod zone_build;
 pub mod zone_hierarchy;
-pub(crate) mod zone_incremental;
+pub mod zone_incremental;
 pub mod zone_map;
 pub mod zone_search;
 
 // Re-export core types so external code uses crate::sim::pathfinding::PathGrid etc.
 pub use self::core::*;
-
-#[cfg(test)] // shared by test groups
-#[path = "zone_map_tests.rs"]
-mod zone_map_tests;
-#[cfg(all(test, any(tests_sim_pathfinding, tests_sim_movement)))]
-mod zone_threat_retail_tests;

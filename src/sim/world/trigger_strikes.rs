@@ -26,7 +26,6 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::terrain_object::TerrainObjectStore;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
@@ -34,6 +33,25 @@ use crate::sim::world::SimSoundEvent;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::sim_state_access::effective_shared_cell_dummy;
 use crate::util::native_x87::NativeF64Bits;
+
+impl super::Simulation {
+    /// [`trigger_chemical_strike`] at `waypoint` in this world.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn trigger_chemical_strike_for_test(&mut self, rules: &RuleSet, waypoint: i32) -> bool {
+        trigger_chemical_strike(
+            self.playfield_bounds,
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &mut self.native_unique_ids,
+            self.map.resolved_terrain.as_ref(),
+            &self.map.shared_cell_dummy,
+            rules,
+            waypoint,
+        )
+    }
+}
 
 /// Execute96 -> ChemMissileAtWP6E38F0..6E3B13, Steam gamemd.
 /// Literal ChemLauncher (773030 only finds an already allocated type),
@@ -43,7 +61,7 @@ use crate::util::native_x87::NativeF64Bits;
 /// Fire's return is ignored; failed Bullet construction returns false.
 /// Missing safe prerequisites return false instead of native unchecked
 /// dereferences. All flight/RNG/damage/timer/cleanup use combat owners.
-pub(crate) fn trigger_chemical_strike(
+pub fn trigger_chemical_strike(
     playfield_bounds: Option<PlayfieldBounds>,
     substrate: &mut ObjectSubstrate,
     interner: &mut StringInterner,
@@ -151,7 +169,6 @@ pub(crate) fn trigger_nuke_strike(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -177,7 +194,6 @@ pub(crate) fn trigger_nuke_strike(
         lifecycle_test_events,
         sounds,
         projectiles,
-        waves,
         resolved_terrain,
         shared_cell_dummy,
         overlay_grid,
@@ -213,7 +229,6 @@ pub(crate) fn launch_nuke_payload_at_cell(
     lifecycle_test_events: &mut LifecycleTestEvents,
     sounds: &mut FrameChannel<SimSoundEvent>,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     resolved_terrain: &mut Option<ResolvedTerrainGrid>,
     shared_cell_dummy: &SharedCellDummy,
     overlay_grid: &mut Option<OverlayGrid>,
@@ -267,7 +282,6 @@ pub(crate) fn launch_nuke_payload_at_cell(
             &mut *lifecycle_test_events,
             &mut *sounds,
             &mut *projectiles,
-            &mut *waves,
             &mut *resolved_terrain,
             shared_cell_dummy,
             &mut *overlay_grid,
@@ -283,6 +297,7 @@ pub(crate) fn launch_nuke_payload_at_cell(
             },
             stable_id,
             owner,
+            None,
         );
     }
     let origin = ProjectileCoord::new(location.x, location.y, location.z.wrapping_add(20000));

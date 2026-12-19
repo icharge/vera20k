@@ -6,7 +6,6 @@ use crate::map::tube_facts::{TubeFact, TubeId};
 use crate::sim::overlay_grid::OverlayCell;
 
 include!("record_native_tests.rs");
-include!("gap_restamp_tests.rs");
 
 #[test]
 fn playfield_retail_high_bridge_walks_make_native_records_monotone() {
@@ -87,7 +86,10 @@ fn high_record_fixture(
     terrain
 }
 
-fn render_overlay(overlay: Option<u8>, state_byte: u8) -> OverlayCell {
+fn render_overlay(
+    overlay: Option<crate::rules::overlay_types::OverlayId>,
+    state_byte: u8,
+) -> OverlayCell {
     OverlayCell {
         overlay_id: overlay,
         overlay_data: state_byte,
@@ -191,7 +193,7 @@ fn gsi_04_12_topology_uses_final_subtile_and_requires_active_set_base() {
 fn invalidate_bridge_zones_ignores_records_outside_radius() {
     let terrain = make_bridge_terrain();
     let mut state = BridgeRuntimeState::from_resolved_terrain(&terrain, true, 50);
-    assert!(!state.invalidate_bridge_zones(&terrain, (2, 4)));
+    assert!(!state.invalidate_bridge_zones(&terrain, (2, 4), |_| {}));
     assert!(state.endpoint_records()[0].active);
 }
 

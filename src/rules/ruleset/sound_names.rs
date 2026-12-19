@@ -168,6 +168,7 @@ impl RuleSet {
                         &config.stop_sound,
                         &config.bounce_sound,
                         &config.expire_sound,
+                        &config.phobos_detached_report,
                     ]
                 })
                 .flatten()
@@ -211,7 +212,7 @@ impl RuleSet {
             ])
             .flatten()
             .map(String::as_str);
-        let overlays = (0..=u8::MAX)
+        let overlays = (0..u16::MAX)
             .filter_map(|id| self.overlay_registry.flags(id))
             .filter_map(|overlay| overlay.crush_sound.as_deref());
         self.sound_names = SoundNames::build(
@@ -286,6 +287,7 @@ impl super::GeneralRules {
             &self.gui_checkbox_sound,
             &self.gui_build_sound,
             &self.building_slam,
+            &self.building_drop,
             &self.gui_tab_sound,
             &self.incoming_message_sound,
             &self.message_char_typed_sound,
@@ -329,7 +331,3 @@ impl super::GeneralRules {
             )
     }
 }
-
-#[cfg(all(test, tests_rules_o_z))]
-#[path = "sound_names_tests.rs"]
-mod tests;

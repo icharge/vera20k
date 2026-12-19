@@ -5,7 +5,7 @@
 //! The expected trajectory/draw values come only from the executed native corpus.
 
 use super::super::foot_depth::floor_probe;
-use super::{TacticalAdmission, geometry, projection_admitted};
+use super::{LocalTacticalView, geometry};
 use crate::map::resolved_terrain::test_flat_ground_grid;
 use crate::sim::projectile::{
     ProjectileCollisionPhase, ProjectileCollisionPolicy, ProjectileCoord, ProjectilePayload,
@@ -85,7 +85,7 @@ fn original_cannon_launch_motion_and_live_bridge_draw_form_one_production_chain(
         Some(launch::LaunchSpeedProjectile {
             rot: kind.rot,
             floater: kind.floater,
-            gravity: kind.gravity(),
+            gravity: kind.gravity(rules.phobos()),
         }),
         rules.general.gravity,
         launch::fireat_launch_distance(origin, target, false),
@@ -108,7 +108,11 @@ fn original_cannon_launch_motion_and_live_bridge_draw_form_one_production_chain(
         vertical: kind.vertical,
         heading: None,
         arcing: kind.arcing,
-        gravity: projectile_gravity(rules.general.gravity, kind.gravity(), kind.floater),
+        gravity: projectile_gravity(
+            rules.general.gravity,
+            kind.gravity(rules.phobos()),
+            kind.floater,
+        ),
         high_root: launch::high_arc_root(weapon.lobber, origin, Some(target)),
         voxel_downward: None,
         building_pitch_height: None,
@@ -289,13 +293,8 @@ fn original_cannon_launch_motion_and_live_bridge_draw_form_one_production_chain(
             input["camera"][1].as_i64().unwrap() as f32 + 15.0,
         ];
         assert_eq!(
-            projection_admitted(
-                actual.body.point,
-                TacticalAdmission {
-                    corner: camera,
-                    size: [800.0, 600.0],
-                }
-            ),
+            LocalTacticalView::from_corner_size(camera, [800.0, 600.0])
+                .contains_world_point(actual.body.point),
             row["projection_visible"] == 1
         );
         let draws = row["draws"].as_array().unwrap();

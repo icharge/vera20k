@@ -27,7 +27,7 @@ fn spawned_sub() -> (Simulation, RuleSet, u64) {
     let mut sim = Simulation::with_seed(0xC10A_C001);
     sim.fog.set_width_for_test(64);
     sim.fog.set_height_for_test(64);
-    *sim.playfield_bounds = Some(PlayfieldBounds::from_normalized_local_size(
+    sim.playfield_bounds = Some(PlayfieldBounds::from_normalized_local_size(
         64, 2, 2, 56, 52,
     ));
     let bounds = sim.playfield_bounds.unwrap();
@@ -173,14 +173,18 @@ fn chrono_warp_surfaces_a_fully_cloaked_sub() {
     // The surviving live `ShouldUncloak` arm in stock data once EMP is excluded:
     // `vt+0x1D4`/`vt+0x1D8` WarpIn/WarpOut. `StartUncloaking(0)` owns the cue.
     let (mut sim, rules, id) = spawned_sub();
-    sim.substrate.update_cloak(id, |cloak| {
+    sim.substrate.entities.update_cloak(id, |cloak| {
         cloak.establish_unlimbo_fully_cloaked();
     });
-    sim.substrate
+    let (entity, status) = sim
+        .substrate
         .entities
-        .get_mut(id)
-        .unwrap()
-        .set_temporal_for_test(crate::sim::temporal::TemporalState::warped_by_for_test(99));
+        .get_mut_with_status_for_test(id)
+        .unwrap();
+    entity.set_temporal_for_test(
+        status,
+        crate::sim::temporal::TemporalState::warped_by_for_test(99),
+    );
     tick_stock_cloak_producer(
         &mut sim,
         id,
@@ -258,10 +262,8 @@ fn the_weapon_rearm_countdown_blocks_the_next_auto_cloak() {
     let (mut sim, rules, id) = spawned_sub();
     sim.substrate
         .entities
-        .get_mut(id)
+        .rearm_timer_mut_for_test(id)
         .unwrap()
-        .seldom
-        .rearm_timer
         .set_for_test(crate::sim::timer::CdTimer::started(0, 20));
 
     for frame in 0..20 {
@@ -321,7 +323,7 @@ fn a_sensors_neighbour_asks_its_own_house_about_the_mover() {
         .get(id)
         .map(|entity| (entity.position.rx(), entity.position.ry()))
         .unwrap();
-    sim.substrate.update_cloak(id, |cloak| {
+    sim.substrate.entities.update_cloak(id, |cloak| {
         cloak.establish_unlimbo_fully_cloaked();
     });
     sim.spawn_object_at_height("DEST", "Americans", cell.0 + 1, cell.1, 0, 0, &rules)
@@ -410,7 +412,7 @@ fn the_sensors_neighbour_pick_is_nearest_to_the_cell_origin_not_lowest_id() {
             .get(id)
             .map(|entity| (entity.position.rx(), entity.position.ry()))
             .unwrap();
-        sim.substrate.update_cloak(id, |cloak| {
+        sim.substrate.entities.update_cloak(id, |cloak| {
             cloak.establish_unlimbo_fully_cloaked();
         });
 
@@ -457,7 +459,6 @@ fn the_sensors_neighbour_pick_is_nearest_to_the_cell_origin_not_lowest_id() {
 /// into the two cloak decisions (`Hooks.Cloak.cpp`): the effect can install
 /// the runtime for a type without `Cloakable=`, and a forced decloak vetoes
 /// the ready check while requesting the decloak.
-#[cfg(feature = "phobos")]
 #[test]
 fn attach_effect_cloakable_and_force_decloak_move_the_gates() {
     let rules = RuleSet::from_ini(&IniFile::from_str(
@@ -474,7 +475,7 @@ fn attach_effect_cloakable_and_force_decloak_move_the_gates() {
     let mut sim = Simulation::with_seed(0xC10A_C0DE);
     sim.fog.set_width_for_test(64);
     sim.fog.set_height_for_test(64);
-    *sim.playfield_bounds = Some(PlayfieldBounds::from_normalized_local_size(
+    sim.playfield_bounds = Some(PlayfieldBounds::from_normalized_local_size(
         64, 2, 2, 56, 52,
     ));
     let bounds = sim.playfield_bounds.unwrap();

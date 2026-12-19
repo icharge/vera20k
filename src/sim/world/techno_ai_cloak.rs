@@ -45,19 +45,6 @@ pub(crate) struct SensorCloakReevaluation {
     pub(crate) reassigned_targeters: Vec<u64>,
 }
 
-/// InfantryLoad521A0C and the other Techno class loads call NoInit6F4300
-/// for every retained object. Invoke this at the player-file boundary;
-/// internal continuations retain their progress clocks.
-pub(crate) fn restart_cloak_progress_after_player_load(
-    substrate: &mut ObjectSubstrate,
-    binary_frame: u32,
-) {
-    let frame = binary_frame as i32;
-    for id in substrate.entities.keys_sorted() {
-        substrate.update_cloak(id, |cloak| cloak.restart_progress_after_player_load(frame));
-    }
-}
-
 /// `HasStealthAbility`: the live `+0x3D2` byte; Phobos'
 /// `TechnoClass_IsReadyToCloak_Wrapper` / `ShouldNotCloak_Wrapper` OR the
 /// active effects' `Cloakable` into it, with Wasm module `Cloakable`
@@ -106,7 +93,7 @@ fn stock_cloak_tick_facts(
     rules: &RuleSet,
     registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
 ) -> Option<crate::sim::cloak_disguise::CloakTickFacts> {
-    let entity = entities.get(id)?;
+    let (slot, entity) = entities.get_in_hot_slot(id)?;
     // Foot vtables (Unit7F5C70, Infantry7EB058, Aircraft7E22A4) all
     // dispatch +410 to CloakingTick6FB740; the Building's +410 (454DB0) asks
     // CanAutoCloak and ShouldUncloak through its own +2A0/+2A4 overrides.
@@ -124,9 +111,10 @@ fn stock_cloak_tick_facts(
     let object = interner.object_type(entity.type_ref(), rules)?;
     let rank_cloak = has_weapon_ability(entity.veterancy.rank_kind(), object, Ability::Cloak);
     let intrinsic_cloak = has_stealth_ability(entity, object, rules.ares());
+    let status = entities.status_at(slot);
     // vt+0x1D4 / vt+0x1D8 (`0x0070C5B0` / `0x0070C5C0`, reading
     // `TechnoClass+0x270`/`+0x271`): a Chrono teleport or a Temporal warp.
-    let chrono_active = entity.is_warped_out() || entity.is_warping_in();
+    let chrono_active = status.is_warped_out() || entity.is_warping_in();
     // `FootClass::IsCloakable @ 0x004DBDA0` (vtable +0x288) =
     // `HasStealthAbility() && !(CloakStop(+0xC93) && locomotor->Is_Moving_Now())`,
     // the locomotor's ILocomotion+0x80 at `0x004DBDDD`, asked only under
@@ -144,6 +132,7 @@ fn stock_cloak_tick_facts(
                 && !is_building
                 && crate::sim::movement::motion_query::is_moving_now(
                     entity,
+                    entities.body_facing_at(slot),
                     crate::sim::movement::SpeedRules::new(rules, interner, houses),
                     session.binary_frame(),
                 ))
@@ -167,15 +156,18 @@ fn stock_cloak_tick_facts(
     // Firestorm 2.0 `Cloaking_AI` 0x0062EFA0 (`0x0062EFC7`) and vt+0x240
     // `0x0062F4A0` (`0x0062F523`) ask Is_Immobilized here, which also holds
     // a webbed infantryman (`0x004D5B10`).
-    let emp_active = entity.is_immobilized(session.binary_frame() as i32);
-    let paralyzed = entity.parasite.is_paralyzed(session.binary_frame());
+    let emp_active = entity.is_immobilized(
+        session.binary_frame() as i32,
+        entities.unit_death_counter_at(slot),
+    );
+    let paralyzed = entity.parasite().is_paralyzed(session.binary_frame());
     // Ares ShouldNotCloak10043A40 applies the same blockers to rank cloak
     // and raw ability, and rejects parachutes and deactivated self-cloakers.
     let active_cloak = if rules.ares() {
         // ShouldNotCloak10043A97 falls back to the generator-cell test at
         //10043B04 when driverless; it does not reject generator cloak.
         (is_cloakable || rank_cloak)
-            && !entity.deactivated.is_offline()
+            && !status.is_offline()
             && !entity.driver_killed()
             && ares_self_cloak_condition_holds(
                 entities,
@@ -241,10 +233,13 @@ fn stock_cloak_tick_facts(
     // replaces stock CanAutoCloak's `GetHeight() < 1` gate below.
     let cloaked_by_own_house = if rules.ares() {
         cloaked_by_own_house
-            && crate::sim::movement::air_movement::current_fly_height(entity, terrain)
-                <= rules
-                    .ares_cloak_power()
-                    .cloak_height(rules.general.hover_height)
+            && crate::sim::movement::air_movement::current_fly_height(
+                entity,
+                status.on_bridge(),
+                terrain,
+            ) <= rules
+                .ares_cloak_power()
+                .cloak_height(rules.general.hover_height)
     } else {
         cloaked_by_own_house
     };
@@ -260,13 +255,15 @@ fn stock_cloak_tick_facts(
         // it rejects before the retained-target weapon/range query.
         // Ares CloakAllowed10043990 asks recloak before weapon rearm.
         && (!rules.ares() || entity.cloak().is_some_and(|cloak| cloak.recloak_delay().expired(current_frame)))
-        && entity.seldom.rearm_timer.timer().expired(current_frame)
+        && entities
+            .rearm_timer(id)
+            .is_none_or(|timer| timer.timer().expired(current_frame))
         // 4. `Target(+0x2B4) != 0 && CanFireAtTarget(vt+0x3AC)`.
         //    6FBEF4..6FBF01 calls the canonical selected-weapon/InRange owner
         //    (6F7780), not GetFireError. An ordinary Attack retains a distant
         //    target and must still permit cloak entry.
         //    Consumed original controls: tools/spatial_oracle/cloak_target_gate.
-        && !entity.attack_target.target().is_some_and(|target| {
+        && !entities.attack_target_of(id).is_some_and(|target| {
             techno_can_fire_at_target(occupancy, entities, interner, terrain_objects, alliances, terrain, overlays, session.binary_frame(), id, target, rules, registry)
         })
         // CanAutoCloak @006FBDC0 (6FBF0A..6FBF1C) exempts Buildings (WhatAmI
@@ -279,11 +276,15 @@ fn stock_cloak_tick_facts(
         // 7. `+0x2B0 && Foot && +0x6AD` (`0x006FBF57..0x006FBF7D`): an
         //    object a Magnetron holds aloft (`sim::locomotor_lift`). This
         //    producer admits Foot categories only, so the Foot test holds.
-        && !(entity.lift.source().is_some() && entity.lift.swap_active())
+        && !(entity.lift().source().is_some() && entity.lift().swap_active())
         // 8. `GetHeight() < 1`. Ares CloakAllowed10043990 has no height
         //    gate; the passive arm above applies CloakHeight instead.
         && (rules.ares()
-            || crate::sim::movement::air_movement::current_fly_height(entity, terrain) < 1)
+            || crate::sim::movement::air_movement::current_fly_height(
+                entity,
+                status.on_bridge(),
+                terrain,
+            ) < 1)
         // `IsReadyToCloak_Wrapper`: a ready object still refuses while any
         // active effect forces a decloak.
         && !entity.effect_force_decloak();
@@ -321,7 +322,7 @@ fn stock_cloak_tick_facts(
         can_auto_cloak,
         should_uncloak,
         health_strictly_above_condition_red(
-            entity.health,
+            entities.health_at(slot),
             object.strength,
             rules.general.condition_red,
         ),
@@ -421,6 +422,7 @@ fn tick_building_cloak(
 ) {
     let Some((edge, state)) = sim
         .substrate
+        .entities
         .update_cloak(id, |cloak| (cloak.step_building_fade(), cloak.state()))
     else {
         return;
@@ -462,9 +464,7 @@ fn tick_building_cloak(
                 &mut sim.native_unique_ids,
                 &mut sim.lifecycle_test_events,
                 &mut sim.projectiles,
-                &mut sim.waves,
                 &sim.map.resolved_terrain,
-                sim.map.smudge_grid.as_ref(),
                 &mut sim.alpha_shapes,
                 id,
                 rules,
@@ -508,7 +508,7 @@ fn tick_building_cloak(
         {
             return;
         }
-        let start = sim.substrate.update_cloak(id, |cloak| {
+        let start = sim.substrate.entities.update_cloak(id, |cloak| {
             cloak.start_uncloaking(now, facts.cloaking_speed, facts.cloaking_stages(), false)
         });
         if start.is_some_and(|start| start.play_sound) {
@@ -537,7 +537,7 @@ fn tick_building_cloak(
     {
         return;
     }
-    let start = sim.substrate.update_cloak(id, |cloak| {
+    let start = sim.substrate.entities.update_cloak(id, |cloak| {
         cloak.start_cloaking(now, facts.cloaking_speed, false)
     });
     if start.is_some_and(|start| start.transitioned) {
@@ -598,9 +598,8 @@ fn sensor_targeters_in_native_dispatch_order(
     entities
         .iter_sorted()
         .filter_map(|(targeter_id, targeter)| {
-            let targets_cloaker = targeter
-                .attack_target
-                .target()
+            let targets_cloaker = entities
+                .attack_target_of(targeter_id)
                 .is_some_and(|target| target == TargetKind::Entity(cloaker_id));
             let admitted = targeter.owner() == cloaker_owner
                 || fog.has_sensor_for_house(targeter.owner(), cloaker_cell.0, cloaker_cell.1);
@@ -691,8 +690,10 @@ pub(crate) fn sensor_reevaluate_stock_cloak(
 /// DisableStuff (`0x00452480`: its light, gap and anim writes). A caller that
 /// walks twice (a remove, then an add) applies the first walk's entries
 /// before the second, except the PerCell refresh
-/// ([`Simulation::refresh_unit_sensor_at_per_cell`], `0x004D8611`), whose
-/// remove walk's entries apply after its add walk. An entry reads its own
+/// ([`crate::sim::sensor_lifecycle::refresh_unit_sensor_at_per_cell`],
+/// `0x004D8611`) and the airborne Jumpjet cell-change refresh
+/// ([`crate::sim::sensor_lifecycle::refresh_airborne_sensor_at_cell_change`]),
+/// whose remove walk's entries apply after their add walk. An entry reads its own
 /// object, its cell's bit and counts and its targeters. Dormant: VERA never writes the `CloakedByHouses`
 /// plane outside tests (`FogState::is_cloaked_by_house`), as no stock
 /// building sets `CloakGenerator=`.
@@ -740,7 +741,7 @@ pub(super) fn cloak_field_entry(
     // mutation. This is the DynamicVector transaction in 0x006F4EB0.
     let reassigned_targeters =
         sensor_targeters_in_native_dispatch_order(&sim.substrate.entities, &sim.fog, id);
-    let start = sim.substrate.update_cloak(id, |cloak| {
+    let start = sim.substrate.entities.update_cloak(id, |cloak| {
         // Virtual `StartCloaking +0x460 @ 0x00703770` from the active
         // sensor-count resident callback `0x006F4EB0`, argument zero.
         cloak.start_cloaking(facts.current_frame, facts.cloaking_speed, false)
@@ -1009,7 +1010,7 @@ pub(crate) fn uncloak_on_sensor_neighbour_after_cell_entry(
             )
         });
     let now = binary_frame as i32;
-    let surfaced = substrate.update_cloak(id, |cloak| {
+    let surfaced = substrate.entities.update_cloak(id, |cloak| {
         // `FootClass::PerCellProcess @ 0x004D8829` invokes the `+0xFC`
         // `StartUncloaking(0)` wrapper (`0x00703850`) when a fully cloaked
         // mover enters a cell one of whose eight neighbours holds a
@@ -1078,6 +1079,7 @@ fn health_strictly_above_condition_red(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[cfg(tests_sim_world_techno)]
 #[test]
 fn original_health_ratio_corpus_populates_cloak_tick_facts() {
     use crate::rules::ini_parser::IniFile;
@@ -1093,7 +1095,7 @@ fn original_health_ratio_corpus_populates_cloak_tick_facts() {
         let mut sim = Simulation::new();
         let owner = sim.interner.intern("A");
         let type_ref = sim.interner.intern("SUB");
-        let mut entity = GameEntity::new_at_frame_zero_for_test(
+        let (mut entity, hot) = GameEntity::new_at_frame_zero_for_test(
             1,
             0,
             0,
@@ -1110,7 +1112,7 @@ fn original_health_ratio_corpus_populates_cloak_tick_facts() {
         entity.set_cloak_for_test(Some(Box::new(
             crate::sim::cloak_disguise::CloakRuntime::new(0),
         )));
-        sim.substrate.entities.insert(entity);
+        sim.substrate.entities.insert_with_hot_for_test(entity, hot);
         let facts = stock_cloak_tick_facts(
             &sim.substrate.occupancy,
             &sim.substrate.entities,
@@ -1189,7 +1191,7 @@ pub(super) fn tick_stock_cloak_producer(
     }
 
     let frame = sim.session.binary_frame() as i32;
-    sim.substrate.install_cloak_if_absent(id, frame);
+    sim.substrate.entities.install_cloak_state(id, frame, false);
     if category == EntityCategory::Structure {
         tick_building_cloak(sim, id, rules, registry, effects);
         return;
@@ -1215,6 +1217,7 @@ pub(super) fn tick_stock_cloak_producer(
     };
     let result = sim
         .substrate
+        .entities
         .update_cloak(id, |cloak| cloak.tick(facts, &mut sim.scenario_rng));
     if result.is_some_and(|result| result.began_cloaking) {
         start_cloaking_detach(sim, id, rules, effects);

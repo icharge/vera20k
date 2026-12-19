@@ -28,7 +28,61 @@ use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::houses::Houses;
 use crate::sim::light_sources::LightingSources;
 use crate::sim::native_identity::NativeUniqueIdCursor;
+use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::overlay_grid::OverlayGrid;
+
+/// Initialize per-type tiberium growth/spread queues from the current overlay grid.
+/// Returns `None` when no overlay grid exists (queues reset empty).
+pub fn initialize_native_tiberium_queues(
+    occupancy: &OccupancyGrid,
+    terrain_objects: &TerrainObjectStore,
+    ore_growth_config: &mut OreGrowthConfig,
+    ore_growth_state: &mut OreGrowthState,
+    session: &crate::sim::scenario_session::ScenarioSession,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    basic: &BasicSection,
+    rules: &RuleSet,
+    overlay_registry: &OverlayTypeRegistry,
+    native_rect: (u16, u16),
+) -> Result<Option<NativeTiberiumRebuildStats>, TiberiumImageError> {
+    ore_growth_config.reload_for_scenario(basic, session);
+    let overlay_grid = overlays;
+    let (width, height) = overlay_grid
+        .map(|grid| (grid.width(), grid.height()))
+        .or_else(|| resolved_terrain.map(|terrain| (terrain.width(), terrain.height())))
+        .unwrap_or((0, 0));
+    ore_growth_state.reset_for_cell_array(width, height);
+    let mut source_object_cells = terrain_objects
+        .cell_index()
+        .keys()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    source_object_cells.extend(
+        occupancy.occupied_cells_on_layer(crate::sim::movement::locomotor::MovementLayer::Ground),
+    );
+    let Some(overlay_grid) = overlay_grid else {
+        ore_growth_state.reset_native_tiberium_classes_for_rect(
+            native_rect,
+            0,
+            session.binary_frame(),
+        );
+        return Ok(None);
+    };
+    Ok(Some(
+        ore_growth_state.rebuild_native_tiberium_queues_from_overlays(
+            overlay_grid,
+            overlay_registry,
+            &rules.tiberium_types,
+            resolved_terrain,
+            &source_object_cells,
+            ore_growth_config.grows(),
+            ore_growth_config.spreads(),
+            session.binary_frame(),
+            native_rect,
+        )?,
+    ))
+}
 use crate::sim::overlay_mark_host::RuntimeOverlayError;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
@@ -38,7 +92,6 @@ use crate::sim::tiberium::{
     admit_new_tiberium_target, can_spread_tiberium, place_tiberium, spread_tiberium,
 };
 use crate::sim::timer::CdTimer;
-use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::LoadObjectLifecycle;
@@ -50,9 +103,6 @@ use crate::sim::world::gated::DebugTools;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::util::native_heap::NativeHeap;
 use crate::util::native_x87::{NativeF64Bits, X87Chop53, X87Ordering};
-
-#[cfg(all(test, any(tests_sim_h_o, tests_sim_world_c_o)))]
-pub(crate) mod queue_oracle_tests;
 
 /// The `1e-05` double at `0x007E3810` every tiberium percentage gate compares
 /// against (`CanGrowTiberium @ 0x00483620`, `CanSpreadTiberium @ 0x00483690`,
@@ -177,7 +227,7 @@ impl OreGrowthConfig {
     }
 
     /// Re-read the gates for the scenario being loaded ([`Self::resolve`]).
-    pub(crate) fn reload_for_scenario(
+    pub fn reload_for_scenario(
         &mut self,
         basic: &BasicSection,
         session: &crate::sim::scenario_session::ScenarioSession,
@@ -286,6 +336,24 @@ pub enum NativeQueueInsert {
 }
 
 impl NativeTiberiumQueue {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_parts_for_test(
+        entries: Vec<NativeTiberiumQueueEntry>,
+        heap: NativeHeap<u32>,
+    ) -> Self {
+        Self { entries, heap }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn entries_for_test(&self) -> &[NativeTiberiumQueueEntry] {
+        &self.entries
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn heap_slice_for_test(&self) -> &[u32] {
+        self.heap.as_slice()
+    }
+
     pub fn with_capacity(capacity: u32) -> Self {
         Self {
             entries: Vec::new(),
@@ -303,7 +371,7 @@ impl NativeTiberiumQueue {
     }
 
     /// Entry-array counter (`+0x10C` / `+0xF0`).
-    fn array_len(&self) -> usize {
+    pub fn array_len(&self) -> usize {
         self.entries.len()
     }
 
@@ -529,6 +597,16 @@ pub struct OreGrowthState {
 }
 
 impl OreGrowthState {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn native_tiberium_for_test(&self) -> &NativeTiberiumState {
+        &self.native_tiberium
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn native_tiberium_mut_for_test(&mut self) -> &mut NativeTiberiumState {
+        &mut self.native_tiberium
+    }
+
     /// Empty growth and spread state for a map of the given dimensions.
     pub fn new(map_width: u16, map_height: u16) -> Self {
         Self {
@@ -565,7 +643,7 @@ impl OreGrowthState {
     /// Mimic a snapshot written before the rect was serialized, whose
     /// `native_rect` deserializes to the serde default.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_native_rect_for_tests(&mut self, native_rect: (u16, u16)) {
+    pub fn set_native_rect_for_tests(&mut self, native_rect: (u16, u16)) {
         self.native_rect = native_rect;
     }
 
@@ -1174,8 +1252,8 @@ fn growth_queue_priority_delay(raw: u32) -> i32 {
 }
 
 impl Simulation {
-    #[cfg(test)]
-    pub(crate) fn tick_native_growth_driver(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tick_native_growth_driver(
         &mut self,
         rules: &RuleSet,
         overlay_registry: &OverlayTypeRegistry,
@@ -1198,7 +1276,6 @@ impl Simulation {
             &mut self.sound_events,
             &mut self.lighting_sources,
             &mut self.projectiles,
-            &mut self.waves,
             &self.houses,
             &mut self.map,
             &mut self.dirty_cells,
@@ -1232,7 +1309,6 @@ pub(crate) fn tick_native_growth_driver(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -1282,7 +1358,6 @@ pub(crate) fn tick_native_growth_driver(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -1309,8 +1384,8 @@ pub(crate) fn tick_native_growth_driver(
 }
 
 impl Simulation {
-    #[cfg(test)]
-    pub(crate) fn process_native_growth_for_type_with_placement(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn process_native_growth_for_type_with_placement(
         &mut self,
         type_id: TiberiumTypeId,
         rules: &RuleSet,
@@ -1334,7 +1409,6 @@ impl Simulation {
             &mut self.sound_events,
             &mut self.lighting_sources,
             &mut self.projectiles,
-            &mut self.waves,
             &self.houses,
             &mut self.map,
             &mut self.dirty_cells,
@@ -1364,7 +1438,6 @@ pub(crate) fn process_native_growth_for_type_with_placement(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -1477,7 +1550,6 @@ pub(crate) fn process_native_growth_for_type_with_placement(
                 sounds,
                 lighting_sources,
                 projectiles,
-                waves,
                 houses,
                 map,
                 dirty_cells,
@@ -1570,8 +1642,8 @@ pub(crate) fn process_native_growth_for_type_with_placement(
 }
 
 impl Simulation {
-    #[cfg(test)]
-    pub(crate) fn tick_native_spread_driver(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tick_native_spread_driver(
         &mut self,
         rules: &RuleSet,
         overlay_registry: &OverlayTypeRegistry,
@@ -1594,7 +1666,6 @@ impl Simulation {
             &mut self.sound_events,
             &mut self.lighting_sources,
             &mut self.projectiles,
-            &mut self.waves,
             &self.houses,
             &mut self.map,
             &mut self.dirty_cells,
@@ -1623,7 +1694,6 @@ pub(crate) fn tick_native_spread_driver(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -1675,7 +1745,6 @@ pub(crate) fn tick_native_spread_driver(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -1701,8 +1770,8 @@ pub(crate) fn tick_native_spread_driver(
 }
 
 impl Simulation {
-    #[cfg(test)]
-    pub(crate) fn process_native_spread_for_type_with_placement(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn process_native_spread_for_type_with_placement(
         &mut self,
         type_id: TiberiumTypeId,
         rules: &RuleSet,
@@ -1726,7 +1795,6 @@ impl Simulation {
             &mut self.sound_events,
             &mut self.lighting_sources,
             &mut self.projectiles,
-            &mut self.waves,
             &self.houses,
             &mut self.map,
             &mut self.dirty_cells,
@@ -1756,7 +1824,6 @@ pub(crate) fn process_native_spread_for_type_with_placement(
     sounds: &mut FrameChannel<SimSoundEvent>,
     lighting_sources: &mut LightingSources,
     projectiles: &mut ProjectileStore,
-    waves: &mut WaveStore,
     houses: &Houses,
     map: &mut WorldMap,
     dirty_cells: &mut crate::sim::dirty_cells::DirtyCells,
@@ -1924,7 +1991,6 @@ pub(crate) fn process_native_spread_for_type_with_placement(
             sounds,
             lighting_sources,
             projectiles,
-            waves,
             houses,
             map,
             dirty_cells,
@@ -2024,7 +2090,6 @@ impl OreGrowthState {
                     &mut sim.sound_events,
                     &mut sim.lighting_sources,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &sim.houses,
                     &mut sim.map,
                     &mut sim.dirty_cells,
@@ -2073,7 +2138,7 @@ impl OreGrowthState {
         crate::sim::tiberium::test_support::with_placement_fixture(
             &mut context,
             |sim, rules, registry| {
-                *sim.ore_growth_config =
+                sim.ore_growth_config =
                     OreGrowthConfig::for_test(growth_enabled, spread_enabled, tiberium_grows_flag);
                 tick_native_growth_driver(
                     sim.playfield_bounds(),
@@ -2093,7 +2158,6 @@ impl OreGrowthState {
                     &mut sim.sound_events,
                     &mut sim.lighting_sources,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &sim.houses,
                     &mut sim.map,
                     &mut sim.dirty_cells,
@@ -2136,7 +2200,7 @@ impl OreGrowthState {
         crate::sim::tiberium::test_support::with_placement_fixture(
             &mut context,
             |sim, rules, registry| {
-                *sim.ore_growth_config = OreGrowthConfig::for_test(true, spread_enabled, false);
+                sim.ore_growth_config = OreGrowthConfig::for_test(true, spread_enabled, false);
                 process_native_growth_for_type_with_placement(
                     sim.playfield_bounds(),
                     sim.playfield_size_height(),
@@ -2155,7 +2219,6 @@ impl OreGrowthState {
                     &mut sim.sound_events,
                     &mut sim.lighting_sources,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &sim.houses,
                     &mut sim.map,
                     &mut sim.dirty_cells,
@@ -2203,7 +2266,7 @@ impl OreGrowthState {
         crate::sim::tiberium::test_support::with_placement_fixture(
             &mut context,
             |sim, rules, registry| {
-                *sim.ore_growth_config =
+                sim.ore_growth_config =
                     OreGrowthConfig::for_test(growth_enabled, spread_enabled, false);
                 tick_native_spread_driver(
                     sim.playfield_bounds(),
@@ -2223,7 +2286,6 @@ impl OreGrowthState {
                     &mut sim.sound_events,
                     &mut sim.lighting_sources,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &sim.houses,
                     &mut sim.map,
                     &mut sim.dirty_cells,
@@ -2269,7 +2331,7 @@ impl OreGrowthState {
         crate::sim::tiberium::test_support::with_placement_fixture(
             &mut context,
             |sim, rules, registry| {
-                *sim.ore_growth_config = OreGrowthConfig::for_test(true, spread_enabled, false);
+                sim.ore_growth_config = OreGrowthConfig::for_test(true, spread_enabled, false);
                 process_native_spread_for_type_with_placement(
                     sim.playfield_bounds(),
                     sim.playfield_size_height(),
@@ -2288,7 +2350,6 @@ impl OreGrowthState {
                     &mut sim.sound_events,
                     &mut sim.lighting_sources,
                     &mut sim.projectiles,
-                    &mut sim.waves,
                     &sim.houses,
                     &mut sim.map,
                     &mut sim.dirty_cells,

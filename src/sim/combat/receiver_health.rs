@@ -20,15 +20,51 @@ pub(super) struct ReceiverHealthCommit {
     pub(super) healing_only: bool,
     pub(super) latch_hostile_hit: bool,
     pub(super) uncloak_after_damage: bool,
-    pub(super) house_threat_delta: Option<i32>,
+    /// Immediate live-owner House anger update deferred to Techno
+    /// `0x701E68`, after the Kratos DamageText hook (`0x701DFF`) and Phobos
+    /// reflect (`0x701E18`).
+    pub(super) house_threat_pending: Option<PendingHouseThreat>,
     /// The Psychedelic arm returned result 1 (`0x00701DBA`) before
     /// TechnoClass's own tail: only the Foot, Infantry and Unit receivers'
     /// tails follow, and they read the result, not `*damage`.
     pub(super) psychedelic: bool,
     /// `*pDamage` after Object's body (`0x00701DF8`), when Techno reached it:
     /// what Phobos' `0x701E18` hook reflects and counts.
-    #[cfg(feature = "phobos")]
     pub(super) object_packet: Option<i32>,
+}
+
+pub(super) struct PendingHouseThreat {
+    victim_owner: InternedId,
+    source_owner: InternedId,
+    delta: i32,
+    apply: bool,
+}
+
+/// Techno `0x701E68`: apply the deferred immediate House anger update.
+pub(super) fn apply_house_threat(
+    houses: &mut crate::sim::houses::Houses,
+    house_alliances: &crate::sim::house_diplomacy::HouseAlliances,
+    interner: &crate::sim::intern::StringInterner,
+    session: &crate::sim::scenario_session::ScenarioSession,
+    resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    rules: &RuleSet,
+    pending: Option<PendingHouseThreat>,
+) -> Option<i32> {
+    let pending = pending?;
+    if pending.apply {
+        update_anger_nodes(
+            houses,
+            house_alliances,
+            interner,
+            pending.victim_owner,
+            pending.source_owner,
+            pending.delta,
+            session.rule_policy(),
+            rules.ares_form(),
+            crate::sim::house_strategy::NearestEnemy::of(rules, resolved_terrain),
+        );
+    }
+    Some(pending.delta)
 }
 
 /// World access for the one Object5F5390 port. Observation-only callers use
@@ -40,6 +76,7 @@ struct ReceiverHealthHost<'world, 'input, 'effects> {
     rules: &'input RuleSet,
     effects: FrameEffects<'effects>,
     execute_world_callbacks: bool,
+    suppress_attacked_tags: bool,
     #[cfg(any(test, feature = "test-support"))]
     reached_exact_zero: bool,
 }
@@ -48,7 +85,7 @@ impl ReceiverHealthHost<'_, '_, '_> {
     /// A module `TakeDamage` occurrence of `damage` on this receiver: the
     /// source, the warhead and the subject's position.
     fn take_damage_event(&self, damage: i32) -> crate::sim::ext_modules::ModuleEvent {
-        use vera20k_wasm_ext::triggers::EVENT_TAKE_DAMAGE;
+        use vera20k_wasm_ext_abi::triggers::EVENT_TAKE_DAMAGE;
         let event = self.event;
         let warhead = self
             .rules
@@ -72,12 +109,25 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
     fn npatch_fixes(&self) -> bool {
         self.rules.npatch_fixes()
     }
-    fn object(&self) -> Option<&GameEntity> {
-        self.world.substrate.entities.get(self.event.target_id)
+    fn suppress_attacked_tags(&self) -> bool {
+        self.suppress_attacked_tags
+    }
+    fn health(&self) -> Option<super::Health> {
+        self.world.substrate.entities.health(self.event.target_id)
     }
 
-    fn object_mut(&mut self) -> Option<&mut GameEntity> {
-        self.world.substrate.entities.get_mut(self.event.target_id)
+    fn health_mut(&mut self) -> Option<&mut super::Health> {
+        self.world
+            .substrate
+            .entities
+            .health_mut(self.event.target_id)
+    }
+
+    fn is_object_alive(&self) -> bool {
+        self.world
+            .substrate
+            .entities
+            .is_object_alive(self.event.target_id)
     }
 
     fn current_strength(&self) -> Option<i32> {
@@ -114,14 +164,14 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
         let Some(warhead) = self.world.interner.warhead_type(event.warhead_ref, rules) else {
             return false;
         };
-        let (Some(attacker), Some(victim), Some(strength)) = (
+        let (Some(attacker), Some(victim_health), Some(strength)) = (
             self.world.substrate.entities.get(event.attacker_id),
-            self.world.substrate.entities.get(event.target_id),
+            self.world.substrate.entities.health(event.target_id),
             self.current_strength(),
         ) else {
             return false;
         };
-        let (veterancy, health) = (attacker.veterancy.raw(), victim.health);
+        let (veterancy, health) = (attacker.veterancy.raw(), victim_health);
         super::object_health::ares_can_cull(
             warhead,
             veterancy,
@@ -136,7 +186,7 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
     /// Wasm module `TakeDamage` decision (RFC 0001 6f): the final damage
     /// before Strength is written; see `sim::ext_modules::decide`.
     fn decide_damage(&mut self, damage: i32) -> i32 {
-        use vera20k_wasm_ext::triggers::EVENT_TAKE_DAMAGE;
+        use vera20k_wasm_ext_abi::triggers::EVENT_TAKE_DAMAGE;
         if !self.execute_world_callbacks
             || !self.world.trigger_runtime.module_decides(EVENT_TAKE_DAMAGE)
         {
@@ -158,7 +208,7 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
     /// `FatalDamage` when the write left 0, before Kill and Destroy (which
     /// read the live Strength again, 5F5752..579A).
     fn committed(&mut self, damage: i32) {
-        use vera20k_wasm_ext::triggers::{EVENT_FATAL_DAMAGE, EVENT_TAKE_DAMAGE};
+        use vera20k_wasm_ext_abi::triggers::{EVENT_FATAL_DAMAGE, EVENT_TAKE_DAMAGE};
         if !self.execute_world_callbacks {
             return;
         }
@@ -175,8 +225,8 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
                 .world
                 .substrate
                 .entities
-                .get(self.event.target_id)
-                .is_some_and(|target| target.health.current() == 0)
+                .health(self.event.target_id)
+                .is_some_and(|health| health.current() == 0)
         {
             let event = crate::sim::ext_modules::ModuleEvent {
                 kind: EVENT_FATAL_DAMAGE,
@@ -185,6 +235,17 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
             self.world
                 .raise_module_event(self.rules, &mut self.effects, event);
         }
+    }
+
+    fn has_damage_callbacks(&self) -> bool {
+        self.execute_world_callbacks
+            && (self.world.trigger_runtime.has_any_module_listener()
+                || (super::world_receiver::callbacks_enabled(&self.world.receiver_fixture)
+                    && self
+                        .world
+                        .trigger_runtime
+                        .object_tag(self.event.target_id)
+                        .is_some()))
     }
 
     fn invoke(&mut self, callback: super::object_health::HealthCallback) {
@@ -275,12 +336,48 @@ impl super::object_health::ObjectHealthHost for ReceiverHealthHost<'_, '_, '_> {
     }
 }
 
+/// How one accepted Psychedelic hit changes the target's berserk state.
+/// Phobos replaces `0x701D6B` (`Ext/WarheadType/Hooks.cpp:693-711`) and
+/// combines the old `BerzerkDurationLeft` with the raw kernel damage via
+/// `CalcValueWithStackingMode`; a result `<= 0` jumps to `0x701DBA` without
+/// touching the active flag, team, target or mission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PsychedelicTransition {
+    pub(super) duration: i32,
+    pub(super) activates: bool,
+}
+
+/// Compute a Psychedelic hit's timer transition. Stock (`Phobos` off) always
+/// installs the raw kernel value and runs the native activation block.
+pub(super) fn psychedelic_transition(
+    rules: &RuleSet,
+    warhead: Option<&crate::rules::warhead_type::WarheadType>,
+    current_timer: i32,
+    raw_value: i32,
+) -> PsychedelicTransition {
+    if !rules.phobos() {
+        return PsychedelicTransition {
+            duration: raw_value,
+            activates: true,
+        };
+    }
+    let mode = warhead
+        .and_then(crate::rules::warhead_type::WarheadType::psychedelic_stacking_mode)
+        .unwrap_or(rules.combat_damage.psychedelic_stacking_mode);
+    let duration = mode.apply(current_timer, raw_value);
+    PsychedelicTransition {
+        duration,
+        activates: duration > 0,
+    }
+}
+
 pub(super) fn commit_receiver_health(
     event: &EntityDamageEvent,
     caller_damage: &mut ReceiverDamage,
     world: &mut Simulation,
     rules: &RuleSet,
     receiver_outcome: Option<ResolvedReceiveDamage>,
+    psychedelic_transition: Option<PsychedelicTransition>,
     effects: &mut FrameEffects<'_>,
     execute_world_callbacks: bool,
 ) -> Option<ReceiverHealthCommit> {
@@ -312,8 +409,16 @@ pub(super) fn commit_receiver_health(
     if let Some(value) = receive_outcome.psychedelic_value {
         //701D71..701DBA returns before Object and Techno's own tail.
         //The caller owns team removal before, then target-clear/Hunt after.
+        //Phobos' 0x701D6B hook writes the combined timer; `activates` is
+        //false for a <=0 result, which skips 0x701D71..0x701DB9.
+        let transition = psychedelic_transition.unwrap_or(PsychedelicTransition {
+            duration: value,
+            activates: true,
+        });
         let target = world.substrate.entities.get_mut(target_id)?;
-        target.berserk.start(value);
+        target
+            .berserk_mut()
+            .apply_psychedelic(transition.duration, transition.activates);
         return Some(ReceiverHealthCommit {
             building_entry_frame,
             state: damage::DamageState::Damaged,
@@ -337,29 +442,48 @@ pub(super) fn commit_receiver_health(
             healing_only: false,
             latch_hostile_hit: false,
             uncloak_after_damage: false,
-            house_threat_delta: None,
+            house_threat_pending: None,
             psychedelic: true,
-            #[cfg(feature = "phobos")]
             object_packet: None,
         });
     }
-    let (strength, building_no_c4) = {
-        let target = world.substrate.entities.get(target_id)?;
+    let (initial_ty, initial_victim_owner, initial_category, building_no_c4) = {
+        let (target, hot) = world.substrate.entities.get_with_hot(target_id)?;
         let ty = world.interner.object_type(target.type_ref(), rules)?;
-        if target.category() == EntityCategory::Structure {
+        let category = target.category();
+        if category == EntityCategory::Structure {
             building_entry_frame = Some(crate::sim::building_art::receiver_body_frame(
                 target,
+                hot.health(),
+                hot.mission(),
                 ty,
                 rules,
                 world.object_tech_level(ty),
             ));
         }
         (
-            ty.strength,
-            target.category() == EntityCategory::Structure && !ty.can_c4,
+            ty,
+            target.owner(),
+            category,
+            category == EntityCategory::Structure && !ty.can_c4,
         )
     };
+    let strength = initial_ty.strength;
     let mut packet = receive_outcome.hp_delta;
+    let has_listener = world.trigger_runtime.has_any_module_listener();
+    let object_tag = super::world_receiver::callbacks_enabled(&world.receiver_fixture)
+        && world.trigger_runtime.object_tag(target_id).is_some();
+    let callbacks_possible = execute_world_callbacks
+        && (has_listener
+            || world
+                .trigger_runtime
+                .module_decides(vera20k_wasm_ext_abi::triggers::EVENT_TAKE_DAMAGE)
+            || object_tag);
+    let suppress_attacked_tags = rules.phobos()
+        && world
+            .interner
+            .warhead_type(event.warhead_ref, rules)
+            .is_some_and(|warhead| warhead.nonprovocative());
     let mut host = ReceiverHealthHost {
         world: &mut *world,
         event,
@@ -367,6 +491,7 @@ pub(super) fn commit_receiver_health(
         rules,
         effects: effects.reborrow(),
         execute_world_callbacks,
+        suppress_attacked_tags,
         #[cfg(any(test, feature = "test-support"))]
         reached_exact_zero: false,
     };
@@ -382,7 +507,13 @@ pub(super) fn commit_receiver_health(
     );
     #[cfg(any(test, feature = "test-support"))]
     let reached_exact_zero = host.reached_exact_zero;
-    // Techno701DF8 reads the caller's word after Object and its callbacks.
+    let world_unchanged = !callbacks_possible
+        && packet > 0
+        && !matches!(
+            state,
+            damage::DamageState::Dead | damage::DamageState::AlreadyDead
+        );
+    // Read the caller's damage word after health commit and any callbacks.
     let final_packet = if execute_world_callbacks {
         caller_damage.read(&world.voxel_type_damage, rules)
     } else if receive_outcome.apply_object_damage {
@@ -391,45 +522,42 @@ pub(super) fn commit_receiver_health(
         receive_outcome.post_object_damage.unwrap_or(packet)
     };
     let reached_survivor_postlude = receive_outcome.reached_survivor_postlude;
-    let live_source_owner = (attacker_id != RAD_NO_ATTACKER)
-        .then(|| {
-            world
-                .substrate
-                .entities
-                .get(attacker_id)
-                .map(GameEntity::owner)
-        })
-        .flatten();
+    let live_source_owner = if world_unchanged {
+        live_source_owner
+    } else {
+        (attacker_id != RAD_NO_ATTACKER)
+            .then(|| {
+                world
+                    .substrate
+                    .entities
+                    .get(attacker_id)
+                    .map(GameEntity::owner)
+            })
+            .flatten()
+    };
     let attacker_owner = event.source_house.or(live_source_owner);
-    //Steam gamemd: Object701DF8 returns before701E12/701E32's live Type
-    //reads,701E23/701E61's live Owners and701E68's immediate anger update.
-    //This precedes result5/PostMortem exits, feedback sounds and Uncloak.
-    //Control-flow evidence: original701DF8..701E71; arithmetic retains the
-    //existing receiver_anger_delta/House owner and its native comparisons.
-    let house_threat_delta = if reached_survivor_postlude
-        && let Some(source_owner) = live_source_owner
-        && let Some(target) = world.substrate.entities.get(target_id)
-        && let Some(ty) = world.interner.object_type(target.type_ref(), rules)
-    {
-        let victim_owner = target.owner();
-        let delta = receiver_anger_delta(final_packet, ty.strength, rules.type_cost(ty));
-        if execute_world_callbacks {
-            update_anger_nodes(
-                &mut world.houses,
-                &world.house_alliances,
-                &world.interner,
+    // Capture the immediate live-owner House anger update; the caller applies
+    // it at Techno `0x701E68`, after DamageText `0x701DFF` and Phobos reflect
+    // `0x701E18`.
+    let house_threat_pending =
+        if reached_survivor_postlude && let Some(source_owner) = live_source_owner {
+            let resolved = if world_unchanged {
+                Some((initial_victim_owner, initial_ty))
+            } else {
+                world.substrate.entities.get(target_id).and_then(|target| {
+                    let ty = world.interner.object_type(target.type_ref(), rules)?;
+                    Some((target.owner(), ty))
+                })
+            };
+            resolved.map(|(victim_owner, ty)| PendingHouseThreat {
                 victim_owner,
                 source_owner,
-                delta,
-                world.session.rule_policy(),
-                rules.ares_form(),
-                rules.general.ai_nearest_enemy,
-            );
-        }
-        Some(delta)
-    } else {
-        None
-    };
+                delta: receiver_anger_delta(final_packet, ty.strength, rules.type_cost(ty)),
+                apply: execute_world_callbacks,
+            })
+        } else {
+            None
+        };
     let mut entered_techno_death = state == damage::DamageState::Dead;
     let mut postmortem_candidate = None;
     let mut positive_postlude = None;
@@ -438,11 +566,19 @@ pub(super) fn commit_receiver_health(
     let mut healing_only = false;
     let mut latch_hostile_hit = false;
     let mut uncloak_after_damage = false;
-    if let Some(target) = world.substrate.entities.get_mut(target_id) {
-        let ty = world.interner.object_type(target.type_ref(), rules)?;
+    if let Some((target, target_health)) = world.substrate.entities.get_mut_with_health(target_id) {
+        let ty = if world_unchanged {
+            initial_ty
+        } else {
+            world.interner.object_type(target.type_ref(), rules)?
+        };
+        let category = if world_unchanged {
+            initial_category
+        } else {
+            target.category()
+        };
         let already_dead = state == damage::DamageState::AlreadyDead;
-        //701FCB..70202E resets disguise reveal before the live exact-zero
-        //override. Dead/AlreadyDead never take this survivor-only arm.
+        // Reset disguise reveal before the live exact-zero override.
         if reached_survivor_postlude
             && matches!(
                 state,
@@ -453,18 +589,17 @@ pub(super) fn commit_receiver_health(
             && ty.can_disguise
             && !ty.perma_disguise
         {
-            let category = target.category();
             target.disguise_mut(binary_frame).receive_damage_reveal(
                 binary_frame,
                 final_packet,
                 category,
             );
         }
-        //Object5's early return skips Techno70202E's independent HP override.
+        // Check exact-zero override unless already dead.
         entered_techno_death |=
-            reached_survivor_postlude && !already_dead && target.health.current() == 0;
+            reached_survivor_postlude && !already_dead && target_health.current() == 0;
         if entered_techno_death {
-            fatal_category = target.category();
+            fatal_category = category;
         }
         let survivor = reached_survivor_postlude && !already_dead && !entered_techno_death;
         uncloak_after_damage = survivor;
@@ -475,7 +610,7 @@ pub(super) fn commit_receiver_health(
             &world.interner,
         );
         latch_hostile_hit = survivor && hostile;
-        smoke_maintenance = survivor.then_some((target.category(), state));
+        smoke_maintenance = survivor.then_some((category, state));
         synchronous_retaliation = event.damage >= 0 && survivor;
         healing_only = packet < 0 && !entered_techno_death;
         if packet > 0 {
@@ -491,10 +626,8 @@ pub(super) fn commit_receiver_health(
                 latch_hostile_hit = false;
             }
         }
-        // `0x00701E6D..0x00701FC8`: any result but 0 (Unaffected) or 5
-        // (AlreadyDead, which returned) starts the radar combat flash, a
-        // death included, except the delay-kill death arm, which returns 5
-        // first (`0x00701ED0..0x00701F7D`).
+        // Start radar combat flash on any damaging or lethal result except
+        // delayed-kill postmortem restores.
         if reached_survivor_postlude
             && postmortem_candidate.is_none()
             && matches!(
@@ -525,9 +658,8 @@ pub(super) fn commit_receiver_health(
         healing_only,
         latch_hostile_hit,
         uncloak_after_damage,
-        house_threat_delta,
+        house_threat_pending,
         psychedelic: false,
-        #[cfg(feature = "phobos")]
         object_packet: reached_survivor_postlude.then_some(final_packet),
     })
 }
@@ -537,67 +669,4 @@ pub(super) fn commit_receiver_health(
 /// Psychedelic arm starts it ([`Self::start`]) and `TechnoClass::AI_Update`
 /// counts it down ([`Self::count_down`]).
 ///
-/// The time is the exact distance-zero damage kernel result, so it
-/// deliberately remains signed rather than becoming a Rust duration type.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub struct BerserkState {
-    active: bool,
-    timer: i32,
-}
-
-impl BerserkState {
-    /// The object is berserk.
-    pub const fn is_active(self) -> bool {
-        self.active
-    }
-
-    /// The time left. The Psychedelic arm and the countdown use the field;
-    /// tests read it through this.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn timer(self) -> i32 {
-        self.timer
-    }
-
-    /// A fixture's state.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn for_test(active: bool, timer: i32) -> Self {
-        Self { active, timer }
-    }
-
-    /// Install a fixture's byte.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_active_for_test(&mut self, active: bool) {
-        self.active = active;
-    }
-
-    /// Install a fixture's time.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_timer_for_test(&mut self, timer: i32) {
-        self.timer = timer;
-    }
-
-    /// The Psychedelic arm's writes (`0x00701D6B..0x00701D7D`): the time,
-    /// then the flag. Answers whether this hit turned the object berserk; a
-    /// berserk object only has its time refreshed.
-    pub fn start(&mut self, time: i32) -> bool {
-        self.timer = time;
-        !std::mem::replace(&mut self.active, true)
-    }
-
-    /// `TechnoClass::AI_Update`'s countdown (`0x006F9F0D..0x006F9F31`): a
-    /// berserk object's time drops by one each frame. At zero or below the
-    /// flag and the time clear, and the answer is true.
-    pub fn count_down(&mut self) -> bool {
-        if !self.active {
-            return false;
-        }
-        self.timer = self.timer.wrapping_sub(1);
-        if self.timer > 0 {
-            return false;
-        }
-        *self = Self::default();
-        true
-    }
-}
+pub use vera20k_sim_world::sim::combat::BerserkState;
