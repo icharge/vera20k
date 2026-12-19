@@ -9,6 +9,7 @@ pub mod http;
 pub mod launcher_sign_in;
 pub mod maps;
 pub mod match_start;
+mod member_state;
 mod operations;
 pub mod requests;
 pub mod responses;
@@ -34,6 +35,7 @@ use std::sync::{
 };
 
 pub use crate::app::lobby_http::lobby_get;
+use crate::app::lobby_http::PUBLIC_LOBBY_URL;
 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
 use crate::app::lobby_http::DEFAULT_LOBBY_URL;
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
@@ -359,6 +361,11 @@ pub struct LiveService {
     locally_refused_start: bool,
     player_id: String,
     member_ids: BTreeMap<String, String>,
+    /// The lobby offers `room_member_fields`: the game reports its own
+    /// `member_state` (member_state.rs).
+    room_member_fields: bool,
+    /// The `member_state` last sent, so only changes go out.
+    reported_member_state: Option<&'static str>,
     pending: Option<PendingStart>,
     /// The started match this player is in, until its `finish` is
     /// acknowledged or the session ends; only [`Self::hold_match`] writes it.
@@ -435,6 +442,12 @@ pub struct LiveService {
     /// Timestamps of recent outgoing `watch_chat` commands within the local
     /// sliding burst window (`WATCH_CHAT_BURST_MAX` per `WATCH_CHAT_BURST_WINDOW`).
     watch_chat_times: VecDeque<Instant>,
+}
+
+impl LiveService {
+    pub fn shows_roster_country_flags(&self) -> bool {
+        !self.lobby.eq_ignore_ascii_case(PUBLIC_LOBBY_URL)
+    }
 }
 
 /// VERA: a match this game watches (docs/en/lobby-protocol.md "Watching"). It

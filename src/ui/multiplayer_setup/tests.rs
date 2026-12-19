@@ -630,13 +630,14 @@ fn the_status_slot_shows_ready_or_busy_before_the_name() {
 }
 /// The host's team bar shows Auto-ready on its own row between the sliders
 /// and the lists; the lists stay inside the bar. It is greyed unless the
-/// host may switch it.
+/// host may switch it, and a lobby's lock says why.
 #[test]
 fn the_host_team_bar_shows_auto_ready_as_the_room_has_it() {
     let mut view = vera_room_view();
     view.auto_ready = AutoReadyView {
         checked: true,
         switchable: false,
+        locked: true,
     };
     let layout = MultiplayerSetupLayout::new(view.dialog, 800, 600, false);
     let bar = layout.team_bar.expect("host team bar");
@@ -647,10 +648,11 @@ fn the_host_team_bar_shows_auto_ready_as_the_room_has_it() {
     assert!(!view.enabled(AUTO_READY));
     let on = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
     assert!(on.contains(&(Prop::Checked, Value::Bool(true))), "{on:?}");
-    assert_eq!(room_help_key(&view, AUTO_READY).as_deref(), Some("VERA:AutoReadyHelp"));
+    assert_eq!(room_help_key(&view, AUTO_READY).as_deref(), Some("VERA:AutoReadyLocked"));
     view.auto_ready = AutoReadyView {
         checked: false,
         switchable: true,
+        locked: false,
     };
     assert!(view.enabled(AUTO_READY));
     let off = props(&MultiplayerSetupState::default(), &view, &layout, AUTO_READY);
@@ -748,6 +750,23 @@ fn the_guest_accept_button_follows_the_ready_star() {
         action(&native, RoomBox::GameOptions, PageEvent::Activated(ACCEPT)),
         Some(SetupAction::Accept)
     );
+}
+
+/// A start the online lobby says is due counts the lobby's seconds; the
+/// host's own Start after it counts five again.
+#[test]
+fn a_due_start_counts_the_lobbys_seconds() {
+    let mut ui = MultiplayerSetupState::default();
+    let now = Instant::now();
+    ui.set_countdown_secs(2);
+    assert!(ui.toggle_start_countdown(now));
+    assert_eq!(ui.start_countdown_left(now), Some(2));
+    assert_eq!(
+        ui.poll_start_countdown(now + crate::util::time::Duration::from_secs(2)),
+        (true, None)
+    );
+    assert!(ui.toggle_start_countdown(now));
+    assert_eq!(ui.start_countdown_left(now), Some(START_COUNTDOWN_SECS));
 }
 
 /// VERA's room greys Start until every person is ready, and the host's

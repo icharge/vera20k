@@ -14,7 +14,7 @@ use crate::app::state::CapturePresentation;
 use crate::rules::ini_parser::{IniFile, IniSection};
 use crate::ui::chat_translation::ChatTranslation;
 use crate::ui::main_menu_dialogs::options::{
-    ColorVisionMode, DisplayTarget, HealthBarMode, LauncherCheckboxId,
+    ChatBoxTopLeft, ColorVisionMode, DisplayTarget, HealthBarMode, LauncherCheckboxId,
     LeftSupportPowerLayout, LeftSupportPowerScale, SidebarColumns, SidebarSize, Zoom,
 };
 #[cfg(target_os = "android")]
@@ -82,13 +82,17 @@ pub const VERA_LAUNCH_WINDOW_SIZE: ScreenSize = ScreenSize {
 
 /// The size the player's window opens at, and the Esc menu's Set Window Size
 /// button and Full Screen going off return to, for gamemd's startup shell
-/// size: [`VERA_LAUNCH_WINDOW_SIZE`] for the 800x600 shell, while the 640x480
-/// one a player asks for with `AllowModeToggle` stays.
+/// size: [`VERA_LAUNCH_WINDOW_SIZE`] for the 800x600 shell. The shell may still
+/// load its internal 640x480 art path, but VERA's player window is at least
+/// 800x600.
 pub fn player_launch_window_size(startup_shell_screen: ScreenSize) -> ScreenSize {
     if startup_shell_screen == RETAIL_SHELL_SIZE {
         VERA_LAUNCH_WINDOW_SIZE
     } else {
-        startup_shell_screen
+        ScreenSize {
+            width: startup_shell_screen.width.max(RETAIL_SHELL_SIZE.width),
+            height: startup_shell_screen.height.max(RETAIL_SHELL_SIZE.height),
+        }
     }
 }
 
@@ -174,8 +178,11 @@ pub struct RetailOptionsProfile {
     sidebar_columns: crate::ui::main_menu_dialogs::options::SidebarColumns,
     /// `[VERA] YROriginalStyle=`: whether the startup splash, the menu movie,
     /// the offline Skirmish background and the LAN/WOL lobby backgrounds use
-    /// Yuri's Revenge's art. Off by default, so new profiles show Red Alert
-    /// 2's. Only those surfaces read it; see
+    /// Yuri's Revenge's art. YuriNET: on by default, so a new profile that
+    /// starts Yuri's Revenge shows its own boot image and menu movie (upstream
+    /// defaults it off and shows Red Alert 2's). RA2 Mode still sets it aside.
+    /// The playlist follows Mix Edition Playlists instead (upstream #6362).
+    /// Only those surfaces read it; see
     /// [`LauncherCheckboxId::YrOriginalStyle`](crate::ui::main_menu_dialogs::options::LauncherCheckboxId::YrOriginalStyle).
     yr_original_style: bool,
     /// `[VERA] MixEditionPlaylists=`: whether the music plays both editions'
@@ -559,6 +566,13 @@ pub struct RetailOptionsProfile {
     /// multi-silo slots in the experimental left support powers sidebar.
     /// Default off.
     left_support_power_numbers: bool,
+    /// `[VERA] ChatBox=`: a tabbed chat box at the bottom left during
+    /// matches, while `experimental_master` holds. Off by default. Client
+    /// presentation only.
+    chat_box: bool,
+    /// `[VERA] ChatBoxTopLeft=`: `system` (default), `classic` or `hidden`,
+    /// what the original top-left message area shows while the chat box is on.
+    chat_box_top_left: ChatBoxTopLeft,
     /// `[VERA] BuildPerimeter=`: draw the build area perimeter when placing a
     /// building. Client presentation only.
     build_perimeter: bool,
@@ -626,7 +640,7 @@ impl Default for RetailOptionsProfile {
             original_shape: false,
             sidebar: crate::ui::main_menu_dialogs::options::SidebarSize::Normal,
             sidebar_columns: crate::ui::main_menu_dialogs::options::SidebarColumns::Two,
-            yr_original_style: false,
+            yr_original_style: true,
             mix_edition_playlists: false,
             skip_intro: false,
             show_string_keys: false,
@@ -714,6 +728,8 @@ impl Default for RetailOptionsProfile {
             left_support_power_layout: LeftSupportPowerLayout::default(),
             left_support_power_scale: LeftSupportPowerScale::default(),
             left_support_power_numbers: false,
+            chat_box: false,
+            chat_box_top_left: ChatBoxTopLeft::default(),
             build_perimeter: true,
             upgrade_symbols: true,
             active_profile: String::new(),
@@ -734,7 +750,7 @@ pub struct FormattedProfileSections {
     pub network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
     /// Android also stores the gesture choice and the two targeting offsets.
-    pub vera: [(&'static str, String); 88 + 3 * cfg!(target_os = "android") as usize],
+    pub vera: [(&'static str, String); 90 + 3 * cfg!(target_os = "android") as usize],
 }
 
 impl RetailOptionsLoad {
@@ -1121,6 +1137,10 @@ impl RetailOptionsProfile {
             ));
             self.left_support_power_numbers =
                 vera.read_bool("LeftSupportPowerNumbers", self.left_support_power_numbers);
+            self.chat_box = vera.read_bool("ChatBox", self.chat_box);
+            if let Some(choice) = vera.read_name("ChatBoxTopLeft", 24) {
+                self.chat_box_top_left = ChatBoxTopLeft::from_ini_value(choice);
+            }
             // The retired Always value and unknown values read as off.
             self.build_perimeter =
                 vera.read_int("BuildPerimeter", i32::from(self.build_perimeter)) == 1;
@@ -1469,6 +1489,11 @@ impl RetailOptionsProfile {
                 (
                     "LeftSupportPowerNumbers",
                     format_bool(self.left_support_power_numbers).to_string(),
+                ),
+                ("ChatBox", format_bool(self.chat_box).to_string()),
+                (
+                    "ChatBoxTopLeft",
+                    self.chat_box_top_left.ini_value().to_owned(),
                 ),
                 (
                     "BuildPerimeter",
@@ -2107,6 +2132,16 @@ impl RetailOptionsProfile {
         self.left_support_power_numbers
     }
 
+    /// Whether the experimental chat box draws: its box under the
+    /// experimental master switch.
+    pub fn effective_chat_box(&self) -> bool {
+        self.experimental_master && self.chat_box
+    }
+
+    pub fn chat_box_top_left(&self) -> ChatBoxTopLeft {
+        self.chat_box_top_left
+    }
+
     pub fn build_perimeter(&self) -> bool {
         self.build_perimeter
     }
@@ -2279,6 +2314,7 @@ macro_rules! stored_box {
             C::LeftSupportPowerBar => $($borrow)+ $profile.left_support_power_bar,
             C::LeftSupportPowerNumbers => $($borrow)+ $profile.left_support_power_numbers,
             C::BuildPerimeter => $($borrow)+ $profile.build_perimeter,
+            C::ChatBox => $($borrow)+ $profile.chat_box,
             C::AllowCheats => $($borrow)+ $profile.skirmish_cheats,
         })
     }};
@@ -2395,6 +2431,11 @@ impl RetailOptionsProfile {
     /// The Experimental page's Left Support Powers cameo scale.
     pub fn choose_left_support_power_scale(&mut self, scale: LeftSupportPowerScale) {
         self.left_support_power_scale = scale;
+    }
+
+    /// The Experimental page's top-left message area choice for the chat box.
+    pub fn choose_chat_box_top_left(&mut self, choice: ChatBoxTopLeft) {
+        self.chat_box_top_left = choice;
     }
 
     /// The Options page's Language list, once the language is in use.
@@ -2802,6 +2843,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn player_window_size_never_offers_the_retail_640_by_480_mode() {
+        assert_eq!(
+            player_launch_window_size(ScreenSize {
+                width: 640,
+                height: 480,
+            }),
+            RETAIL_SHELL_SIZE
+        );
+        assert_eq!(
+            player_launch_window_size(ScreenSize {
+                width: 640,
+                height: 720,
+            }),
+            ScreenSize {
+                width: 800,
+                height: 720,
+            }
+        );
+        assert_eq!(
+            player_launch_window_size(ScreenSize {
+                width: 1280,
+                height: 720,
+            }),
+            ScreenSize {
+                width: 1280,
+                height: 720,
+            }
+        );
+    }
+
+    #[test]
     fn client_font_round_trips_and_defaults_to_classic() {
         let startup = RetailStartupOptions::default();
         for (input, expected) in [
@@ -3005,7 +3077,8 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
             defaults.retained_profile.sidebar_columns,
             SidebarColumns::Two
         );
-        assert!(!defaults.retained_profile.yr_original_style);
+        // YuriNET: new profiles show Yuri's Revenge's own art.
+        assert!(defaults.retained_profile.yr_original_style);
         // Shift + left click queues one copy, as in gamemd, until it is ticked.
         assert!(!defaults.retained_profile.shift_queue);
         // The retail minimum-player gate stays until SoloSkirmish= is enabled.
@@ -3024,7 +3097,7 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         assert_eq!(load.retained_profile.zoom, Zoom::Percent(200));
         assert!(load.retained_profile.original_shape);
         assert_eq!(load.retained_profile.sidebar, SidebarSize::Large);
-        assert!(!load.retained_profile.yr_original_style);
+        assert!(load.retained_profile.yr_original_style);
         assert!(!load.retained_profile.mix_edition_playlists);
         assert!(!load.retained_profile.skip_intro);
         assert!(load.retained_profile.shift_queue);
@@ -4087,6 +4160,37 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
             reloaded.left_support_power_scale(),
             LeftSupportPowerScale::Full100
         );
+    }
+
+    #[test]
+    fn chat_box_needs_master_switch_and_round_trips_both_keys() {
+        let startup = RetailStartupOptions::default();
+        let read = |bytes: &[u8]| load_snapshot(&startup, bytes).retained_profile;
+        let defaults = read(b"");
+        assert!(!defaults.chat_box, "default off");
+        assert!(!defaults.effective_chat_box());
+        assert_eq!(defaults.chat_box_top_left(), ChatBoxTopLeft::SystemOnly);
+        assert_eq!(
+            read(b"[VERA]\nChatBoxTopLeft=bogus\n").chat_box_top_left(),
+            ChatBoxTopLeft::SystemOnly,
+            "unknown values read as system only"
+        );
+        let mut profile =
+            read(b"[VERA]\nExperimentalMaster=no\nChatBox=yes\nChatBoxTopLeft=hidden\n");
+        assert!(profile.chat_box, "the box keeps its tick");
+        assert!(!profile.effective_chat_box(), "the master switch is off");
+        assert_eq!(profile.chat_box_top_left(), ChatBoxTopLeft::Hidden);
+        profile.tick_box(LauncherCheckboxId::ExperimentalMaster, true);
+        assert!(profile.effective_chat_box());
+        let reloaded = read(&profile.transform_settings(b""));
+        assert!(reloaded.effective_chat_box());
+        assert_eq!(reloaded.chat_box_top_left(), ChatBoxTopLeft::Hidden);
+        let mut classic = reloaded;
+        classic.choose_chat_box_top_left(ChatBoxTopLeft::Classic);
+        classic.tick_box(LauncherCheckboxId::ChatBox, false);
+        let reloaded = read(&classic.transform_settings(b""));
+        assert!(!reloaded.effective_chat_box());
+        assert_eq!(reloaded.chat_box_top_left(), ChatBoxTopLeft::Classic);
     }
 
     #[test]

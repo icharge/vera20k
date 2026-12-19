@@ -415,6 +415,18 @@ impl NetworkSetupProtocol {
         self.ready.auto_ready = on;
     }
 
+    /// The online host's start after the lobby's `start_due`, in a room
+    /// whose Start runs no countdown: Start is pressed at `at`, unless a new
+    /// revision comes first.
+    pub fn schedule_auto_start(&mut self, at: Instant) {
+        self.ready.schedule_auto_start(at);
+    }
+
+    /// Whether the scheduled start is due now; it is then cleared.
+    pub fn take_due_auto_start(&mut self, now: Instant) -> bool {
+        self.ready.take_due_auto_start(now).0
+    }
+
     /// The host's StartGame with every channel user (C2's `0x790BB9`, Quick
     /// Match's `0x0077EA53..0x0077EB72`), then `[0xB77DEC]` until
     /// OnGameStart answers. A start already under way takes no second one.
@@ -1146,8 +1158,13 @@ fn install_setup(
     if dialog.host && dialog.wol() && !quick_match {
         protocol.watching = Some(true);
     }
-    // A host's room starts with its host's last Auto-ready.
-    if dialog.host && dialog.modern && !quick_match {
+    // A LAN host's room keeps its host's last Auto-ready, as does an online
+    // one whose options carry it; otherwise the lobby holds the room's policy.
+    if dialog.host
+        && dialog.modern
+        && !quick_match
+        && (!dialog.wol() || ready_policy::options_auto_ready(wol))
+    {
         protocol.ready.auto_ready = room_prefs.auto_ready().unwrap_or(true);
     }
     *protocol_slot = Some(protocol);

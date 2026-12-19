@@ -21,16 +21,27 @@ pub fn normalize_room_password(password: &str) -> String {
 }
 
 /// `create`'s payload. Only an unranked room says so, as a lobby from before
-/// the choice refuses the field.
+/// the choice refuses the field. `auto_ready` is the host's Auto-ready for a lobby that offers
+/// room policy (docs/en/lobby-protocol.md "Room policy"); `None` leaves the
+/// room to the lobby's default, and to any other lobby.
 pub fn create_payload(
     channel: crate::ui::wol_lobby::WolChannel,
     key: String,
     ranked: bool,
+    auto_ready: Option<bool>,
 ) -> Value {
     let key = normalize_room_password(&key);
     let mut payload = json!({"channel":wire::Channel::from(channel),"key":key});
     if !ranked {
         payload["ranked"] = json!(false);
+    }
+    if let Some(on) = auto_ready {
+        let mode = if on {
+            crate::app::match_protocol::room_policy::ReadyMode::Auto
+        } else {
+            crate::app::match_protocol::room_policy::ReadyMode::Manual
+        };
+        payload["policy"] = json!({"ready_mode": mode.wire()});
     }
     payload
 }

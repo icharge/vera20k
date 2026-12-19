@@ -1249,6 +1249,11 @@ fn room_picture(view: &SetupView, id: i32) -> Option<Picture> {
         icon.ping_ms?;
         return Some(Picture::Ping(ping_level(icon.ping_ms)));
     }
+    if let Some(row) = painted_row(id, ROW_COUNTRY) {
+        let locale = view.row_icons[row].as_ref()?.locale?;
+        let file = crate::ui::wol_lobby::country_flags::for_locale(locale)?;
+        return Some(Picture::CountryFlag(file));
+    }
     if let Some(row) = painted_row(id, ROW_STATUS) {
         let icon = view.row_icons[row].as_ref()?;
         // VERA's roster: the busy hourglass, else the host's or accepted icon.
@@ -1511,7 +1516,7 @@ mod tests {
             pages: vec![0],
             places: Vec::new(),
             page_len: 8,
-            country_flags: false,
+            country_flags: true,
             vera_pathfinding: true,
             roster_scroll: (0, 0),
             dialog: SetupDialog {
@@ -1586,6 +1591,10 @@ mod tests {
         ai.ai = true;
         ai.ping_ms = Some(400);
         assert!(room_picture(&ai_ping, i32::from(ROW_PING)).is_none());
+        assert!(matches!(
+            room_picture(&known, i32::from(ROW_COUNTRY)),
+            Some(Picture::CountryFlag("flag/us"))
+        ));
         let counting = SetupView {
             start_label: Some("Abort".into()),
             ..view(Some(2))

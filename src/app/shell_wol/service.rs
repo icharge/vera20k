@@ -266,8 +266,11 @@ impl WolVisit {
                 self.motd = Some(accepted.motd);
                 self.lobby_visits = accepted.lobby_visits;
                 self.lobby_campaign_rooms = accepted.campaign_rooms;
+                self.room_policy_limits = accepted.room_policy;
+                self.room_policy = None;
                 self.lobby_official_rulesets = accepted.official_rulesets;
                 self.lobby_auto_ready_option = accepted.auto_ready_option;
+                self.lobby_chat_box = accepted.chat_box;
                 self.lobby_start_prompt = accepted.start_prompt;
                 self.authenticated = true;
                 // The connect clears [0xB77DC0] (0x007867E6) and the login
@@ -842,6 +845,13 @@ pub fn service_event(
                     visit.awaiting = Awaiting::Nothing;
                     apply(owners, rt, effects, WolStep::LocaleDecided);
                 }
+            }
+            rt.platform.window.request_redraw();
+            return;
+        }
+        WolServiceEvent::RoomMemberStates { states, replace } => {
+            if let Some(visit) = owners.wol.as_mut() {
+                visit.set_room_member_states(states, replace);
             }
             rt.platform.window.request_redraw();
             return;
@@ -1448,6 +1458,20 @@ mod tests {
         visit
     }
 
+    #[test]
+    fn roster_country_flags_use_the_visit_during_live_service_callbacks() {
+        let mut visit = visit();
+        visit.provider = WolProvider::Online;
+        visit.locales.insert("tanya".into(), 28);
+        assert_eq!(visit.roster_country_flag("Tanya"), None);
+
+        // The live service has been taken out of the visit to handle an event.
+        visit.roster_country_flags = true;
+        assert!(visit.shows_roster_country_flags());
+        assert_eq!(visit.roster_country_flag("Tanya"), Some("flag/th"));
+        assert_eq!(visit.roster_country_flag("Boris"), None);
+    }
+
     fn servers(count: usize, selected: usize) -> WolServerList {
         WolServerList {
             servers: (0..count)
@@ -1644,12 +1668,19 @@ mod tests {
                 campaign_rooms: true,
                 official_rulesets: false,
                 auto_ready_option: false,
+                room_policy: None,
+                chat_box: true,
                 start_prompt: false,
             }))),
             WolStep::Accepted
         );
         assert!(visit.authenticated);
         assert!(visit.lobby_campaign_rooms);
+        assert!(visit.lobby_chat_box);
+        assert!(!visit.chat_box_in_match(), "only in one of the lobby's matches");
+        visit.in_game = true;
+        assert!(visit.chat_box_in_match());
+        visit.in_game = false;
         assert_eq!(visit.motd(), Some("Welcome"));
         // Nothing waits any more.
         assert_eq!(

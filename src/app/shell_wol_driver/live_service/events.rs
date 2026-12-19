@@ -70,6 +70,9 @@ pub(super) enum Step {
     },
     /// The lobby started the room's match.
     GameStarted(Value),
+    /// Everyone agreed to the room's revision: the host's game may start in
+    /// `seconds` (docs/en/lobby-protocol.md "Room policy").
+    StartDue { seconds: u64 },
 }
 
 /// The host's options as the lobby published them.
@@ -87,6 +90,47 @@ pub(super) fn route(
     step: Step,
 ) -> Result<Vec<Effect>> {
     Ok(match step {
+        Step::StartDue { seconds } => {
+            // Everyone agreed: the host's game starts the match through
+            // the Start the host presses, which still refuses if anything
+            // changed. VERA's room counts the lobby's seconds down first;
+            // a room without the countdown waits them, then presses Start
+            // (`online_driver::setup::poll`), unless a new revision comes
+            // first. Quick Match starts on its own path.
+            use crate::app::shell_network_setup as setup;
+            let protocol = state.frontend.network_setup_protocol.as_ref();
+            let dialog = setup::dialog(
+                state.frontend.wol.as_ref(),
+                &state.shell_layout,
+                &state.match_state.session,
+                state.match_state.session_mode(),
+            );
+            let counting = state
+                .frontend
+                .multiplayer_setup
+                .as_ref()
+                .is_some_and(|ui| ui.start_counting());
+            if !dialog.host
+                || counting
+                || setup::quick_match(protocol)
+                || setup::start_phase(protocol).in_progress()
+            {
+                return Ok(Vec::new());
+            }
+            if dialog.modern
+                && let Some(ui) = state.frontend.multiplayer_setup.as_mut()
+            {
+                ui.set_countdown_secs(seconds);
+                crate::app::online_driver::setup::apply_action(
+                    state,
+                    crate::ui::multiplayer_setup::SetupAction::Start,
+                );
+            } else if let Some(protocol) = state.frontend.network_setup_protocol.as_mut() {
+                let at = Instant::now() + crate::util::time::Duration::from_secs(seconds);
+                protocol.schedule_auto_start(at);
+            }
+            Vec::new()
+        }
         Step::WatchStarted {
             id,
             awaited,
@@ -501,6 +545,13 @@ pub(super) fn decide(
             )));
         }
         "joined" | "created" | "room_reopened" => {
+            // The room's policy, from a lobby that offers it.
+            let policy = payload
+                .get("policy")
+                .and_then(crate::app::match_protocol::room_policy::RoomPolicy::parse);
+            if let Some(visit) = frontend.wol.as_mut() {
+                visit.set_room_policy(policy);
+            }
             let joined: wire::Joined = decode(payload)?;
             service.set_revision(0);
             service.reset_room();
@@ -513,6 +564,11 @@ pub(super) fn decide(
                     .map(|m| (m.name.to_ascii_lowercase(), m.player_id.clone()))
                     .collect(),
             );
+            let states = joined
+                .members
+                .iter()
+                .map(|member| member.room_state(false))
+                .collect();
             let members = joined
                 .members
                 .into_iter()
@@ -528,6 +584,10 @@ pub(super) fn decide(
                 _ => WolServiceEvent::Joined(Ok(joined)),
             };
             effects.push(Effect::Wol(event));
+            effects.push(Effect::Wol(WolServiceEvent::RoomMemberStates {
+                states,
+                replace: true,
+            }));
         }
         "channel_left" => {
             if service.room_closed() {
@@ -536,6 +596,10 @@ pub(super) fn decide(
                 )));
             }
             effects.push(Effect::Events(Step::ChannelLeft));
+            effects.push(Effect::Wol(WolServiceEvent::RoomMemberStates {
+                states: Vec::new(),
+                replace: true,
+            }));
         }
         "member_joined" => {
             #[derive(Deserialize)]
@@ -555,9 +619,29 @@ pub(super) fn decide(
                 p.member.name.to_ascii_lowercase(),
                 p.member.player_id.clone(),
             );
+            let states = vec![p.member.room_state(false)];
             effects.push(Effect::Wol(WolServiceEvent::UserJoined(
                 p.member.into_member(&local),
             )));
+            effects.push(Effect::Wol(WolServiceEvent::RoomMemberStates {
+                states,
+                replace: false,
+            }));
+        }
+        // A room member's ping or busy state changed (docs/en/lobby-protocol.md
+        // "Member fields and live updates"). Only the roster's icons change.
+        "member_updated" => {
+            #[derive(Deserialize)]
+            struct Payload {
+                member: wire::Member,
+                #[serde(default)]
+                ping_only: bool,
+            }
+            let p: Payload = decode(payload)?;
+            effects.push(Effect::Wol(WolServiceEvent::RoomMemberStates {
+                states: vec![p.member.room_state(p.ping_only)],
+                replace: false,
+            }));
         }
         // The room's host left and the lobby made another player its host
         // (docs/en/lobby-protocol.md "Host handover"): what this game agreed
@@ -628,6 +712,33 @@ pub(super) fn decide(
                 changed,
                 local,
             }))));
+        }
+        // The host changed the room's policy (docs/en/lobby-protocol.md
+        // "Room policy"): the whole policy as it now stands.
+        "room_policy" => {
+            let policy = payload
+                .get("policy")
+                .and_then(crate::app::match_protocol::room_policy::RoomPolicy::parse);
+            if let (Some(visit), Some(policy)) = (frontend.wol.as_mut(), policy) {
+                visit.set_room_policy(Some(policy));
+            }
+        }
+        // Everyone agreed to this revision: the host's game may start
+        // (docs/en/lobby-protocol.md "Room policy"). A stale one is dropped.
+        "start_due" => {
+            let revision = payload["revision"].as_u64();
+            let seconds = payload["seconds"].as_f64().filter(|seconds| seconds.is_finite());
+            if let (Some(revision), Some(seconds)) = (revision, seconds)
+                && revision == service.revision()
+                && match_state.session.host()
+                && crate::app::shell_wol::has_room_policy(frontend.wol.as_ref())
+            {
+                let seconds = seconds
+                    .round()
+                    .clamp(0.0, f64::from(crate::app::match_protocol::room_policy::AUTO_START_MAX))
+                    as u64;
+                effects.push(Effect::Events(Step::StartDue { seconds }));
+            }
         }
         "choices" => {
             #[derive(Deserialize)]
@@ -950,7 +1061,7 @@ fn update_options(
                 log::warn!("Online host options roster was not admitted");
             })?;
         // The host's Auto-ready first, so these options' own Accept
-        // follows it (missing is on).
+        // follows it (missing is on); a room policy wins over it.
         if let Some(protocol) = frontend.network_setup_protocol.as_mut() {
             protocol.set_auto_ready(p.options.auto_ready.unwrap_or(true));
         }

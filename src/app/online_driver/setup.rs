@@ -699,5 +699,17 @@ pub(crate) fn route(state: &mut AppState, input: SetupInput<'_>) -> SetupReply {
 /// The clock's turn: the lists' scrollbar repeats, the chat drawer and the
 /// start countdown.
 pub(crate) fn poll(state: &mut AppState) -> Option<Instant> {
+    // A start the online lobby said was due, in a room without a countdown;
+    // the setup's own poll wakes the frame loop for it. Not under the WOL
+    // verify box, which takes the room's input first.
+    if shell_network_setup::verify(state.frontend.network_setup_protocol.as_ref()).is_none()
+        && state
+            .frontend
+            .network_setup_protocol
+            .as_mut()
+            .is_some_and(|protocol| protocol.take_due_auto_start(Instant::now()))
+    {
+        apply_action(state, SetupAction::Start);
+    }
     route(state, SetupInput::Poll).deadline
 }

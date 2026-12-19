@@ -209,6 +209,18 @@ pub struct Transfers {
     watching: Option<String>,
 }
 
+impl Transfers {
+    /// This game downloads the room's map or rules from the lobby (not a
+    /// watched match's): the room's `MapDownload` (member_state.rs).
+    pub fn downloading(&self) -> bool {
+        self.watching.is_none()
+            && self
+                .transfer
+                .as_ref()
+                .is_some_and(|transfer| matches!(transfer.direction, Direction::Download))
+    }
+}
+
 pub fn received_options(
     runtime: &mut MultiplayerShellRuntime,
     session: &mut MatchSession,

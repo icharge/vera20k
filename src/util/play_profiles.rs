@@ -1645,7 +1645,7 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
         category: SettingCategory::Visuals,
         scope: SettingScope::Local,
         kind: SettingKind::Bool,
-        default: SettingDefault::Bool(false),
+        default: SettingDefault::Bool(true),
         skirmish_control: None,
     },
     SettingSpec {

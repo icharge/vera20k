@@ -67,6 +67,12 @@ pub enum NetworkSetupRequest {
     Advertise,
     /// VERA's room: the host's Balance sends `/balance` as typed.
     Balance,
+    /// VERA's online room: the host's Auto-ready, as `room_policy` to a
+    /// lobby that offers it (docs/en/lobby-protocol.md "Room policy"). A LAN
+    /// room's rides in its options instead.
+    RoomPolicy {
+        ready_mode: super::room_policy::ReadyMode,
+    },
     /// Host join sink `007A6E7D`: tell a new user which row is the observer
     /// row (`"O<digit>"`, 8 when there is none).
     ObserverSlot {

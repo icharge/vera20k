@@ -357,6 +357,9 @@ pub enum Picture {
     /// The ping bars of `level` (0 unknown, all grey, to 4), drawn as the
     /// hourglass.
     Ping(u8),
+    /// A room member's country flag by the lobby's file name, from the
+    /// Flagpedia strip, drawn as the hourglass.
+    CountryFlag(&'static str),
     /// C2/C9's emote pictures (`wodact` released, `wouact` pressed).
     Emote,
     /// An image button's PCX faces on the page art ([`GuiStyle::art`]),
@@ -2267,6 +2270,11 @@ fn push_picture(
         }
         Picture::Ping(level) => {
             if let Some(entry) = atlas.ping(level) {
+                push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
+            }
+        }
+        Picture::CountryFlag(file) => {
+            if let Some(entry) = atlas.country_flag(file) {
                 push_flag_entry_clipped_centered(out, entry, rect, scale, SHELL_CONTROL_DEPTH);
             }
         }

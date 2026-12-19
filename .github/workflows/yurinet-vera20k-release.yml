@@ -1,0 +1,254 @@
+name: YuriNET VERA20K release
+
+# Builds YuriNET's VERA20K for every platform the YuriNET Launcher downloads it on and
+# publishes them in YuriNET's release repository (RELEASE_REPO, icharge/yurinet-release): the
+# ZIPs and manifests as release `vera20k-v<version>`, and the four manifests again on the
+# `vera20k` release, which always holds the newest ones. The launcher reads
+# https://thaira2.com/download/vera20k/yurinet-vera20k-<platform>.json, which our website
+# redirects to `releases/download/vera20k/<file>` there (YuriNET repo:
+# desktop/src-tauri/src/engine_update.rs), and installs the ZIP it names (an absolute URL into the
+# versioned release), checked by size and SHA-256. Neither release is marked latest: that
+# repository's latest release is the launcher's own installer. Started by hand from the branch
+# to ship (normally yurinet/launch).
+#
+# Publishing to another repository needs the secret YURINET_RELEASE_TOKEN in this fork: a
+# fine-grained token with Contents read and write on RELEASE_REPO only.
+#
+# These are changed builds of VERA20K, shown in the launcher as "YuriNET build · VERA20K engine"
+# with the VERA20K owner's permission. VERA20K_COMMIT is left unset, so VERA20K's own updater stays
+# off in them and never offers the official release over the launcher's build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version, e.g. 0.1.0 (the tag is vera20k-v<version>)'
+        required: true
+      features:
+        description: 'Cargo features (empty: the shipping set; "wasm-net" to meet browser players)'
+        required: false
+        default: ''
+      platforms:
+        description: 'Platforms to build, comma separated (leave one out to build it elsewhere, e.g. macos-arm64 on a Mac with .github/release/yurinet-local-build.sh)'
+        required: false
+        default: 'windows-x64,linux-x64,macos-arm64,macos-x64'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yurinet-vera20k-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_REPO: icharge/yurinet-release
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  notices:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+    steps:
+      - name: Check the version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]] || { echo "bad version: $VERSION"; exit 1; }
+      - name: Pick the platforms
+        id: platforms
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json, os
+          # Apple Silicon builds on the Intel Mac runner (cross target, same SDK): GitHub's
+          # arm64 Mac runners left two runs' jobs unstarted for lack of capacity (2026-12).
+          every = [
+              {"os": "windows-latest", "platform": "windows-x64", "rust-target": "x86_64-pc-windows-msvc", "program": "vera20k.exe"},
+              # The oldest supported Ubuntu runner, so the build runs on older glibc too.
+              {"os": "ubuntu-22.04", "platform": "linux-x64", "rust-target": "x86_64-unknown-linux-gnu", "program": "vera20k"},
+              {"os": "macos-15-intel", "platform": "macos-arm64", "rust-target": "aarch64-apple-darwin", "program": "vera20k"},
+              {"os": "macos-15-intel", "platform": "macos-x64", "rust-target": "x86_64-apple-darwin", "program": "vera20k"},
+          ]
+          wanted = {p.strip() for p in os.environ["PLATFORMS"].split(",") if p.strip()}
+          unknown = wanted - {e["platform"] for e in every}
+          if unknown or not wanted:
+              raise SystemExit(f"unknown or no platforms: {sorted(unknown)}")
+          print("matrix=" + json.dumps({"include": [e for e in every if e["platform"] in wanted]}))
+          PYTHON
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-about@0.9.2
+      - name: Third-party license notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cargo about generate --locked --fail -c .github/release/about.toml \
+            -o dist/THIRD_PARTY_LICENSES.html .github/release/about.hbs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-licenses
+          path: dist/THIRD_PARTY_LICENSES.html
+          if-no-files-found: error
+
+  build:
+    name: build (${{ matrix.platform }})
+    needs: notices
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.notices.outputs.matrix) }}
+    steps:
+      - name: Check out with LF line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-target }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: dist
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config
+      - name: Fetch the Windows shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/release/windows/fetch-dxc.ps1 -Package dist
+      - name: Build
+        shell: bash
+        env:
+          VERA20K_LANGUAGE_FOLDER: '1'
+          FEATURES: ${{ inputs.features }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ -n "$FEATURES" ]; then extra=(--features "$FEATURES"); fi
+          cargo build --locked --profile shipping --target ${{ matrix.rust-target }} \
+            --no-default-features ${extra[@]+"${extra[@]}"} -p vera20k --bin vera20k
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          dir="dist/package"
+          mkdir -p "$dir/Maps" "$dir/Terrain"
+          cp "target/${{ matrix.rust-target }}/shipping/${{ matrix.program }}" VERA.INI.example \
+            LICENSE-GPL LEGAL.md dist/THIRD_PARTY_LICENSES.html "$dir/"
+          cp -R LICENSES "$dir/"
+          cp data/Maps/Arctic_Circle_16_Ice_Passages.map "$dir/Maps/"
+          cp data/Terrain/vera_ice.mix data/Terrain/vera_ice_tiles.ini "$dir/Terrain/"
+          bash .github/release/languages.sh "$dir"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp dist/dxcompiler.dll dist/LICENSE-DXC.txt "$dir/"
+          fi
+          {
+            echo "YuriNET build of VERA20K, version $VERSION"
+            echo "Changed from VERA20K (https://github.com/YuriPlanet/vera20k); not an official VERA20K build."
+            echo "Source: https://github.com/${GITHUB_REPOSITORY}/tree/$SHA (GPLv3, see LICENSE-GPL and LEGAL.md)."
+            echo "Installed and updated by the YuriNET Launcher."
+          } > "$dir/README.txt"
+          if [ "$RUNNER_OS" != Windows ]; then chmod 755 "$dir/${{ matrix.program }}"; fi
+          if [ "$RUNNER_OS" = macOS ]; then codesign --force --sign - "$dir/${{ matrix.program }}"; fi
+      - name: ZIP and manifest
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ github.sha }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          zip="yurinet-vera20k-$PLATFORM-$VERSION.zip"
+          mkdir -p out
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd dist/package && 7z a -tzip -r "../../out/$zip" * > /dev/null)
+          else
+            (cd dist/package && zip -r -X -q "../../out/$zip" *)
+          fi
+          size=$(wc -c < "out/$zip" | tr -d ' ')
+          if command -v sha256sum > /dev/null; then sha=$(sha256sum "out/$zip" | cut -d' ' -f1);
+          else sha=$(shasum -a 256 "out/$zip" | cut -d' ' -f1); fi
+          python3 - "$PLATFORM" "$VERSION" "$SHA" "$zip" "$size" "$sha" "$GITHUB_REPOSITORY" "$RELEASE_REPO" \
+            > "out/yurinet-vera20k-$PLATFORM.json" <<'PYTHON'
+          import json, sys
+          platform, version, commit, zip_name, size, sha, repo, release_repo = sys.argv[1:]
+          url = f"https://github.com/{release_repo}/releases/download/vera20k-v{version}/{zip_name}"
+          print(json.dumps({
+              "format": 1, "engine": "vera20k", "platform": platform, "version": version,
+              "commit": commit, "source": f"https://github.com/{repo}/tree/{commit}",
+              "zip": {"url": url, "size": int(size), "sha256": sha},
+          }, indent=2))
+          PYTHON
+          cat "out/yurinet-vera20k-$PLATFORM.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.platform }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: [notices, build]
+    # Publishes every build that succeeded: a platform whose build failed or never started is
+    # left out (its players keep the build they have) and can be added later with
+    # .github/release/yurinet-local-build.sh.
+    if: ${{ !cancelled() && needs.notices.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: out
+          merge-multiple: true
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.YURINET_RELEASE_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          ls -l out
+          built=()
+          for platform in windows-x64 linux-x64 macos-arm64 macos-x64; do
+            if [ -f "out/yurinet-vera20k-$platform.json" ]; then built+=("$platform"); fi
+          done
+          [ ${#built[@]} -gt 0 ] || { echo "no build succeeded"; exit 1; }
+          echo "publishing: ${built[*]}"
+          test -n "$GH_TOKEN" || { echo "set the YURINET_RELEASE_TOKEN secret (Contents: write on $RELEASE_REPO)"; exit 1; }
+          tag="vera20k-v$VERSION"
+          if gh release view "$tag" --repo "$RELEASE_REPO" > /dev/null 2>&1; then
+            gh release upload "$tag" out/* --repo "$RELEASE_REPO" --clobber
+          else
+            gh release create "$tag" out/* \
+              --repo "$RELEASE_REPO" --latest=false \
+              --title "YuriNET build $VERSION (VERA20K engine)" \
+              --notes "YuriNET's build of VERA20K for the YuriNET Launcher."
+          fi
+          # The launcher's fixed address: the newest manifests, each naming its ZIP above.
+          if ! gh release view vera20k --repo "$RELEASE_REPO" > /dev/null 2>&1; then
+            gh release create vera20k --repo "$RELEASE_REPO" --latest=false \
+              --title "YuriNET build of VERA20K: newest" \
+              --notes "The YuriNET Launcher reads the newest VERA20K build's manifests here. Builds: the vera20k-v* releases."
+          fi
+          gh release upload vera20k out/yurinet-vera20k-*.json --repo "$RELEASE_REPO" --clobber

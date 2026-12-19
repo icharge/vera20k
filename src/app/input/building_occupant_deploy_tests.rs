@@ -790,6 +790,8 @@ fn queue_object_click(runtime: SimRuntime, object: u64, cell: (u16, u16)) -> Sim
             },
             detailed_eva_text: false,
             campaign_faction_colors: false,
+            chat_box: None,
+            chat_box_top_left: Default::default(),
         },
     };
     let click = try_queue_context_order(

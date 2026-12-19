@@ -69,6 +69,10 @@ pub struct WolChannel {
     /// room it is played in (docs/en/lobby-protocol.md "Watching"); empty from
     /// WOL and from a lobby that does not say.
     pub id: String,
+    /// VERA: whether the room's guests accept by themselves, from its room
+    /// policy (docs/en/lobby-protocol.md "Room policy"); `None` from a lobby
+    /// without it, or one whose mode this game does not know.
+    pub auto_ready: Option<bool>,
     /// VERA: the room belongs to another version or build of VERA20k.
     pub other_version: bool,
     /// VERA: the room's VERA20k version string when `other_version` is true.

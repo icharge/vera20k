@@ -17,8 +17,9 @@ text the game prints in the chat lobby, one line per `\n`. Without it the game p
 `features` lists what the lobby offers beyond protocol 4, and a game offers only what it
 lists: `visit_lobby` ([Visiting the lobby](#visiting-the-lobby)), `official_rulesets`
 ([Official online rulesets](#official-online-rulesets)), `relay_probes`
-([Relay probes](#relay-probes)), and `campaign_rooms`
-(HostOptions `campaign` below).
+([Relay probes](#relay-probes)), `campaign_rooms`
+(HostOptions `campaign` below), `chat_box` ([Chat box](#chat-box)), and
+`room_member_fields` ([Member fields and live updates](#member-fields-and-live-updates)).
 A game says what it is and what it can do in [sign-in headers](#sign-in-headers).
 Each entry receives a fresh random player
 UUID and bearer token. `expires_at` is a Unix timestamp in seconds by the lobby's clock,
@@ -122,6 +123,22 @@ with 403 `room_kept_out`, which clients show with the join ban's text while stay
 existing shell. Member: `{player_id,name,flags,squad,clan_name,clan_tag}`. Flags bit 0
 is the channel owner, bit 1 voice; the client adds its own local bit 32768. Servers
 set identity and flags from the authenticated membership, never from user payloads.
+
+Member fields that may also appear, each optional and each absent when unknown:
+
+- `status`: `"MapDownload"` during map setup, `"Joining"` while loading into a match,
+  `"InMatch"` while the player is still in the room's match, or `"ScoreScreen"` once the
+  player's result is decided and their game shows the score screen. `"Joining"` and
+  `"ScoreScreen"` come from the game (`member_state`); without them a player who has not
+  finished shows `"InMatch"`. A player back in the room shows nothing, while others still
+  play too. Absent when no status applies.
+- `ping_ms`: the server's own WebSocket round trip to the player, in milliseconds. Sent with
+  the roster and refreshed about every 10 seconds. Absent until measured.
+- `locale`: the player's WOL locale id, the country flag. Sent only while country flags are on.
+
+Clients ignore member fields they do not know, and event kinds they do not know. A client
+written before these fields existed shows the same room as before.
+
 The only public chat channel is `name:"Lob_41_2"` (`id:"public"`), which the modern UI
 shows as VERA20K Online and the legacy UI by its retail name, German Bunker.
 Other chat channels, apart from Quick Match's below, are neither listed nor
@@ -140,6 +157,7 @@ Commands and their payloads:
 | `choices` | `{row,slot:<SkirmishLocalSlot>,observer}` |
 | `ready` | `{ready,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
 | `map_status` | `{status,revision,version,rules_digest,map_digest,effective_map_digest,staging_digest}` |
+| `member_state` | `{state:"Joining" \| "MapDownload" \| "ScoreScreen" \| null}` ([Member fields](#member-fields-and-live-updates)) |
 | `advertise` | `{channel:<Channel>}` |
 | `start` | `{users:[name],revision,version,rules_digest,effective_map_digest,staging_digest}` |
 | `finish` | `{match_id,back_to_room?,result?,winners?,ended_ago?,network_quality?}` |
@@ -297,6 +315,7 @@ Event kinds and payloads:
 | `choices` | `{from,row,slot,observer}` |
 | `ready` | `{from,ready,revision}` |
 | `map_status` | `{from,status,revision}` |
+| `member_updated` | `{member:<Member>,ping_only?:true}` ([Member fields](#member-fields-and-live-updates)) |
 | `chat` | `{from:<Member>,text,private,action,sent_at,ansi?,quick_match?,phrases?,visit?}` |
 | `game_started` | `{match_id,revision,version,rules_digest,seed,users:[{player_id,name,flags,source_index}],relay:<RelayGrant>}` |
 | `start_confirmed` | `{match_id}` |
@@ -798,6 +817,29 @@ a match, for sessions that play Quick Match searching on their version, and else
 also counts the game rooms the list leaves out for another
 version and, when the list holds none for the session, says how to start a game.
 
+## Member fields and live updates
+
+A lobby whose sign-in `features` lists `room_member_fields` sends the optional member
+fields and `member_updated`, and takes `member_state`. Other lobbies omit all three fields and
+never send `member_updated`, and the game never sends them `member_state`.
+
+- **`member_state` (client to server).** Send `{state:"MapDownload"}` when a map transfer
+  starts, `{state:"Joining"}` when loading into an admitted match and `{state:"ScoreScreen"}`
+  when the match's result is decided and the score screen shows. Send `{state:null}`
+  when none applies, including when loading or a transfer is cancelled. Report changes
+  only. `map_status` reports map verification, so it does not tell the room when a download
+  is in progress. The server clears the last reported state when a player changes rooms
+  or at match start and finish. A supported server rejects other values with 400
+  `invalid_request`. The game treats a failed `member_state` as a no-op.
+- **`member_updated` (server to room).** The server sends `{member:<Member>}` when a
+  member's displayed status, ping or locale changes. At match start and end it sends
+  one update per member. A live country-flags switch updates the roster by the next
+  probe, even for members without a measured ping. Replace the member by `player_id`
+  so an omitted field clears its previous value. The best-effort
+  `{member:<Member>,ping_only:true}` form refreshes only `ping_ms`.
+- **Older clients and servers.** Ignore unknown member fields and unknown event kinds.
+  With the optional fields absent, show no busy icon, grey ping bars and no country flag.
+
 ## Sign-in headers
 
 A game says what it is and what it can do in headers on `POST /v1/sessions`, each
@@ -920,6 +962,51 @@ one past its lobby phase refuses it (409 `room_busy`). A lobby from before it li
 `visit_lobby` in the sign-in's `features` and refuses the command as unknown. `locate`
 names the visitor's room, not the lobby.
 
+## Room policy
+
+A lobby that lists `room_policy` in the sign-in's `features` sends a game room's
+room policy: how its guests accept the host's options and whether the host's game starts
+the match by itself. The sign-in also carries `room_policy_limits`
+`{ready_modes, keep_ready, timeout_actions, ranges, kinds:{custom, ranked}}`,
+each kind's starting policy with its `locked` fields. A Quick Match room has no policy,
+so there is no `quick_match` kind; a game ignores any kind it does not know and keeps the
+old behaviour for a kind that is missing. A room's policy is on its `created`,
+`joined` and `room_reopened` as `policy`, and each change reaches the room as
+`room_policy {policy, by}` with the whole policy. The room list's channel objects carry
+`policy:{ready_mode}`. The policy is not part of the options: changing it never bumps
+`revision` and never clears a `ready`.
+
+| Field | Values | What the game does |
+| --- | --- | --- |
+| `ready_mode` | `manual`, `auto`, `auto_delay` | `auto`: the guest's game accepts each revision as soon as it can, as before this feature. `manual`: the player clicks Accept (where the host has Start) or the star on their own row; Accept then reads Ready, and a second click takes the ready back (`ready:false`). `auto_delay`: the game accepts `ready_delay_s` after it could, unless the player took a ready back this revision; Accept accepts at once. In an `auto` room the button only shows Accept or Ready, greyed. |
+| `ready_delay_s` | 0 to 30 | The `auto_delay` wait. |
+| `keep_ready` | `never`, `minor`, `always` | A guest that was ready sends `ready` for the next revision by itself: never, only after a change the material-change test (`0x005E3D10`) passes over, or always. Every setting keeps a ready across the host's final Start revision, which only resolves Random sides, colours and starts. |
+| `ready_timeout_s`, `timeout_action` | 0 to 300, `notice` | The lobby's reminder to players not ready (`NotReadyReminder`, shown from `VERA:LobbyNotReadyReminder`). |
+| `auto_start_s` | 0 to 10 | After `start_due {revision, seconds}`, which only the host gets, its game counts `seconds` down and starts through its Start, which still refuses if anything changed. |
+| `locked` | field names | Fields the lobby fixed for the room; the host's changes to them are dropped. |
+
+Every field is optional, and a missing field or an unknown value keeps the game's
+behaviour before the feature. The host's Auto-ready (the team bar) sends
+`room_policy {policy:{ready_mode}}`, greyed while `ready_mode` is locked, and `create`
+carries `policy:{ready_mode}` once the host has switched it. A lobby without the feature
+gets neither, and every guest accepts by itself as before. A game from before the feature
+ignores the policy, the events and `start_due`, and accepts by itself; the lobby's start
+check is the same for every game in the room.
+
+A refused `room_policy` leaves the room's policy as the lobby last sent it, and the game
+shows no notice. The lobbies word the refusal differently: YuriNET sends 403 `not_owner`
+(not the host) and 409 `already_started`; VERA's lobby sends 403 `forbidden` (not the
+host, or a Quick Match room), 409 `match_active` (the match started), 400
+`invalid_request` (malformed) and 400 `unknown_operation` (the feature is off).
+
+## Chat box
+
+A lobby that lists `chat_box` in the sign-in's `features` turns the game's
+[in-match chat box](in-match-chat-box.md) on in its matches, whatever the player's
+own setting. Elsewhere (LAN, skirmish, a lobby without it) the box stays the player's
+experimental option, off by default. The lobby sends nothing else for it: the box is
+drawn and typed into by the game alone, and its chat and PMs travel as before.
+
 ## Auto-ready
 
 A lobby that lists `auto_ready_option` in the sign-in's `features` takes the host's
@@ -946,6 +1033,9 @@ start check are the same as in any room. A game from before the field ignores it
 by itself. A lobby without `auto_ready_option` gets no field, and the host's Auto-ready
 stays ticked and greyed. Quick Match rooms never carry it. A LAN host's Auto-ready rides in
 its options the same way (`auto_ready`, missing is on).
+
+A lobby that lists `room_policy` ("Room policy" above) gets no `auto_ready`: its room
+policy wins.
 
 ## Start prompt
 

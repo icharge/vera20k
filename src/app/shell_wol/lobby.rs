@@ -1941,6 +1941,12 @@ fn refill_games(
         } else if cooperative_campaign(multiplayer_shell_runtime, channel).is_some() {
             row.tag = tag.clone();
         }
+        // VERA: the room's Auto-ready, from a lobby with room policy.
+        if lobby.ui.is_modern()
+            && let Some(auto_ready) = channel.auto_ready
+        {
+            row.tag = Some(ready_tag(row.tag.take(), auto_ready));
+        }
     }
     let tags = MatchTags {
         watch: &crate::i18n::tr(WATCH_LIST_TAG),
@@ -1959,6 +1965,19 @@ fn refill_games(
     }
     if let Some(lobby) = lobby_mut(wol.as_deref_mut()) {
         lobby.ui.replace_games(rows);
+    }
+}
+
+/// A room row's tag with its Auto-ready badge after any other tag.
+fn ready_tag(tag: Option<String>, auto_ready: bool) -> String {
+    let badge = crate::i18n::tr(if auto_ready {
+        "VERA:RoomBadgeAutoReady"
+    } else {
+        "VERA:RoomBadgeManualReady"
+    });
+    match tag {
+        Some(tag) if !tag.is_empty() => format!("{tag} · {badge}"),
+        _ => badge,
     }
 }
 
@@ -2087,10 +2106,11 @@ pub(super) fn refill_players(
     runtime: &crate::app::frontend::skirmish_session::MultiplayerShellRuntime,
 ) {
     let campaigns = runtime.cooperative_campaign_count();
-    let Some(lobby) = wol
-        .as_deref_mut()
-        .and_then(|visit| visit.lobby.as_deref_mut())
-    else {
+    let Some(visit) = wol.as_deref_mut() else {
+        return;
+    };
+    let show_flags = visit.shows_roster_country_flags();
+    let Some(lobby) = visit.lobby.as_deref_mut() else {
         return;
     };
     // A visitor's lobby page lists the lobby they visit.
@@ -2098,7 +2118,7 @@ pub(super) fn refill_players(
         Some(visit) => (Some(&visit.channel), &visit.members),
         None => (lobby.current.as_ref(), &lobby.members),
     };
-    let rows = match current {
+    let rows: Vec<_> = match current {
         Some(channel) if channel.kind == 0 => members
             .iter()
             .map(|member| {
@@ -2125,6 +2145,31 @@ pub(super) fn refill_players(
             .collect(),
         _ => Vec::new(),
     };
+    if show_flags {
+        // Ask once as an uncached player enters this roster. Ordinary list
+        // refreshes and ladder replies also refill these rows.
+        let mut listed: std::collections::HashSet<_> = lobby
+            .ui
+            .player_rows
+            .iter()
+            .map(|player| player.name.to_ascii_lowercase())
+            .collect();
+        let names: Vec<_> = rows
+            .iter()
+            .filter_map(|player| {
+                let key = player.name.to_ascii_lowercase();
+                (!visit.locales.contains_key(&key) && listed.insert(key))
+                    .then(|| player.name.clone())
+            })
+            .collect();
+        visit.requests.extend(
+            names
+                .chunks(32)
+                .map(|names| WolServiceRequest::RequestLocales {
+                    names: names.to_vec(),
+                }),
+        );
+    }
     lobby.ui.replace_players(rows);
     if lobby.ui.is_modern() {
         refill_lobbies(wol);

@@ -38,6 +38,7 @@ pub mod quick_match;
 pub mod service;
 pub mod translation;
 
+use crate::app::services_protocol::RoomMemberState;
 pub use live_service::OnlineCleanup;
 pub use live_service::{
     DecodedRelayGrant, decode_external_relay_grant, decode_external_watch_grant,
@@ -83,6 +84,9 @@ pub enum WolSlide {
 pub struct WolEffects {
     pub sounds: UiSounds,
     pub in_match_rows: Vec<String>,
+    /// Pages received in a match, `(pager, text)`: VERA's chat box takes
+    /// them as PMs; without it each is a Grey row `(pager) text`.
+    pub in_match_pages: Vec<(String, String)>,
     pub in_match_connection_lost: bool,
     pub return_from_wol: bool,
     slide: Option<WolSlide>,
@@ -379,6 +383,8 @@ pub struct WolVisit {
     /// [`ShellLayout::wide`], for the layouts that see the visit alone.
     wide_menus: bool,
     live_service: Option<live_service::LiveService>,
+    /// The live service is temporarily taken while it applies roster events.
+    roster_country_flags: bool,
     requests: Vec<WolServiceRequest>,
     /// Latest account form submission, including one still queued for the next poll.
     account_attempt: u64,
@@ -413,6 +419,16 @@ pub struct WolVisit {
     /// VERA: the lobby takes the host's Auto-ready in a room's options, as
     /// its sign-in answered (docs/en/lobby-protocol.md "Auto-ready").
     lobby_auto_ready_option: bool,
+    /// VERA: the lobby offers `room_policy`, with these limits, as its
+    /// sign-in answered (docs/en/lobby-protocol.md "Room policy").
+    room_policy_limits: Option<crate::app::match_protocol::room_policy::RoomPolicyLimits>,
+    /// VERA: the current game room's policy, from its `created`, `joined`
+    /// or `room_reopened` and each `room_policy` since; `None` from a lobby
+    /// without the feature.
+    room_policy: Option<crate::app::match_protocol::room_policy::RoomPolicy>,
+    /// VERA: the lobby turns the in-match chat box on in its matches, as
+    /// its sign-in answered (docs/en/lobby-protocol.md "Chat box").
+    lobby_chat_box: bool,
     /// VERA: the lobby carries the host's call for Accept, as its sign-in
     /// answered (docs/en/lobby-protocol.md "Start prompt").
     lobby_start_prompt: bool,
@@ -433,6 +449,10 @@ pub struct WolVisit {
     /// tooltip `0x00780A90` looks up with (`0x007B5B30`); `0x00780110`
     /// clears it.
     locales: std::collections::HashMap<String, i32>,
+    /// VERA: the game room members' ping and busy state, keyed by the
+    /// ASCII-lowered name, from a lobby that sends them
+    /// (docs/en/lobby-protocol.md "Member fields and live updates").
+    room_member_states: std::collections::HashMap<String, RoomMemberState>,
     /// The custom lobby runner; kept hidden while C2/C9 run over it.
     lobby: Option<Box<lobby::WolLobby>>,
     /// A chat lobby was joined earlier in this visit: the picker passes
@@ -461,6 +481,40 @@ pub fn wide_pages(wol: Option<&WolVisit>) -> bool {
 }
 
 impl WolVisit {
+    pub(crate) fn shows_roster_country_flags(&self) -> bool {
+        self.roster_country_flags || self.provider == WolProvider::TestService
+    }
+
+    pub(crate) fn roster_country_flag(&self, name: &str) -> Option<&'static str> {
+        if !self.shows_roster_country_flags() {
+            return None;
+        }
+        crate::ui::wol_lobby::country_flags::for_locale(
+            *self.locales.get(&name.to_ascii_lowercase())?,
+        )
+    }
+
+    /// The WOL locale of `name` while the roster shows country flags, for
+    /// the room's flag and its country name.
+    pub(crate) fn roster_locale(&self, name: &str) -> Option<i32> {
+        if !self.shows_roster_country_flags() {
+            return None;
+        }
+        self.locales.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// In a match with a WOLAPI object: the service can page players
+    /// outside the match, as VERA's chat box does with its PMs.
+    pub fn pages_in_match(&self) -> bool {
+        self.api && self.in_game
+    }
+
+    /// In a match of a lobby that offers `chat_box`: the in-match chat box
+    /// is on whatever the player's own setting.
+    pub fn chat_box_in_match(&self) -> bool {
+        self.lobby_chat_box && self.in_game
+    }
+
     fn open(saved_shuffle: bool) -> Self {
         Self {
             saved_shuffle,
@@ -477,6 +531,7 @@ impl WolVisit {
             legacy_ui: false,
             wide_menus: false,
             live_service: None,
+            roster_country_flags: false,
             requests: Vec::new(),
             account_attempt: 0,
             credentials: Vec::new(),
@@ -491,12 +546,16 @@ impl WolVisit {
             lobby_campaign_rooms: false,
             lobby_official_rulesets: false,
             lobby_auto_ready_option: false,
+            room_policy_limits: None,
+            room_policy: None,
+            lobby_chat_box: false,
             lobby_start_prompt: false,
             connected: false,
             disconnected: false,
             relogin: None,
             locate_name: None,
             locales: Default::default(),
+            room_member_states: Default::default(),
             lobby: None,
             lobby_joined_before: false,
             squad_id: 0,
@@ -579,6 +638,39 @@ impl WolVisit {
     }
 
     /// The custom lobby runner while the visit has one.
+    /// The lobby's round trip to the room member `name`, for the roster's ping
+    /// bars; `None` when the lobby sends none.
+    pub(crate) fn roster_ping(&self, name: &str) -> Option<u16> {
+        self.room_member_states
+            .get(&name.to_ascii_lowercase())?
+            .ping_ms
+    }
+
+    /// What keeps the room member `name` away from the room, for the roster's
+    /// hourglass; `None` when the lobby sends nothing.
+    pub(crate) fn roster_busy(&self, name: &str) -> Option<crate::ui::multiplayer_setup::RoomBusy> {
+        self.room_member_states
+            .get(&name.to_ascii_lowercase())?
+            .busy
+    }
+
+    /// Takes the lobby's room member states: a whole roster with `replace`,
+    /// else changes to the members named. A ping-only one keeps the state.
+    pub(crate) fn set_room_member_states(&mut self, states: Vec<RoomMemberState>, replace: bool) {
+        if replace {
+            self.room_member_states.clear();
+        }
+        for state in states {
+            let key = state.name.to_ascii_lowercase();
+            match self.room_member_states.get_mut(&key) {
+                Some(known) if state.ping_only => known.ping_ms = state.ping_ms,
+                _ => {
+                    self.room_member_states.insert(key, state);
+                }
+            }
+        }
+    }
+
     pub fn lobby(&self) -> Option<&lobby::WolLobby> {
         self.lobby.as_deref()
     }
@@ -633,6 +725,7 @@ impl WolVisit {
     }
 
     pub fn set_live_service(&mut self, service: live_service::LiveService) {
+        self.roster_country_flags = service.shows_roster_country_flags();
         self.live_service = Some(service);
     }
 
@@ -678,6 +771,15 @@ impl WolVisit {
 
     pub fn set_lobby_campaign_rooms(&mut self, value: bool) {
         self.lobby_campaign_rooms = value;
+    }
+
+    /// The current game room's policy as the lobby last sent it. A lobby
+    /// without `room_policy` sends none, and the room keeps the old ways.
+    pub fn set_room_policy(
+        &mut self,
+        policy: Option<crate::app::match_protocol::room_policy::RoomPolicy>,
+    ) {
+        self.room_policy = self.room_policy_limits.as_ref().and(policy);
     }
 
     pub fn take_problem_line(&mut self) -> Option<String> {
@@ -828,6 +930,25 @@ impl WolVisit {
     pub fn lobby_watches(&self) -> Option<bool> {
         self.lobby_watches
     }
+}
+
+/// VERA: the online lobby's room policy limits, when it offers the feature.
+pub fn room_policy_limits(
+    wol: Option<&WolVisit>,
+) -> Option<&crate::app::match_protocol::room_policy::RoomPolicyLimits> {
+    wol?.room_policy_limits.as_ref()
+}
+
+/// VERA: the current online room's policy, or the old ways
+/// ([`RoomPolicy::LEGACY`](crate::app::match_protocol::room_policy::RoomPolicy::LEGACY))
+/// from a lobby without the feature.
+pub fn room_policy(wol: Option<&WolVisit>) -> crate::app::match_protocol::room_policy::RoomPolicy {
+    wol.and_then(|visit| visit.room_policy).unwrap_or_default()
+}
+
+/// VERA: whether the current online room has a policy from the lobby.
+pub fn has_room_policy(wol: Option<&WolVisit>) -> bool {
+    wol.is_some_and(|visit| visit.room_policy.is_some())
 }
 
 /// VERA: whether the online lobby takes the host's Auto-ready in a room's

@@ -1030,13 +1030,25 @@ pub fn view(
                 badge: human
                     .filter(|_| dialog.modern && dialog.wol())
                     .and_then(|(_, human)| player_badge(ctx.wol_lobby_globals, &human.name)),
-                // The server sends these with the member list; until it
-                // does, the room shows no hourglass, grey ping bars and no
-                // country flag.
-                busy: None,
+                // From a lobby that sends them with the member list
+                // (docs/en/lobby-protocol.md "Member fields and live
+                // updates"); otherwise no hourglass and grey ping bars.
+                busy: human.and_then(|(_, human)| {
+                    ctx.wol
+                        .as_ref()
+                        .and_then(|wol| wol.roster_busy(&human.name))
+                }),
                 ai: ai.is_some(),
-                ping_ms: None,
-                locale: None,
+                ping_ms: human.and_then(|(_, human)| {
+                    ctx.wol
+                        .as_ref()
+                        .and_then(|wol| wol.roster_ping(&human.name))
+                }),
+                locale: human.and_then(|(_, human)| {
+                    ctx.wol
+                        .as_ref()
+                        .and_then(|wol| wol.roster_locale(&human.name))
+                }),
                 local: is_local,
             });
         }
@@ -1169,7 +1181,10 @@ pub fn view(
         roster_scroll: listing.roster_scroll,
         pages: listing.pages,
         places: listing.places,
-        country_flags: false,
+        country_flags: dialog.wol()
+            && ctx
+                .wol
+                .is_some_and(|wol| wol.shows_roster_country_flags()),
         dialog,
         locked: protocol.locked,
         // C2's lockout (0x78F85E..0x78F907, 0x79132A..0x7913D1): Short Game
@@ -1207,6 +1222,9 @@ pub fn view(
         auto_ready: crate::ui::multiplayer_setup::AutoReadyView {
             checked: super::room_policy(ctx.wol, ctx.protocol, dialog).ready_mode.automatic(),
             switchable: super::ready_policy::auto_ready_switchable(ctx.wol, ctx.protocol, dialog),
+            locked: dialog.wol()
+                && crate::app::shell_wol::has_room_policy(ctx.wol)
+                && crate::app::shell_wol::room_policy(ctx.wol).ready_mode_locked,
         },
         ready_toggle: super::ready_policy::ready_toggle(ctx.wol, ctx.protocol, dialog),
         ready_star: super::ready_policy::ready_toggle(ctx.wol, ctx.protocol, dialog)

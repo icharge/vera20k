@@ -81,12 +81,31 @@ fn a_stale_or_repeated_watch_grant_preserves_the_current_watch() {
 fn only_an_unranked_room_sends_ranked() {
     let channel = crate::ui::wol_lobby::WolChannel::default();
     assert_eq!(
-        create_payload(channel.clone(), "k".into(), true).get("ranked"),
+        create_payload(channel.clone(), "k".into(), true, None).get("ranked"),
         None
     );
     assert_eq!(
-        create_payload(channel, "k".into(), false)["ranked"],
+        create_payload(channel, "k".into(), false, None)["ranked"],
         json!(false)
+    );
+}
+
+/// Only a host that switched Auto-ready, on a lobby with room policy, asks
+/// for its room's ready mode; any other create carries no policy.
+#[test]
+fn a_created_room_asks_for_the_hosts_auto_ready() {
+    let channel = crate::ui::wol_lobby::WolChannel::default();
+    assert_eq!(
+        create_payload(channel.clone(), "k".into(), false, None).get("policy"),
+        None
+    );
+    assert_eq!(
+        create_payload(channel.clone(), "k".into(), false, Some(false))["policy"],
+        json!({"ready_mode": "manual"})
+    );
+    assert_eq!(
+        create_payload(channel, "k".into(), false, Some(true))["policy"],
+        json!({"ready_mode": "auto"})
     );
 }
 

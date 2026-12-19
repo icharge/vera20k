@@ -73,6 +73,9 @@ fn apply_chat_effects(state: &mut AppState, effects: ChatEffects) {
         &mut state.audio.sfx_player,
         effects.sounds,
     );
+    for (to, text) in effects.pages {
+        crate::app::shell_wol::page::send_in_match_page(state.frontend.wol.as_mut(), &to, &text);
+    }
     if effects.cancel_skirmish_spawn {
         let rules_source = crate::app::shell_rules::RulesSource::of(
             state.frontend.chrome.shell_route(),
@@ -688,6 +691,7 @@ pub(crate) fn chat_receive_packet(
     name: &str,
     color: i32,
     text: &str,
+    scope: crate::net::lan_messages::ingame::ChatScope,
 ) {
     let units = {
         let mut ctx = match_state.message_ctx(
@@ -699,7 +703,7 @@ pub(crate) fn chat_receive_packet(
             shell_rules,
             settings,
         );
-        chat::receive_packet(&mut ctx, sounds, name, color, text)
+        chat::receive_packet(&mut ctx, sounds, name, color, text, scope)
     };
     crate::app::shell_wol::translation::received(
         frontend.wol.as_mut(),
@@ -2209,6 +2213,14 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
             button,
             pressed,
         );
+    if !handled_left_sw
+        && pressed
+        && !state.platform.capture.map_picture()
+        && !state.platform.capture.running()
+        && handle_chat_box_pointer(state, button)
+    {
+        return;
+    }
     if !handled_left_sw {
         match chrome_mouse_button(
             &mut state.platform,
@@ -2239,23 +2251,32 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
                     && !state.platform.capture.running()
                     && state.match_state.input.captured_cursor().is_none()
                     && !state.match_state.input.minimap_press_active()
-                    && state.settings.effective_left_sw_bar()
-                    && state
+                    && (state
                         .match_state
-                        .match_presentation
-                        .sidebar()
-                        .projection()
-                        .view()
+                        .messages
+                        .chat_box()
+                        .hit(
+                            state.match_state.input.cursor_x() as i32,
+                            state.match_state.input.cursor_y() as i32,
+                        )
                         .is_some()
-                    && state
-                        .match_state
-                        .match_presentation
-                        .sidebar_mut()
-                        .left_sw_bar_mut()
-                        .contains_point(
-                            state.match_state.input.cursor_x(),
-                            state.match_state.input.cursor_y(),
-                        );
+                        || (state.settings.effective_left_sw_bar()
+                            && state
+                                .match_state
+                                .match_presentation
+                                .sidebar()
+                                .projection()
+                                .view()
+                                .is_some()
+                            && state
+                                .match_state
+                                .match_presentation
+                                .sidebar_mut()
+                                .left_sw_bar_mut()
+                                .contains_point(
+                                    state.match_state.input.cursor_x(),
+                                    state.match_state.input.cursor_y(),
+                                )));
                 if swallow_overlay_release {
                     return;
                 }
@@ -2364,6 +2385,21 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
 /// held minimap motion); the move is swallowed so it can't start a selection
 /// drag. Otherwise this updates the unit-selection drag rectangle.
 pub(crate) fn handle_cursor_moved_in_game(state: &mut AppState) {
+    if state.match_state.messages.chat_box_on() {
+        // VERA's chat box opens while the game's cursor is over it.
+        let x = state.match_state.input.cursor_x() as i32;
+        let y = state.match_state.input.cursor_y() as i32;
+        let now_ms = state
+            .match_state
+            .match_diagnostics
+            .presentation_now_ms(&state.diag, &state.match_state.sim_runtime);
+        let over = state.match_state.messages.chat_box().hit(x, y).is_some();
+        state
+            .match_state
+            .messages
+            .chat_box_mut()
+            .set_hovered(over, now_ms);
+    }
     // Cursor motion reads the live world for hover, action and preview
     // queries; keep any off-map lookups off the simulation's shared fallback cell.
     let _input = state.process_assets.shared_cell_dummy.detach();
@@ -2863,6 +2899,68 @@ pub(crate) fn begin_replay_observer_view(
     ) {
         apply_watch_view_switched(platform, match_state, sfx_player, switched);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+/// The experimental chat box's share of a mouse press: true when the box
+/// took it. Over the idle box only the input bar takes clicks; the rest of
+/// it lets them through to the battlefield. Releases go on to the chrome,
+/// which swallows those over the box with the other overlays'.
+fn handle_chat_box_pointer(state: &mut AppState, button: MouseButton) -> bool {
+    if !state.match_state.messages.chat_box_on() {
+        return false;
+    }
+    let x = state.match_state.input.cursor_x() as i32;
+    let y = state.match_state.input.cursor_y() as i32;
+    let Some(hit) = state.match_state.messages.chat_box().hit(x, y) else {
+        return false;
+    };
+    if button != MouseButton::Left {
+        return true;
+    }
+    let rules_source = crate::app::shell_rules::RulesSource::of(
+        state.frontend.chrome.shell_route(),
+        state.frontend.chrome.screen(),
+    );
+    let session_mode = state.match_state.session_mode();
+    let scroll_text = state
+        .frontend
+        .multiplayer_shell_runtime
+        .scroll_text(session_mode);
+    let mut effects = ChatEffects::default();
+    {
+        let match_state = &mut state.match_state;
+        let rules = crate::app::shell_rules::active_rules(
+            rules_source,
+            &state.shell_rules,
+            match_state.sim_runtime.rules(),
+        );
+        let parts = match_state.match_presentation.selection_parts_mut();
+        let mut ctx = crate::app::input::messages::MessageCtx::from_parts(
+            &state.platform,
+            &state.renderer,
+            &state.diag,
+            state.frontend.chrome.screen(),
+            scroll_text,
+            parts.sidebar_layout_spec,
+            &match_state.match_diagnostics,
+            &match_state.sim_runtime,
+            parts.house_color_map,
+            rules,
+            &mut match_state.messages,
+            &state.settings,
+        );
+        chat::box_pointer(
+            &mut ctx,
+            &match_state.session,
+            &state.strings,
+            session_mode,
+            hit,
+            &mut effects,
+        );
+    }
+    apply_chat_effects(state, effects);
+    true
 }
 
 #[cfg(all(test, tests_app_input_d_z))]

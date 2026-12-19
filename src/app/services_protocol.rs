@@ -236,6 +236,17 @@ impl std::fmt::Debug for WolServiceRequest {
     }
 }
 
+/// A game room member's ping and busy state, from the lobby's optional member
+/// fields (docs/en/lobby-protocol.md "Member fields and live updates").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomMemberState {
+    pub name: String,
+    pub ping_ms: Option<u16>,
+    pub busy: Option<crate::ui::multiplayer_setup::RoomBusy>,
+    /// A ping refresh: only `ping_ms` changes.
+    pub ping_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WolServiceEvent {
     Api(WolApiStatus),
@@ -309,6 +320,12 @@ pub enum WolServiceEvent {
     HighScores(Result<Vec<WolHighScoreRecord>, u32>),
     Buddies(Result<Vec<String>, u32>),
     UserLocales(Result<Vec<(String, i32)>, u32>),
+    /// The room's members' ping and busy state. `replace` drops every state
+    /// not listed (a new roster, or none after leaving the room).
+    RoomMemberStates {
+        states: Vec<RoomMemberState>,
+        replace: bool,
+    },
     LocaleCount(i32),
     Kicked {
         channel: WolChannel,

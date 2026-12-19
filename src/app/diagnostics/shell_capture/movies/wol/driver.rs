@@ -269,6 +269,8 @@ impl WolCapture {
                                     campaign_rooms: false,
                                     official_rulesets: false,
                                     auto_ready_option: false,
+                                    room_policy: None,
+                                    chat_box: false,
                                     start_prompt: false,
                                 })),
                             );
@@ -560,6 +562,8 @@ impl WolCapture {
                             campaign_rooms: false,
                             official_rulesets: false,
                             auto_ready_option: false,
+                            room_policy: None,
+                            chat_box: false,
                             start_prompt: false,
                         })),
                     );

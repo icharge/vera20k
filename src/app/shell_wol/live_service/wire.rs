@@ -37,6 +37,10 @@ pub struct Channel {
     /// sends it.
     #[serde(default, skip_serializing)]
     pub id: String,
+    /// VERA: the room's short room policy, `{ready_mode}`, from a lobby that
+    /// offers it; read leniently, never sent.
+    #[serde(default, skip_serializing)]
+    pub policy: Option<serde_json::Value>,
     #[serde(default, skip_serializing)]
     pub other_version: bool,
     #[serde(default, skip_serializing)]
@@ -90,6 +94,7 @@ impl From<WolChannel> for Channel {
             ex_info: channel.ex_info,
             summary: None,
             id: channel.id,
+            policy: None,
             other_version: false,
             version: None,
         }
@@ -110,6 +115,10 @@ impl From<Channel> for WolChannel {
             ex_info: channel.ex_info,
             summary: channel.summary,
             id: channel.id,
+            auto_ready: crate::app::match_protocol::room_policy::listed_ready_mode(
+                channel.policy.as_ref(),
+            )
+            .map(crate::app::match_protocol::room_policy::ReadyMode::automatic),
             other_version: channel.other_version,
             version: channel.version,
         }
@@ -128,9 +137,36 @@ pub struct Member {
     pub clan_name: String,
     #[serde(default)]
     pub clan_tag: String,
+    /// `InMatch`, `ScoreScreen`, `Joining` or `MapDownload` from a lobby that
+    /// lists `room_member_fields` (docs/en/lobby-protocol.md "Member fields and
+    /// live updates"); absent when the player is in the room.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// The lobby's own round trip to the player, absent until measured.
+    #[serde(default)]
+    pub ping_ms: Option<u32>,
 }
 
 impl Member {
+    /// The room's ping and busy state for this member. An unknown status
+    /// shows as none.
+    pub fn room_state(&self, ping_only: bool) -> crate::app::services_protocol::RoomMemberState {
+        use crate::ui::multiplayer_setup::RoomBusy;
+        let busy = match self.status.as_deref() {
+            Some("InMatch") => Some(RoomBusy::InMatch),
+            Some("ScoreScreen") => Some(RoomBusy::ScoreScreen),
+            Some("Joining") => Some(RoomBusy::Joining),
+            Some("MapDownload") => Some(RoomBusy::MapDownload),
+            _ => None,
+        };
+        crate::app::services_protocol::RoomMemberState {
+            name: self.name.clone(),
+            ping_ms: self.ping_ms.map(|ms| u16::try_from(ms).unwrap_or(u16::MAX)),
+            busy,
+            ping_only,
+        }
+    }
+
     pub fn into_member(self, local: &str) -> WolMember {
         let flags = (self.flags & !32768)
             | if self.name.eq_ignore_ascii_case(local) {
@@ -176,7 +212,8 @@ pub struct Options {
     pub watching: Option<String>,
     /// The host's Auto-ready (docs/en/lobby-protocol.md "Auto-ready"):
     /// `false` while each guest accepts by hand, sent only then and only to
-    /// a lobby that lists `auto_ready_option`. Missing is on.
+    /// a lobby that lists `auto_ready_option` and has no room policy.
+    /// Missing is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_ready: Option<bool>,
 }
@@ -267,6 +304,10 @@ pub struct Session {
     /// (docs/en/lobby-protocol.md "Visiting the lobby").
     #[serde(default)]
     pub features: Vec<String>,
+    /// With `room_policy` in `features`: what a host may set
+    /// (docs/en/lobby-protocol.md "Room policy"), read leniently.
+    #[serde(default)]
+    pub room_policy_limits: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]

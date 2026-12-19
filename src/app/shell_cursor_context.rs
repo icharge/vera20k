@@ -21,7 +21,8 @@ use crate::app::shell_wol::WolPage;
 use crate::app::state::PlatformState;
 
 /// The fitted shell sets the cursor scale. VERA's visible online lobby and
-/// rooms use a compact cursor. In-game shell cursors follow the match zoom.
+/// rooms use [`ONLINE_CURSOR_SCALE`] of it. In-game shell cursors follow the
+/// match zoom.
 pub(crate) fn menu_cursor_scale<R>(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -78,15 +79,19 @@ pub(crate) fn menu_cursor_scale<R>(
             match_state.session_mode(),
         );
         if dialog.wol() && dialog.modern {
-            return fitted * 0.5;
+            return fitted * ONLINE_CURSOR_SCALE;
         }
     }
     fitted
 }
 
+/// YuriNET: the online lobby and rooms keep the full shell cursor. Upstream
+/// halves it there (#4998), which players found too small to see.
+const ONLINE_CURSOR_SCALE: f32 = 1.0;
+
 fn wol_lobby_cursor_scale(fitted: f32, page: &WolPage, visible: bool, dialog: bool) -> f32 {
     if matches!(page, WolPage::Lobby) && visible && !dialog {
-        fitted * 0.5
+        fitted * ONLINE_CURSOR_SCALE
     } else {
         fitted
     }
@@ -142,7 +147,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_visible_online_lobby_uses_the_compact_cursor() {
+    fn the_online_lobby_keeps_the_full_shell_cursor() {
         use crate::app::shell_wol::options::WolOptionsPage;
 
         let options = WolPage::Options(Box::new(WolOptionsPage {
@@ -153,7 +158,7 @@ mod tests {
             shown: Default::default(),
             sound: Some(([0; 3], true)),
         }));
-        for (size, full, compact) in [((800, 600), 1.0, 0.5), ((1200, 900), 1.5, 0.75)] {
+        for (size, full, compact) in [((800, 600), 1.0, 1.0), ((1200, 900), 1.5, 1.5)] {
             let fitted = shell_scale_for_screen(size).factor();
             assert_eq!(
                 wol_lobby_cursor_scale(fitted, &WolPage::Lobby, true, false),

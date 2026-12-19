@@ -50,9 +50,10 @@ pub const SEAT_MENU: u16 = 0x7F0F;
 /// room holds, spectators too.
 pub const ROOM_SIZE: u16 = 0x7F10;
 /// VERA-only, the host's, in the team bar: Auto-ready, whether the room's
-/// guests accept by themselves (docs/en/lobby-protocol.md "Auto-ready").
-/// Checked and greyed in an online room whose lobby cannot carry it: then
-/// every guest accepts by itself, as before.
+/// guests accept by themselves (docs/en/lobby-protocol.md "Room policy" and
+/// "Auto-ready"). Greyed while the online lobby fixes it, or offers neither
+/// room policy nor `auto_ready_option`: then every guest accepts by itself,
+/// as before.
 pub const AUTO_READY: u16 = 0x7F1E;
 /// VERA-only: over the local guest's own ready star, in a room whose guests
 /// do not accept by themselves; a click accepts or takes the ready back.
@@ -984,6 +985,8 @@ pub struct AutoReadyView {
     pub checked: bool,
     /// The host may switch it.
     pub switchable: bool,
+    /// The online lobby fixed it for this kind of room.
+    pub locked: bool,
 }
 
 /// VERA's guest Accept as it reads: `GUI:Accept`, or Ready (pressed) once
@@ -1016,7 +1019,7 @@ pub enum RoomBusy {
     Joining,
     /// Getting the room's map.
     MapDownload,
-    /// Playing another match.
+    /// Still playing the room's match.
     InMatch,
 }
 impl RoomBusy {
@@ -1480,6 +1483,10 @@ pub struct MultiplayerSetupState {
     /// VERA: when the host's Start began its countdown; the match starts
     /// when it runs out, and another Start press cancels it.
     start_countdown: Option<Instant>,
+    /// How long the countdown runs: [`START_COUNTDOWN_SECS`], or the online
+    /// lobby's `start_due` seconds for the start it asks for
+    /// ([`Self::set_countdown_secs`]).
+    countdown_secs: u64,
     /// The last second of the countdown the chat already counted down.
     countdown_announced: Option<u64>,
     /// The room's painted nodes, found when its page was built.
@@ -1505,6 +1512,7 @@ impl Default for MultiplayerSetupState {
             map_offer: None,
             briefings_checked: Vec::new(),
             start_countdown: None,
+            countdown_secs: START_COUNTDOWN_SECS,
             countdown_announced: None,
             room_nodes: std::cell::Cell::default(),
         }
@@ -1548,11 +1556,23 @@ impl MultiplayerSetupState {
     /// whether it is running now.
     pub fn toggle_start_countdown(&mut self, now: Instant) -> bool {
         self.start_countdown = match self.start_countdown {
-            Some(_) => None,
+            Some(_) => {
+                self.countdown_secs = START_COUNTDOWN_SECS;
+                None
+            }
             None => Some(now),
         };
         self.countdown_announced = None;
         self.start_countdown.is_some()
+    }
+
+    /// The next countdown's length, for a start the online lobby says is due
+    /// (at least a second, so the room still counts it); the countdown after
+    /// it runs [`START_COUNTDOWN_SECS`] again.
+    pub fn set_countdown_secs(&mut self, secs: u64) {
+        if self.start_countdown.is_none() {
+            self.countdown_secs = secs.max(1);
+        }
     }
 
     /// Whether the start countdown is running.
@@ -1575,7 +1595,7 @@ impl MultiplayerSetupState {
     pub fn start_countdown_left(&self, now: Instant) -> Option<u64> {
         let started = self.start_countdown?;
         let elapsed = now.saturating_duration_since(started).as_millis() as u64;
-        Some(START_COUNTDOWN_SECS.saturating_sub(elapsed / 1000))
+        Some(self.countdown_secs.saturating_sub(elapsed / 1000))
     }
 
     /// Ends a countdown that has run out, and says so: the caller starts
@@ -1585,9 +1605,10 @@ impl MultiplayerSetupState {
             return (false, None);
         };
         let elapsed = now.saturating_duration_since(started);
-        let total = crate::util::time::Duration::from_secs(START_COUNTDOWN_SECS);
+        let total = crate::util::time::Duration::from_secs(self.countdown_secs);
         if elapsed >= total {
             self.start_countdown = None;
+            self.countdown_secs = START_COUNTDOWN_SECS;
             return (true, None);
         }
         let next_second = crate::util::time::Duration::from_millis(1000 - (elapsed.as_millis() % 1000) as u64);
@@ -1639,7 +1660,7 @@ impl MultiplayerSetupState {
         if self.game_options || self.map_offer.is_some() || lines == 0.0 {
             return false;
         }
-        // Three places a notch of fractional lines, at least one, at most 30.
+        // A notch's rows, at least one, at most 30.
         let step = crate::ui::shell::page::wheel_rows(lines);
         if crate::ui::shell::page::wheel_popup(gui, lines, x, y, now) {
             return true;
@@ -3623,8 +3644,12 @@ pub fn action(view: &SetupView, page: RoomBox, event: PageEvent) -> Option<Setup
 }
 
 /// The room's status help for `control` as it stands: [`tooltip_key`], but
-/// VERA's guest Accept says whether it is the player's to press.
+/// a host's Auto-ready the lobby fixed says so, and VERA's guest Accept says
+/// whether it is the player's to press.
 pub fn room_help_key(view: &SetupView, control: u16) -> Option<String> {
+    if control == AUTO_READY && view.auto_ready.locked {
+        return Some("VERA:AutoReadyLocked".into());
+    }
     if control == ACCEPT && view.dialog.modern && !view.dialog.host {
         return Some(
             if view.ready_toggle {

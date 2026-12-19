@@ -267,7 +267,10 @@ fn sign_in(
             campaign_rooms,
             official_rulesets,
             auto_ready_option,
+            room_policy,
+            chat_box,
             start_prompt,
+            room_member_fields,
         } if attempt == service.auth_attempt()
             && frontend
                 .wol
@@ -289,6 +292,7 @@ fn sign_in(
                 remember_online_name(game_config, settings, &nickname);
             }
             service.set_player_id(player_id);
+            service.set_room_member_fields(room_member_fields);
             frontend.wol_account.set_nickname(nickname);
             // The operator's welcome is the only one: the game has none of its own.
             let motd = motd
@@ -300,6 +304,8 @@ fn sign_in(
                 campaign_rooms,
                 official_rulesets,
                 auto_ready_option,
+                room_policy,
+                chat_box,
                 start_prompt,
             })))]
         }
@@ -692,6 +698,15 @@ fn room(
             // A refused ladder lookup leaves the tables as they were; the
             // high-score sink only logs a failure (`0x007A3B30`).
             "ladder" => Vec::new(),
+            // VERA: the host's Auto-ready switch refused. The lobbies word it
+            // differently (YuriNET 403 `not_owner`, 409 `already_started`; VERA's
+            // 403 `forbidden`, 409 `match_active`, 400 `unknown_operation` or
+            // `invalid_request`), but the room's policy simply stays as the
+            // lobby last sent it, so the switch shows that without a notice.
+            "room_policy" => {
+                log::info!("Online room policy change refused: {failure:?}");
+                Vec::new()
+            }
             // The match ended for its players: the watcher plays on to the
             // end of the stream with the grant it holds, which outlasts the
             // delay (docs/en/lobby-protocol.md "Watching").
@@ -700,6 +715,9 @@ fn room(
                 Vec::new()
             }
             "renew_watch" | "unwatch" | "kick_watcher" | "unban_watcher" => Vec::new(),
+            // Only the other members' hourglass depends on it
+            // (docs/en/lobby-protocol.md "Member fields and live updates").
+            "member_state" => Vec::new(),
             "watch_chat" => watch_chat_failure_notice(failure)
                 .map(|key| {
                     vec![Effect::Events(super::events::Step::WatcherLine {

@@ -1475,6 +1475,7 @@ pub(super) fn accept(
     session.set_network_player_ready(index, true)?;
     if let Some(protocol) = protocol.as_mut() {
         protocol.start_requested = false;
+        protocol.ready.accepted();
     }
     queue(protocol, NetworkSetupRequest::Ready(true));
     Ok(())
