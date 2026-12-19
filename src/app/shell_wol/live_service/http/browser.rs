@@ -107,16 +107,21 @@ impl Client {
             )
         };
         let mut settled = JsFuture::from(send(&self.running_mod)).await;
-        if settled.is_err()
-            && sign_in
+        if sign_in
             && !self.running_mod.is_empty()
+            && settled.as_ref().is_err_and(refused_unanswered)
             && !self.stopping.load(Ordering::Acquire)
+            && self.lobby_answers().await
         {
             // A gateway older than Vera-Mod refuses the header in the
-            // browser's preflight, before any lobby sees the sign-in, and the
-            // fetch fails with no answer. Signing in once more without it
-            // keeps a modded browser game online, as one running no mod
-            // (docs/en/lobby-protocol.md "Mod rooms").
+            // browser's preflight, before any lobby sees the sign-in: the
+            // fetch fails at once with no answer while the lobby still answers
+            // a plain request. Signing in once more without it keeps a modded
+            // browser game online, as one running no mod, whose start a room
+            // still refuses when the mod changes its rules
+            // (docs/en/lobby-protocol.md "Mod rooms"). A timeout, or a lobby
+            // that answers nothing, is a failed sign-in as before.
+            log::warn!("The lobby gateway refused Vera-Mod; signing in without naming the mod");
             settled = JsFuture::from(send("")).await;
         }
         let (status, body) = answer(settled)?;
@@ -127,6 +132,34 @@ impl Client {
             return Err(RequestFailure::answer(path, status, body.as_bytes()));
         }
         serde_json::from_str(&body).map_err(|_| RequestFailure::Status(0))
+    }
+}
+
+/// Whether a lobby fetch failed before any answer for a reason other than
+/// its own time limit or a cancel: the browser throws a `TypeError` for a
+/// refused preflight (and for a lost network, which [`Client::lobby_answers`]
+/// then tells apart).
+fn refused_unanswered(error: &JsValue) -> bool {
+    js_sys::Reflect::get(error, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|name| name.as_string())
+        .is_some_and(|name| name == "TypeError")
+}
+
+impl Client {
+    /// Whether the lobby answers a plain request, one the browser sends with
+    /// no preflight, with any status.
+    async fn lobby_answers(&self) -> bool {
+        reply(fetch(
+            self.browser,
+            crate::app::services_protocol::STATS_PATH,
+            None,
+            None,
+            crate::app::services_protocol::MAX_STATS_BYTES,
+            None,
+        ))
+        .await
+        .is_ok()
     }
 }
 
