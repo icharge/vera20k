@@ -271,6 +271,7 @@ fn sign_in(
             chat_box,
             start_prompt,
             room_member_fields,
+            mod_code,
         } if attempt == service.auth_attempt()
             && frontend
                 .wol
@@ -307,6 +308,7 @@ fn sign_in(
                 room_policy,
                 chat_box,
                 start_prompt,
+                mod_code,
             })))]
         }
         http::Response::LoginFailed { attempt, code } if attempt == service.auth_attempt() => {
@@ -564,11 +566,15 @@ fn room(
             id,
             operation,
             failure,
+            message,
         } => match operation {
             "join" | "create" => {
                 if !lobby::online_request_pending(frontend.wol.as_ref(), id) {
                     return Vec::new();
                 }
+                // The box that follows says why, in the lobby's words when
+                // it gave them (a room's mod, `mod_needed`).
+                lobby::set_join_refusal(frontend.wol.as_mut(), message);
                 if let Some(switch) = service.switching_room_mut()
                     && switch.request_id == id
                     && failure == http::CommandFailure::Retryable

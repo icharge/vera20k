@@ -28,7 +28,7 @@ export const LIMITS = Object.freeze({
 // vera-gateway-key and vera-client-address, come only from this gateway.
 const FORWARDED_HEADERS = Object.freeze(['authorization', 'content-type', 'vera-version',
   'vera-build', 'vera-relay-federation', 'vera-quick-match', 'vera-host-handover', 'vera-watch-ai',
-  'vera-all-games', 'vera-password-watch', 'vera-language', 'vera-changes']);
+  'vera-all-games', 'vera-password-watch', 'vera-language', 'vera-changes', 'vera-mod']);
 
 // Normalize a browser request path before matching and forwarding it upstream:
 // reject malformed %-escapes, encoded separators/NUL, backslashes, and empty

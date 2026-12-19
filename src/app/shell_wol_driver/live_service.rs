@@ -411,7 +411,15 @@ pub(crate) fn poll(state: &mut AppState) -> Option<Instant> {
             .map(|visit| visit.take_service_requests())
             .unwrap_or_default();
         for request in requests {
-            if (service.admission_blocked() || relay_pending) && admits_visit(&request) {
+            // The sign-in names the mod by its files' code: while a thread
+            // still reads those files, the sign-in waits here rather than
+            // reading them on the thread that draws, which a mod of many
+            // gigabytes would stall (docs/en/lobby-protocol.md "Mod rooms").
+            let reading_mod = matches!(request, WolServiceRequest::Connect { .. })
+                && state.process_assets.mod_files_pending();
+            if reading_mod
+                || ((service.admission_blocked() || relay_pending) && admits_visit(&request))
+            {
                 // Keep the existing UI request queued until acknowledged
                 // cleanup has drained old room events. Never bind a new attempt
                 // while an old success could still arrive.

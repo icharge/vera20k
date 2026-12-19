@@ -374,8 +374,8 @@ pub(super) enum JoinErrorReply {
 /// five minutes: 0x80040072 with the HRESULT customer bit, so it shows the
 /// join ban's text without the channel ban's exit from the lobby.
 pub use crate::app::services_protocol::{
-    KEPT_OUT_JOIN_ERROR, ROOM_NAME_TAKEN, WATCH_BANNED, WATCH_KICKED, WATCH_MATCH_ACTIVE,
-    WATCH_UNKNOWN_MATCH, WATCHERS_FULL,
+    KEPT_OUT_JOIN_ERROR, MOD_NEEDED, ROOM_NAME_TAKEN, WATCH_BANNED, WATCH_KICKED,
+    WATCH_MATCH_ACTIVE, WATCH_UNKNOWN_MATCH, WATCHERS_FULL,
 };
 const ROOM_NAME_TAKEN_TEXT: &str = "VERA:RoomNameTaken";
 /// The modern list's tag of a match to watch.
@@ -403,8 +403,20 @@ pub(super) fn join_error_reply(code: u32, pending: bool) -> JoinErrorReply {
         0x8004_006E => reply("TXT_CHANNEL_FULL", !pending, false, false),
         0x8004_0072 => reply("TXT_JOINBAN", true, false, true),
         KEPT_OUT_JOIN_ERROR => reply("TXT_JOINBAN", false, false, false),
+        // VERA: the room plays a mod this game does not run. The box keeps
+        // the player in the lobby and the room in the list; its text is the
+        // lobby's ([`mod_needed_text`]).
+        MOD_NEEDED => reply("TXT_CHANNEL_FULL", false, false, false),
         _ => JoinErrorReply::Chat,
     }
+}
+
+/// VERA: what a join refused for the room's mod says: the lobby's words
+/// (`set_join_refusal`), else VERA's own.
+pub(super) fn mod_needed_text(refusal: Option<String>) -> String {
+    refusal
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| crate::i18n::tr("VERA:RoomNeedsAMod"))
 }
 
 fn join_error(
@@ -413,6 +425,7 @@ fn join_error(
     effects: &mut WolEffects,
     code: u32,
 ) {
+    let refusal = lobby_mut(owners.wol.as_mut()).and_then(|lobby| lobby.join_refusal.take());
     let pending = lobby(owners.wol.as_ref()).is_some_and(|lobby| lobby.pending.is_some());
     let reply = join_error_reply(code, pending);
     if quick_match_runner(owners.wol.as_ref())
@@ -422,8 +435,13 @@ fn join_error(
         } = reply
     {
         // 0x7A5961..0x7A5D2A: modes 1-3 print these as lines (colour -1)
-        // instead of the boxes; every failure sets event 5.
-        let text = rt.strings.text(key);
+        // instead of the boxes; every failure sets event 5. VERA: a mod
+        // room's refusal prints the lobby's words.
+        let text = if code == MOD_NEEDED {
+            mod_needed_text(refusal)
+        } else {
+            rt.strings.text(key)
+        };
         message_line(
             &mut owners.chat_targets(),
             rt.dialogs,
@@ -463,6 +481,9 @@ fn join_error(
                 false,
                 BoxThen::JoinFailed { close },
             );
+            if code == MOD_NEEDED {
+                replace_box_body(owners.wol.as_mut(), &mod_needed_text(refusal));
+            }
         }
         JoinErrorReply::Chat => {
             let text = rt

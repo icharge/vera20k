@@ -505,6 +505,7 @@ fn answer(
             room_policy: None,
             chat_box: false,
             start_prompt: false,
+            mod_code: false,
         })),
         WolServiceRequest::ListChannels { kind, .. } => WolServiceEvent::Channels {
             kind,

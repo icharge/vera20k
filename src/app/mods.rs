@@ -160,6 +160,16 @@ pub struct ActiveMod {
     definition: ModDefinition,
 }
 
+impl ActiveMod {
+    /// `mod.ini`'s `Name=` and `Version=`, each `None` when it has none.
+    pub fn name_and_version(&self) -> (Option<&str>, Option<&str>) {
+        (
+            self.definition.name.as_deref(),
+            self.definition.version.as_deref(),
+        )
+    }
+}
+
 /// How a launch's mod choice came out; the app keeps it for the run.
 #[derive(Default)]
 pub struct Mods {

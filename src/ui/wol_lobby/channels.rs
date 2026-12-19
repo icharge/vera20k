@@ -89,6 +89,22 @@ pub struct WolRoomSummary {
     pub forming: bool,
     pub observers: Option<u8>,
     pub computers: Option<u8>,
+    /// VERA: the mod the room plays, from the summary's `mod`
+    /// (docs/en/lobby-protocol.md "Mod rooms"); read on its own, so that a
+    /// lobby's malformed `mod` never hides the rest of the summary.
+    #[serde(skip)]
+    pub room_mod: Option<WolRoomMod>,
+}
+
+/// VERA: a room's mod as its lobby names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WolRoomMod {
+    /// `mod.ini`'s `Name=`, or the folder's name.
+    pub name: String,
+    /// `mod.ini`'s `Version=`.
+    pub version: Option<String>,
+    /// The mod's files code (`4F2A-91C3`).
+    pub code: Option<String>,
 }
 
 /// `0x0077E820`: the exInfo fields, each a CRT `strtok(",")` token through
@@ -613,6 +629,21 @@ pub struct AdmissionContext {
 /// says what this game changes (`agreement::rules_differ_text`).
 pub const RULES_DIFFER: &str = "VERA:RulesDiffer";
 
+/// VERA: [`mod_fits`] refused a room whose mod this game does not run; the
+/// caller names the room's mod. Never a string table key.
+pub const MOD_DIFFERS: &str = "VERA:ModDiffers";
+
+/// VERA: may this game join a room that names its mod? Only a room whose
+/// lobby gives the mod's files code is checked, against this game's own
+/// code (`None` without a mod), in any letter case. A room without a code,
+/// or without a mod, is left to the lobby, which refuses with `mod_needed`.
+pub fn mod_fits(room: Option<&WolRoomMod>, own_code: Option<&str>) -> bool {
+    let Some(room_code) = room.and_then(|room| room.code.as_deref()) else {
+        return true;
+    };
+    own_code.is_some_and(|own| own.trim().eq_ignore_ascii_case(room_code.trim()))
+}
+
 /// `0x0079BA60`: may this game be joined (as an observer)? `Err(None)`
 /// rejects silently; `Err(Some(key))` names the chat line shown when the
 /// caller asks for messages. A room in VERA's lobby places a joiner itself,
@@ -1007,6 +1038,24 @@ mod tests {
         assert_eq!(admit(&full, false, context), Err(Some("WOL:GameFull")));
         let taken = game("g", 2, 4, "25,0,0,1,0,x");
         assert_eq!(admit(&taken, true, context), Err(Some("TXT_OBSERVER_FULL")));
+    }
+
+    #[test]
+    fn a_room_naming_its_mod_code_takes_only_that_code() {
+        let room = |code: Option<&str>| WolRoomMod {
+            name: "Mental Omega".into(),
+            version: Some("3.3.6".into()),
+            code: code.map(str::to_owned),
+        };
+        let coded = room(Some("4F2A-91C3"));
+        assert!(mod_fits(Some(&coded), Some("4F2A-91C3")));
+        assert!(mod_fits(Some(&coded), Some("4f2a-91c3")));
+        assert!(!mod_fits(Some(&coded), Some("0000-0000")));
+        assert!(!mod_fits(Some(&coded), None));
+        // Without a code, or without a mod, the lobby decides.
+        assert!(mod_fits(Some(&room(None)), None));
+        assert!(mod_fits(None, Some("4F2A-91C3")));
+        assert!(mod_fits(None, None));
     }
 
     #[test]

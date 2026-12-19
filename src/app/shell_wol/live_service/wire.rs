@@ -52,10 +52,15 @@ pub struct Channel {
 fn room_summary<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<WolRoomSummary>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
+    let mut value = serde_json::Value::deserialize(deserializer)?;
+    let room_mod = value
+        .as_object_mut()
+        .and_then(|fields| fields.remove("mod"))
+        .and_then(|value| room_mod(&value));
     let Ok(mut summary) = serde_json::from_value::<WolRoomSummary>(value) else {
         return Ok(None);
     };
+    summary.room_mod = room_mod;
     let max = crate::skirmish_launch::NETWORK_PLAYER_SLOT_COUNT;
     if summary.teams.as_ref().is_some_and(|teams| {
         teams.len() > usize::from(*crate::skirmish_launch::ROOM_TEAMS.end())
@@ -74,6 +79,29 @@ fn room_summary<'de, D: serde::Deserializer<'de>>(
             && !name.chars().any(char::is_control)
     });
     Ok(Some(summary))
+}
+
+/// VERA: a room summary's `mod` (docs/en/lobby-protocol.md "Mod rooms"):
+/// `None` without a usable `name`; a bad `version` or `code` is dropped alone.
+fn room_mod(value: &serde_json::Value) -> Option<crate::ui::wol_lobby::WolRoomMod> {
+    let text = |key: &str, max: usize| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| {
+                !text.is_empty()
+                    && text.chars().count() <= max
+                    && !text.chars().any(char::is_control)
+            })
+            .map(str::to_owned)
+    };
+    Some(crate::ui::wol_lobby::WolRoomMod {
+        name: text("name", 64)?,
+        version: text("version", 32),
+        code: text("code", 32)
+            .filter(|code| code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')),
+    })
 }
 
 fn unknown_ping() -> i32 {
@@ -631,6 +659,42 @@ mod tests {
                 .get("room_summary")
                 .is_none()
         );
+
+        // VERA: a room's mod; a malformed one hides only itself.
+        room["room_summary"]["mod"] =
+            json!({"name":" Mental Omega ","version":"3.3.6","code":"4F2A-91C3"});
+        let record = WolChannel::from(serde_json::from_value::<Channel>(room.clone()).unwrap());
+        let summary = record.summary.as_ref().unwrap();
+        assert_eq!(
+            summary.room_mod,
+            Some(crate::ui::wol_lobby::WolRoomMod {
+                name: "Mental Omega".into(),
+                version: Some("3.3.6".into()),
+                code: Some("4F2A-91C3".into()),
+            })
+        );
+        room["room_summary"]["mod"] = json!({"name":"Mental Omega","version":7,"code":"a b"});
+        let record = WolChannel::from(serde_json::from_value::<Channel>(room.clone()).unwrap());
+        let summary = record.summary.as_ref().unwrap();
+        let room_mod = summary.room_mod.as_ref().unwrap();
+        assert_eq!(
+            (room_mod.version.as_ref(), room_mod.code.as_ref()),
+            (None, None)
+        );
+        for bad in [
+            json!("Mental Omega"),
+            json!({"name":""}),
+            json!({"version":"1"}),
+        ] {
+            room["room_summary"]["mod"] = bad;
+            let record = WolChannel::from(serde_json::from_value::<Channel>(room.clone()).unwrap());
+            let summary = record
+                .summary
+                .as_ref()
+                .expect("the rest of the summary stays");
+            assert_eq!(summary.map.as_deref(), Some("Heck Freezes Over"));
+            assert!(summary.room_mod.is_none());
+        }
 
         room["room_summary"]["teams"] = json!([30, 30]);
         let record = WolChannel::from(serde_json::from_value::<Channel>(room).unwrap());

@@ -49,9 +49,11 @@ pub(super) async fn delay(ms: u32) {
 /// Fetch errors can include URLs or server text. Keep only the existing
 /// numeric failure consumed by the caller.
 async fn reply(promise: js_sys::Promise) -> Result<(u16, String), RequestFailure> {
-    let value = JsFuture::from(promise)
-        .await
-        .map_err(|_| RequestFailure::Status(0))?;
+    answer(JsFuture::from(promise).await)
+}
+
+fn answer(settled: Result<JsValue, JsValue>) -> Result<(u16, String), RequestFailure> {
+    let value = settled.map_err(|_| RequestFailure::Status(0))?;
     let encoded = value.as_string().ok_or(RequestFailure::Status(0))?;
     serde_json::from_str(&encoded).map_err(|_| RequestFailure::Status(0))
 }
@@ -85,17 +87,39 @@ impl Client {
             return Err(RequestFailure::Status(0));
         }
         let body = body.map(Value::to_string);
-        let headers = (path == "/v1/sessions")
-            .then(|| json!(sign_in_headers(&self.build_version, &self.changes)).to_string());
-        let (status, body) = reply(fetch(
-            self.browser,
-            path,
-            self.token.as_deref(),
-            body.as_deref(),
-            MAX_BODY_BYTES as u32,
-            headers.as_deref(),
-        ))
-        .await?;
+        let sign_in = path == "/v1/sessions";
+        let send = |running_mod: &str| {
+            let headers = sign_in.then(|| {
+                json!(sign_in_headers(
+                    &self.build_version,
+                    &self.changes,
+                    running_mod
+                ))
+                .to_string()
+            });
+            fetch(
+                self.browser,
+                path,
+                self.token.as_deref(),
+                body.as_deref(),
+                MAX_BODY_BYTES as u32,
+                headers.as_deref(),
+            )
+        };
+        let mut settled = JsFuture::from(send(&self.running_mod)).await;
+        if settled.is_err()
+            && sign_in
+            && !self.running_mod.is_empty()
+            && !self.stopping.load(Ordering::Acquire)
+        {
+            // A gateway older than Vera-Mod refuses the header in the
+            // browser's preflight, before any lobby sees the sign-in, and the
+            // fetch fails with no answer. Signing in once more without it
+            // keeps a modded browser game online, as one running no mod
+            // (docs/en/lobby-protocol.md "Mod rooms").
+            settled = JsFuture::from(send("")).await;
+        }
+        let (status, body) = answer(settled)?;
         if self.stopping.load(Ordering::Acquire) {
             return Err(RequestFailure::Status(0));
         }

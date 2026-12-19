@@ -40,6 +40,10 @@ pub const WATCH_MATCH_ACTIVE: u32 = 0xA004_0075;
 pub const WATCHERS_FULL: u32 = 0xA004_0076;
 pub const WATCH_KICKED: u32 = 0xA004_0077;
 pub const WATCH_BANNED: u32 = 0xA004_0078;
+/// A join of a room whose mod this game does not run, at the room's version
+/// (`mod_needed`, docs/en/lobby-protocol.md "Mod rooms"); the lobby's line,
+/// or VERA's naming the mod, explains it.
+pub const MOD_NEEDED: u32 = 0xA004_0079;
 
 /// Channel and member roster received when joining or reopening a WOL room.
 #[derive(Debug, Clone, PartialEq, Eq)]

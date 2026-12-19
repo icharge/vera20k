@@ -1127,6 +1127,7 @@ fn publish_agreement(
         process_assets,
         service.build_version(),
         service.revision(),
+        crate::app::shell_wol::lobby_mod_code(frontend.wol.as_ref()),
     )?;
     let current_room = lobby::current_channel(frontend.wol.as_ref()).map(|channel| channel.name);
     let status = local_map_status(session, current_room.as_deref(), service);

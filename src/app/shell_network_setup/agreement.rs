@@ -232,16 +232,7 @@ pub fn changes_header(changes: &[OriginalGameChange]) -> String {
     use crate::util::ares_launch::AresSetting;
     use serde_json::{Map, Value};
     const FILES: usize = 32;
-    let text = |text: &str| {
-        let mut kept = String::new();
-        for c in text.chars().filter(|c| !c.is_control()) {
-            if kept.len() + c.len_utf8() > 64 {
-                break;
-            }
-            kept.push(c);
-        }
-        kept
-    };
+    let text = header_text;
     let mut header = Map::new();
     let mut files: Vec<&String> = Vec::new();
     for change in changes {
@@ -281,7 +272,25 @@ pub fn changes_header(changes: &[OriginalGameChange]) -> String {
         header.insert("files".into(), named.into());
         header.insert("count".into(), files.len().min(65535).into());
     }
-    Value::Object(header)
+    percent_encoded(&Value::Object(header))
+}
+
+/// A sign-in header's text: at most 64 bytes of whole characters, without
+/// control characters, as the lobby takes them.
+fn header_text(text: &str) -> String {
+    let mut kept = String::new();
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if kept.len() + c.len_utf8() > 64 {
+            break;
+        }
+        kept.push(c);
+    }
+    kept
+}
+
+/// JSON in the characters a header may carry.
+fn percent_encoded(value: &serde_json::Value) -> String {
+    value
         .to_string()
         .bytes()
         .map(|byte| match byte {
@@ -291,6 +300,46 @@ pub fn changes_header(changes: &[OriginalGameChange]) -> String {
             _ => format!("%{byte:02X}"),
         })
         .collect()
+}
+
+/// The mod this game runs, as the `Vera-Mod` sign-in header names it
+/// (docs/en/lobby-protocol.md "Sign-in headers"), so that a lobby can keep a
+/// player out of a room whose mod they do not run before they join: its
+/// files code (`FileList::code`, the `mod_code` of the agreement reports),
+/// its folder in `Mods`, and `mod.ini`'s `Name=` and `Version=` when it has
+/// them, as percent-encoded JSON. Empty, and so not sent, without a mod or
+/// when the mod's files could not be read: a game that runs none says what
+/// it said before.
+pub fn running_mod_header(
+    running: Option<&crate::app::mods::ActiveMod>,
+    code: Option<&str>,
+) -> String {
+    let (Some(running), Some(code)) = (running, code) else {
+        return String::new();
+    };
+    let (name, version) = running.name_and_version();
+    mod_header(code, &running.folder, name, version)
+}
+
+/// [`running_mod_header`] of a mod in `folder` whose files code is `code`.
+fn mod_header(code: &str, folder: &str, name: Option<&str>, version: Option<&str>) -> String {
+    let code = header_text(code);
+    if code.is_empty() {
+        return String::new();
+    }
+    let mut header = serde_json::Map::new();
+    header.insert("code".into(), code.into());
+    header.insert("folder".into(), header_text(folder).into());
+    if let Some(name) = name.map(header_text).filter(|name| !name.is_empty()) {
+        header.insert("name".into(), name.into());
+    }
+    if let Some(version) = version
+        .map(header_text)
+        .filter(|version| !version.is_empty())
+    {
+        header.insert("version".into(), version.into());
+    }
+    percent_encoded(&serde_json::Value::Object(header))
 }
 
 /// The text naming each of this game's [`original_game_changes`]; `None`
@@ -712,6 +761,55 @@ mod tests {
         assert_eq!(
             decoded(changes_header(&[OriginalGameChange::EditedOriginalArt])),
             json!({})
+        );
+    }
+
+    /// `Vera-Mod` names the running mod's files code, folder, name and
+    /// version, within the bounds `Vera-Changes` keeps; without a code the
+    /// header is empty, so a game without a mod sends what it sent before.
+    #[test]
+    fn the_running_mod_header_names_code_folder_name_and_version() {
+        let decoded = |header: String| -> Value {
+            assert!(
+                header
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"%-_.~".contains(&byte)),
+                "{header}"
+            );
+            let mut bytes = Vec::new();
+            let mut rest = header.as_str();
+            while let Some((before, after)) = rest.split_once('%') {
+                bytes.extend_from_slice(before.as_bytes());
+                bytes.push(u8::from_str_radix(&after[..2], 16).unwrap());
+                rest = &after[2..];
+            }
+            bytes.extend_from_slice(rest.as_bytes());
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        assert_eq!(running_mod_header(None, Some("4F2A-91C3")), "");
+        assert_eq!(mod_header("", "MentalOmega", None, None), "");
+        assert_eq!(
+            decoded(mod_header(
+                "4F2A-91C3",
+                "MentalOmega",
+                Some("Mental Omega"),
+                Some("3.3.6")
+            )),
+            json!({
+                "code": "4F2A-91C3",
+                "folder": "MentalOmega",
+                "name": "Mental Omega",
+                "version": "3.3.6",
+            })
+        );
+        let long = format!("Long\u{7}Name {}", "é".repeat(40));
+        assert_eq!(
+            decoded(mod_header("0000-0001", "Folder", Some(&long), Some(""))),
+            json!({
+                "code": "0000-0001",
+                "folder": "Folder",
+                "name": format!("LongName {}", "é".repeat(27)),
+            })
         );
     }
 

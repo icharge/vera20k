@@ -58,7 +58,9 @@ no such page can still be open.
 origin. `/v1/*` forwards the existing method, path, Authorization, the headers a
 game signs in with (`Vera-Version`, `Vera-Build`, `Vera-Quick-Match`,
 `Vera-Host-Handover`, `Vera-Watch-AI`, `Vera-All-Games`, `Vera-Password-Watch`,
-`Vera-Relay-Federation`, `Vera-Language` and `Vera-Changes`) and body without JSON
+`Vera-Relay-Federation`, `Vera-Language`, `Vera-Changes` and, from a game that runs
+a mod, `Vera-Mod`; deploy this gateway before a game that sends it, or such a game
+signs in without naming its mod) and body without JSON
 conversion, following redirects or replaying requests. It preserves the upstream
 status and body. `VERA_WEB_ORIGIN` is required: the origin of every site that serves
 the game, comma-separated (`https://game.example.com,https://www.example.org`), each

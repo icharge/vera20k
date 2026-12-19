@@ -150,7 +150,13 @@ pub(super) fn request_service(
                 frontend.mods.title(),
                 process_assets,
             ));
-            service.sign_in(nickname, credential, changes);
+            // The mod this game runs, so that a lobby can keep it out of a
+            // room that plays another (docs/en/lobby-protocol.md "Mod rooms").
+            let running_mod = agreement::running_mod_header(
+                frontend.mods.active(),
+                process_assets.online_mod_code().as_deref(),
+            );
+            service.sign_in(nickname, credential, changes, running_mod);
         }
         WolServiceRequest::Account { attempt, request } => {
             let _ = service.send_request(http::Request::Account { attempt, request });
@@ -575,6 +581,7 @@ fn prepare_start(
         process_assets,
         service.build_version(),
         service.revision(),
+        crate::app::shell_wol::lobby_mod_code(frontend.wol.as_ref()),
     )?;
     payload["users"] = json!(&start.users);
     start.submitted_request = Some(service.command_with_id("start", payload));
@@ -709,6 +716,7 @@ pub(super) fn request_setup(
                 process_assets,
                 service.build_version(),
                 service.revision(),
+                crate::app::shell_wol::lobby_mod_code(frontend.wol.as_ref()),
             )?;
             payload["ready"] = json!(ready);
             let id = service.command_with_id("ready", payload);
@@ -723,6 +731,7 @@ pub(super) fn request_setup(
                 process_assets,
                 service.build_version(),
                 service.revision(),
+                crate::app::shell_wol::lobby_mod_code(frontend.wol.as_ref()),
             )?;
             let current_room =
                 lobby::current_channel(frontend.wol.as_ref()).map(|channel| channel.name);

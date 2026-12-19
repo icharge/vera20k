@@ -38,9 +38,14 @@ const HEADER: &str = "VERA20K mod files 1";
 /// The most of `mod-files.txt` that is read: [`FILES_LIMIT`] long lines.
 const LIST_LIMIT: u64 = 16 * 1024 * 1024;
 
-/// How deep below a mod's folder its files are compared: deeper than the game
-/// reads, and an end to a folder that links back into itself.
-const FILES_DEPTH: usize = 6;
+/// The most folders deep below a mod's folder a file may lie. Files are
+/// compared at every depth: the game reads maps from the `Maps` folder at any
+/// depth and assembles a mod's parts from up to 16 levels
+/// (`util::mod_package`), so a check that stopped short would let players
+/// whose copies differ deep down start a match together. A mod deeper than
+/// this is refused, never read in part. A folder that links back into one
+/// above it is not entered again (`collect_files`).
+const FOLDERS_LIMIT: usize = 64;
 /// Files in a mod's folder itself that players need not share, by
 /// [`name_key`]: `mod.ini`, the mod's account of itself; `veraui.ini`, which
 /// lays out the sidebar and only changes what a player sees
@@ -159,7 +164,8 @@ impl FileList {
     /// Read every file in `dir`. Ends early, as an error, once `stop` is set.
     fn scan(dir: &Path, stop: &AtomicBool) -> std::io::Result<Self> {
         let mut files = Vec::new();
-        collect_files(dir, ("", ""), FILES_DEPTH, &mut files)?;
+        let mut above = vec![file_system::canonicalize(dir)?];
+        collect_files(dir, ("", ""), &mut above, &mut files)?;
         let mut entries = Vec::with_capacity(files.len());
         for (path, key, at) in files {
             if !key.contains('/') && uncompared(&key) {
@@ -232,6 +238,15 @@ impl FileList {
     pub fn code(&self) -> String {
         let [a, b, c, d, ..] = self.digest();
         format!("{a:02X}{b:02X}-{c:02X}{d:02X}")
+    }
+
+    /// [`FileList::code`] of a mod whose files change what a match plays;
+    /// `None` when every file only shows, plays or tells one player
+    /// something ([`SHOWN_KINDS`]), as a mod of HD art or a translation: such
+    /// a mod plays the original game, so no lobby needs to keep it apart.
+    pub fn compared_code(&self) -> Option<String> {
+        let (_, any) = self.digest_entries(|_| true);
+        any.then(|| self.code())
     }
 
     /// The list as `mod-files.txt` holds it: [`HEADER`], then a line for each
@@ -403,10 +418,14 @@ fn parse_line(line: &str) -> Option<Entry> {
 /// Every file in `dir` and below, to `depth` folders down: its path below the
 /// mod's folder as spelled and as it counts (`prefix`, both with `/` between
 /// the parts), and where it is. Links are followed, as the game follows them.
+/// The files in `dir` and in every folder below it, each with its path as
+/// spelled and as compared. `above` holds the real paths of `dir` and the
+/// folders above it: a folder that links to one of them holds files already
+/// listed where it really is, and is not entered again.
 fn collect_files(
     dir: &Path,
     prefix: (&str, &str),
-    depth: usize,
+    above: &mut Vec<PathBuf>,
     files: &mut Vec<(String, String, PathBuf)>,
 ) -> std::io::Result<()> {
     for entry in file_system::read_dir(dir)? {
@@ -429,10 +448,20 @@ fn collect_files(
             if prefix.1.is_empty() && key == HD_ART_FOLDER {
                 continue;
             }
-            if depth > 0 {
-                let below = (format!("{spelled}/"), format!("{key}/"));
-                collect_files(&path, (&below.0, &below.1), depth - 1, files)?;
+            let real = file_system::canonicalize(&path)?;
+            if above.contains(&real) {
+                continue;
             }
+            if above.len() > FOLDERS_LIMIT {
+                return Err(std::io::Error::other(format!(
+                    "the mod's folders go more than {FOLDERS_LIMIT} deep"
+                )));
+            }
+            above.push(real);
+            let below = (format!("{spelled}/"), format!("{key}/"));
+            let listed = collect_files(&path, (&below.0, &below.1), above, files);
+            above.pop();
+            listed?;
         } else if kind.is_file() {
             if files.len() == FILES_LIMIT {
                 return Err(std::io::Error::other("the mod has too many files"));
@@ -665,6 +694,22 @@ GUI:Ok=OK
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A mod of pictures and text alone plays the original game: it has no
+    /// code to name to a lobby. One file a match reads gives it one.
+    #[test]
+    fn only_a_mod_with_compared_files_has_an_online_code() {
+        let (root, write) = folder("compared-code");
+        write("Look/mod.ini", b"[Mod]\nName=Look\n");
+        write("Look/Art/menu.png", b"picture");
+        write("Look/ra2md.csf", b"text");
+        let code = |dir: &str| checked(&root.join(dir)).found.compared_code();
+        assert_eq!(code("Look"), None);
+        write("Look/rulesmd.ini", b"[General]\n");
+        let found = checked(&root.join("Look")).found;
+        assert_eq!(found.compared_code(), Some(found.code()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Players of one mod need not share what only shows, plays or tells:
     /// a text table, a font, a movie, a picture only a screen draws, the
     /// pointer and a document, wherever in the folder. The mod's list still
@@ -727,6 +772,51 @@ GUI:Ok=OK
         // A folder of that name below the mod's own still counts.
         write("Two/Art/hd_art/tank.vxl", b"model");
         assert_ne!(found("One").digest(), found("Two").digest());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Files are compared however deep they lie: a map or a mod part seven
+    /// folders down counts like one at the top. A folder that links back
+    /// into one above it is not entered again, and a mod deeper than the
+    /// limit is refused rather than read in part.
+    #[test]
+    fn a_file_deep_below_the_mods_folder_counts() {
+        let (root, write) = folder("deep");
+        let deep = "Maps/a/b/c/d/e/f/g";
+        for folder in ["One", "Two"] {
+            write(&format!("{folder}/rulesmd.ini"), b"[General]\n");
+            write(&format!("{folder}/{deep}/frozen.yrm"), b"map");
+        }
+        let found = |folder: &str| checked(&root.join(folder)).found;
+        assert_eq!(found("One").digest(), found("Two").digest());
+        assert_eq!(found("Two").len(), 2);
+
+        write(&format!("Two/{deep}/frozen.yrm"), b"mop");
+        assert_ne!(found("One").digest(), found("Two").digest());
+        write(&format!("Two/{deep}/frozen.yrm"), b"map");
+        write(&format!("Two/{deep}/h/i/j/k/l/extra.yrm"), b"map");
+        assert_ne!(found("One").digest(), found("Two").digest());
+        std::fs::remove_dir_all(root.join("Two/Maps/a/b/c/d/e/f/g/h")).unwrap();
+        assert_eq!(found("One").digest(), found("Two").digest());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                root.join("Two").join("Maps"),
+                root.join("Two").join(deep).join("loop"),
+            )
+            .unwrap();
+            assert_eq!(found("One").digest(), found("Two").digest());
+            std::fs::remove_file(root.join("Two").join(deep).join("loop")).unwrap();
+        }
+
+        let too_deep = vec!["x"; FOLDERS_LIMIT + 1].join("/");
+        write(&format!("Two/{too_deep}/tank.vxl"), b"model");
+        assert!(check(&root.join("Two"), &AtomicBool::new(false)).is_err());
+        let deepest = vec!["x"; FOLDERS_LIMIT].join("/");
+        std::fs::remove_dir_all(root.join("Two").join(&deepest).join("x")).unwrap();
+        write(&format!("Two/{deepest}/tank.vxl"), b"model");
+        assert_eq!(found("Two").len(), 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 

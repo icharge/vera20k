@@ -116,6 +116,11 @@ fn modern_game_help(
     };
     let mut details = Vec::new();
     if let Some(summary) = summary {
+        // VERA: the room's mod comes first, since a player without it
+        // cannot join (docs/en/lobby-protocol.md "Mod rooms").
+        if let Some(room_mod) = &summary.room_mod {
+            details.push(room_mod_detail(room_mod));
+        }
         if let Some(teams) = &summary.teams {
             let occupied = teams.iter().filter(|&&count| count > 0).count();
             if occupied > 2 {
@@ -145,6 +150,29 @@ fn modern_game_help(
     details.push(capacity);
     details.extend(campaign);
     Some(details.join(" - "))
+}
+
+/// VERA: a room's mod in its help line, `Mod: Mental Omega 3.3.6`.
+pub(super) fn room_mod_detail(room_mod: &crate::ui::wol_lobby::WolRoomMod) -> String {
+    match &room_mod.version {
+        Some(version) => crate::i18n::tr_fill(
+            "VERA:LobbyRoomModVersion",
+            &[("mod", &room_mod.name), ("version", version)],
+        ),
+        None => crate::i18n::tr_fill("VERA:LobbyRoomMod", &[("mod", &room_mod.name)]),
+    }
+}
+
+/// VERA: why this game may not join a room whose mod it does not run
+/// ([`crate::ui::wol_lobby::MOD_DIFFERS`]).
+pub(super) fn room_mod_needed(room_mod: &crate::ui::wol_lobby::WolRoomMod) -> String {
+    match &room_mod.version {
+        Some(version) => crate::i18n::tr_fill(
+            "VERA:RoomNeedsModVersion",
+            &[("mod", &room_mod.name), ("version", version)],
+        ),
+        None => crate::i18n::tr_fill("VERA:RoomNeedsMod", &[("mod", &room_mod.name)]),
+    }
 }
 
 /// VERA's help for a modern player row ([`badge_help`]); the name alone

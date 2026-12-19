@@ -1040,12 +1040,14 @@ impl LiveService {
         nickname: String,
         credential: http::Credential,
         changes: String,
+        running_mod: String,
     ) {
         let _ = self.requests.send(http::Request::OpenSession {
             attempt: self.auth_attempt,
             nickname,
             credential,
             changes,
+            running_mod,
         });
         self.clear_cleanup();
     }
