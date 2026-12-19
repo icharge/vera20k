@@ -32,6 +32,11 @@ on:
         description: 'Platforms to build, comma separated (leave one out to build it elsewhere, e.g. macos-arm64 on a Mac with .github/release/yurinet-local-build.sh)'
         required: false
         default: 'windows-x64,linux-x64,macos-arm64,macos-x64'
+      publish:
+        description: 'Publish the builds (off: build only, to test the run''s artifacts first; publish later from them)'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -211,7 +216,7 @@ jobs:
     # Publishes every build that succeeded: a platform whose build failed or never started is
     # left out (its players keep the build they have) and can be added later with
     # .github/release/yurinet-local-build.sh.
-    if: ${{ !cancelled() && needs.notices.result == 'success' }}
+    if: ${{ !cancelled() && needs.notices.result == 'success' && inputs.publish }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
