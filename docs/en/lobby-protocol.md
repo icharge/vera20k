@@ -838,7 +838,8 @@ not know.
   compares), sends no such header, so it signs in exactly as before and plays rooms of
   the original game. The game reads the mod's files off its drawing thread before it
   signs in, so a large mod delays the sign-in rather than the screen. A browser game
-  whose gateway refuses the header signs in once more without it.
+  whose gateway refuses the header (the fetch fails at once, while the lobby still
+  answers a plain request) signs in once more without it; a timeout does not.
   The header is only the game's word: a lobby may group rooms, name a room's mod and
   refuse a join by it, but must not take it as proof of which files a player has, so
   never as grounds for a verified mark, a catalog entry or a mod's statistics. Its

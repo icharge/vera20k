@@ -63,10 +63,10 @@ fi
 
 dir="$work/package"
 mkdir -p "$dir/Maps" "$dir/Terrain"
-cp "target/$TARGET/shipping/vera20k" config.toml.example LICENSE-GPL LEGAL.md "$notices" "$dir/"
+cp "target/$TARGET/shipping/vera20k" VERA.INI.example LICENSE-GPL LEGAL.md "$notices" "$dir/"
 cp -R LICENSES "$dir/"
-cp maps/Arctic_Circle_16_Ice_Passages.map "$dir/Maps/"
-cp Terrain/vera_ice.mix Terrain/vera_ice_tiles.ini "$dir/Terrain/"
+cp data/Maps/Arctic_Circle_16_Ice_Passages.map "$dir/Maps/"
+cp data/Terrain/vera_ice.mix data/Terrain/vera_ice_tiles.ini "$dir/Terrain/"
 bash .github/release/languages.sh "$dir"
 {
   echo "YuriNET build of VERA20K, version $VERSION"
