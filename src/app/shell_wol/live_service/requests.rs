@@ -93,7 +93,7 @@ pub fn local_agreement(
     }
     add_mod_code(
         &mut report,
-        mod_code.then(|| process_assets.mod_code()).flatten(),
+        mod_code.then(|| process_assets.online_mod_code()).flatten(),
     );
     Ok(report)
 }

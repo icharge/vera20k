@@ -980,8 +980,8 @@ code in a player's agreement reports: `ready`, `map_status` and `start` carry
 `mod_code`, the code the game shows for the mod's files (the first four bytes of their
 digest, as `4F2A-91C3`). It names no file and proves nothing beyond what `rules_digest`
 already does: two players whose mods differ also differ there. A lobby may count matches,
-desyncs or players by it. A game without a mod selected, or whose mod's files could not
-be read, leaves the field out, and so does every game to a lobby without the feature, so a
+desyncs or players by it. A game without a mod selected, whose mod's files could not be
+read, or whose mod has no file the code compares (as `Vera-Mod`), leaves the field out, and so does every game to a lobby without the feature, so a
 lobby that checks its fields strictly never sees it.
 
 ## Mod rooms
