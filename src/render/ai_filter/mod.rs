@@ -48,6 +48,9 @@ pub struct AiFilterSettings {
     /// Ceiling for the inference grid, in pixels. The adaptive budget never
     /// exceeds it.
     pub max_pixels: u32,
+    /// Inference time the adaptive budget aims for, in milliseconds. Raising
+    /// it trades frame-to-frame freshness for resolution.
+    pub target_ms: f32,
     pub backend: BackendSpec,
 }
 
@@ -58,6 +61,7 @@ impl Default for AiFilterSettings {
             strength: 0.6,
             // About 960x540: a 1080p battlefield at half resolution.
             max_pixels: 960 * 540,
+            target_ms: pixels::TARGET_INFERENCE_MS,
             backend: BackendSpec {
                 runtime_library: None,
                 model: ModelSource::BuiltIn,
@@ -166,6 +170,10 @@ pub struct BattlefieldAiFilter {
     next_tag: u64,
     frame: u64,
     last_inference_ms: f32,
+    /// `AiFilterSettings::target_ms` this frame; also stretches how old a
+    /// delta may be before it is dropped.
+    target_ms: f32,
+    inferences: u64,
 }
 
 impl Default for BattlefieldAiFilter {
@@ -188,7 +196,21 @@ impl BattlefieldAiFilter {
             next_tag: 1,
             frame: 0,
             last_inference_ms: 0.0,
+            target_ms: pixels::TARGET_INFERENCE_MS,
+            inferences: 0,
         }
+    }
+
+    /// A slow target (`AiFilterTargetMs=`) means slow deltas: keep each one
+    /// for a few inferences rather than dropping every one as stale.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn slow_delta_age(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.target_ms.max(0.0) * 4.0 / 1000.0)
+    }
+
+    fn max_delta_age_frames(&self) -> u64 {
+        // At 60 frames a second.
+        MAX_DELTA_AGE_FRAMES.max((self.target_ms.max(0.0) * 4.0 * 0.06).ceil() as u64)
     }
 
     /// Nothing started and nothing to release: the frame may skip the call.
@@ -239,6 +261,7 @@ impl BattlefieldAiFilter {
             return;
         }
         // At strength 0 nothing would be drawn: keep the thread, skip the work.
+        self.target_ms = settings.target_ms;
         if settings.strength <= 0.0 || !self.ensure_worker(settings) {
             return;
         }
@@ -311,7 +334,17 @@ impl BattlefieldAiFilter {
                         self.pixel_budget,
                         settings.max_pixels,
                         output.millis,
+                        settings.target_ms,
                     );
+                    self.inferences += 1;
+                    if self.inferences % 120 == 1 {
+                        log::info!(
+                            "AI filter: {:.1} ms per inference at {}x{}",
+                            output.millis,
+                            output.width,
+                            output.height
+                        );
+                    }
                     self.upload_delta(gpu, capture, output.width, output.height, &output.delta);
                 }
             }
@@ -584,12 +617,12 @@ impl BattlefieldAiFilter {
         if strength <= 0.0
             || then.tactical != tactical
             || (then.pose.pixels_per_world - pose.pixels_per_world).abs() > 1e-4
-            || self.frame.saturating_sub(then.frame) > MAX_DELTA_AGE_FRAMES
+            || self.frame.saturating_sub(then.frame) > self.max_delta_age_frames()
         {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if then.captured_at.elapsed() > MAX_DELTA_AGE {
+        if then.captured_at.elapsed() > MAX_DELTA_AGE.max(self.slow_delta_age()) {
             return;
         }
         let shift = pixels::scroll_shift(pose.camera, then.pose.camera, pose.pixels_per_world);

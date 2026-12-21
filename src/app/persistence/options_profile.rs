@@ -103,12 +103,14 @@ const AI_FILTER_PATH_CAPACITY: usize = 512;
 /// - `AiFilterRuntime=` (the ONNX Runtime library; default `onnxruntime.dll`
 ///   beside the game), `AiFilterModel=` (an `.onnx`; default the built-in
 ///   detail filter), `AiFilterProvider=` (`auto`, `cuda`, `directml`, `cpu`)
-///   and `AiFilterMaxPixels=` (inference grid ceiling) are only read.
+///   `AiFilterMaxPixels=` (inference grid ceiling) and `AiFilterTargetMs=`
+///   (inference time the grid adapts to, default 12) are only read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiFilterProfile {
     on: bool,
     strength_percent: u8,
     max_pixels: u32,
+    target_ms: u16,
     runtime: String,
     model: String,
     provider: String,
@@ -121,6 +123,7 @@ impl Default for AiFilterProfile {
             on: renderer.enabled,
             strength_percent: (renderer.strength * 100.0).round() as u8,
             max_pixels: renderer.max_pixels,
+            target_ms: renderer.target_ms.round() as u16,
             runtime: String::new(),
             model: String::new(),
             provider: String::new(),
@@ -142,6 +145,10 @@ impl AiFilterProfile {
                 crate::render::ai_filter::pixels::MIN_PIXEL_BUDGET as i32,
                 3840 * 2160,
             ) as u32;
+        // Up to a second: past that a delta is too old to line up anyway.
+        self.target_ms = vera
+            .read_int("AiFilterTargetMs", i32::from(self.target_ms))
+            .clamp(1, 1000) as u16;
         for (key, field) in [
             ("AiFilterRuntime", &mut self.runtime),
             ("AiFilterModel", &mut self.model),
@@ -160,6 +167,7 @@ impl AiFilterProfile {
             enabled: self.on,
             strength: f32::from(self.strength_percent) / 100.0,
             max_pixels: self.max_pixels,
+            target_ms: f32::from(self.target_ms),
             backend: BackendSpec {
                 runtime_library: path(&self.runtime),
                 model: match path(&self.model) {

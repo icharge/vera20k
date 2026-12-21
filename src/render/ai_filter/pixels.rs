@@ -131,18 +131,19 @@ pub fn inference_size(tactical: [u32; 2], pixel_budget: u32) -> [u32; 2] {
     [even(f64::from(w) * scale), even(f64::from(h) * scale)]
 }
 
-/// Frame-time budget for one inference, in milliseconds. Above it the pixel
-/// budget shrinks (fewer pixels, softer but cheaper); well under it the budget
-/// grows back toward the player's ceiling. A slow GPU therefore costs filter
-/// resolution, never frame rate: the frame loop never waits on inference.
+/// Default frame-time budget for one inference, in milliseconds
+/// (`AiFilterTargetMs=`). Above it the pixel budget shrinks (fewer pixels,
+/// softer but cheaper); well under it the budget grows back toward the
+/// player's ceiling. A slow GPU therefore costs filter resolution, never frame
+/// rate: the frame loop never waits on inference.
 pub const TARGET_INFERENCE_MS: f32 = 12.0;
 pub const MIN_PIXEL_BUDGET: u32 = 160 * 120;
 
-pub fn adapt_pixel_budget(current: u32, ceiling: u32, inference_ms: f32) -> u32 {
+pub fn adapt_pixel_budget(current: u32, ceiling: u32, inference_ms: f32, target_ms: f32) -> u32 {
     let ceiling = ceiling.max(MIN_PIXEL_BUDGET);
-    let next = if inference_ms > TARGET_INFERENCE_MS * 1.25 {
+    let next = if inference_ms > target_ms * 1.25 {
         (current as f32 * 0.75) as u32
-    } else if inference_ms < TARGET_INFERENCE_MS * 0.5 {
+    } else if inference_ms < target_ms * 0.5 {
         (current as f32 * 1.15) as u32
     } else {
         current
@@ -225,15 +226,18 @@ mod tests {
     #[test]
     fn slow_inference_lowers_the_budget_and_fast_raises_it() {
         let ceiling = 500_000;
-        assert!(adapt_pixel_budget(400_000, ceiling, 40.0) < 400_000);
-        assert!(adapt_pixel_budget(400_000, ceiling, 2.0) > 400_000);
-        assert_eq!(adapt_pixel_budget(490_000, ceiling, 1.0), ceiling);
+        assert!(adapt_pixel_budget(400_000, ceiling, 40.0, TARGET_INFERENCE_MS) < 400_000);
+        assert!(adapt_pixel_budget(400_000, ceiling, 2.0, TARGET_INFERENCE_MS) > 400_000);
         assert_eq!(
-            adapt_pixel_budget(MIN_PIXEL_BUDGET, ceiling, 500.0),
+            adapt_pixel_budget(490_000, ceiling, 1.0, TARGET_INFERENCE_MS),
+            ceiling
+        );
+        assert_eq!(
+            adapt_pixel_budget(MIN_PIXEL_BUDGET, ceiling, 500.0, TARGET_INFERENCE_MS),
             MIN_PIXEL_BUDGET
         );
         assert_eq!(
-            adapt_pixel_budget(300_000, ceiling, TARGET_INFERENCE_MS),
+            adapt_pixel_budget(300_000, ceiling, TARGET_INFERENCE_MS, TARGET_INFERENCE_MS),
             300_000
         );
     }
