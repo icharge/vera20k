@@ -3018,13 +3018,17 @@ fn props(
         // faces.
         // A cell that opens its list still carries the row for the host: the
         // press opens the list, and once the pointer leaves past the
-        // threshold the row is dragged.
+        // threshold the row is dragged. The host's own Player cell has no
+        // alternate choices, so keep that cell as the drag press target too.
         if layout.roster {
             let opens = view.enabled(id) && roster_cell_opens(combo);
-            props.push((Prop::PressThrough, Value::Bool(!opens)));
+            let row_is_draggable = view.drag_rows.iter().any(|drag| drag.row == combo.row);
+            let drags = row_is_draggable
+                && (opens || matches!(SetupColumn::decode(id), Some((SetupColumn::Player, _))));
+            props.push((Prop::PressThrough, Value::Bool(!opens && !drags)));
             // The host carries a draggable row from a press that opens a
-            // cell's list, once it leaves the press.
-            let drags = opens && view.drag_rows.iter().any(|drag| drag.row == combo.row);
+            // cell's list, or from its own single-choice Player cell, once
+            // the pointer leaves the press.
             props.extend([
                 (Prop::Draggable, Value::Bool(drags)),
                 (Prop::DragThreshold, Value::Int(ROW_DRAG_START)),
