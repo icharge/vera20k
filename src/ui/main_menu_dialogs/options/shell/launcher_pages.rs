@@ -383,7 +383,6 @@ pub(super) fn controls(
                 Check::CustomEndGameBanner,
                 Check::CustomEndGameScore,
                 Check::CustomEndGameMovie,
-                Check::OriginalAi,
                 #[cfg(target_os = "android")]
                 Check::TouchControls,
                 #[cfg(target_os = "android")]

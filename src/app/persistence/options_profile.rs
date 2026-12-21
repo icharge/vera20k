@@ -503,12 +503,6 @@ pub struct RetailOptionsProfile {
     /// scenarios read it as `[General] BuildingProductionQueue=yes`; network
     /// rooms play without it. Off by default, so gamemd play is unchanged.
     building_production_queue: bool,
-    /// `[VERA] OriginalAI=`: computer houses play the original game's AI in
-    /// place of VERA AI (docs/en/vera-ai.md). A rule switch
-    /// (`rules::personal_rules`): offline scenarios read it as `[General]
-    /// VeraAI=no`; network rooms and a launcher's network matches play VERA
-    /// AI. Off by default, so computers play VERA AI.
-    original_ai: bool,
     /// `[VERA] CompactSuperTimers=`: the battlefield's super weapon timer
     /// list shows at most six lines, the player's own first, with an arrow
     /// that opens and scrolls the rest
@@ -686,7 +680,7 @@ impl Default for RetailOptionsProfile {
             skirmish_cheats: false,
             superweapon_limit: 0,
             production_queue_limit: 0,
-        superweapon_limits: std::collections::BTreeMap::new(),
+            superweapon_limits: std::collections::BTreeMap::new(),
             wasm_budget: 0,
             automation_allowed: false,
             copilot: String::new(),
@@ -716,7 +710,6 @@ impl Default for RetailOptionsProfile {
             detailed_eva_text: false,
             convenience_help: false,
             building_production_queue: false,
-            original_ai: false,
             compact_super_timers: false,
             grouped_super_timers: false,
             superweapon_building_timers: false,
@@ -750,7 +743,7 @@ pub struct FormattedProfileSections {
     pub network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
     /// Android also stores the gesture choice and the two targeting offsets.
-    pub vera: [(&'static str, String); 90 + 3 * cfg!(target_os = "android") as usize],
+    pub vera: [(&'static str, String); 89 + 3 * cfg!(target_os = "android") as usize],
 }
 
 impl RetailOptionsLoad {
@@ -1009,10 +1002,7 @@ impl RetailOptionsProfile {
             );
             self.wheel_zoom_smoothness =
                 crate::ui::main_menu_dialogs::options::clamp_wheel_zoom_smoothness(
-                    vera.read_int(
-                        "WheelZoomSmoothness",
-                        i32::from(self.wheel_zoom_smoothness),
-                    ),
+                    vera.read_int("WheelZoomSmoothness", i32::from(self.wheel_zoom_smoothness)),
                 );
             self.scroll_wheel_queue = vera.read_bool("ScrollWheelQueue", self.scroll_wheel_queue);
             self.touch_controls = vera.read_bool("TouchControls", self.touch_controls);
@@ -1085,8 +1075,7 @@ impl RetailOptionsProfile {
             self.retail_pathfinding = vera.read_bool("RetailPathfinding", self.retail_pathfinding);
             self.wasm_budget =
                 u32::try_from(vera.read_int("WasmBudget", self.wasm_budget as i32)).unwrap_or(0);
-            self.automation_allowed =
-                vera.read_bool("AutomationAllowed", self.automation_allowed);
+            self.automation_allowed = vera.read_bool("AutomationAllowed", self.automation_allowed);
             if let Some(raw_copilot) = vera.raw_value("Copilot") {
                 self.choose_copilot(raw_copilot.to_owned());
             }
@@ -1111,7 +1100,6 @@ impl RetailOptionsProfile {
             self.convenience_help = vera.read_bool("ConvenienceHelp", self.convenience_help);
             self.building_production_queue =
                 vera.read_bool("BuildingProductionQueue", self.building_production_queue);
-            self.original_ai = vera.read_bool("OriginalAI", self.original_ai);
             self.compact_super_timers =
                 vera.read_bool("CompactSuperTimers", self.compact_super_timers);
             self.grouped_super_timers =
@@ -1445,7 +1433,6 @@ impl RetailOptionsProfile {
                     "BuildingProductionQueue",
                     format_bool(self.building_production_queue).to_string(),
                 ),
-                ("OriginalAI", format_bool(self.original_ai).to_string()),
                 (
                     "CompactSuperTimers",
                     format_bool(self.compact_super_timers).to_string(),
@@ -1927,7 +1914,6 @@ impl RetailOptionsProfile {
         rules.set_production_queue_limit(self.production_queue_limit());
         rules.set_retail_pathfinding(self.retail_pathfinding());
         rules.set_building_production_queue(self.building_production_queue());
-        rules.set_original_ai(self.original_ai());
         rules.set_per_factory_queues(self.effective_per_factory_queues());
         rules.set_wasm_budget(self.wasm_budget());
         rules.set_automation_allowed(self.automation_allowed());
@@ -1949,10 +1935,7 @@ impl RetailOptionsProfile {
         &self.superweapon_limits
     }
 
-    pub fn set_superweapon_limits(
-        &mut self,
-        limits: std::collections::BTreeMap<String, u8>,
-    ) {
+    pub fn set_superweapon_limits(&mut self, limits: std::collections::BTreeMap<String, u8>) {
         self.superweapon_limits = limits;
     }
     pub fn fix_original_bugs(&self) -> bool {
@@ -2086,9 +2069,6 @@ impl RetailOptionsProfile {
     pub fn building_production_queue(&self) -> bool {
         self.building_production_queue
     }
-    pub fn original_ai(&self) -> bool {
-        self.original_ai
-    }
     pub fn compact_super_timers(&self) -> bool {
         self.compact_super_timers
     }
@@ -2186,11 +2166,9 @@ impl RetailOptionsProfile {
     /// Update the extra skirmish rule toggles exposed in Skirmish Game Options.
     pub fn set_skirmish_rule_switches(
         &mut self,
-        original_ai: bool,
         building_production_queue: bool,
         auto_repair: bool,
     ) {
-        self.original_ai = original_ai;
         self.building_production_queue = building_production_queue;
         self.auto_repair = auto_repair;
     }
@@ -2302,7 +2280,6 @@ macro_rules! stored_box {
             C::DetailedEvaText => $($borrow)+ $profile.detailed_eva_text,
             C::ConvenienceHelp => $($borrow)+ $profile.convenience_help,
             C::BuildingProductionQueue => $($borrow)+ $profile.building_production_queue,
-            C::OriginalAi => $($borrow)+ $profile.original_ai,
             C::AutomationAllowed => $($borrow)+ $profile.automation_allowed,
             C::CompactSuperTimers => $($borrow)+ $profile.compact_super_timers,
             C::GroupedSuperTimers => $($borrow)+ $profile.grouped_super_timers,
@@ -2563,11 +2540,7 @@ impl RetailOptionsProfile {
     /// start. The profile with the new edition is written to `settings_dir`
     /// first and keeps it only once the file holds it, so a failed write
     /// leaves the edition this run saved before.
-    pub fn save_edition(
-        &mut self,
-        ra2_mode: bool,
-        settings_dir: Option<&Path>,
-    ) -> io::Result<()> {
+    pub fn save_edition(&mut self, ra2_mode: bool, settings_dir: Option<&Path>) -> io::Result<()> {
         let saved = std::mem::replace(&mut self.ra2_mode, ra2_mode);
         let written = settings_dir
             .ok_or_else(|| io::Error::other("no game configuration"))
@@ -3172,11 +3145,19 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
     #[test]
     fn credits_digit_grouping_defaults_off_and_round_trips() {
         let startup = RetailStartupOptions::default();
-        assert!(!load_snapshot(&startup, b"").retained_profile.group_credits_digits());
+        assert!(
+            !load_snapshot(&startup, b"")
+                .retained_profile
+                .group_credits_digits()
+        );
         let profile = load_snapshot(&startup, b"[VERA]\nGroupCreditsDigits=yes\n").retained_profile;
         assert!(profile.group_credits_digits());
         let saved = profile.transform_settings(b"");
-        assert!(load_snapshot(&startup, &saved).retained_profile.group_credits_digits());
+        assert!(
+            load_snapshot(&startup, &saved)
+                .retained_profile
+                .group_credits_digits()
+        );
     }
 
     /// A windowed launch opens centred, so the window keys earlier builds

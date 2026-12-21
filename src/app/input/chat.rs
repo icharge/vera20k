@@ -16,12 +16,9 @@
 //! after committed input-method text; native's head loop
 //! (`0x0055E42C..0x0055E465`) leaves that to the next key.
 //!
-//! RESIDUAL: WOL's chat commands, which take a line before the send block
-//! (page `0x0078A6B0`, online `0x0078A470`, reply `0x0078A8F0`), and its relay
-//! mask (`0x0055F056`) are WOL backend. Reply also takes a line that starts
-//! with `TXT_REPLY_COMMAND_SHORT`; a port must leave VERA's `/pause` and
-//! `/resume` lines ([`pause_command`]) to the send block, which sends them like
-//! any line before they ask for the shared pause. Typed text arrives as the
+//! Online page, reply and status commands stay local during battle. Match
+//! whole words so the short reply command leaves `/resume` available to
+//! [`pause_command`]. Typed text arrives as the
 //! key event's text, every UTF-16 unit of it, and input-method text through
 //! [`commit_text`]. Native WM_CHAR delivers one ANSI byte per character
 //! (`0x0054F56C`), and Shift/Ctrl+Backspace delete twice or append `0x7F`
@@ -279,6 +276,14 @@ pub enum ChatTarget {
     Watcher,
 }
 
+impl ChatTarget {
+    fn online_chat(self, mode: SessionMode) -> bool {
+        self == Self::Watcher
+            || (mode == SessionMode::Wol
+                && matches!(self, Self::All | Self::Allies | Self::Listeners))
+    }
+}
+
 /// The chat target and the chat mask. Init_Game (`0x0052CAC8`) and
 /// Post_Map_Init (`0x00686B08`) set every mask byte, so a new scenario
 /// starts from `default()`.
@@ -292,6 +297,11 @@ pub struct ChatState {
     mute_watchers: bool,
     /// Locks the kind of the full line when the editor starts emitting chunks.
     overflow: Option<LineKind>,
+    /// A possible lobby command split inside the first word.
+    held_word: String,
+    /// A dropped separator or clipped glyph exposed a command in the
+    /// current edit. Deleting all of that edit also erases this decision.
+    clipped_command: bool,
 }
 
 impl Default for ChatState {
@@ -301,6 +311,8 @@ impl Default for ChatState {
             muted: Default::default(),
             mute_watchers: false,
             overflow: None,
+            held_word: String::new(),
+            clipped_command: false,
         }
     }
 }
@@ -332,6 +344,13 @@ impl ChatState {
 }
 
 impl ChatState {
+    fn begin_line(&mut self, target: ChatTarget) {
+        self.target = target;
+        self.overflow = None;
+        self.held_word.clear();
+        self.clipped_command = false;
+    }
+
     /// The first chunk determines whether this whole input is chat or a slash
     /// command. An overflowing command cannot execute from a partial line.
     fn skirmish_post(&mut self, result: EditInput) -> Option<SkirmishPost> {
@@ -482,13 +501,11 @@ pub fn watcher_key_edge(
     }
     for key in edit_keys(edge) {
         let font = ctx.bit_font;
-        let (list, chat) = ctx.messages.list_and_chat_mut();
-        let result = list.input(key, &|text| font.text_width(text) as i32);
-        match chat.watcher_post(result) {
-            Some(WatcherPost::Message(line)) => effects.watcher_chats.push(line),
-            Some(WatcherPost::SetMuted(muted)) => apply_watcher_mute(ctx, muted),
-            None => {}
-        }
+        let result = ctx
+            .messages
+            .list_mut()
+            .input(key, &|text| font.text_width(text) as i32);
+        watcher_input(ctx, strings, key, result, effects);
     }
     true
 }
@@ -553,8 +570,7 @@ pub fn key_edge(
             {
                 let (list, chat) = ctx.messages.list_and_chat_mut();
                 if list.add_edit("", [1.0; 3], true) {
-                    chat.target = ChatTarget::Skirmish;
-                    chat.overflow = None;
+                    chat.begin_line(ChatTarget::Skirmish);
                     effects.cancel_skirmish_spawn = true;
                     apply_input(
                         ctx,
@@ -630,6 +646,17 @@ pub fn commit_text(
     if !ctx.messages.editing() {
         return;
     }
+    // An input-method commit can be followed by more composition,
+    // keyboard editing or cancellation. Only submission delivers it.
+    if session_mode.is_network()
+        && !text.is_empty()
+        && matches!(
+            ctx.messages.chat().target,
+            ChatTarget::All | ChatTarget::Listeners | ChatTarget::Allies
+        )
+    {
+        ctx.messages.list_mut().defer_overflow();
+    }
     for unit in text.encode_utf16() {
         apply_input(
             ctx,
@@ -677,7 +704,7 @@ pub fn composition_changed(
         messages.chat().target,
         ChatTarget::Skirmish | ChatTarget::Watcher
     ) && messages.editing()
-        && composition(ime).is_some()
+        && ime.composition(ImeTarget::InGameChat).is_some()
     {
         follow_label(
             ime,
@@ -711,6 +738,15 @@ fn follow_label(
     typed: Option<Vec<u16>>,
     radar_events: &mut Vec<(u16, u16)>,
 ) {
+    // Visible online chat can contain a private command. On LAN keep
+    // composition off the beacon even before the first commit.
+    if messages.chat().target.online_chat(session_mode)
+        || messages.list().has_composed_draft()
+        || (messages.chat().target != ChatTarget::None
+            && ime.composition(ImeTarget::InGameChat).is_some())
+    {
+        return;
+    }
     let mut text = typed
         .or_else(|| {
             let list = messages.list();
@@ -808,8 +844,7 @@ fn open_watcher_edit(
     let rgb = crate::app::input::messages::observer_chat_rgb(ctx.rules);
     let (list, chat) = ctx.messages.list_and_chat_mut();
     if list.add_edit(&prefix, rgb, false) {
-        chat.target = ChatTarget::Watcher;
-        chat.overflow = None;
+        chat.begin_line(ChatTarget::Watcher);
         true
     } else {
         false
@@ -824,11 +859,7 @@ fn open_watcher_edit(
     target_os = "android",
     all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")
 ))]
-fn touch_chat_target(
-    watching: bool,
-    replay: bool,
-    skirmish_available: bool,
-) -> Option<ChatTarget> {
+fn touch_chat_target(watching: bool, replay: bool, skirmish_available: bool) -> Option<ChatTarget> {
     if replay {
         None
     } else if watching {
@@ -903,6 +934,19 @@ pub fn send_line(
         return;
     }
     let editing = ctx.messages.editing();
+    // The touch HUD submits a separate line. Check it before touching
+    // the selected beacon or appending to a pending keyboard draft.
+    let target = if editing {
+        Some(ctx.messages.chat().target)
+    } else {
+        touch_chat_target(watching, ctx.replay_playback, skirmish_available)
+    };
+    if target.is_some_and(|target| target.online_chat(session_mode))
+        && lobby_command(strings, text, false)
+    {
+        lobby_notice(ctx);
+        return;
+    }
     if text.trim().is_empty()
         || (!editing
             && !open_touch_edit(
@@ -1034,8 +1078,7 @@ fn open_edit(
     );
     let (list, chat) = ctx.messages.list_and_chat_mut();
     if list.add_edit(&prefix, rgb, true) {
-        chat.target = target;
-        chat.overflow = None;
+        chat.begin_line(target);
         if target == ChatTarget::Skirmish {
             effects.cancel_skirmish_spawn = true;
         }
@@ -1043,10 +1086,8 @@ fn open_edit(
     true
 }
 
-/// The beacon branch `0x0055E4F0..0x0055E5F8`: a `TXT_BEACON_MESSAGE` edit
-/// in the player's colour, hidden (`0x0055E5C1`), without overflow
-/// (`0x0055E5CA`) and with the chat target untouched; the selected beacon's
-/// label becomes the bare cursor.
+/// Start a hidden edit in the player’s color without a chat audience.
+/// The selected beacon starts with an empty label and a cursor.
 fn open_beacon_edit(
     ctx: &mut MessageCtx<'_>,
     session: &mut MatchSession,
@@ -1065,9 +1106,10 @@ fn open_beacon_edit(
         ctx.rules,
         local,
     );
-    let list = ctx.messages.list_mut();
+    let (list, chat) = ctx.messages.list_and_chat_mut();
     if list.add_edit(&prefix, rgb, false) {
         list.hide_edit();
+        chat.begin_line(ChatTarget::None);
     }
     let cursor = [u16::from(b'_')];
     edit_beacon_and_apply(
@@ -1095,25 +1137,38 @@ fn apply_input(
 ) {
     // GetEditBuffer 0x005D4400 reads the list's own buffer, which keeps the
     // last text after Input ends the edit.
-    let before = ctx
-        .messages
-        .list()
-        .edit_typed()
-        .map(<[u16]>::to_vec)
-        .unwrap_or_default();
     let font = ctx.bit_font;
     let (list, chat) = ctx.messages.list_and_chat_mut();
-    let result = list.input(key, &|text| font.text_width(text) as i32);
+    let draft = list.has_composed_draft();
+    let before = if !draft && key == EditKey::RightClick {
+        list.edit_typed().unwrap_or_default().to_vec()
+    } else {
+        Vec::new()
+    };
+    // Keep word boundaries through any later reflow of a pasted
+    // online draft. Dropping a tab could turn "/r" into "/rtext".
+    let key =
+        if draft && chat.target.online_chat(session_mode) && matches!(key, EditKey::Unit(9..=13)) {
+            EditKey::Unit(u16::from(b' '))
+        } else {
+            key
+        };
+    if key == EditKey::Enter
+        && chat.target.online_chat(session_mode)
+        && chat.overflow != Some(LineKind::Command)
+        && list
+            .draft_continuations()
+            .any(|tail| lobby_command(strings, &String::from_utf16_lossy(tail), false))
+    {
+        chat.overflow = Some(LineKind::Command);
+    }
+    let mut result = list.input(key, &|text| font.text_width(text) as i32);
     if chat.target == ChatTarget::Box {
         box_input(ctx, session, session_mode, strings, result, effects);
         return;
     }
     if chat.target == ChatTarget::Watcher {
-        match chat.watcher_post(result) {
-            Some(WatcherPost::Message(line)) => effects.watcher_chats.push(line),
-            Some(WatcherPost::SetMuted(muted)) => apply_watcher_mute(ctx, muted),
-            None => {}
-        }
+        watcher_input(ctx, strings, key, result, effects);
         return;
     }
     if chat.target == ChatTarget::Skirmish {
@@ -1155,66 +1210,72 @@ fn apply_input(
         }
         return;
     }
-    let typed = match &result {
-        EditInput::Sent(text) => text.encode_utf16().collect(),
-        _ => ctx
-            .messages
-            .list()
-            .edit_typed()
-            .map_or(before, <[u16]>::to_vec),
-    };
-    // 0x0055E642..0x0055E734: result 1 with an own beacon selected, results
-    // 2 and 4 and an open composition update the first selected beacon;
-    // Escape clears and sends its label instead.
-    let own = beacons::own_selected(beacons, ctx.sim_runtime);
-    if (own && result == EditInput::Typed)
-        || matches!(
-            result,
-            EditInput::Deleted | EditInput::Ended | EditInput::Overflowed(_)
-        )
-        || composition(ime).is_some()
-    {
-        if key == EditKey::Escape {
+    let online = chat.target.online_chat(session_mode);
+    if online && reserve_lobby_command(ctx, strings, key, &mut result) {
+        return;
+    }
+    // Selecting a marker during a visible online edit must never redirect
+    // the text or its cancellation to the marker's public label.
+    if !draft && !online {
+        let own = beacons::own_selected(beacons, ctx.sim_runtime);
+        let typed = match &result {
+            EditInput::Sent(text) => text.encode_utf16().collect(),
+            _ => ctx
+                .messages
+                .list()
+                .edit_typed()
+                .map_or(before, <[u16]>::to_vec),
+        };
+        // Keep the selected beacon label in sync with the open edit.
+        // Escape clears the label and sends that change.
+        if (own && result == EditInput::Typed)
+            || matches!(
+                result,
+                EditInput::Deleted | EditInput::Ended | EditInput::Overflowed(_)
+            )
+            || composition(ime).is_some()
+        {
+            if key == EditKey::Escape {
+                edit_beacon_and_apply(
+                    beacons,
+                    ctx.sim_runtime,
+                    session,
+                    session_mode,
+                    None,
+                    BeaconTarget::Selected,
+                    true,
+                    &mut effects.radar_events,
+                );
+            } else {
+                follow_label(
+                    ime,
+                    ctx.messages,
+                    beacons,
+                    ctx.sim_runtime,
+                    session,
+                    session_mode,
+                    Some(typed.clone()),
+                    &mut effects.radar_events,
+                );
+            }
+        }
+        // An owned beacon receives the submission as its label.
+        if matches!(result, EditInput::Sent(_) | EditInput::Overflowed(_)) && own {
             edit_beacon_and_apply(
                 beacons,
                 ctx.sim_runtime,
                 session,
                 session_mode,
-                None,
+                Some(&typed),
                 BeaconTarget::Selected,
                 true,
                 &mut effects.radar_events,
             );
-        } else {
-            follow_label(
-                ime,
-                ctx.messages,
-                beacons,
-                ctx.sim_runtime,
-                session,
-                session_mode,
-                Some(typed.clone()),
-                &mut effects.radar_events,
-            );
+            if matches!(result, EditInput::Sent(_)) {
+                ctx.messages.chat_mut().target = ChatTarget::None;
+            }
+            return;
         }
-    }
-    // 0x0055E77B..0x0055E7AE: results 3 and 4 with an own beacon selected
-    // send the buffer as its label, and no line.
-    if matches!(result, EditInput::Sent(_) | EditInput::Overflowed(_)) && own {
-        edit_beacon_and_apply(
-            beacons,
-            ctx.sim_runtime,
-            session,
-            session_mode,
-            Some(&typed),
-            BeaconTarget::Selected,
-            true,
-            &mut effects.radar_events,
-        );
-        if matches!(result, EditInput::Sent(_)) {
-            ctx.messages.chat_mut().target = ChatTarget::None;
-        }
-        return;
     }
     match result {
         EditInput::Ended if key == EditKey::Escape => {
@@ -1239,7 +1300,7 @@ fn apply_input(
                 strings,
                 &mut effects.sounds,
                 target,
-                &text,
+                crate::ui::messages::submitted_lines(&text),
             );
             if let Some(want) = pause_command(&text).filter(|_| whole_line) {
                 effects.pause_commands.push(want);
@@ -1257,10 +1318,166 @@ fn apply_input(
                 strings,
                 &mut effects.sounds,
                 target,
-                &chunk,
+                std::iter::once(chunk.as_str()),
             );
         }
         _ => {}
+    }
+}
+
+/// The lobby still handles these commands. During a match the pager is
+/// unavailable, so neither their arguments nor an automatic continuation
+/// may enter the public chat queue.
+fn lobby_command(strings: &Strings, line: &str, partial: bool) -> bool {
+    let line = line.trim_start();
+    let word = line.split_whitespace().next().unwrap_or_default();
+    let incomplete = partial && word == line;
+    if word.is_empty() {
+        return incomplete;
+    }
+    let word = word.to_lowercase();
+    if incomplete && ("/resume".starts_with(&word) || "/pause".starts_with(&word)) {
+        return true;
+    }
+    let matches = |command: &str| {
+        let command = command.trim().to_lowercase();
+        if incomplete {
+            command.starts_with(&word)
+        } else {
+            command == word
+        }
+    };
+    [
+        ("TXT_PAGE_COMMAND", "/page"),
+        ("TXT_REPLY_COMMAND", "/reply"),
+        ("TXT_REPLY_COMMAND_SHORT", "/r"),
+        ("TXT_ONLINE_COMMAND", "/on"),
+    ]
+    .into_iter()
+    .any(|(key, default)| {
+        matches(default)
+            || strings
+                .table()
+                .and_then(|table| table.get(key))
+                .is_some_and(matches)
+    })
+}
+
+fn lobby_notice(ctx: &mut MessageCtx<'_>) {
+    crate::app::input::messages::post_silent_grey_notice(
+        ctx,
+        &crate::i18n::tr("VERA:LobbyCommandOnly"),
+    );
+}
+
+fn watcher_input(
+    ctx: &mut MessageCtx<'_>,
+    strings: &Strings,
+    key: EditKey,
+    mut result: EditInput,
+    effects: &mut ChatEffects,
+) {
+    if reserve_lobby_command(ctx, strings, key, &mut result) {
+        return;
+    }
+    match ctx.messages.chat_mut().watcher_post(result) {
+        Some(WatcherPost::Message(line)) => effects.watcher_chats.push(line),
+        Some(WatcherPost::SetMuted(muted)) => apply_watcher_mute(ctx, muted),
+        None => {}
+    }
+}
+
+/// Inspect each new line before automatic delivery. A very narrow
+/// lane can wrap even between the slash and the command. Keep just that
+/// undecided prefix until a word boundary or a mismatch.
+fn reserve_lobby_command(
+    ctx: &mut MessageCtx<'_>,
+    strings: &Strings,
+    key: EditKey,
+    result: &mut EditInput,
+) -> bool {
+    let (list, chat) = ctx.messages.list_and_chat_mut();
+    let blocked = chat.clipped_command || chat.overflow == Some(LineKind::Command);
+    match result {
+        EditInput::Overflowed(chunk) => {
+            if blocked {
+                // Part of this command is now outside the editable line.
+                chat.overflow = Some(LineKind::Command);
+                chat.clipped_command = false;
+                return true;
+            }
+            chunk.insert_str(0, &chat.held_word);
+            chat.held_word.clear();
+            let tail = list.edit_typed().unwrap_or_default();
+            let mut line = chunk.clone();
+            line.push_str(&String::from_utf16_lossy(tail));
+            if !lobby_command(strings, &line, true) {
+                return false;
+            }
+            if line.trim_start().contains(char::is_whitespace) {
+                chat.overflow = Some(LineKind::Command);
+            } else {
+                chat.held_word.push_str(chunk.trim_start());
+            }
+            true
+        }
+        EditInput::Sent(text) => {
+            text.insert_str(0, &chat.held_word);
+            chat.held_word.clear();
+            // Window wrapping and packet boundaries can differ. Check the
+            // full draft and every outgoing part before the first send.
+            if blocked
+                || lobby_command(strings, text, false)
+                || crate::ui::messages::submitted_lines(text)
+                    .skip(1)
+                    .any(|line| lobby_command(strings, line, false))
+            {
+                chat.begin_line(ChatTarget::None);
+                lobby_notice(ctx);
+                return true;
+            }
+            false
+        }
+        EditInput::Unchanged if !blocked => {
+            if let EditKey::Unit(unit) = key
+                && (matches!(unit, 9..=13) || (chat.target == ChatTarget::Watcher && unit >= 0x20))
+            {
+                // Pasted tabs and newlines still separate the word even
+                // though the editor drops them. A watcher can lose the
+                // slash to clipping but fit a thin letter from the body.
+                let mut candidate = chat.held_word.clone();
+                candidate.push_str(&String::from_utf16_lossy(
+                    list.edit_typed().unwrap_or_default(),
+                ));
+                candidate
+                    .push(char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER));
+                if !candidate.trim().is_empty() && lobby_command(strings, &candidate, true) {
+                    if chat.held_word.is_empty() {
+                        chat.clipped_command = true;
+                    } else {
+                        chat.overflow = Some(LineKind::Command);
+                    }
+                }
+            }
+            false
+        }
+        EditInput::Deleted if list.edit_typed() == Some(&[]) => {
+            chat.held_word.clear();
+            chat.clipped_command = false;
+            false
+        }
+        EditInput::Ended => {
+            chat.held_word.clear();
+            chat.clipped_command = false;
+            if blocked && key == EditKey::Enter {
+                chat.begin_line(ChatTarget::None);
+                lobby_notice(ctx);
+                return true;
+            }
+            chat.overflow = None;
+            false
+        }
+        _ => false,
     }
 }
 
@@ -1330,19 +1547,19 @@ pub fn send_to_all(
         strings,
         sounds,
         ChatTarget::All,
-        text,
+        std::iter::once(text),
     );
 }
 
 /// The send block `0x0055EDBF..0x0055F110` for results 3 and 4.
-fn send(
+fn send<'a>(
     ctx: &mut MessageCtx<'_>,
     session: &mut MatchSession,
     session_mode: SessionMode,
     strings: &Strings,
     sounds: &mut UiSounds,
     target: ChatTarget,
-    text: &str,
+    lines: impl Iterator<Item = &'a str>,
 ) {
     if !session_mode.is_network() {
         return;
@@ -1350,24 +1567,18 @@ fn send(
     let Some(local) = local_house(ctx.sim_runtime) else {
         return;
     };
-    let Some((recipients, refused)) = route(
-        session,
-        ctx.sim_runtime,
-        ctx.messages.chat(),
-        local,
-        target,
-    ) else {
+    let Some((mut recipients, refused)) =
+        route(session, ctx.sim_runtime, ctx.messages.chat(), local, target)
+    else {
         return;
     };
     if refused {
         crate::app::input::messages::post_observer_refusal(ctx, strings, sounds);
-        ctx.messages.chat_mut().target = ChatTarget::None;
-    } else if !recipients.is_empty() {
-        let scope = match target {
-            ChatTarget::Allies => crate::net::lan_messages::ingame::ChatScope::Allied,
-            _ => crate::net::lan_messages::ingame::ChatScope::All,
-        };
-        session.request_chat(recipients, text.to_owned(), scope);
+        // Refusing an automatic line must keep the rest of an online
+        // edit subject to the same audience and command checks.
+        if !target.online_chat(session_mode) || !ctx.messages.editing() {
+            ctx.messages.chat_mut().target = ChatTarget::None;
+        }
     }
     // 0x0055F0A8..0x0055F104: the local echo under the node name, sent or not.
     let name = crate::app::match_runtime::network_match::local_source(session)
@@ -1379,11 +1590,35 @@ fn send(
         ctx.rules,
         local,
     );
-    let kind = match target {
-        ChatTarget::Allies => ChatLineKind::Allied,
-        _ => ChatLineKind::Public,
+    let (scope, kind) = match target {
+        ChatTarget::Allies => (
+            crate::net::lan_messages::ingame::ChatScope::Allied,
+            ChatLineKind::Allied,
+        ),
+        _ => (
+            crate::net::lan_messages::ingame::ChatScope::All,
+            ChatLineKind::Public,
+        ),
     };
-    crate::app::input::messages::post_chat_line_kind(ctx, sounds, &name, text, rgb, kind);
+    let mut lines = lines.peekable();
+    while let Some(text) = lines.next() {
+        if !refused && !recipients.is_empty() {
+            let audience = if lines.peek().is_some() {
+                recipients.clone()
+            } else {
+                std::mem::take(&mut recipients)
+            };
+            session.request_chat(audience, text.to_owned(), scope);
+        }
+        crate::app::input::messages::post_chat_line_kind(
+            ctx,
+            sounds,
+            &name,
+            text,
+            rgb,
+            kind.clone(),
+        );
+    }
 }
 
 /// The observer gate `0x0055EE60..0x0055EF32` and the recipients
@@ -1570,8 +1805,7 @@ pub fn open_box(
             list.input(EditKey::Delete, &|text| font.text_width(text) as i32);
         }
     } else if list.add_edit("", rgb, false) {
-        chat.target = ChatTarget::Box;
-        chat.overflow = None;
+        chat.begin_line(ChatTarget::Box);
     } else {
         ctx.messages.chat_box_mut().cancel(ctx.now_ms);
         return true;
@@ -1749,7 +1983,7 @@ fn send_box(
             strings,
             sounds,
             ChatTarget::All,
-            &line.text,
+            std::iter::once(line.text.as_str()),
         ),
         ChatDestination::Allied => {
             send(
@@ -1759,7 +1993,7 @@ fn send_box(
                 strings,
                 sounds,
                 ChatTarget::Allies,
-                &line.text,
+                std::iter::once(line.text.as_str()),
             );
         }
         ChatDestination::Player(to) => {
@@ -1857,6 +2091,9 @@ fn box_system_line(ctx: &mut MessageCtx<'_>, sounds: &mut UiSounds, text: &str) 
 fn local_house(sim_runtime: &SimHost) -> Option<InternedId> {
     sim_runtime.runtime()?.simulation.session().current_house()
 }
+
+#[cfg(all(test, tests_app_input_a_c))]
+mod online_tests;
 
 #[cfg(all(test, tests_app_input_a_c))]
 mod tests {
@@ -2176,10 +2413,7 @@ mod tests {
             parse_skirmish_command("/ai income 150"),
             Ok(SkirmishCommand::AiIncome(150))
         );
-        assert_eq!(
-            parse_skirmish_command("/ai income"),
-            Err("VERA:CheatUsage")
-        );
+        assert_eq!(parse_skirmish_command("/ai income"), Err("VERA:CheatUsage"));
         assert_eq!(
             parse_skirmish_command("/ai income lots"),
             Err("VERA:CheatUsage")
@@ -2240,30 +2474,44 @@ mod tests {
             parse_skirmish_command("/ore"),
             Ok(SkirmishCommand::ToggleOre)
         );
-        assert_eq!(
-            parse_skirmish_command("/elite"),
-            Ok(SkirmishCommand::Elite)
-        );
+        assert_eq!(parse_skirmish_command("/elite"), Ok(SkirmishCommand::Elite));
         assert_eq!(
             parse_skirmish_command("/promote"),
             Ok(SkirmishCommand::Elite)
         );
-        assert_eq!(
-            parse_skirmish_command("/ore now"),
-            Err("VERA:CheatUsage")
-        );
+        assert_eq!(parse_skirmish_command("/ore now"), Err("VERA:CheatUsage"));
     }
 
     #[test]
     fn watcher_chat_opens_on_open_chat_keys_and_submits_or_cancels() {
-        assert!(opens_watcher_chat(&Key::Named(NamedKey::Enter), false, false));
+        assert!(opens_watcher_chat(
+            &Key::Named(NamedKey::Enter),
+            false,
+            false
+        ));
         assert!(opens_watcher_chat(&Key::Named(NamedKey::End), false, false));
-        assert!(opens_watcher_chat(&Key::Character("\\".into()), false, false));
+        assert!(opens_watcher_chat(
+            &Key::Character("\\".into()),
+            false,
+            false
+        ));
         assert!(opens_watcher_chat(&Key::Character("\\".into()), true, true));
-        assert!(!opens_watcher_chat(&Key::Named(NamedKey::Enter), true, false));
-        assert!(!opens_watcher_chat(&Key::Named(NamedKey::Enter), false, true));
+        assert!(!opens_watcher_chat(
+            &Key::Named(NamedKey::Enter),
+            true,
+            false
+        ));
+        assert!(!opens_watcher_chat(
+            &Key::Named(NamedKey::Enter),
+            false,
+            true
+        ));
         assert!(!opens_watcher_chat(&Key::Named(NamedKey::End), false, true));
-        assert!(!opens_watcher_chat(&Key::Named(NamedKey::Backspace), false, false));
+        assert!(!opens_watcher_chat(
+            &Key::Named(NamedKey::Backspace),
+            false,
+            false
+        ));
 
         let mut chat = ChatState::default();
         let mut list = crate::ui::messages::MessageList::scenario();
@@ -2339,13 +2587,25 @@ mod tests {
         assert_eq!(touch_chat_target(false, true, false), None);
         assert_eq!(touch_chat_target(true, true, false), None);
         assert_eq!(touch_chat_target(false, true, true), None);
-        assert_eq!(touch_chat_target(true, false, false), Some(ChatTarget::Watcher));
-        assert_eq!(touch_chat_target(true, false, true), Some(ChatTarget::Watcher));
-        assert_eq!(touch_chat_target(false, false, true), Some(ChatTarget::Skirmish));
-        assert_eq!(touch_chat_target(false, false, false), Some(ChatTarget::Listeners));
+        assert_eq!(
+            touch_chat_target(true, false, false),
+            Some(ChatTarget::Watcher)
+        );
+        assert_eq!(
+            touch_chat_target(true, false, true),
+            Some(ChatTarget::Watcher)
+        );
+        assert_eq!(
+            touch_chat_target(false, false, true),
+            Some(ChatTarget::Skirmish)
+        );
+        assert_eq!(
+            touch_chat_target(false, false, false),
+            Some(ChatTarget::Listeners)
+        );
     }
 
-    fn test_message_ctx<'a>(
+    pub(super) fn test_message_ctx<'a>(
         messages: &'a mut MatchMessagesState,
         bit_font: &'a crate::render::bit_font::BitFont,
         sim_runtime: &'a SimHost,
@@ -2488,7 +2748,8 @@ mod tests {
         };
 
         // Whole-line `/mutewatchers` toggles local mute, posts notice, and sends nothing.
-        let effects = submit_player_line(&mut ctx, &mut session, &mut beacons, "/mutewatchers", false);
+        let effects =
+            submit_player_line(&mut ctx, &mut session, &mut beacons, "/mutewatchers", false);
         assert!(ctx.messages.chat().watchers_muted());
         assert_eq!(ctx.messages.chat().target, ChatTarget::None);
         assert!(effects.watcher_chats.is_empty());
@@ -2501,11 +2762,23 @@ mod tests {
         );
 
         // Overflowed tail must NOT trigger `/unmutewatchers`.
-        let _ = submit_player_line(&mut ctx, &mut session, &mut beacons, "/unmutewatchers", true);
+        let _ = submit_player_line(
+            &mut ctx,
+            &mut session,
+            &mut beacons,
+            "/unmutewatchers",
+            true,
+        );
         assert!(ctx.messages.chat().watchers_muted());
 
         // Whole-line `/unmute watchers` restores watcher chat locally without broadcasting.
-        let _ = submit_player_line(&mut ctx, &mut session, &mut beacons, "/unmute watchers", false);
+        let _ = submit_player_line(
+            &mut ctx,
+            &mut session,
+            &mut beacons,
+            "/unmute watchers",
+            false,
+        );
         assert!(!ctx.messages.chat().watchers_muted());
         assert!(session.take_network_send_requests().is_empty());
         assert!(

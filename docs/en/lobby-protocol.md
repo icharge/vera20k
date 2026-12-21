@@ -449,6 +449,9 @@ An HTTP reply alone never establishes a UDP peer connection. Each client sends
 `relay_ready` only after the authenticated UDP admission completes. The server emits
 `start_confirmed` after every admitted member has acknowledged that same match.
 Clients then measure actual peer round trips through their reliable UDP owner.
+If an unanswered measurement expires, a client can try that peer twice more
+within the original 30-second deadline. Each replacement has its own sequence
+and send time. Replies from earlier attempts cannot complete it.
 Every `latency_ready` report contains each other canonical source exactly once;
 the service sends the same per-source maxima in `timing_confirmed` to everyone.
 For one human playing against AI, there are no remote peers: the latency report
@@ -639,7 +642,10 @@ is `{mean,max,samples}` or null, `tick_ms_p50`, `tick_ms_p99`, `fps_p50`, `fps_p
 `platform` is a coarse OS/CPU tag such as `windows-x64`, `macos-arm64`, `linux-x64`,
 `android-arm64` or `wasm`; `game_speed` is the active simulation tick rate in frames per second.
 `started` says the relay's clock for the match started. `failure` is null, or names the
-error that ended the match on this game: `agreement_mismatch`, `start_cancelled`, `modified_retry`,
+error that ended the match on this game: `agreement_mismatch`, `start_cancelled`,
+`start_send_failed` (no readiness request could be sent), `start_no_reply`
+(readiness sent but no ordering status received), `start_reply_lost`
+(status replies stopped before the start), `modified_retry`,
 `invalid_cursor`, `refused`, `history_expired`, `invalid_timeline`, `desync`, `unavailable`,
 `federation_lost` (a marked game ended after its relays lost contact),
 `absent` (no answer from the relay for ten minutes), `queue_full`, `newer_client_required` or
@@ -1232,12 +1238,13 @@ spread of the middle half of the round trips, null without a reply, 0 or null wi
 else `0..=2000`. With three replies or more, both leave out the first `HELLO`'s, which may
 wait on the path setting up. An address no longer among the lobby's relays is ignored.
 
-The lobby keeps a session's last three reports of each relay for 30 minutes. They decide
-what is the player's alone: their federation home, the relay they watch from, and their
-room pings, 9999 at a relay they could not reach. Where players share a choice, as the
-match relay and whether a match federates, a report counts only as evidence that a relay
-is better for its player, so no report can rule a relay out or put another player on a
-relay whose country list leaves them out (lobby README, "Relay probes"). A request from
+The lobby keeps a session's last three reports per relay for 30 minutes. They help select
+the player's federation home and watch relay. Room pings show 9999 if the player could
+not reach the selected relay. A single miss cannot move a shared match. After two full
+checks fail at one relay while another answers, the lobby can choose an alternative
+that answered every player's latest check. The change must stay within 20 ms of the
+original route's score for each player without repeated failures. A reply ends the
+failure streak. Matches already in progress keep their routes. A request from
 another country than the last report, or 200 km or more from it, clears the session's
 reports; unless that request was the report, the lobby then sends the session
 `relay_probes_cleared`, and the game probes again without showing it.
