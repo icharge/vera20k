@@ -585,6 +585,21 @@ impl RoomFilter {
 /// VERA: the room search's length limit, in UTF-16 units.
 const SEARCH_LIMIT: usize = 32;
 
+/// VERA: the modern lobby's chat log expands over this short interval.
+const CHAT_LOG_EXPANSION_MS: u64 = 240;
+
+/// Grow the chat log upward from its bottom edge with a cubic ease-out.
+fn expanded_chat_log(rect: RectPx, progress: f32) -> RectPx {
+    let t = progress.clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    let h = (rect.h as f32 * eased).round() as i32;
+    RectPx {
+        y: rect.y + rect.h - h,
+        h,
+        ..rect
+    }
+}
+
 /// The dialog's children: list contents, chat transcript, popups and the
 /// lobby's widget tree. The tree is the lobby's own: the shell stack resets
 /// around the lobby's boxes, pages and Options, and the dialog keeps its
@@ -599,6 +614,8 @@ pub struct WolLobbyState {
     /// VERA: chat messages that arrived while the games showed. The view
     /// button counts them until the chat shows.
     unread: u32,
+    /// VERA: the modern chat view's log grows upward from its bottom edge.
+    chat_log_expansion_started: Option<Instant>,
     /// The transcript `0x53F` shows; the widget tree owns the chat edit and
     /// VERA's room search.
     pub chat: LanChatState,
@@ -699,6 +716,7 @@ impl WolLobbyState {
             visiting: false,
             view: LobbyView::Games,
             unread: 0,
+            chat_log_expansion_started: None,
             chat: LanChatState::default(),
             lobby_rows: Vec::new(),
             game_rows: Vec::new(),
@@ -876,6 +894,8 @@ impl WolLobbyState {
             LobbyView::Games => LobbyView::Chat,
             LobbyView::Chat => LobbyView::Games,
         };
+        self.chat_log_expansion_started =
+            (self.modern && self.view == LobbyView::Chat).then(Instant::now);
         if self.view == LobbyView::Chat {
             self.unread = 0;
         }
@@ -888,7 +908,19 @@ impl WolLobbyState {
     }
 
     pub fn layout(&self, width: i32, height: i32, scale: ShellScale) -> WolLobbyLayout {
-        self.layout_of(self.view, width, height, scale)
+        let mut layout = self.layout_of(self.view, width, height, scale);
+        if self.modern
+            && self.view == LobbyView::Chat
+            && let (Some(started), Some(log)) =
+                (self.chat_log_expansion_started, layout.rects.get(CHAT_LOG))
+        {
+            let elapsed = Instant::now().saturating_duration_since(started);
+            let progress = elapsed.as_millis() as f32 / CHAT_LOG_EXPANSION_MS as f32;
+            layout
+                .rects
+                .insert(CHAT_LOG, expanded_chat_log(log, progress));
+        }
+        layout
     }
 
     /// VERA: the page as its chat view lays it out, whichever view shows:
@@ -960,7 +992,8 @@ impl WolLobbyState {
             self.set(id, Prop::Top, Value::Int(top.min(max_top as i32).max(0)));
         }
         if let Some(popup) = &self.popup {
-            self.gui.set_dialog_scale(popup.dialog, self.scale.centred());
+            self.gui
+                .set_dialog_scale(popup.dialog, self.scale.centred());
         }
     }
 
@@ -1380,10 +1413,22 @@ impl WolLobbyState {
     /// The widgets' timers (a held scroll arrow's repeat) while `0x113` is
     /// the current window; the next deadline.
     pub fn poll(&mut self) -> Option<Instant> {
-        let next = self.gui.poll(self.now());
+        let next_gui = self
+            .gui
+            .poll(self.now())
+            .map(|ms| self.epoch + std::time::Duration::from_millis(ms));
         let mut out = Vec::new();
         self.drain(&mut out);
-        next.map(|ms| self.epoch + std::time::Duration::from_millis(ms))
+        let now = Instant::now();
+        let next_animation = self.chat_log_expansion_started.and_then(|started| {
+            let elapsed = now.saturating_duration_since(started);
+            (elapsed < std::time::Duration::from_millis(CHAT_LOG_EXPANSION_MS))
+                .then(|| now + std::time::Duration::from_millis(16))
+        });
+        if next_animation.is_none() {
+            self.chat_log_expansion_started = None;
+        }
+        [next_gui, next_animation].into_iter().flatten().min()
     }
 
     /// The widgets' events as effects, in order.
@@ -1473,6 +1518,17 @@ impl WolLobbyState {
 #[cfg(all(test, tests_ui))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_chat_log_grows_upward_and_clamps_progress() {
+        let target = RectPx::new(11, 20, 90, 80);
+        assert_eq!(expanded_chat_log(target, 0.0), RectPx::new(11, 100, 90, 0));
+        assert_eq!(expanded_chat_log(target, 1.0), target);
+        assert_eq!(expanded_chat_log(target, 2.0), target);
+        let halfway = expanded_chat_log(target, 0.5);
+        assert!(halfway.h > 0 && halfway.h < target.h);
+        assert_eq!(halfway.y + halfway.h, target.y + target.h);
+    }
 
     fn corpus() -> serde_json::Value {
         serde_json::from_str(crate::test_fixture::text(

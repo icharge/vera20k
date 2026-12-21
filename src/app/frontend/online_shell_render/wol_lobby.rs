@@ -11,8 +11,8 @@ use super::gui_paint::{ButtonArt, CellRow, ComboArt, GuiStyle, HostRows, Picture
 use super::{SHELL_CONTROL_DEPTH, SHELL_LABEL_TEXT_RGB};
 use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::state::FrontendState;
-use crate::app::types::ImeState;
 use crate::app::strings::Strings;
+use crate::app::types::ImeState;
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::hud_paint::{HudPaint, Material};
@@ -92,6 +92,24 @@ pub(crate) fn paint_wol_lobby_children(
     let scale = layout.page.scale;
     let modern = ui.is_modern();
     let rect_of = |id| layout.control_rect(id).unwrap_or_default();
+    // VERA: the modern expanded transcript reads over a dark, translucent
+    // backing so lobby art remains visible without competing with chat.
+    if modern
+        && ui.shows_chat()
+        && let (Some(pixel), Some(rect)) = (
+            shell_art
+                .skirmish_chrome()
+                .and_then(|atlas| atlas.white_pixel),
+            layout.control_rect(CHAT_LOG),
+        )
+    {
+        paint.controls.push(shell_paint::wide_shade(
+            pixel,
+            rect,
+            0.52,
+            SHELL_CONTROL_DEPTH + 0.00001,
+        ));
+    }
     // The image buttons show their faces on the page art; the native
     // lobby's observer image shows its eye.
     let image = |id: i32| {
