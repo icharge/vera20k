@@ -101,7 +101,11 @@ unsafe extern "system" {
 /// VERA-internal substitution; the native lookup key is a class name.
 #[cfg(windows)]
 pub fn acquire(window_title: &str) -> SingleInstance {
-    let name = wide(INSTANCE_MUTEX_NAME);
+    // LOCAL TEST ONLY (not for commit): a second copy on one PC for a loopback match.
+    let name = wide(&match std::env::var("VERA20K_TEST_INSTANCE") {
+        Ok(suffix) if !suffix.is_empty() => format!("{INSTANCE_MUTEX_NAME}-{suffix}"),
+        _ => INSTANCE_MUTEX_NAME.to_string(),
+    });
     // SAFETY: a null security descriptor and a non-owning create are the
     // documented no-argument form; `name` outlives the call and is
     // NUL-terminated. GetLastError is read immediately, before any other call
