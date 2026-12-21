@@ -570,6 +570,7 @@ pub fn place_production_with_overlays<'k>(
                 cancellation,
                 effects,
             );
+            emit_builder_create_unit_sound(sim, rules, entity_id);
         } else if is_building {
             // House4FB5BA returns immediately for a refused building
             // exit (RTTI6). The completed product stays paid and held;
@@ -971,9 +972,44 @@ pub fn place_production_with_overlays<'k>(
         owner_id,
         object,
     );
+    emit_builder_create_unit_sound(sim, rules, new_sid);
     // Wasm module `Birth` (RFC 0001 appendix 4.3), the yard as producer.
     sim.raise_module_event(rules, effects, ModuleEvent::birth(new_sid, Some(yard)));
     Ok(())
+}
+
+/// HouseClass::Place_Production 0x004FB50D: after Just_Built, find the
+/// product's current building builder and play its type cue at the product.
+fn emit_builder_create_unit_sound(sim: &mut Simulation, rules: &RuleSet, product: u64) {
+    let builder = super::object_find_factory(
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.type_tech_levels,
+        &sim.production,
+        &sim.session,
+        &sim.debug_tools,
+        &sim.houses,
+        &sim.trigger_runtime,
+        &sim.ext_modules,
+        rules,
+        product,
+        false,
+        true,
+    );
+    let Some((sound, position)) = builder.and_then(|builder| {
+        let entity = sim.substrate.entities.get(builder)?;
+        let ty = entity_object_type(&sim.interner, entity, rules)?;
+        if ty.category != ObjectCategory::Building {
+            return None;
+        }
+        let sound = ty.create_unit_sound.as_deref()?;
+        let position = sim.substrate.entities.get(product)?.position;
+        Some((rules.sound_name(sound), position))
+    }) else {
+        return;
+    };
+    sim.sound_events
+        .emit(crate::sim::world::SimSoundEvent::voc_at(sound, &position));
 }
 
 /// The single failed-Unlimbo tail, HousePlace4FB35F..4FB4A6. Early null

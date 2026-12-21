@@ -676,6 +676,7 @@ impl ObjectType {
             crush_sound: None,
             deploy_sound: section.read_name("DeploySound", 0x80).map(str::to_owned),
             buildup_sound: None,
+            create_unit_sound: None,
             working_sound: None,
             not_working_sound: None,
             undeploy_sound: section.read_name("UndeploySound", 0x80).map(str::to_owned),

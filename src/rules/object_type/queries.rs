@@ -1683,6 +1683,7 @@ impl ObjectType {
             &self.crush_sound,
             &self.deploy_sound,
             &self.buildup_sound,
+            &self.create_unit_sound,
             &self.working_sound,
             &self.not_working_sound,
             &self.undeploy_sound,

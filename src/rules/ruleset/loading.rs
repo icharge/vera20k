@@ -1290,6 +1290,9 @@ impl RuleSet {
             if object.category == crate::rules::object_type::ObjectCategory::Building {
                 object.buildup_sound = section
                     .and_then(|section| sounds.read_rules_reference(section, "BuildupSound", None));
+                object.create_unit_sound = section.and_then(|section| {
+                    sounds.read_rules_reference(section, "CreateUnitSound", None)
+                });
                 // BuildingType46088F/4608DD read WorkingSound (+0xE80) and
                 // NotWorkingSound (+0xE84) the same way.
                 object.working_sound = section

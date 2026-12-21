@@ -616,8 +616,8 @@ impl GameSoundEvent {
 /// trigger actions (6DE831, 6DE8A3) and the SuperClass::Launch cues (6CCE28,
 /// 6CD7BF, 6CD8D3, 6CDCAE, 6CDDE9).
 ///
-/// Residual: `CreateUnitSound=` (Factory_AI 450198, Place_Production
-/// 4FB50D) is not ported; see `sim::production::factory_ai`.
+/// BuildingType `CreateUnitSound=` is emitted by Factory_AI (`0x00450198`)
+/// and Place_Production (`0x004FB50D`) as positional `VocAt` requests.
 ///
 /// **Partly closed.** `TurretRotateSound=` is landed: the building update's
 /// rotation sample and the `TechnoClass::AI_Update` block drive the type's own

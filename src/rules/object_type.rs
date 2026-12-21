@@ -1252,6 +1252,9 @@ pub struct ObjectType {
     /// BuildupSound/ReadString128 retains the prior index when absent, empty
     /// or unknown; RuleSet::bind_type_sound_references resolves SOUNDMD.
     pub buildup_sound: Option<String>,
+    /// `CreateUnitSound=`: `BuildingTypeClass+0xE74`, constructor `-1`,
+    /// read at `0x004607C8..0x004607F8` through the fixed Voc catalog.
+    pub create_unit_sound: Option<String>,
     /// `WorkingSound=`: `BuildingTypeClass+0xE80`, `-1` from the constructor
     /// (`0x0045DE82`). `BuildingTypeClass::ReadINI` reads it at `0x0046088F`
     /// with `BuildupSound`'s layering. `None` is `-1`. Consumer:

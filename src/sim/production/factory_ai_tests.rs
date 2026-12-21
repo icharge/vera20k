@@ -119,6 +119,58 @@ fn the_yard_builds_its_choice_and_places_it_on_the_node() {
     assert!(f.held_object().is_none(), "the yard's factory is gone");
 }
 
+#[test]
+fn ai_factory_plays_its_type_creation_cue_at_the_factory() {
+    for cue in [Some("FactoryCreated"), None] {
+        let source = RULES.replace(
+            "[YARD]\n",
+            &format!(
+                "[YARD]\n{}",
+                cue.map_or(String::new(), |name| format!("CreateUnitSound={name}\n"))
+            ),
+        ) + "\n[SoundList]\n0=FactoryCreated\n[FactoryCreated]\nSounds=created\n";
+        let ini = IniFile::from_str(&source);
+        let sounds = crate::rules::sound_ini::SoundRegistry::from_ini(&ini);
+        let mut f = fixture_with(&source);
+        f.rules.bind_type_sound_references(&ini, &sounds);
+        for _ in 0..3_000 {
+            if f.placed().is_some() {
+                break;
+            }
+            f.tick();
+        }
+        assert_eq!(f.placed(), Some((16, 16)));
+        let yard = &f.sim.substrate.entities.get(f.yard).unwrap().position;
+        let cues = f
+            .sim
+            .sound_events
+            .iter()
+            .filter_map(|event| match event {
+                crate::sim::world::SimSoundEvent::VocAt {
+                    sound_id,
+                    rx,
+                    ry,
+                    sub_x,
+                    sub_y,
+                    ..
+                } if sound_id.name_in(&f.rules) == "FactoryCreated" => {
+                    Some((*rx, *ry, *sub_x, *sub_y))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cues,
+            cue.map_or_else(Vec::new, |_| vec![(
+                yard.rx(),
+                yard.ry(),
+                yard.sub_x(),
+                yard.sub_y()
+            )])
+        );
+    }
+}
+
 /// AI4501A4 records after ExitObject has consumed its wall. The original
 /// deferred-delete boundary preserves type and raw ctor Location for that
 /// call; Rust's earlier disposal must preserve the same input facts.

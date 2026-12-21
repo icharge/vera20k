@@ -1208,6 +1208,7 @@ fn npatch_manual_place_holds_an_unfinished_war_factory_product_with(npatch: bool
 }
 
 #[test]
+<<<<<<< Updated upstream
 fn npatch_manual_place_holds_an_unfinished_war_factory_product() {
     npatch_manual_place_holds_an_unfinished_war_factory_product_with(true, false);
 }
@@ -1216,4 +1217,104 @@ fn npatch_manual_place_holds_an_unfinished_war_factory_product() {
 #[test]
 fn fix_original_bugs_manual_place_holds_an_unfinished_war_factory_product() {
     npatch_manual_place_holds_an_unfinished_war_factory_product_with(false, true);
+=======
+fn delivered_unit_plays_builder_type_creation_cue_at_product() {
+    for configured in [true, false] {
+        let mut sim = placement_sim();
+        let mut rules = super::tests::factory_rules();
+        let ini = IniFile::from_str(if configured {
+            "[AudioVisual]\nCreateUnitSound=GlobalCreated\n[GAWEAP]\nCreateUnitSound=FactoryCreated\n[SoundList]\n0=GlobalCreated\n1=FactoryCreated\n[GlobalCreated]\nSounds=global\n[FactoryCreated]\nSounds=created\n"
+        } else {
+            "[AudioVisual]\nCreateUnitSound=GlobalCreated\n[SoundList]\n0=GlobalCreated\n1=FactoryCreated\n[GlobalCreated]\nSounds=global\n[FactoryCreated]\nSounds=created\n"
+        });
+        let sounds = crate::rules::sound_ini::SoundRegistry::from_ini(&ini);
+        rules.bind_type_sound_references(&ini, &sounds);
+        sim.install_fixture_path_grid(Some(&PathGrid::new(64, 64)));
+        spawn_structure(&mut sim, &rules, 1, "Americans", "GAWEAP", 10, 10);
+        let owner = sim.interner.intern("Americans");
+        sim.production.set_primary_factory_for_test(1);
+        super::tests::arm_build_via(
+            &mut sim,
+            &rules,
+            "Americans",
+            "MTNK",
+            ProductionCategory::Vehicle,
+            0,
+        );
+        let product = super::lifecycle_tests::held_id(&sim, owner, ProductionCategory::Vehicle);
+        assert!(
+            sim.production
+                .factories_mut()
+                .test_arm_ready(owner, ProductionCategory::Vehicle)
+        );
+        assert!(
+            place_production_with_overlays(
+                &mut sim,
+                &rules,
+                "Americans",
+                ProductionPlacement::Mobile {
+                    category: ProductionCategory::Vehicle
+                },
+                None,
+                &mut crate::sim::world::FrameEffects::default(),
+            )
+            .is_ok()
+        );
+        let unit = sim.substrate.entities.get(product).unwrap();
+        assert!(
+            !unit.lifecycle.in_limbo(),
+            "the unit actually left the factory"
+        );
+        let position = &unit.position;
+        let cues = sim
+            .sound_events
+            .iter()
+            .filter_map(|event| match event {
+                crate::sim::world::SimSoundEvent::VocAt {
+                    sound_id,
+                    rx,
+                    ry,
+                    sub_x,
+                    sub_y,
+                    ..
+                } if sound_id.name_in(&rules) == "FactoryCreated" => {
+                    Some((*rx, *ry, *sub_x, *sub_y))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            cues,
+            if configured {
+                vec![(
+                    position.rx(),
+                    position.ry(),
+                    position.sub_x(),
+                    position.sub_y(),
+                )]
+            } else {
+                vec![]
+            }
+        );
+        let order = sim
+            .sound_events
+            .iter()
+            .filter_map(|event| match event {
+                crate::sim::world::SimSoundEvent::VocAt { sound_id, .. } => {
+                    let name = sound_id.name_in(&rules);
+                    matches!(name, "GlobalCreated" | "FactoryCreated").then_some(name)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            order,
+            if configured {
+                vec!["GlobalCreated", "FactoryCreated"]
+            } else {
+                vec!["GlobalCreated"]
+            }
+        );
+    }
+>>>>>>> Stashed changes
 }
