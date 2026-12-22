@@ -2714,7 +2714,8 @@ mod tests {
             Response::CommandFailed {
                 id: 1,
                 operation: "watch_chat",
-                failure: CommandFailure::RateLimited
+                failure: CommandFailure::RateLimited,
+                ..
             }
         ));
 
@@ -2731,7 +2732,8 @@ mod tests {
             Response::CommandFailed {
                 id: 2,
                 operation: "watch_chat",
-                failure: CommandFailure::Rejected(0x8000_4005)
+                failure: CommandFailure::Rejected(0x8000_4005),
+                ..
             }
         ));
 
@@ -2748,7 +2750,8 @@ mod tests {
             Response::CommandFailed {
                 id: 3,
                 operation: "watch_chat",
-                failure: CommandFailure::Rejected(crate::app::services_protocol::WATCH_KICKED)
+                failure: CommandFailure::Rejected(crate::app::services_protocol::WATCH_KICKED),
+                ..
             }
         ));
 
