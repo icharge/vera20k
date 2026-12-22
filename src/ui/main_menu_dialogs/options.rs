@@ -1836,6 +1836,7 @@ impl Default for LauncherOptionsValues {
             C::HdMapPreviews,
             C::CommanderFeedback,
             C::BuildPerimeter,
+            C::TeammateCursors,
             #[cfg(target_os = "android")]
             C::TouchControls,
             #[cfg(target_os = "android")]
