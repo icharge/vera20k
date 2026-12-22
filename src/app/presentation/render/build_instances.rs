@@ -953,10 +953,7 @@ pub(super) fn build_world_instances(
                     },
                     settings.health_bars(),
                 );
-                // A teammate's health bar goes under the group label.
-                let teammate_bar = std::mem::take(&mut status.group.rectangles);
                 status.group = group_labels.remove(&id).unwrap_or_default();
-                status.group.rectangles.splice(0..0, teammate_bar);
                 // Upgrade symbols under the unit and the pop-up of a fresh
                 // gain over it (`[VERA] UpgradeSymbols=`).
                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

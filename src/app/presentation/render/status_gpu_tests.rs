@@ -1997,6 +1997,7 @@ fn native_status_controls(fixture: &'static str, type_name: &str, category: Enti
                             rank_insignia: None,
                             background: *background,
                             shield_background: None,
+                            teammate_bar: None,
                             fills: fills.clone(),
                             scale: scale.clone(),
                             group_rectangles: 0..0,

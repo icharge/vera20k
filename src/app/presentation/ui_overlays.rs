@@ -1881,6 +1881,9 @@ pub(crate) struct TechnoExtras {
     pub background: Option<SpriteInstance>,
     /// Phobos mobile shield PIPBRD/E00, before the shield and health fills.
     pub shield_background: Option<SpriteInstance>,
+    /// VERA: a teammate's health bar, a solid House colour quad inside
+    /// `background` in place of the health pips.
+    pub teammate_bar: Option<SpriteInstance>,
     /// Plain600 PIPS commands: shield, health, then any garrison occupants.
     pub fills: Vec<SpriteInstance>,
     /// Plain600 PIPS2 scale commands, after this parent's health.
@@ -1919,6 +1922,7 @@ impl TechnoExtras {
             rank_insignia: _,
             background,
             shield_background,
+            teammate_bar,
             fills,
             scale,
             self_heal,
@@ -1936,6 +1940,7 @@ impl TechnoExtras {
             && rank.is_none()
             && background.is_none()
             && shield_background.is_none()
+            && teammate_bar.is_none()
             && fills.is_empty()
             && scale.is_empty()
             && self_heal.is_none()
@@ -1964,6 +1969,7 @@ impl TechnoExtras {
             .chain(&mut self.rank)
             .chain(&mut self.background)
             .chain(&mut self.shield_background)
+            .chain(&mut self.teammate_bar)
             .chain(&mut self.fills)
             .chain(&mut self.scale)
             .chain(&mut self.self_heal)
@@ -1997,6 +2003,7 @@ impl TechnoExtras {
         if hidden & hide::HEALTH_BARS != 0 {
             self.background = None;
             self.shield_background = None;
+            self.teammate_bar = None;
             self.fills.clear();
             self.health_text = StatusTextOverlayInstances::default();
             self.health_text_shapes = None;
@@ -2025,6 +2032,7 @@ impl TechnoExtras {
             .shield_background
             .take()
             .filter(|pip| viewport.contains(pip));
+        self.teammate_bar = self.teammate_bar.take().filter(|bar| viewport.contains(bar));
         self.fills.retain(|pip| viewport.contains(pip));
         self.scale.retain(|pip| viewport.contains(pip));
         self.self_heal = self.self_heal.take().filter(|pip| viewport.contains(pip));
@@ -2945,6 +2953,8 @@ pub(crate) fn techno_extras_for_parent(
         health_templates::bar(class, true, None, anchor, |border| {
             strip.background = instance(shape, border.frame, border.point, 0.0006);
             if let (Some(background), Some(tint)) = (&mut strip.background, teammate_tint) {
+                // The shader leaves a tint out of a palette-lit colour.
+                background.palette_light = Default::default();
                 background.tint = tint;
             }
         });
@@ -2972,10 +2982,10 @@ pub(crate) fn techno_extras_for_parent(
         );
     }
     let filled = filled_count(object.strength, num_pips as i32) as u32;
-    if let Some(tint) = teammate_tint {
-        // One bar in the House colour in place of the pips, two pixels a pip.
+    if let Some(tint) = teammate_tint.filter(|_| !object.health_bar_hide_pips()) {
+        // Two pixels a pip, as the pips it stands in for.
         let [left, top, _, _] = foot_select_bracket(sx, sy, infantry);
-        strip.group.rectangles.push(SpriteInstance {
+        strip.teammate_bar = Some(SpriteInstance {
             position: [left, top + delta + 1.0],
             size: [filled as f32 * 2.0, 2.0],
             uv_origin: [0.0, 0.0],
