@@ -15,9 +15,9 @@ use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::cursor_atlas::{SoftwareCursor, SoftwareCursorFrame};
 
-/// The name box's corner from the pointed-at pixel: just under the arrow's
-/// tail. The arrow covers about 19x15 px there; its frame is far larger.
-const NAME_OFFSET_PX: [i32; 2] = [10, 17];
+/// The name box's corner from the pointed-at pixel: below and right of
+/// the arrow, clear of its tail. The arrow covers about 19x15 px there; its frame is far larger.
+const NAME_OFFSET_PX: [i32; 2] = [23, 17];
 
 /// What the teammate cursors draw, in world pixels and in drawing order.
 #[derive(Default)]
@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_box_sits_under_the_arrow_with_the_tooltips_padding() {
-        assert_eq!(name_box([100, 50], [40, 12]), [110, 67, 48, 16]);
+    fn the_name_box_sits_below_right_of_the_arrow_with_the_tooltips_padding() {
+        assert_eq!(name_box([100, 50], [40, 12]), [123, 67, 48, 16]);
     }
 }
