@@ -8,7 +8,7 @@ House colour, with the player's name in a tooltip box beside it.
 
 What such a player has selected of the base shows too, in the House colour:
 the game's building bracket lines, drawn around units as well, and over units
-the framed health bar. An object you have selected yourself keeps its usual
+the health bar, inside its usual white frame. An object you have selected yourself keeps its usual
 look.
 
 Untick **Teammate Cursors** on the UI Options page to turn it off. That hides

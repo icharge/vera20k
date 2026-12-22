@@ -2952,11 +2952,6 @@ pub(crate) fn techno_extras_for_parent(
     if draw_background && let Some(shape) = overlay.pipbrd() {
         health_templates::bar(class, true, None, anchor, |border| {
             strip.background = instance(shape, border.frame, border.point, 0.0006);
-            if let (Some(background), Some(tint)) = (&mut strip.background, teammate_tint) {
-                // The shader leaves a tint out of a palette-lit colour.
-                background.palette_light = Default::default();
-                background.tint = tint;
-            }
         });
     }
     let (Some(rules), Some(object), Some(shape)) = (rules, object, overlay.pips()) else {
