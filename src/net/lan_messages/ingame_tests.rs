@@ -226,3 +226,23 @@ fn beacon_text_carries_slot_house_and_text_at_native_offsets() {
     assert_eq!((fields.house, fields.slot), (-1, -1));
     assert_eq!(fields.text_units().len(), 128);
 }
+
+#[test]
+fn teammate_cursor_round_trips_and_refuses_malformed_bytes() {
+    use TeammateCursorMessage as Cursor;
+    for point in [None, Some([-120, 4_096]), Some([Cursor::MAX_COORD, 0])] {
+        let bytes = Cursor { point }.encode();
+        assert_eq!(Cursor::decode(&bytes), Some(Cursor { point }));
+        assert_eq!(Cursor::decode(&bytes[..12]), None);
+    }
+    let far = Cursor {
+        point: Some([0, Cursor::MAX_COORD + 1]),
+    };
+    assert_eq!(Cursor::decode(&far.encode()), None);
+    let mut other = Cursor { point: None }.encode();
+    other[4] = 2;
+    assert_eq!(Cursor::decode(&other), None);
+    other[4] = 0;
+    other[0] = b'X';
+    assert_eq!(Cursor::decode(&other), None);
+}

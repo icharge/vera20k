@@ -1899,6 +1899,14 @@ fn upload_to_gpu(
             rules,
             state.settings,
         );
+    let (teammate_cursor_arrows, teammate_cursor_names) =
+        crate::app::presentation::teammate_cursor_marks::instances(
+            &state.renderer.bit_font,
+            state.match_state.as_view(),
+            rules,
+            state.settings,
+            crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+        );
 
     // Ares DisplayCredits' labels draw when Ares plays, the answer under
     // which the sim pays a bounty (`sim::combat::record_kill`).
@@ -2062,6 +2070,8 @@ fn upload_to_gpu(
     pool.upload("beacon_label_fill", &beacon_label_fill);
     pool.upload("beacon_label_outline", &beacon_label_outline);
     pool.upload("beacon_label_text", &beacon_label_text);
+    pool.upload("teammate_cursor_arrows", &teammate_cursor_arrows);
+    pool.upload("teammate_cursor_names", &teammate_cursor_names);
     pool.upload("drag", ui.drag.as_slice().as_flattened());
     pool.upload("ground_marks", &ui.ground_marks);
     pool.upload_strokes("ground_strokes", &ui.ground_strokes);

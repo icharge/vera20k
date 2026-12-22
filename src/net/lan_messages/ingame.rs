@@ -144,6 +144,52 @@ impl BeaconMessage {
     }
 }
 
+/// VERA's teammate cursor message: `VTC1`, a shown byte, then the pointer in
+/// world pixels as two little-endian `i32`s. It is not a gamemd record; a
+/// match only seats equal builds, so no older game receives one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TeammateCursorMessage {
+    /// `None` when the sender points at no battlefield.
+    pub point: Option<[i32; 2]>,
+}
+
+impl TeammateCursorMessage {
+    pub const MAGIC: &'static [u8; 4] = b"VTC1";
+    pub const LEN: usize = 13;
+    /// Past every map's world pixels, and exact as `f32`.
+    pub const MAX_COORD: i32 = 1 << 20;
+
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let [x, y] = self.point.unwrap_or_default().map(i32::to_le_bytes);
+        let mut bytes = [0; Self::LEN];
+        bytes[..4].copy_from_slice(Self::MAGIC);
+        bytes[4] = u8::from(self.point.is_some());
+        bytes[5..9].copy_from_slice(&x);
+        bytes[9..].copy_from_slice(&y);
+        bytes
+    }
+
+    /// `None` for any other message and for a malformed one.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; Self::LEN] = bytes.try_into().ok()?;
+        let [a, b, c, d, shown, x0, x1, x2, x3, y0, y1, y2, y3] = *bytes;
+        if [a, b, c, d] != *Self::MAGIC {
+            return None;
+        }
+        let point = [[x0, x1, x2, x3], [y0, y1, y2, y3]].map(i32::from_le_bytes);
+        match shown {
+            0 => Some(Self { point: None }),
+            1 if point
+                .iter()
+                .all(|value| (-Self::MAX_COORD..=Self::MAX_COORD).contains(value)) =>
+            {
+                Some(Self { point: Some(point) })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The short Type0F view shares the same raw record owner as other LAN
 /// messages. Only its first51 bytes are transmitted by69AFCC/69B006.
 #[derive(Debug, Clone, PartialEq, Eq)]

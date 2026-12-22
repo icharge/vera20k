@@ -1226,6 +1226,8 @@ pub enum LauncherCheckboxId {
     RightClickOrders,
     /// In Place Beacon mode a left click on the radar places the beacon there.
     MinimapBeacons,
+    /// Allies' and House partners' cursors show on the battlefield.
+    TeammateCursors,
     /// The pointer stays inside the game window.
     LockCursor,
     /// The window, taskbar and Dock show VERA's artwork instead of the red star.
@@ -1516,6 +1518,7 @@ pub const ROWS: &[Row] = {
         ),
         row!(Interface, Checkbox(DetailedEvaText), "DetailedEvaText"),
         row!(Interface, Checkbox(ConvenienceHelp), "ConvenienceHelp"),
+        row!(Interface, Checkbox(TeammateCursors), "TeammateCursors"),
         row!(Audio, List(AudioOutput), "AudioOutput"),
         row!(
             Audio,

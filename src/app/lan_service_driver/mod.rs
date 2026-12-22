@@ -13,12 +13,19 @@ use crate::app::lan_service::{
     active_game_name, chat_line, closed_visit, decode_campaign_control, direct, endpoint_id,
     service_transport,
 };
+use crate::app::match_runtime::frame_pacer;
 use crate::app::match_runtime::session::SessionMode;
 use crate::app::match_runtime::sim_host::SimWrite;
 use crate::app::ui_sound::{UiSound, UiSounds, play_ui_sounds};
 use crate::net::global::GlobalMessage;
+use crate::net::lan_messages::ingame::TeammateCursorMessage;
 use crate::net::lan_messages::{LanMessage, LanMessageKind, LanNamedMessage, LanPayload};
 use crate::net::reliable::LAN_PRODUCT_ID;
+use crate::ui::pause_menu::InGameMenuState;
+
+/// A teammate cursor is held back while this many side-channel messages
+/// still wait: chat, beacons and kick votes share the queue and come first.
+const MAX_QUEUED_BEFORE_CURSOR: usize = 32;
 
 pub(crate) mod cooperative;
 mod lobby;
@@ -653,6 +660,20 @@ fn receive(
                 rules,
                 message.record(),
             ));
+        }
+        return Ok(());
+    }
+    if let Some(message) = TeammateCursorMessage::decode(&incoming.payload) {
+        let matched = &mut state.match_state;
+        if matched.live_network.is_some()
+            && let Some(source) = matched.session.network_endpoint_source(incoming.source)
+        {
+            matched.match_presentation.teammate_cursors_mut().receive(
+                source,
+                incoming.sequence,
+                message,
+                frame_pacer::wall_clock_ms(),
+            );
         }
         return Ok(());
     }
@@ -1633,4 +1654,53 @@ pub(super) fn drain_match_requests(state: &mut AppState) {
                 .name
         },
     );
+}
+
+/// Send the local battlefield pointer to the players on the local side
+/// (`app::match_runtime::teammate_cursors`), while the option is on.
+pub(crate) fn send_teammate_cursor(
+    platform: &crate::app::PlatformState,
+    renderer: &crate::app::renderer_state::RendererState,
+    screen: &crate::ui::game_screen::GameScreen,
+    settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
+    matched: &mut crate::app::match_runtime::state::MatchState,
+) {
+    use crate::app::match_runtime::teammate_cursors;
+    let pointer_over_chrome = matched.pointer_over_chrome();
+    let Some(live) = matched.live_network.as_mut() else {
+        return;
+    };
+    let shares =
+        settings.teammate_cursors() && matched.menus.in_game_menu() == InGameMenuState::Closed;
+    let point = shares
+        .then(|| {
+            crate::app::input::camera::spawn_pointer_world_point(
+                platform,
+                renderer,
+                screen,
+                &matched.input,
+                matched.match_presentation.sidebar_layout_spec(),
+                settings,
+                pointer_over_chrome,
+                &matched.sim_runtime,
+            )
+        })
+        .flatten()
+        .map(|(x, y)| [x.round() as i32, y.round() as i32]);
+    if live.queued_global_sends() >= MAX_QUEUED_BEFORE_CURSOR {
+        return;
+    }
+    let Some(message) = matched
+        .match_presentation
+        .teammate_cursors_mut()
+        .due(point, frame_pacer::wall_clock_ms())
+    else {
+        return;
+    };
+    let bytes = message.encode();
+    for source in teammate_cursors::recipients(&matched.session, &matched.sim_runtime) {
+        if let Some(endpoint) = matched.session.network_endpoint(source) {
+            live.send_global(&bytes, false, direct(endpoint));
+        }
+    }
 }

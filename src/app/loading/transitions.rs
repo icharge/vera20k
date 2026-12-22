@@ -1015,6 +1015,10 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
     state
         .match_state
         .match_presentation
+        .reset_teammate_cursors();
+    state
+        .match_state
+        .match_presentation
         .sidebar_mut()
         .gadgets_mut()
         .clear_for_new_scenario();

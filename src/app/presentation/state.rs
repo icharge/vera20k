@@ -81,6 +81,9 @@ pub struct MatchPresentationState {
     /// Client-local placed and received multiplayer beacons, kept outside the
     /// simulation hash and saved games.
     beacons: crate::app::match_runtime::beacons::BeaconManager,
+    /// Where the players on the local player's side point, as they last sent
+    /// it, kept outside the simulation too.
+    teammate_cursors: crate::app::match_runtime::teammate_cursors::TeammateCursors,
     /// Shared dialog/chrome controller (`in_game_chrome`, `ui_modules`, and
     /// scenario modal dialogs that share it).
     dialog_ui: crate::ui::shell::controller::DialogController,
@@ -134,6 +137,7 @@ impl MatchPresentationState {
             tooltips: init.tooltips,
             tactical_tip_cache: Default::default(),
             beacons: Default::default(),
+            teammate_cursors: Default::default(),
             dialog_ui: Default::default(),
             sinking_waterlines: Default::default(),
             surface_palette: Default::default(),
@@ -240,6 +244,22 @@ impl MatchPresentationState {
 
     pub fn reset_beacons(&mut self) {
         self.beacons = Default::default();
+    }
+
+    pub fn teammate_cursors(
+        &self,
+    ) -> &crate::app::match_runtime::teammate_cursors::TeammateCursors {
+        &self.teammate_cursors
+    }
+
+    pub fn teammate_cursors_mut(
+        &mut self,
+    ) -> &mut crate::app::match_runtime::teammate_cursors::TeammateCursors {
+        &mut self.teammate_cursors
+    }
+
+    pub fn reset_teammate_cursors(&mut self) {
+        self.teammate_cursors = Default::default();
     }
 
     pub fn dialog_ui(&self) -> &crate::ui::shell::controller::DialogController {
