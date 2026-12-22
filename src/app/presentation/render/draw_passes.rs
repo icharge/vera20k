@@ -1047,7 +1047,6 @@ pub(super) fn dispatch_draw_passes<S>(
         (beacon_label_solid, "beacon_label_outline"),
         (Some(renderer.bit_font.atlas()), "beacon_label_text"),
         // VERA's teammate cursors (`teammate_cursor_marks`).
-        (beacon_label_solid, "teammate_brackets"),
         (teammate_arrow, "teammate_cursor_arrows"),
         (beacon_label_solid, "teammate_cursor_fill"),
         (beacon_label_solid, "teammate_cursor_border"),

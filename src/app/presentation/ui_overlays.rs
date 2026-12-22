@@ -695,6 +695,7 @@ pub(crate) fn foot_select_bracket(sx: f32, sy: f32, infantry: bool) -> [f32; 4] 
 /// cloaked from or disguised to the local player, and is that player's own
 /// or in its sight (`FogState::shows_objects_to`, as [`module_status_anchor`]
 /// asks), so the symbols never show more than the screen does.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) fn upgrade_symbols_admitted(
     sim: &crate::sim::world::Simulation,
     entity: &ObjectRecord,
@@ -1838,6 +1839,9 @@ pub(crate) struct StatusViewport {
     pub size: [f32; 2],
     /// Existing sandbox view policy; ordinary retail views ask the Cell owner.
     pub ignore_visibility: bool,
+    /// The House colour while a player sharing the House has this object
+    /// selected (`teammate_cursor_marks::TeammateSelection`).
+    pub teammate_tint: Option<[f32; 3]>,
 }
 
 impl StatusViewport {
@@ -2803,6 +2807,13 @@ pub(crate) fn techno_extras_for_parent(
         permanent,
         ares,
     );
+    let teammate_tint = viewport
+        .teammate_tint
+        .filter(|_| !entity.selected && entity.category() != EntityCategory::Structure);
+    let (draw_background, draw_health) = (
+        draw_background || teammate_tint.is_some(),
+        draw_health || teammate_tint.is_some(),
+    );
     if !draw_health {
         return strip;
     }
@@ -2933,6 +2944,9 @@ pub(crate) fn techno_extras_for_parent(
     if draw_background && let Some(shape) = overlay.pipbrd() {
         health_templates::bar(class, true, None, anchor, |border| {
             strip.background = instance(shape, border.frame, border.point, 0.0006);
+            if let (Some(background), Some(tint)) = (&mut strip.background, teammate_tint) {
+                background.tint = tint;
+            }
         });
     }
     let (Some(rules), Some(object), Some(shape)) = (rules, object, overlay.pips()) else {
@@ -2958,6 +2972,19 @@ pub(crate) fn techno_extras_for_parent(
         );
     }
     let filled = filled_count(object.strength, num_pips as i32) as u32;
+    if let Some(tint) = teammate_tint {
+        // One bar in the House colour in place of the pips, two pixels a pip.
+        let [left, top, _, _] = foot_select_bracket(sx, sy, infantry);
+        strip.group.rectangles.push(SpriteInstance {
+            position: [left, top + delta + 1.0],
+            size: [filled as f32 * 2.0, 2.0],
+            uv_origin: [0.0, 0.0],
+            uv_size: [1.0, 1.0],
+            tint,
+            alpha: 1.0,
+            ..Default::default()
+        });
+    }
     //6F69B1..69F3 compares independently: <=red overrides <=yellow. These
     // are direct ratio comparisons, unlike Building's positive-HP red gate.
     use crate::util::native_x87::MaskedX87Ordering::Greater;
@@ -2978,7 +3005,7 @@ pub(crate) fn techno_extras_for_parent(
     };
     // Phobos `HealthBar.HidePips=` (`0x6F683C` at `0x6F6A58`) skips the
     // mobile health pips after the shield bar and DigitalDisplay have drawn.
-    let hide_pips = object.health_bar_hide_pips();
+    let hide_pips = object.health_bar_hide_pips() || teammate_tint.is_some();
     if !hide_pips {
         strip.fills.reserve(filled as usize);
         // After any Phobos shield pips.

@@ -6,9 +6,10 @@ In an online or LAN match, players who [share one start](spawn.md), and so one
 base, see each other's cursor on the battlefield: the game's own arrow in their
 House colour, with the player's name in a tooltip box beside it.
 
-Thin corner brackets in the House colour, without a health bar, mark the units
-and buildings of the base that such a player has selected. An object you have
-selected yourself keeps its usual look.
+What such a player has selected of the base shows too, in the House colour:
+the game's building bracket lines, drawn around units as well, and over units
+the framed health bar. An object you have selected yourself keeps its usual
+look.
 
 Untick **Teammate Cursors** on the UI Options page to turn it off. That hides
 the others' cursors and selections and also stops sending yours. It is on by default, takes

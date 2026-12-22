@@ -113,6 +113,7 @@ fn a_selected_mobile_shield_background_keeps_its_pipbrd_binding() {
             camera: cam.camera_pos,
             size: size.map(|n| n as f32),
             ignore_visibility: true,
+            teammate_tint: None,
         },
         HealthBarMode::Vanilla,
     );
@@ -358,6 +359,7 @@ fn native_self_heal_draw_fault_order() {
                 camera: [-380.0, 400.0],
                 size: [160.0, 120.0],
                 ignore_visibility: true,
+                teammate_tint: None,
             },
             HealthBarMode::Vanilla,
         );
@@ -1473,6 +1475,7 @@ fn native_status_controls(fixture: &'static str, type_name: &str, category: Enti
                         camera: cam.camera_pos,
                         size: size.map(|x| x as f32),
                         ignore_visibility: false,
+                        teammate_tint: None,
                     },
                     HealthBarMode::Vanilla,
                 );
@@ -2419,6 +2422,7 @@ fn batched_status_and_frame_health_match_unbatched_pixels() {
                     camera: cam.camera_pos,
                     size: size.map(|n| n as f32),
                     ignore_visibility: true,
+                    teammate_tint: None,
                 },
                 HealthBarMode::Vanilla,
             );

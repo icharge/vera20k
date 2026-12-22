@@ -2,8 +2,8 @@
 //! the game's own arrow, tinted in the House colour, and beside it the
 //! player's name in the in-game tooltip's box, in that colour too, at the
 //! point each player sharing the local House last sent
-//! (`app::match_runtime::teammate_cursors`), and thin brackets around the
-//! objects it has selected.
+//! (`app::match_runtime::teammate_cursors`). Also what those players have
+//! selected ([`TeammateSelection`]).
 
 use std::collections::BTreeSet;
 
@@ -12,22 +12,15 @@ use crate::app::match_runtime::network_match;
 use crate::app::match_runtime::teammate_cursors::shared_house;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::beacon_labels::quad;
-use crate::app::presentation::digital_display::{building_bracket, screen_point};
-use crate::app::presentation::frame::ObjectRecord;
-use crate::app::presentation::ui_overlays::{foot_select_bracket, upgrade_symbols_admitted};
 use crate::app::presentation::world::PresentationMatch;
 use crate::app::types::CursorId;
-use crate::map::entities::EntityCategory;
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::cursor_atlas::{SoftwareCursor, SoftwareCursorFrame};
-use crate::rules::object_type::ObjectType;
-use crate::rules::ruleset::RuleSet;
 
 /// What the teammate cursors draw, in world pixels and in drawing order.
 #[derive(Default)]
 pub(crate) struct Marks {
-    pub brackets: Vec<SpriteInstance>,
     pub arrows: Vec<SpriteInstance>,
     pub fills: Vec<SpriteInstance>,
     pub borders: Vec<SpriteInstance>,
@@ -62,105 +55,60 @@ fn name_box(point: [i32; 2], offset: [i32; 2], text: [i32; 2]) -> [i32; 4] {
     ]
 }
 
-/// Four corner brackets around `[x, y, width, height]`, one pixel thick.
-fn corners([x, y, w, h]: [i32; 4]) -> [[i32; 4]; 8] {
-    let leg = (w.min(h) / 4).clamp(3, 12);
-    let (right, bottom) = (x + w - 1, y + h - 1);
-    [
-        [x, y, leg, 1],
-        [x, y, 1, leg],
-        [right - leg + 1, y, leg, 1],
-        [right, y, 1, leg],
-        [x, bottom, leg, 1],
-        [x, bottom - leg + 1, 1, leg],
-        [right - leg + 1, bottom, leg, 1],
-        [right, bottom - leg + 1, 1, leg],
-    ]
+/// What the players sharing the local House have selected of it and the local
+/// player has not. In the House colour it draws the building's bracket lines
+/// (`selection_brackets`), around units too, and over a unit the framed health
+/// bar (`ui_overlays::techno_extras_for_parent`).
+#[derive(Default)]
+pub(crate) struct TeammateSelection {
+    ids: BTreeSet<u64>,
+    tint: [f32; 3],
 }
 
-/// The box around `entity` on the battlefield: Phobos' select bracket of a
-/// unit, and of a building the bounds of its bracket's six corners.
-fn object_box(entity: &ObjectRecord, rules: &RuleSet, object: &ObjectType) -> [i32; 4] {
-    if entity.category() != EntityCategory::Structure {
-        let (x, y) = screen_point(entity);
-        let infantry = entity.category() == EntityCategory::Infantry;
-        return foot_select_bracket(x, y, infantry).map(|value| value.round() as i32);
+impl TeammateSelection {
+    pub(crate) fn tint_of(&self, id: u64) -> Option<[f32; 3]> {
+        self.ids.contains(&id).then_some(self.tint)
     }
-    use crate::rules::building_select_bracket::BuildingSelectBracketPosition as Corner;
-    let points = [
-        Corner::Top,
-        Corner::LeftTop,
-        Corner::LeftBottom,
-        Corner::Bottom,
-        Corner::RightBottom,
-        Corner::RightTop,
-    ]
-    .map(|corner| building_bracket(entity, object, rules, corner));
-    let xs = points.map(|point| point.0.round() as i32);
-    let ys = points.map(|point| point.1.round() as i32);
-    let bounds = |values: [i32; 6]| {
-        let low = values.into_iter().fold(i32::MAX, i32::min);
-        (low, values.into_iter().fold(i32::MIN, i32::max) - low + 1)
-    };
-    let ((x, w), (y, h)) = (bounds(xs), bounds(ys));
-    [x, y, w, h]
 }
 
-/// Brackets around the objects of the local House that the players sharing it
-/// have selected. The local player's own selection keeps its usual look.
-fn selection_brackets(
+pub(crate) fn teammate_selection(
     match_state: PresentationMatch<'_>,
-    rules: &RuleSet,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+    settings: &RetailOptionsProfile,
     now_ms: u64,
-) -> Vec<SpriteInstance> {
-    let mut brackets = Vec::new();
-    let presentation = match_state.match_presentation;
-    let ids: BTreeSet<u64> = presentation
-        .teammate_cursors()
-        .selections(now_ms)
-        .filter(|&(source, _)| {
-            shared_house(match_state.session, match_state.sim_runtime, source).is_some()
-        })
-        .flat_map(|(_, ids)| ids.iter().copied())
-        .collect();
-    if ids.is_empty() {
-        return brackets;
+) -> TeammateSelection {
+    let mut selection = TeammateSelection::default();
+    if !settings.teammate_cursors() {
+        return selection;
     }
-    let (Some(runtime), Some(frame)) = (
-        match_state.sim_runtime.presentation(),
-        presentation.frame(match_state.sim_runtime),
-    ) else {
-        return brackets;
+    let presentation = match_state.match_presentation;
+    for (source, ids) in presentation.teammate_cursors().selections(now_ms) {
+        if shared_house(match_state.session, match_state.sim_runtime, source).is_some() {
+            selection.ids.extend(ids);
+        }
+    }
+    if selection.ids.is_empty() {
+        return selection;
+    }
+    let house = match_state
+        .sim_runtime
+        .presentation()
+        .and_then(|runtime| runtime.simulation.session().current_house());
+    let (Some(house), Some(frame)) = (house, presentation.frame(match_state.sim_runtime)) else {
+        return TeammateSelection::default();
     };
-    let sim = &runtime.simulation;
-    let Some(house) = sim.session().current_house() else {
-        return brackets;
-    };
-    let tint = bright(crate::app::input::messages::player_line_rgb(
+    selection.ids.retain(|&id| {
+        frame
+            .object(id)
+            .is_some_and(|entity| entity.owner() == house && !entity.selected)
+    });
+    selection.tint = bright(crate::app::input::messages::player_line_rgb(
         match_state.sim_runtime,
         presentation.house_color_map(),
-        Some(rules),
+        rules,
         house,
     ));
-    for id in ids {
-        let Some(entity) = frame.object(id) else {
-            continue;
-        };
-        if entity.owner() != house
-            || entity.selected
-            || !upgrade_symbols_admitted(sim, entity, Some(sim.interner().resolve(house)), false)
-        {
-            continue;
-        }
-        let Some(object) = rules.object(sim.interner().resolve(entity.type_ref())) else {
-            continue;
-        };
-        let lines = corners(object_box(entity, rules, object));
-        // A black line below and right of each keeps them readable on terrain.
-        brackets.extend(lines.map(|[x, y, w, h]| quad([x + 1, y + 1, w, h], [0.0; 3], [0.0; 2])));
-        brackets.extend(lines.map(|line| quad(line, tint, [0.0; 2])));
-    }
-    brackets
+    selection
 }
 
 /// The marks of every teammate whose cursor was heard of lately.
@@ -180,9 +128,6 @@ pub(crate) fn instances(
             .overrides_tactical_draw()
     {
         return marks;
-    }
-    if let Some(rules) = rules {
-        marks.brackets = selection_brackets(match_state, rules, now_ms);
     }
     let Some((frame, hotspot)) = presentation.atlases().software_cursor().and_then(arrow) else {
         return marks;
@@ -245,7 +190,7 @@ pub(crate) fn instances(
 
 #[cfg(all(test, tests_app_presentation))]
 mod tests {
-    use super::{bright, corners, name_box};
+    use super::{bright, name_box};
 
     #[test]
     fn a_dark_house_colour_is_brightened_with_its_hue_kept() {
@@ -257,19 +202,5 @@ mod tests {
     #[test]
     fn the_name_box_sits_at_its_offset_with_the_tooltips_padding() {
         assert_eq!(name_box([100, 50], [23, -2], [40, 12]), [123, 48, 48, 16]);
-    }
-
-    #[test]
-    fn corner_brackets_stay_inside_their_box_and_touch_its_corners() {
-        let lines = corners([10, 20, 40, 60]);
-        let covers = |x, y| {
-            lines
-                .iter()
-                .any(|&[lx, ly, w, h]| (lx..lx + w).contains(&x) && (ly..ly + h).contains(&y))
-        };
-        for (x, y) in [(10, 20), (49, 20), (10, 79), (49, 79)] {
-            assert!(covers(x, y), "({x}, {y})");
-        }
-        assert!(!covers(30, 20) && !covers(10, 50) && !covers(50, 20) && !covers(10, 80));
     }
 }

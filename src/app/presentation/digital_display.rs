@@ -259,7 +259,7 @@ pub(crate) fn digital_display_instances(
     out
 }
 
-pub(crate) fn screen_point(entity: &ObjectRecord) -> (f32, f32) {
+fn screen_point(entity: &ObjectRecord) -> (f32, f32) {
     let coord = entity.hud.center();
     crate::util::lepton::absolute_leptons_to_screen(coord.x, coord.y, coord.z)
 }

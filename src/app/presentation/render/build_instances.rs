@@ -673,6 +673,16 @@ pub(super) fn build_world_instances(
     // Selection is read by its existing presentation producer; only parents
     // admitted by the Display/body plan receive commands. Native6D913C and
     //6D9153 run in that parent's slot, before its body at6D916C.
+    let teammates = crate::app::presentation::teammate_cursor_marks::teammate_selection(
+        match_state.as_view(),
+        crate::app::shell_rules::active_rules(
+            rules_source,
+            shell_rules,
+            match_state.sim_runtime.rules(),
+        ),
+        settings,
+        crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+    );
     if let Some(palette) = bracket_palette {
         let camera = super::tactical_surface_line_viewport(
             platform,
@@ -693,6 +703,7 @@ pub(super) fn build_world_instances(
                 camera,
                 palette,
                 planned_objects.iter().map(|parent| parent.parent.id),
+                &teammates,
             );
         for parent in planned_objects.iter_mut() {
             parent.brackets = brackets.remove(&parent.parent.id);
@@ -912,6 +923,7 @@ pub(super) fn build_world_instances(
             camera: [match_state.input.camera_x(), match_state.input.camera_y()],
             size: [sw, sh],
             ignore_visibility: match_state.sandbox_full_visibility(),
+            teammate_tint: None,
         };
         let status_rules = crate::app::shell_rules::active_rules(
             rules_source,
@@ -935,10 +947,16 @@ pub(super) fn build_world_instances(
                     overlay,
                     hovered,
                     local_owner.as_deref(),
-                    viewport,
+                    crate::app::presentation::ui_overlays::StatusViewport {
+                        teammate_tint: teammates.tint_of(id),
+                        ..viewport
+                    },
                     settings.health_bars(),
                 );
+                // A teammate's health bar goes under the group label.
+                let teammate_bar = std::mem::take(&mut status.group.rectangles);
                 status.group = group_labels.remove(&id).unwrap_or_default();
+                status.group.rectangles.splice(0..0, teammate_bar);
                 // Upgrade symbols under the unit and the pop-up of a fresh
                 // gain over it (`[VERA] UpgradeSymbols=`).
                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -1209,6 +1227,7 @@ pub(super) fn build_world_instances(
                     camera: [match_state.input.camera_x(), match_state.input.camera_y()],
                     size: [sw, sh],
                     ignore_visibility: match_state.sandbox_full_visibility(),
+                    teammate_tint: None,
                 },
             };
             crate::app::ui_modules::field::build(ui, &view, &renderer.bit_font)
