@@ -3,7 +3,8 @@
 A VERA feature; the original game never shows where another player points.
 
 In an online or LAN match, the players on your side show on the battlefield as
-the game's own arrow in their House colour, with their name under it. It works
+the game's own arrow in their House colour, with their name in a
+tooltip box beside it. It works
 for allies and for players who [share one start](spawn.md) and so one base.
 
 Untick **Teammate Cursors** on the UI Options page to turn it off. That hides

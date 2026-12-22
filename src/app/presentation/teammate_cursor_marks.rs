@@ -1,19 +1,32 @@
 //! VERA teammate cursors on the battlefield (`docs/en/teammate-cursors.md`):
-//! the game's own arrow and the player's name, both in the House colour, at
-//! the point each player on the local side last sent
+//! the game's own arrow, tinted in the House colour, and beside it the
+//! player's name in the in-game tooltip's box, in that colour too, at the
+//! point each player on the local side last sent
 //! (`app::match_runtime::teammate_cursors`).
 
+use crate::app::input::tooltips::{TIP_BORDER_PX, TIP_DRAW_PAD, TIP_TEXT_INSET};
 use crate::app::match_runtime::network_match;
 use crate::app::match_runtime::teammate_cursors::teammate_house;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
+use crate::app::presentation::beacon_labels::quad;
 use crate::app::presentation::world::PresentationMatch;
 use crate::app::types::CursorId;
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::cursor_atlas::{SoftwareCursor, SoftwareCursorFrame};
 
-/// The gap between the arrow's lower edge and the name.
-const NAME_GAP_PX: f32 = 1.0;
+/// The name box's corner from the pointed-at pixel: just under the arrow's
+/// tail. The arrow covers about 19x15 px there; its frame is far larger.
+const NAME_OFFSET_PX: [i32; 2] = [10, 17];
+
+/// What the teammate cursors draw, in world pixels and in drawing order.
+#[derive(Default)]
+pub(crate) struct Marks {
+    pub arrows: Vec<SpriteInstance>,
+    pub fills: Vec<SpriteInstance>,
+    pub borders: Vec<SpriteInstance>,
+    pub names: Vec<SpriteInstance>,
+}
 
 /// The still arrow every teammate cursor draws, and its hotspot.
 pub(crate) fn arrow(cursor: &SoftwareCursor) -> Option<(&SoftwareCursorFrame, [f32; 2])> {
@@ -31,15 +44,27 @@ fn bright(rgb: [f32; 3]) -> [f32; 3] {
     rgb.map(|channel| channel / peak)
 }
 
-/// The arrows and the names over their black shadows, in world pixels.
+/// The name's box at the pointed-at pixel `point`, `[x, y, width, height]`,
+/// sized as the tooltip's draw pass sizes its own.
+fn name_box(point: [i32; 2], text: [i32; 2]) -> [i32; 4] {
+    let [pad_x, pad_y] = TIP_DRAW_PAD.map(|pad| pad as i32);
+    [
+        point[0] + NAME_OFFSET_PX[0],
+        point[1] + NAME_OFFSET_PX[1],
+        text[0] + pad_x,
+        text[1] + pad_y,
+    ]
+}
+
+/// The marks of every teammate whose cursor was heard of lately.
 pub(crate) fn instances(
     font: &BitFont,
     match_state: PresentationMatch<'_>,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     settings: &RetailOptionsProfile,
     now_ms: u64,
-) -> (Vec<SpriteInstance>, Vec<SpriteInstance>) {
-    let (mut arrows, mut names) = (Vec::new(), Vec::new());
+) -> Marks {
+    let mut marks = Marks::default();
     let presentation = match_state.match_presentation;
     if !settings.teammate_cursors()
         || presentation
@@ -47,10 +72,10 @@ pub(crate) fn instances(
             .chrono_screen()
             .overrides_tactical_draw()
     {
-        return (arrows, names);
+        return marks;
     }
     let Some((frame, hotspot)) = presentation.atlases().software_cursor().and_then(arrow) else {
-        return (arrows, names);
+        return marks;
     };
     for (source, [x, y]) in presentation.teammate_cursors().positions(now_ms) {
         // Asked again here: an alliance may have ended since the message.
@@ -64,9 +89,9 @@ pub(crate) fn instances(
             rules,
             house,
         ));
-        let corner = [(x - hotspot[0]).round(), (y - hotspot[1]).round()];
-        arrows.push(SpriteInstance {
-            position: corner,
+        let point = [x.round(), y.round()];
+        marks.arrows.push(SpriteInstance {
+            position: [point[0] - hotspot[0], point[1] - hotspot[1]],
             size: [frame.width, frame.height],
             uv_origin: [0.0, 0.0],
             uv_size: [1.0, 1.0],
@@ -75,29 +100,52 @@ pub(crate) fn instances(
             ..Default::default()
         });
         let name = network_match::participant_name(match_state.session, source);
-        for (offset, tint) in [(1.0, [0.0; 3]), (0.0, tint)] {
-            names.extend(font.build_text(
-                &name,
-                corner[0] + frame.width + offset,
-                corner[1] + frame.height + NAME_GAP_PX + offset,
-                1.0,
-                0.0,
-                tint,
-                [0.0, 0.0],
-            ));
+        if name.is_empty() {
+            continue;
         }
+        let layout = font.wrap_layout(&name, 0);
+        let rect = name_box(
+            point.map(|value| value as i32),
+            [layout.width as i32, layout.height as i32],
+        );
+        let [bx, by, bw, bh] = rect;
+        marks.fills.push(quad(rect, [0.0; 3], [0.0; 2]));
+        let line = TIP_BORDER_PX as i32;
+        marks.borders.extend(
+            [
+                [bx, by, bw, line],
+                [bx, by + bh - line, bw, line],
+                [bx, by, line, bh],
+                [bx + bw - line, by, line, bh],
+            ]
+            .map(|edge| quad(edge, tint, [0.0; 2])),
+        );
+        marks.names.extend(font.build_text(
+            &name,
+            bx as f32 + TIP_TEXT_INSET[0],
+            by as f32 + TIP_TEXT_INSET[1],
+            1.0,
+            0.0,
+            tint,
+            [0.0; 2],
+        ));
     }
-    (arrows, names)
+    marks
 }
 
 #[cfg(all(test, tests_app_presentation))]
 mod tests {
-    use super::bright;
+    use super::{bright, name_box};
 
     #[test]
     fn a_dark_house_colour_is_brightened_with_its_hue_kept() {
         assert_eq!(bright([0.5, 0.25, 0.0]), [1.0, 0.5, 0.0]);
         assert_eq!(bright([1.0, 0.5, 0.0]), [1.0, 0.5, 0.0]);
         assert_eq!(bright([0.0; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn the_name_box_sits_under_the_arrow_with_the_tooltips_padding() {
+        assert_eq!(name_box([100, 50], [40, 12]), [110, 67, 48, 16]);
     }
 }
