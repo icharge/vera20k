@@ -2070,6 +2070,7 @@ fn upload_to_gpu(
     pool.upload("beacon_label_fill", &beacon_label_fill);
     pool.upload("beacon_label_outline", &beacon_label_outline);
     pool.upload("beacon_label_text", &beacon_label_text);
+    pool.upload("teammate_brackets", &teammate_cursors.brackets);
     pool.upload("teammate_cursor_arrows", &teammate_cursors.arrows);
     pool.upload("teammate_cursor_fill", &teammate_cursors.fills);
     pool.upload("teammate_cursor_border", &teammate_cursors.borders);

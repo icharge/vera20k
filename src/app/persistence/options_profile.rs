@@ -308,8 +308,9 @@ pub struct RetailOptionsProfile {
     /// beacon travels as the ordinary beacon record. Off by default.
     minimap_beacons: bool,
     /// `[VERA] TeammateCursors=`: the Options page's Teammate Cursors box. On,
-    /// an online or LAN match shows where allies and the players sharing the
-    /// local House point, and sends them the local pointer
+    /// an online or LAN match shows where the players sharing the local
+    /// House (shared starts) point and what they select, and sends them the
+    /// local pointer and selection
     /// (`app::match_runtime::teammate_cursors`,
     /// `docs/en/teammate-cursors.md`). Client presentation only: no sim, state
     /// hash or replay reads it. On by default.

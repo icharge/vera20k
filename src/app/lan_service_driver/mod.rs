@@ -18,7 +18,7 @@ use crate::app::match_runtime::session::SessionMode;
 use crate::app::match_runtime::sim_host::SimWrite;
 use crate::app::ui_sound::{UiSound, UiSounds, play_ui_sounds};
 use crate::net::global::GlobalMessage;
-use crate::net::lan_messages::ingame::TeammateCursorMessage;
+use crate::net::lan_messages::ingame::{TeammateCursorMessage, TeammateSelectionMessage};
 use crate::net::lan_messages::{LanMessage, LanMessageKind, LanNamedMessage, LanPayload};
 use crate::net::reliable::LAN_PRODUCT_ID;
 use crate::ui::pause_menu::InGameMenuState;
@@ -674,6 +674,18 @@ fn receive(
                 message,
                 frame_pacer::wall_clock_ms(),
             );
+        }
+        return Ok(());
+    }
+    if let Some(message) = TeammateSelectionMessage::decode(&incoming.payload) {
+        let matched = &mut state.match_state;
+        if matched.live_network.is_some()
+            && let Some(source) = matched.session.network_endpoint_source(incoming.source)
+        {
+            matched
+                .match_presentation
+                .teammate_cursors_mut()
+                .receive_selection(source, message, frame_pacer::wall_clock_ms());
         }
         return Ok(());
     }
@@ -1656,7 +1668,7 @@ pub(super) fn drain_match_requests(state: &mut AppState) {
     );
 }
 
-/// Send the local battlefield pointer to the players on the local side
+/// Send the local battlefield pointer and selection to the players sharing the local House
 /// (`app::match_runtime::teammate_cursors`), while the option is on.
 pub(crate) fn send_teammate_cursor(
     platform: &crate::app::PlatformState,
@@ -1690,17 +1702,38 @@ pub(crate) fn send_teammate_cursor(
     if live.queued_global_sends() >= MAX_QUEUED_BEFORE_CURSOR {
         return;
     }
-    let Some(message) = matched
-        .match_presentation
-        .teammate_cursors_mut()
-        .due(point, frame_pacer::wall_clock_ms())
-    else {
+    let now_ms = frame_pacer::wall_clock_ms();
+    let cursors = matched.match_presentation.teammate_cursors_mut();
+    let mut payloads: Vec<Vec<u8>> = cursors
+        .due(point, now_ms)
+        .map(|message| message.encode().to_vec())
+        .into_iter()
+        .collect();
+    if cursors.selection_look_due(now_ms) {
+        let selected = if settings.teammate_cursors() {
+            crate::app::input::dispatch::selected_in_order(
+                &matched.input,
+                &matched.sim_runtime,
+                matched.sim_runtime.rules(),
+            )
+        } else {
+            Vec::new()
+        };
+        payloads.extend(
+            cursors
+                .selection_due(selected, now_ms)
+                .iter()
+                .map(TeammateSelectionMessage::encode),
+        );
+    }
+    if payloads.is_empty() {
         return;
-    };
-    let bytes = message.encode();
+    }
     for source in teammate_cursors::recipients(&matched.session, &matched.sim_runtime) {
         if let Some(endpoint) = matched.session.network_endpoint(source) {
-            live.send_global(&bytes, false, direct(endpoint));
+            for payload in &payloads {
+                live.send_global(payload, false, direct(endpoint));
+            }
         }
     }
 }

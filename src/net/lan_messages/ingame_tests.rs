@@ -246,3 +246,29 @@ fn teammate_cursor_round_trips_and_refuses_malformed_bytes() {
     other[0] = b'X';
     assert_eq!(Cursor::decode(&other), None);
 }
+
+#[test]
+fn teammate_selection_splits_round_trips_and_refuses_malformed_bytes() {
+    use TeammateSelectionMessage as Selection;
+    let ids: Vec<u64> = (0..1_000).map(|id| id << 33).collect();
+    for (count, parts) in [(0, 1), (1, 1), (55, 1), (56, 2), (1_000, 8)] {
+        let messages = Selection::split(9, &ids[..count]);
+        assert_eq!(messages.len(), parts);
+        let mut joined = Vec::new();
+        for message in messages {
+            let bytes = message.encode();
+            assert!(bytes.len() <= 455);
+            assert_eq!(Selection::decode(&bytes), Some(message.clone()));
+            joined.extend(message.ids);
+        }
+        assert_eq!(joined, ids[..count.min(440)]);
+    }
+    let good = Selection::split(9, &ids[..2]).remove(0).encode();
+    assert_eq!(Selection::decode(&good[..good.len() - 1]), None);
+    assert_eq!(Selection::decode(&good[..7]), None);
+    for (at, value) in [(0, b'X'), (6, 1), (7, 0), (7, 9)] {
+        let mut bad = good.clone();
+        bad[at] = value;
+        assert_eq!(Selection::decode(&bad), None, "byte {at}");
+    }
+}

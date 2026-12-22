@@ -81,7 +81,7 @@ pub struct MatchPresentationState {
     /// Client-local placed and received multiplayer beacons, kept outside the
     /// simulation hash and saved games.
     beacons: crate::app::match_runtime::beacons::BeaconManager,
-    /// Where the players on the local player's side point, as they last sent
+    /// Where the players sharing the local House point, as they last sent
     /// it, kept outside the simulation too.
     teammate_cursors: crate::app::match_runtime::teammate_cursors::TeammateCursors,
     /// Shared dialog/chrome controller (`in_game_chrome`, `ui_modules`, and

@@ -1,11 +1,12 @@
 //! VERA teammate cursors (`[VERA] TeammateCursors=`,
-//! `docs/en/teammate-cursors.md`): where the players on the local player's
-//! side point on the battlefield.
+//! `docs/en/teammate-cursors.md`): where the players sharing the local
+//! player's start, and so its House, point on the battlefield, and which
+//! objects they have selected.
 //!
 //! Like beacons and chat this is client-local and out of band. A player's
-//! game sends its battlefield pointer to the connected players who share its
-//! House or are allied with it both ways, as a small global message that is
-//! never acknowledged or sent again: a lost one is replaced by the next.
+//! game sends its battlefield pointer and its selection to the connected players who share its
+//! House, as a small global message that is never acknowledged or sent again:
+//! a lost one is replaced by the next.
 //! Nothing here reaches the command queue, the lockstep frame, a replay or a
 //! saved game, and nothing in the simulation reads it.
 
@@ -14,7 +15,7 @@ use std::collections::BTreeMap;
 use crate::app::match_runtime::network_match;
 use crate::app::match_runtime::session::MatchSession;
 use crate::app::match_runtime::sim_host::SimHost;
-use crate::net::lan_messages::ingame::TeammateCursorMessage;
+use crate::net::lan_messages::ingame::{TeammateCursorMessage, TeammateSelectionMessage};
 use crate::sim::intern::InternedId;
 
 /// The shortest time between two sends: ten a second.
@@ -66,11 +67,34 @@ struct Sent {
     at_ms: Option<u64>,
 }
 
-/// The received cursors by participant, and the local pointer's send clock.
+/// One player's selection: the last one received whole, and the parts of the
+/// one arriving.
+#[derive(Debug, Default)]
+struct PeerSelection {
+    ids: Vec<u64>,
+    whole_ms: Option<u64>,
+    number: u16,
+    heard_ms: Option<u64>,
+    parts: Vec<Option<Vec<u64>>>,
+}
+
+/// The selection the local player last sent.
+#[derive(Debug, Default)]
+struct SentSelection {
+    ids: Vec<u64>,
+    number: u16,
+    looked_ms: Option<u64>,
+    at_ms: Option<u64>,
+}
+
+/// The received cursors and selections by participant, and the local
+/// player's send clocks.
 #[derive(Debug, Default)]
 pub struct TeammateCursors {
     peers: BTreeMap<usize, PeerCursor>,
     sent: Sent,
+    selections: BTreeMap<usize, PeerSelection>,
+    sent_selection: SentSelection,
 }
 
 impl TeammateCursors {
@@ -135,21 +159,92 @@ impl TeammateCursors {
             .filter_map(move |(&source, peer)| Some((source, peer.position(now_ms)?)))
     }
 
-    /// Changes whenever the cursors drawn at `now_ms` do, to the pixel.
+    /// Whether to look at the local selection again, at most ten times a
+    /// second.
+    pub fn selection_look_due(&mut self, now_ms: u64) -> bool {
+        let due = self
+            .sent_selection
+            .looked_ms
+            .is_none_or(|at| now_ms.saturating_sub(at) >= SEND_INTERVAL_MS);
+        if due {
+            self.sent_selection.looked_ms = Some(now_ms);
+        }
+        due
+    }
+
+    /// The messages owed now for the local selection `ids`.
+    pub fn selection_due(&mut self, ids: Vec<u64>, now_ms: u64) -> Vec<TeammateSelectionMessage> {
+        let sent = &mut self.sent_selection;
+        let rested = sent
+            .at_ms
+            .is_none_or(|at| now_ms.saturating_sub(at) >= KEEPALIVE_MS);
+        // An emptied selection whose message was lost expires by itself.
+        if ids == sent.ids && (ids.is_empty() || !rested) {
+            return Vec::new();
+        }
+        sent.ids = ids;
+        sent.at_ms = Some(now_ms);
+        sent.number = sent.number.wrapping_add(1);
+        TeammateSelectionMessage::split(sent.number, &sent.ids)
+    }
+
+    /// Takes one part of participant `source`'s selection. A selection
+    /// replaces the shown one once every part is here, so a lost part leaves
+    /// the older one until the next send.
+    pub fn receive_selection(
+        &mut self,
+        source: usize,
+        message: TeammateSelectionMessage,
+        now_ms: u64,
+    ) {
+        let peer = self.selections.entry(source).or_default();
+        let recent = peer
+            .heard_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) < REORDER_MS);
+        let ahead = message.number.wrapping_sub(peer.number) as i16;
+        if recent && ahead < 0 {
+            return;
+        }
+        let count = usize::from(message.parts);
+        if !recent || ahead != 0 || peer.parts.len() != count {
+            peer.number = message.number;
+            peer.parts = vec![None; count];
+        }
+        peer.heard_ms = Some(now_ms);
+        if let Some(part) = peer.parts.get_mut(usize::from(message.part)) {
+            *part = Some(message.ids);
+        }
+        if peer.parts.iter().all(Option::is_some) {
+            peer.ids = peer.parts.iter().flatten().flatten().copied().collect();
+            peer.whole_ms = Some(now_ms);
+        }
+    }
+
+    /// Every selection heard of lately: its participant and stable ids.
+    pub fn selections(&self, now_ms: u64) -> impl Iterator<Item = (usize, &[u64])> + '_ {
+        self.selections.iter().filter_map(move |(&source, peer)| {
+            (now_ms.saturating_sub(peer.whole_ms?) < EXPIRE_MS)
+                .then_some((source, peer.ids.as_slice()))
+        })
+    }
+
+    /// Changes whenever the cursors and selections drawn at `now_ms` do, to the pixel.
     pub fn picture_key(&self, now_ms: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for (source, [x, y]) in self.positions(now_ms) {
             (source, x.round() as i32, y.round() as i32).hash(&mut hasher);
         }
+        for (source, ids) in self.selections(now_ms) {
+            (source, ids).hash(&mut hasher);
+        }
         hasher.finish()
     }
 }
 
-/// The House participant `source` controls while the local player may trade
-/// cursors with it: the same House, or one allied both ways as a shown beacon
-/// needs (`beacons::visible_to_player`), and neither defeated.
-pub fn teammate_house(
+/// The local House while participant `source` controls it too and it is not
+/// defeated: only players sharing a start trade cursors, allies do not.
+pub fn shared_house(
     session: &MatchSession,
     sim_runtime: &SimHost,
     source: usize,
@@ -160,21 +255,11 @@ pub fn teammate_house(
     let sim = &sim_runtime.runtime()?.simulation;
     let local = sim.session().current_house()?;
     let owner = sim.interner().get(&session.network_source_owner(source)?)?;
-    let ally = |asker, other| {
-        crate::sim::combat::combat_weapon::is_ally_by_object(
-            Some(sim.house_alliances()),
-            sim.interner(),
-            asker,
-            other,
-        )
-    };
-    let plays = |house| {
-        sim.houses()
-            .get(&house)
-            .is_some_and(|house| !house.is_defeated())
-    };
-    let teammate = local == owner || (ally(local, owner) && ally(owner, local));
-    (teammate && plays(local) && plays(owner)).then_some(owner)
+    let plays = sim
+        .houses()
+        .get(&local)
+        .is_some_and(|house| !house.is_defeated());
+    (owner == local && plays).then_some(local)
 }
 
 /// The connected participants the local player's cursor goes to.
@@ -182,7 +267,7 @@ pub fn recipients(session: &MatchSession, sim_runtime: &SimHost) -> Vec<usize> {
     network_match::nodes(session)
         .into_iter()
         .skip(1)
-        .filter(|&source| teammate_house(session, sim_runtime, source).is_some())
+        .filter(|&source| shared_house(session, sim_runtime, source).is_some())
         .collect()
 }
 
@@ -250,6 +335,45 @@ mod tests {
         assert_eq!(shown(&cursors, 1_700), [(1, [40.0, 40.0])]);
     }
 
+    #[test]
+    fn a_selection_is_sent_when_it_changes_and_repeated_while_it_lasts() {
+        let mut cursors = TeammateCursors::default();
+        assert!(cursors.selection_look_due(0));
+        assert!(!cursors.selection_look_due(99));
+        assert!(cursors.selection_look_due(100));
+        assert!(cursors.selection_due(vec![], 0).is_empty());
+        assert_eq!(cursors.selection_due(vec![7], 100)[0].ids, [7]);
+        assert!(cursors.selection_due(vec![7], 1_099).is_empty());
+        assert_eq!(cursors.selection_due(vec![7], 1_100)[0].ids, [7]);
+        assert!(cursors.selection_due(vec![], 1_200)[0].ids.is_empty());
+        assert!(cursors.selection_due(vec![], 9_000).is_empty());
+    }
+
+    #[test]
+    fn a_selection_shows_once_whole_and_leaves_when_emptied_or_silent() {
+        let shown = |cursors: &TeammateCursors, now| {
+            cursors
+                .selections(now)
+                .map(|(_, ids)| ids.len())
+                .sum::<usize>()
+        };
+        let ids: Vec<u64> = (0..60).collect();
+        let [first, second] = <[_; 2]>::try_from(TeammateSelectionMessage::split(2, &ids)).unwrap();
+        let one = TeammateSelectionMessage::split(1, &[5]).remove(0);
+        let mut cursors = TeammateCursors::default();
+        cursors.receive_selection(1, one.clone(), 0);
+        cursors.receive_selection(1, second, 100);
+        assert_eq!(shown(&cursors, 100), 1, "half of the next one is here");
+        cursors.receive_selection(1, first, 110);
+        assert_eq!(shown(&cursors, 110), 60);
+        cursors.receive_selection(1, one, 120);
+        assert_eq!(shown(&cursors, 120), 60, "an overtaken older one");
+        assert_eq!(shown(&cursors, 2_610), 0, "silent");
+        let none = TeammateSelectionMessage::split(3, &[]).remove(0);
+        cursors.receive_selection(1, none, 200);
+        assert_eq!(shown(&cursors, 200), 0);
+    }
+
     /// A LAN match of the local player and two others, each with its House
     /// (one for the first two on a `shared_start`), and
     /// the pairs in `allied` holding one-way alliances.
@@ -307,27 +431,16 @@ mod tests {
     }
 
     #[test]
-    fn only_players_allied_both_ways_and_still_playing_trade_cursors() {
+    fn only_players_sharing_a_start_and_still_playing_trade_cursors() {
         const NOBODY: [usize; 0] = [];
-        let to = |allied: &[(usize, usize)], defeated| {
-            let (session, host) = match_of_three(false, allied, defeated);
+        let to = |shared_start, allied: &[(usize, usize)], defeated| {
+            let (session, host) = match_of_three(shared_start, allied, defeated);
             recipients(&session, &host)
         };
-        assert_eq!(to(&[], None), NOBODY);
-        assert_eq!(to(&[(0, 1), (1, 0)], None), [1]);
-        assert_eq!(
-            to(&[(0, 1), (2, 0)], None),
-            NOBODY,
-            "one side is not enough"
-        );
-        assert_eq!(to(&[(0, 1), (1, 0), (0, 2), (2, 0)], None), [1, 2]);
-        assert_eq!(to(&[(0, 1), (1, 0)], Some(1)), NOBODY, "a defeated ally");
-        assert_eq!(to(&[(0, 1), (1, 0)], Some(0)), NOBODY, "defeated here");
-    }
-
-    #[test]
-    fn players_sharing_a_start_trade_cursors_without_an_alliance() {
-        let (session, host) = match_of_three(true, &[], None);
-        assert_eq!(recipients(&session, &host), [1]);
+        assert_eq!(to(true, &[], None), [1]);
+        assert_eq!(to(true, &[], Some(0)), NOBODY, "a defeated House");
+        assert_eq!(to(false, &[], None), NOBODY);
+        assert_eq!(to(false, &[(0, 1), (1, 0)], None), NOBODY, "an ally");
+        assert_eq!(to(true, &[(0, 2), (2, 0)], None), [1], "an ally beside");
     }
 }

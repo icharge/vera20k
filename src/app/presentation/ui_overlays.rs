@@ -695,7 +695,6 @@ pub(crate) fn foot_select_bracket(sx: f32, sy: f32, infantry: bool) -> [f32; 4] 
 /// cloaked from or disguised to the local player, and is that player's own
 /// or in its sight (`FogState::shows_objects_to`, as [`module_status_anchor`]
 /// asks), so the symbols never show more than the screen does.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) fn upgrade_symbols_admitted(
     sim: &crate::sim::world::Simulation,
     entity: &ObjectRecord,

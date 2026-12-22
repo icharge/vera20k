@@ -2,13 +2,16 @@
 
 A VERA feature; the original game never shows where another player points.
 
-In an online or LAN match, the players on your side show on the battlefield as
-the game's own arrow in their House colour, with their name in a
-tooltip box beside it. It works
-for allies and for players who [share one start](spawn.md) and so one base.
+In an online or LAN match, players who [share one start](spawn.md), and so one
+base, see each other's cursor on the battlefield: the game's own arrow in their
+House colour, with the player's name in a tooltip box beside it.
+
+Thin corner brackets in the House colour, without a health bar, mark the units
+and buildings of the base that such a player has selected. An object you have
+selected yourself keeps its usual look.
 
 Untick **Teammate Cursors** on the UI Options page to turn it off. That hides
-the others' cursors and also stops sending yours. It is on by default, takes
+the others' cursors and selections and also stops sending yours. It is on by default, takes
 effect at once and is saved with your other options (`[VERA] TeammateCursors=`
 in `VERA.INI`).
 
@@ -28,9 +31,9 @@ editing the file. It changes only what you see.
 
 ## Who sees it
 
-- Only players who share your House or are allied with you both ways. Breaking
-  the alliance ends it at once, in both directions.
-- Enemies are never sent your cursor.
+- Only players who share your starting point.
+- Allies with a base of their own and enemies are never sent your cursor
+  or selection.
 - A defeated player neither sends one nor sees one.
 
 A cursor disappears when its player points at the sidebar, opens the in-game
@@ -38,6 +41,8 @@ menu, leaves the window or has not been heard of for two and a half seconds.
 
 ## Notes
 
+- A selection goes out when it changes and once a second while it lasts, at
+  most 440 objects of it.
 - The position goes out at most ten times a second as a small message outside
   the lockstep, the way chat does. It cannot put a match out of sync, and it
   is not in replays or saved games.

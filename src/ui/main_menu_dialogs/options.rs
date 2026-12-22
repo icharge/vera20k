@@ -1226,7 +1226,7 @@ pub enum LauncherCheckboxId {
     RightClickOrders,
     /// In Place Beacon mode a left click on the radar places the beacon there.
     MinimapBeacons,
-    /// Allies' and House partners' cursors show on the battlefield.
+    /// The cursors of players sharing the local House show on the battlefield.
     TeammateCursors,
     /// The pointer stays inside the game window.
     LockCursor,
