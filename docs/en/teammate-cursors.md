@@ -12,6 +12,20 @@ the others' cursors and also stops sending yours. It is on by default, takes
 effect at once and is saved with your other options (`[VERA] TeammateCursors=`
 in `VERA.INI`).
 
+## Moving the name
+
+`VERA.INI` sets where the name box starts, in pixels from the spot pointed at:
+
+```ini
+[VERA]
+TeammateCursorNameX=23
+TeammateCursorNameY=17
+```
+
+X counts to the right and Y down; negative numbers go left and up. Each takes
+-200 to 200, and the numbers above are the default. Close the game before
+editing the file. It changes only what you see.
+
 ## Who sees it
 
 - Only players who share your House or are allied with you both ways. Breaking

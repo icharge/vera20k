@@ -15,10 +15,6 @@ use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::render::cursor_atlas::{SoftwareCursor, SoftwareCursorFrame};
 
-/// The name box's corner from the pointed-at pixel: below and right of
-/// the arrow, clear of its tail. The arrow covers about 19x15 px there; its frame is far larger.
-const NAME_OFFSET_PX: [i32; 2] = [23, 17];
-
 /// What the teammate cursors draw, in world pixels and in drawing order.
 #[derive(Default)]
 pub(crate) struct Marks {
@@ -44,13 +40,13 @@ fn bright(rgb: [f32; 3]) -> [f32; 3] {
     rgb.map(|channel| channel / peak)
 }
 
-/// The name's box at the pointed-at pixel `point`, `[x, y, width, height]`,
-/// sized as the tooltip's draw pass sizes its own.
-fn name_box(point: [i32; 2], text: [i32; 2]) -> [i32; 4] {
+/// The name's box `offset` from the pointed-at pixel `point`, as
+/// `[x, y, width, height]`, sized as the tooltip's draw pass sizes its own.
+fn name_box(point: [i32; 2], offset: [i32; 2], text: [i32; 2]) -> [i32; 4] {
     let [pad_x, pad_y] = TIP_DRAW_PAD.map(|pad| pad as i32);
     [
-        point[0] + NAME_OFFSET_PX[0],
-        point[1] + NAME_OFFSET_PX[1],
+        point[0] + offset[0],
+        point[1] + offset[1],
         text[0] + pad_x,
         text[1] + pad_y,
     ]
@@ -106,6 +102,7 @@ pub(crate) fn instances(
         let layout = font.wrap_layout(&name, 0);
         let rect = name_box(
             point.map(|value| value as i32),
+            settings.teammate_cursor_name(),
             [layout.width as i32, layout.height as i32],
         );
         let [bx, by, bw, bh] = rect;
@@ -145,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_box_sits_below_right_of_the_arrow_with_the_tooltips_padding() {
-        assert_eq!(name_box([100, 50], [40, 12]), [123, 67, 48, 16]);
+    fn the_name_box_sits_at_its_offset_with_the_tooltips_padding() {
+        assert_eq!(name_box([100, 50], [23, -2], [40, 12]), [123, 48, 48, 16]);
     }
 }
