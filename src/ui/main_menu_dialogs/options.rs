@@ -1121,6 +1121,20 @@ pub fn clamp_wheel_zoom_smoothness(value: i32) -> u8 {
     ) as u8
 }
 
+/// EVA Notification Compensation throttle level (`[VERA]
+/// EvaNotificationCompensation=`, 0 = Off, 1 = Low, 2 = Medium, 3 = High).
+pub const EVA_NOTIFICATION_COMPENSATION_MIN: u8 = 0;
+pub const EVA_NOTIFICATION_COMPENSATION_MAX: u8 = 3;
+pub const EVA_NOTIFICATION_COMPENSATION_DEFAULT: u8 = 0;
+
+/// Clamp a `[VERA] EvaNotificationCompensation=` integer into the supported range.
+pub fn clamp_eva_notification_compensation(value: i32) -> u8 {
+    value.clamp(
+        i32::from(EVA_NOTIFICATION_COMPENSATION_MIN),
+        i32::from(EVA_NOTIFICATION_COMPENSATION_MAX),
+    ) as u8
+}
+
 /// The sliders, in [`LauncherOptionsValues::positions`] order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LauncherTrackbarId {
@@ -1142,6 +1156,8 @@ pub enum LauncherTrackbarId {
     PlacementOffsetX,
     #[cfg(target_os = "android")]
     PlacementOffsetY,
+    /// EVA Notification Compensation accessibility throttle (`0..=3`, `0` = Off).
+    EvaNotificationCompensation,
     /// The in-game menu's Game Speed, the slider of gamemd's Game Controls
     /// (`0xBBB` control `0x529`). The profile pack leaves it out: the menu
     /// sets it up with [`OptionsDialogState::set_in_game_controls`] and
@@ -1168,6 +1184,12 @@ impl LauncherTrackbarId {
                 "TXT_FAST",
                 "TXT_FASTER",
                 "TXT_FASTEST",
+            ],
+            Self::EvaNotificationCompensation => &[
+                "VERA:EvaNotificationCompensationOff",
+                "VERA:EvaNotificationCompensationLow",
+                "VERA:EvaNotificationCompensationMedium",
+                "VERA:EvaNotificationCompensationHigh",
             ],
             _ => &[],
         }
@@ -1354,6 +1376,9 @@ pub enum LauncherCheckboxId {
     /// Experimental: a tabbed chat box at the bottom left during matches
     /// (`[VERA] ChatBox=`), under `ExperimentalMaster`, default off.
     ChatBox,
+    /// Experimental: draw a translucent preview of the selected building while
+    /// placing (`[VERA] PlacementPreview=`), default off.
+    PlacementPreview,
     /// `[VERA] SkirmishCheats=`: allow offline cheat codes and the in-game
     /// Cheat Panel in offline Skirmish and Campaign. Default off; never
     /// admitted in online matches or replays.
@@ -1381,6 +1406,7 @@ impl LauncherCheckboxId {
                 | Self::LeftSupportPowerNumbers
                 | Self::BuildPerimeter
                 | Self::ChatBox
+                | Self::PlacementPreview
         )
     }
 
@@ -1568,6 +1594,11 @@ pub const ROWS: &[Row] = {
         ),
         row!(Interface, Checkbox(DetailedEvaText), "DetailedEvaText"),
         row!(Interface, Checkbox(ConvenienceHelp), "ConvenienceHelp"),
+        row!(
+            Interface,
+            Slider(EvaNotificationCompensation),
+            "EvaNotificationCompensation"
+        ),
         row!(Audio, List(AudioOutput), "AudioOutput"),
         row!(
             Audio,
@@ -1639,6 +1670,7 @@ pub const ROWS: &[Row] = {
             "ExperimentalMaster"
         ),
         row!(Experimental, Checkbox(BuildPerimeter), "BuildPerimeter"),
+        row!(Experimental, Checkbox(PlacementPreview), "PlacementPreview"),
         row!(Experimental, Checkbox(SidebarSixTabs), "SidebarSixTabs"),
         row!(Experimental, Checkbox(PerFactoryQueues), "PerFactoryQueues"),
         #[cfg(target_os = "android")]
@@ -1806,6 +1838,8 @@ pub enum LauncherOptionsEvent {
     WheelZoomStepChanged(u8),
     /// Wheel zoom spring smoothness (`0..=10`).
     WheelZoomSmoothnessChanged(u8),
+    /// EVA Notification Compensation throttle level (`0..=3`).
+    EvaNotificationCompensationChanged(u8),
     #[cfg(target_os = "android")]
     PlacementOffsetChanged([i32; 2]),
     ScorePreview(f32),
@@ -2117,6 +2151,7 @@ impl OptionsDialogState {
             Slider::HouseColorStrength,
             Slider::WheelZoomStep,
             Slider::WheelZoomSmoothness,
+            Slider::EvaNotificationCompensation,
         ] {
             values[id] = values[id].min(id.maximum());
         }
@@ -2442,6 +2477,9 @@ impl OptionsDialogState {
                             position + WHEEL_ZOOM_SMOOTHNESS_MIN,
                         )
                     }
+                    LauncherTrackbarId::EvaNotificationCompensation => {
+                        LauncherOptionsEvent::EvaNotificationCompensationChanged(position)
+                    }
                     _ => return,
                 }
             }
@@ -2464,6 +2502,8 @@ impl OptionsDialogState {
         match id {
             #[cfg(target_os = "android")]
             LauncherCheckboxId::ClassicTouch => !self.values[LauncherCheckboxId::TouchControls],
+            #[cfg(target_os = "android")]
+            LauncherCheckboxId::TouchCameraStick => self.values[LauncherCheckboxId::TouchControls],
             LauncherCheckboxId::LeftSupportPowerNumbers => {
                 self.values[LauncherCheckboxId::ExperimentalMaster]
                     && self.values[LauncherCheckboxId::LeftSupportPowerBar]
@@ -2958,5 +2998,21 @@ mod tests {
                 "{setting:?}"
             );
         }
+    }
+
+    #[test]
+    fn eva_notification_compensation_slider_emits_its_level() {
+        let mut dialog = state(true);
+        for level in 1..=3 {
+            dialog.set_trackbar_position(LauncherTrackbarId::EvaNotificationCompensation, level);
+        }
+        assert_eq!(
+            dialog.drain_output().events,
+            vec![
+                LauncherOptionsEvent::EvaNotificationCompensationChanged(1),
+                LauncherOptionsEvent::EvaNotificationCompensationChanged(2),
+                LauncherOptionsEvent::EvaNotificationCompensationChanged(3),
+            ]
+        );
     }
 }
