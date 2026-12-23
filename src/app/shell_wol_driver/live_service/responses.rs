@@ -608,6 +608,18 @@ fn room(
                 service.logout_failed(id, Instant::now());
                 Vec::new()
             }
+            // VERA: asked from the match's chat box. A guest cannot be added.
+            "add_buddy" if frontend.wol_buddies.adding() => {
+                let refused = frontend.wol_buddies.take_refused();
+                let line = |name: String| {
+                    let text = tr("VERA:ChatBoxFriendRefused").replace("{name}", &name);
+                    Effect::Events(super::events::Step::WatcherLine {
+                        from: None,
+                        text: Some(text),
+                    })
+                };
+                refused.map(line).into_iter().collect()
+            }
             "options"
                 if service
                     .start_preparation()

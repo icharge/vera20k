@@ -39,7 +39,7 @@ use crate::app::ui_sound::{UiSound, UiSounds};
 use crate::sim::intern::InternedId;
 use crate::sim::skirmish_cheats::SkirmishCheat;
 use crate::ui::chat_box::{
-    ChatBoxError, ChatBoxHit, ChatDestination, ChatLineKind, ChatSend, ChatTab,
+    ChatBoxError, ChatBoxHit, ChatDestination, ChatLineKind, ChatSend, ChatTab, NameAction,
 };
 use crate::ui::messages::{EditInput, EditKey};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -64,6 +64,8 @@ pub struct ChatEffects {
     /// VERA's chat box: PMs to players outside the match, `(name, text)`,
     /// for the online service's page.
     pub pages: Vec<(String, String)>,
+    /// VERA's chat box: players to put on the online service's buddy list.
+    pub add_friends: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -547,6 +549,13 @@ pub fn key_edge(
     edge: &InGameKeyEdge<'_>,
     effects: &mut ChatEffects,
 ) -> bool {
+    // VERA's chat box: Escape closes only the menu open on a player's name.
+    if edge.state.is_pressed()
+        && edge.logical == &Key::Named(NamedKey::Escape)
+        && ctx.messages.chat_box_mut().close_menu(ctx.now_ms).is_some()
+    {
+        return true;
+    }
     let list = ctx.messages.list();
     if !list.editing() {
         if !edge.state.is_pressed() || edge.repeat {
@@ -614,6 +623,14 @@ pub fn key_edge(
             ChatTab::System | ChatTab::Pm => ChatTab::All,
         };
         ctx.messages.chat_box_mut().select_tab(next);
+        return true;
+    }
+    // Page Up and Page Down scroll its history while a line is typed.
+    if ctx.messages.box_owns_edit()
+        && let Key::Named(page @ (NamedKey::PageUp | NamedKey::PageDown)) = edge.logical
+    {
+        let older = *page == NamedKey::PageUp;
+        ctx.messages.chat_box_mut().page(older);
         return true;
     }
     for key in edit_keys(edge) {
@@ -941,9 +958,22 @@ pub fn send_line(
     } else {
         touch_chat_target(watching, ctx.replay_playback, skirmish_available)
     };
-    if target.is_some_and(|target| target.online_chat(session_mode))
-        && lobby_command(strings, text, false)
-    {
+    let online = target.is_some_and(|target| target.online_chat(session_mode));
+    // VERA's chat box takes a player's line, unless it is a selected beacon's
+    // label.
+    let boxed = if editing {
+        ctx.messages.box_owns_edit()
+    } else {
+        ctx.messages.chat_box_on()
+            && session_mode.is_network()
+            && target == Some(ChatTarget::Listeners)
+            && (online || !beacons::own_selected(beacons, ctx.sim_runtime))
+    };
+    if boxed && !text.trim().is_empty() {
+        box_line(ctx, session, session_mode, strings, text, effects);
+        return;
+    }
+    if online && lobby_command(strings, text, false) {
         lobby_notice(ctx);
         return;
     }
@@ -1076,8 +1106,11 @@ fn open_edit(
         ctx.rules,
         local,
     );
+    // The chat box gets a touch screen's line whole (`apply_input`): no part
+    // of it may go out ahead, to everyone.
+    let splits = target == ChatTarget::Skirmish || !ctx.messages.chat_box_on();
     let (list, chat) = ctx.messages.list_and_chat_mut();
-    if list.add_edit(&prefix, rgb, true) {
+    if list.add_edit(&prefix, rgb, splits) {
         chat.begin_line(target);
         if target == ChatTarget::Skirmish {
             effects.cancel_skirmish_spawn = true;
@@ -1211,6 +1244,18 @@ fn apply_input(
         return;
     }
     let online = chat.target.online_chat(session_mode);
+    // VERA's chat box is on, so only a touch screen's long press opened this
+    // line: it goes where the box says too.
+    if let EditInput::Sent(text) = &result
+        && chat.target == ChatTarget::Listeners
+        && ctx.messages.chat_box_on()
+        && session_mode.is_network()
+        && (online || !beacons::own_selected(beacons, ctx.sim_runtime))
+    {
+        ctx.messages.chat_mut().begin_line(ChatTarget::None);
+        box_line(ctx, session, session_mode, strings, text, effects);
+        return;
+    }
     if online && reserve_lobby_command(ctx, strings, key, &mut result) {
         return;
     }
@@ -1731,7 +1776,8 @@ fn route_houses(
 
 /// Receive `0x0048D8DD..0x0048D9B8`: the line under the sender's name in its
 /// colour, then one more IncomingMessage (`0x0048D995`) on top of
-/// Add_Message's own. No mask, alliance or defeat filter applies. Native
+/// Add_Message's own. No mask, alliance or defeat filter applies, but VERA's
+/// chat box drops a player it has muted, with no sound and no units. Native
 /// takes both from the packet; VERA's caller takes an admitted sender's from
 /// the roster ([`chat_sender`](crate::app::match_runtime::network_match::chat_sender)).
 /// Returns the UTF-16 units for optional WOL translation.
@@ -1745,6 +1791,9 @@ pub fn receive_packet(
     text: &str,
     scope: crate::net::lan_messages::ingame::ChatScope,
 ) -> Vec<u16> {
+    if ctx.messages.chat_box_on() && ctx.messages.chat_box().is_muted(name) {
+        return Vec::new();
+    }
     let rgb = crate::app::input::messages::packet_player_line_rgb(ctx.rules, color);
     let kind = match scope {
         crate::net::lan_messages::ingame::ChatScope::Unknown
@@ -1819,7 +1868,8 @@ pub fn open_box(
 
 /// A left click on the chat box (`hit`): a tab shows it, the Chat button
 /// pins the box open, the prompt or a name opens the input, a name with a
-/// PM to that player.
+/// PM to that player, and an entry of a name's menu does what it says. Any
+/// click closes the menu.
 #[allow(clippy::too_many_arguments)]
 pub fn box_pointer(
     ctx: &mut MessageCtx<'_>,
@@ -1830,6 +1880,19 @@ pub fn box_pointer(
     effects: &mut ChatEffects,
 ) {
     let now_ms = ctx.now_ms;
+    let menu = ctx.messages.chat_box_mut().close_menu(now_ms);
+    let hit = match (hit, menu) {
+        (ChatBoxHit::Menu(NameAction::Mute), Some(name)) => {
+            box_mute(ctx, session, &name, &mut effects.sounds);
+            return;
+        }
+        (ChatBoxHit::Menu(NameAction::AddFriend), Some(name)) => {
+            effects.add_friends.push(name);
+            return;
+        }
+        (ChatBoxHit::Menu(NameAction::Message), Some(name)) => ChatBoxHit::Name(name),
+        (hit, _) => hit,
+    };
     if hit == ChatBoxHit::Button {
         ctx.messages.chat_box_mut().toggle_pinned(now_ms);
         return;
@@ -1840,7 +1903,11 @@ pub fn box_pointer(
         match hit {
             ChatBoxHit::Tab(tab) => ctx.messages.chat_box_mut().select_tab(tab),
             ChatBoxHit::Input => ctx.messages.chat_box_mut().toggle_pinned(now_ms),
-            ChatBoxHit::Button | ChatBoxHit::Name(_) | ChatBoxHit::Frame => {}
+            ChatBoxHit::Button
+            | ChatBoxHit::Bar
+            | ChatBoxHit::Name(_)
+            | ChatBoxHit::Menu(_)
+            | ChatBoxHit::Frame => {}
         }
         return;
     }
@@ -1859,8 +1926,56 @@ pub fn box_pointer(
             ctx.messages.chat_box_mut().click_name(&name);
             open_box(ctx, session, strings, None, effects);
         }
-        ChatBoxHit::Button | ChatBoxHit::Frame => {}
+        ChatBoxHit::Button | ChatBoxHit::Bar | ChatBoxHit::Menu(_) | ChatBoxHit::Frame => {}
     }
+}
+
+/// A right click on the chat box (`hit`) at (x, y): on another player's name
+/// it opens their menu, with Add friend if `can_add` says they may join the
+/// buddy list, and elsewhere closes the open one.
+pub fn box_right_click(
+    ctx: &mut MessageCtx<'_>,
+    session: &MatchSession,
+    hit: &ChatBoxHit,
+    (x, y): (i32, i32),
+    can_add: impl Fn(&str) -> bool,
+) {
+    let now_ms = ctx.now_ms;
+    let chat_box = ctx.messages.chat_box_mut();
+    if let ChatBoxHit::Name(name) = hit {
+        chat_box.set_own_name(&box_own_name(session));
+        let can_add = chat_box.online_pm() && can_add(name);
+        if chat_box.open_menu(name, x, y, can_add) {
+            return;
+        }
+    }
+    chat_box.close_menu(now_ms);
+}
+
+/// Mutes `name` in the chat box, or lets them be heard again, and says so.
+fn box_mute(
+    ctx: &mut MessageCtx<'_>,
+    session: &MatchSession,
+    name: &str,
+    sounds: &mut UiSounds,
+) {
+    let chat_box = ctx.messages.chat_box_mut();
+    chat_box.set_own_name(&box_own_name(session));
+    match chat_box.toggle_mute(name) {
+        Some(muted) => box_mute_notice(ctx, sounds, name, muted),
+        None => box_error(ctx, sounds, &ChatBoxError::MuteYourself),
+    }
+}
+
+/// Says that `name` is muted now, and how to undo it, or no longer.
+fn box_mute_notice(ctx: &mut MessageCtx<'_>, sounds: &mut UiSounds, name: &str, muted: bool) {
+    let key = if muted {
+        "VERA:ChatBoxMuted"
+    } else {
+        "VERA:ChatBoxUnmuted"
+    };
+    let text = crate::i18n::tr(key).replace("{name}", name);
+    box_system_line(ctx, sounds, &text);
 }
 
 /// Types `text` into the open edit, as if keyed.
@@ -1912,44 +2027,21 @@ fn box_input(
     result: EditInput,
     effects: &mut ChatEffects,
 ) {
-    let now_ms = ctx.now_ms;
     match result {
         EditInput::Ended => {
+            let now_ms = ctx.now_ms;
             ctx.messages.chat_box_mut().cancel(now_ms);
             ctx.messages.chat_mut().target = ChatTarget::None;
         }
         EditInput::Sent(text) | EditInput::Overflowed(text) => {
             ctx.messages.chat_mut().target = ChatTarget::None;
-            let players = box_players(session);
-            let names: Vec<&str> = players.iter().map(|(_, name)| name.as_str()).collect();
-            let chat_box = ctx.messages.chat_box_mut();
-            chat_box.set_own_name(&box_own_name(session));
             // The edit ends a sent line with a space; a line that comes back
             // after an error must not gain one each time.
-            chat_box.set_draft(text.trim_end());
-            match chat_box.submit(&names, now_ms) {
-                Ok(line) => {
-                    let public = line.to == ChatDestination::All;
-                    send_box(
-                        ctx,
-                        session,
-                        session_mode,
-                        strings,
-                        &mut effects.sounds,
-                        &mut effects.pages,
-                        &players,
-                        &line,
-                    );
-                    if public && let Some(want) = pause_command(&line.text) {
-                        effects.pause_commands.push(want);
-                    }
-                }
-                Err(error) => {
-                    box_error(ctx, &mut effects.sounds, &error);
-                    // The typed line stays: the edit opens again with it.
-                    let tab = Some(ctx.messages.chat_box().tab());
-                    open_box(ctx, session, strings, tab, effects);
-                }
+            ctx.messages.chat_box_mut().set_draft(text.trim_end());
+            if box_submit(ctx, session, session_mode, strings, effects).is_err() {
+                // The typed line stays: the edit opens again with it.
+                let tab = Some(ctx.messages.chat_box().tab());
+                open_box(ctx, session, strings, tab, effects);
             }
         }
         _ => {
@@ -1962,6 +2054,85 @@ fn box_input(
             ctx.messages.chat_box_mut().set_draft(typed);
         }
     }
+}
+
+/// VERA's chat box: a whole line from a touch screen's own keyboard, sent as
+/// one typed in the box is. A refused line is dropped, or it would lead the
+/// next one; a bare `/w Name` waits in the input for its text, as after a
+/// click on the name.
+fn box_line(
+    ctx: &mut MessageCtx<'_>,
+    session: &mut MatchSession,
+    session_mode: SessionMode,
+    strings: &Strings,
+    text: &str,
+    effects: &mut ChatEffects,
+) {
+    if ctx.messages.box_owns_edit() {
+        ctx.messages.list_mut().input(EditKey::Escape, &|_| 0);
+        ctx.messages.chat_mut().target = ChatTarget::None;
+    }
+    let line = text.replace(char::is_control, " ");
+    ctx.messages.chat_box_mut().type_line(line.trim());
+    match box_submit(ctx, session, session_mode, strings, effects) {
+        Ok(()) => {}
+        Err(ChatBoxError::Empty) => {
+            let tab = Some(ctx.messages.chat_box().tab());
+            open_box(ctx, session, strings, tab, effects);
+        }
+        Err(_) => {
+            let now_ms = ctx.now_ms;
+            ctx.messages.chat_box_mut().cancel(now_ms);
+        }
+    }
+}
+
+/// Sends the chat box's draft where the box says, in as many messages as it
+/// takes, or says why it cannot go.
+fn box_submit(
+    ctx: &mut MessageCtx<'_>,
+    session: &mut MatchSession,
+    session_mode: SessionMode,
+    strings: &Strings,
+    effects: &mut ChatEffects,
+) -> Result<(), ChatBoxError> {
+    let now_ms = ctx.now_ms;
+    let players = box_players(session);
+    let names: Vec<&str> = players.iter().map(|(_, name)| name.as_str()).collect();
+    let chat_box = ctx.messages.chat_box_mut();
+    chat_box.set_own_name(&box_own_name(session));
+    let line = match chat_box.submit(&names, now_ms) {
+        Ok(line) => line,
+        Err(error) => {
+            box_error(ctx, &mut effects.sounds, &error);
+            return Err(error);
+        }
+    };
+    if let ChatDestination::Mute { name, on } = &line.to {
+        box_mute_notice(ctx, &mut effects.sounds, name, *on);
+        return Ok(());
+    }
+    for text in crate::ui::messages::submitted_lines(&line.text) {
+        send_box(
+            ctx,
+            session,
+            session_mode,
+            strings,
+            &mut effects.sounds,
+            &mut effects.pages,
+            &players,
+            &ChatSend {
+                to: line.to.clone(),
+                text: text.to_owned(),
+            },
+        );
+    }
+    if line.to == ChatDestination::All
+        && let Some(want) = pause_command(&line.text)
+    {
+        effects.pause_commands.push(want);
+    }
+    Ok(())
 }
 
 /// A chat box line to its recipients, and its echo.
@@ -2062,7 +2233,7 @@ fn send_box(
                 ChatLineKind::PmTo { to: to.clone() },
             );
         }
-        ChatDestination::NoPartner | ChatDestination::ReadOnly => {}
+        ChatDestination::Mute { .. } | ChatDestination::NoPartner | ChatDestination::ReadOnly => {}
     }
 }
 
@@ -2076,6 +2247,11 @@ fn box_error(ctx: &mut MessageCtx<'_>, sounds: &mut UiSounds, error: &ChatBoxErr
         ChatBoxError::MissingPlayer => crate::i18n::tr("VERA:ChatBoxMissingPlayer"),
         ChatBoxError::NoReplyTarget => crate::i18n::tr("VERA:ChatBoxNoReply"),
         ChatBoxError::NoPmPartner => crate::i18n::tr("VERA:ChatBoxNoPmPartner"),
+        ChatBoxError::MuteNoName => crate::i18n::tr("VERA:ChatBoxMuteNoName"),
+        ChatBoxError::MuteYourself => crate::i18n::tr("VERA:ChatBoxMuteYourself"),
+        ChatBoxError::NotMuted(name) => {
+            crate::i18n::tr("VERA:ChatBoxNotMuted").replace("{name}", name)
+        }
         ChatBoxError::ReadOnly => crate::i18n::tr("VERA:ChatBoxReadOnly"),
         ChatBoxError::Empty => return,
     };
@@ -2194,6 +2370,103 @@ mod tests {
             chat.skirmish_post(EditInput::Sent("/money 10000".into())),
             Some(SkirmishPost::CommandTooLong)
         );
+    }
+
+    #[test]
+    fn a_phones_line_goes_where_the_chat_box_says() {
+        let font = crate::render::bit_font::tests::make_test_font(&[], 5);
+        let sim_runtime = SimHost::without_drivers_for_test();
+        let house_colors = crate::map::houses::HouseColorMap::default();
+        let mut messages = MatchMessagesState::default();
+        messages.turn_chat_box_on();
+        messages.chat_box_mut().set_modes(true, true);
+        let mut effects = ChatEffects::default();
+        let mut ctx = MessageCtx {
+            messages: &mut messages,
+            bit_font: &font,
+            sim_runtime: &sim_runtime,
+            rules: None,
+            house_colors: &house_colors,
+            now_ms: 0,
+            lane: crate::app::presentation::sidebar_surface::MessageLaneView {
+                x: 0,
+                y: 0,
+                width: 600,
+                typing: false,
+            },
+            detailed_eva_text: false,
+            replay_playback: false,
+            campaign_faction_colors: false,
+        };
+        // Online, a name outside the match is paged: with no match running
+        // here, that is where a private line can go.
+        for line in ["/w Bob one\ttwo", "/w Bob", "three", "/w"] {
+            send_line(
+                &mut ctx,
+                &mut MatchSession::default(),
+                &mut BeaconManager::default(),
+                &ImeState::default(),
+                &Strings::new(None),
+                SessionMode::Wol,
+                false,
+                None,
+                false,
+                line,
+                &mut effects,
+            );
+        }
+        let to_bob = |text: &str| ("Bob".to_owned(), text.to_owned());
+        assert_eq!(effects.pages, [to_bob("one two"), to_bob("three")]);
+        assert!(!ctx.messages.editing() && !ctx.messages.chat_box().focused());
+        assert_eq!(ctx.messages.chat_box().draft(), "", "nothing waits");
+
+        // A mute is carried out here, and nothing goes to anyone.
+        send_line(
+            &mut ctx,
+            &mut MatchSession::default(),
+            &mut BeaconManager::default(),
+            &ImeState::default(),
+            &Strings::new(None),
+            SessionMode::Wol,
+            false,
+            None,
+            false,
+            "/mute Bob",
+            &mut effects,
+        );
+        assert_eq!(effects.pages.len(), 2);
+        assert!(ctx.messages.chat_box().is_muted("Bob"));
+        let mut hear = |ctx: &mut MessageCtx<'_>, name: &str| {
+            let mut sounds = UiSounds::default();
+            let scope = crate::net::lan_messages::ingame::ChatScope::All;
+            let units = receive_packet(ctx, &mut sounds, name, 0, "hi", scope);
+            (units.len(), !sounds.as_slice().is_empty())
+        };
+        assert_eq!(hear(&mut ctx, "bob"), (0, false), "not a sound");
+        assert_eq!(hear(&mut ctx, "Ann"), (2, true));
+
+        // Through the menu on the name: a left click elsewhere only closes
+        // it, its Mute entry lets them be heard, its PM entry starts one.
+        let session = MatchSession::default();
+        let bob = ChatBoxHit::Name("Bob".into());
+        let mut click = |ctx: &mut MessageCtx<'_>, hit: ChatBoxHit| {
+            box_right_click(ctx, &session, &bob, (60, 480), |_| true);
+            assert_eq!(ctx.messages.chat_box().menu_name(), Some("Bob"));
+            let strings = Strings::new(None);
+            box_pointer(ctx, &session, &strings, SessionMode::Wol, hit, &mut effects);
+            assert_eq!(ctx.messages.chat_box().menu_name(), None);
+        };
+        click(&mut ctx, ChatBoxHit::Frame);
+        assert!(ctx.messages.chat_box().is_muted("Bob"));
+        click(&mut ctx, ChatBoxHit::Menu(NameAction::Mute));
+        assert_eq!(hear(&mut ctx, "Bob"), (2, true));
+        click(&mut ctx, ChatBoxHit::Menu(NameAction::AddFriend));
+        click(&mut ctx, ChatBoxHit::Menu(NameAction::Message));
+        assert_eq!(ctx.messages.chat_box().draft(), "/w Bob ");
+        box_right_click(&mut ctx, &session, &bob, (60, 480), |_| true);
+        box_right_click(&mut ctx, &session, &ChatBoxHit::Frame, (60, 480), |_| true);
+        assert_eq!(ctx.messages.chat_box().menu_name(), None);
+        assert_eq!(effects.add_friends, ["Bob"]);
     }
 
     #[test]
