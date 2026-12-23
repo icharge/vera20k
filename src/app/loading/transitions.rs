@@ -636,6 +636,27 @@ pub(crate) fn finish_fresh_scenario_read(state: &mut AppState, mut result: init:
     }
 }
 
+/// The local House whose dropship loadout screen opens before the first frame,
+/// if any. Live watchers and observer (spectator) Houses never choose a loadout.
+fn dropship_opening_house(
+    sim: &crate::sim::world::Simulation,
+) -> Option<crate::sim::intern::InternedId> {
+    let session = sim.session();
+    if session.is_watching() || session.replay_observer() {
+        return None;
+    }
+    let house = if session.execution_topology().is_lockstep() {
+        sim.control_projection().local_command_house()?
+    } else {
+        session.current_house()?
+    };
+    let loadouts = session.dropship_loadouts();
+    (loadouts.opens_at_start(house)
+        && !session.is_observer_house(house)
+        && !loadouts.has_committed(house))
+    .then_some(house)
+}
+
 pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadResult) {
     // Retiring Radar may record a service input after the outgoing frame.
     // Publish that frame before the retire/reset sequence.
@@ -1259,6 +1280,90 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
                 rules,
                 (state.config.game_config()).map(|config| config.paths.settings_dir()),
             );
+            // Start_Scenario -> Dropship_Screen (0x004B6C30), before the first
+            // simulation frame. The picks enter the synchronized command path.
+            {
+                // Also a replay opened with `--replay` or rendered to video, which
+                // the Replays page did not start.
+                let replaying = state.match_state.match_diagnostics.is_replay_playback()
+                    || state.frontend.replays.playing();
+                let opening = state.match_state.sim_runtime.runtime().and_then(|runtime| {
+                    // Observers, watchers and replays see every player's
+                    // picks over the match (`app::dropship_overlay`).
+                    (!replaying)
+                        .then(|| dropship_opening_house(&runtime.simulation))
+                        .flatten()
+                });
+                if let Some(house) = opening {
+                    let screen = state.match_state.sim_runtime.runtime().map(|runtime| {
+                        // `DropshipType=Sidebar` draws the side's sidebar art.
+                        let sidebar =
+                            crate::app::presentation::sidebar_render::current_sidebar_chrome(
+                                state.match_state.presentation_view(),
+                                Some(&runtime.resources.rules),
+                            )
+                            .map(|atlas| {
+                                (
+                                    atlas,
+                                    state.match_state.match_presentation.sidebar_layout_spec(),
+                                )
+                            });
+                        crate::app::dropship_screen::DropshipScreen::new(
+                            runtime,
+                            house,
+                            &state.renderer,
+                            state.process_assets.manager(),
+                            sidebar,
+                        )
+                    });
+                    // `DropshipTheme` music when set, else the edition's
+                    // `LOADING` track; the look is `DropshipStyle`, and
+                    // `DropshipStartEVA` when the screen opens.
+                    let (theme, eva) = screen.as_ref().map_or((None, None), |screen| {
+                        (
+                            Some(screen.opening_music_theme().to_owned()),
+                            screen.look.start_eva.clone(),
+                        )
+                    });
+                    state.match_state.dropship_screen = screen;
+                    if let Some(assets) = state.process_assets.manager() {
+                        if let Some(theme) = theme {
+                            let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+                            state.audio.play_theme(&theme, assets, wall_ms);
+                        }
+                        if let (Some(eva), Some(sfx), Some(catalog)) = (
+                            eva,
+                            state.audio.sfx_player.as_mut(),
+                            state.process_assets.audio_catalog(),
+                        ) {
+                            let _ =
+                                sfx.play_eva(&eva, None, catalog.eva(), assets, catalog.index());
+                        }
+                    }
+                    let source = crate::app::shell_rules::RulesSource::of(
+                        state.frontend.chrome.shell_route(),
+                        state.frontend.chrome.screen(),
+                    );
+                    crate::app::App::enter_in_game_menu_state(
+                        &mut state.platform,
+                        &state.config,
+                        &state.renderer,
+                        &mut state.shell_art,
+                        &mut state.frontend,
+                        &mut state.dialogs,
+                        &state.shell_layout,
+                        &mut state.match_state,
+                        source,
+                        &state.shell_rules,
+                        &state.process_assets,
+                        &state.strings,
+                        &mut state.audio,
+                        &state.persistence,
+                        &mut state.settings,
+                        crate::ui::pause_menu::InGameMenuState::DropshipLoadout,
+                    );
+                }
+            }
             if !initial_replay_effects.is_empty() {
                 crate::app::match_runtime::sim_tick_driver::apply_trigger_effects(
                     state,
@@ -1381,6 +1486,47 @@ mod game_speed_tests {
         ));
 
         assert_eq!(sim.projected_in_game_options_speed(), Some(4));
+    }
+
+    /// The dropship screen opens only for a local playing House. An observer
+    /// (spectator) House or a live watcher view never gets a loadout screen.
+    #[test]
+    fn observer_house_or_live_watcher_does_not_open_the_dropship_screen() {
+        use crate::map::basic::parse_basic_section;
+        use crate::rules::ini_parser::IniFile;
+        use crate::rules::ruleset::RuleSet;
+
+        let rules = RuleSet::from_ini(&IniFile::from_str(
+            "[InfantryTypes]\n0=E1\n[E1]\nCost=200\nTechLevel=1\n",
+        ))
+        .unwrap();
+        let basic = parse_basic_section(&IniFile::from_str("[Basic]\nStartingDropships=1\n"));
+
+        let mut sim = Simulation::with_seed(7);
+        let owner = sim.intern("Player");
+        sim.houses_mut_for_test()
+            .register(HouseState::new(owner, 0, None, true, 1000, 10));
+        sim.read_map_dropship_loadouts(&basic, &rules);
+        sim.session_mut_for_test()
+            .set_current_house_for_test(Some(owner));
+        assert_eq!(super::dropship_opening_house(&sim), Some(owner));
+
+        // A seated observer House has no loadout screen.
+        sim.session_mut_for_test()
+            .install_observer_houses_for_test(vec![owner]);
+        assert_eq!(super::dropship_opening_house(&sim), None);
+
+        // A live watcher never gets a loadout screen either, even with a
+        // normal playing House as its current view.
+        let mut sim = Simulation::with_seed(7);
+        let owner = sim.intern("Player");
+        sim.houses_mut_for_test()
+            .register(HouseState::new(owner, 0, None, true, 1000, 10));
+        sim.read_map_dropship_loadouts(&basic, &rules);
+        sim.session_mut_for_test()
+            .set_current_house_for_test(Some(owner));
+        sim.install_watcher();
+        assert_eq!(super::dropship_opening_house(&sim), None);
     }
 
     /// Production boundary for every watched match (lobby and external launch
@@ -1512,6 +1658,7 @@ mod game_speed_tests {
             control: MatchControlState::new(0),
             scenario_outcome: None,
             scenario_exit: None,
+            dropship_screen: None,
             scenario_elapsed_clock: Default::default(),
             ui_modules: None,
             cheat_panel: Default::default(),

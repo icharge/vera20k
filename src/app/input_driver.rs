@@ -1464,6 +1464,28 @@ fn suppress_key_during_chrono_screen(
     true
 }
 
+/// Whether a command bound to a Switch controller button runs now, as a key
+/// press would run its hotkey: the player is in the match, on the
+/// battlefield, with nothing paused, locked or being typed.
+#[cfg(target_os = "horizon")]
+pub(crate) fn pad_command_admitted(
+    match_state: &MatchState,
+    layer: crate::app::input::precedence::InputLayer,
+) -> bool {
+    use crate::app::input::precedence::{InputLayer, ScreenPage};
+    layer == InputLayer::Screen(ScreenPage::Battlefield)
+        && !match_state.paused()
+        && !match_state.is_input_locked()
+        && !match_state.is_watching()
+        && !match_state.match_diagnostics.is_replay_playback()
+        && !match_state.messages.editing()
+        && !match_state.cheat_panel().is_typing()
+        && !match_state
+            .sim_runtime
+            .runtime()
+            .is_some_and(|rt| rt.simulation.session().chrono_screen_active())
+}
+
 pub(crate) fn in_game_key_edge(
     state: &mut AppState,
     edge: InGameKeyEdge<'_>,
@@ -1949,6 +1971,10 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
         Some(ModalPage::NetworkWait) => {
             if !pressed {
                 state.match_state.input.cancel_tactical_drag();
+                crate::app::dropship_screen::release_pointer(
+                    state.match_state.dropship_screen.as_mut(),
+                    state.match_state.sim_runtime.runtime(),
+                );
                 crate::app::input::chrome_input::cancel(&mut state.match_state.match_presentation);
             }
             let mut sounds = UiSounds::default();
@@ -2042,6 +2068,28 @@ fn handle_mouse_input_inner(state: &mut AppState, button: MouseButton, btn_state
                         crate::app::shell_saved_games::SavedGameInput::InGamePointer(Some(pressed)),
                     );
                 }
+            }
+            // PR 2270: a right click sells (command 2).
+            crate::ui::pause_menu::InGameMenuState::DropshipLoadout
+                if button == MouseButton::Right && pressed =>
+            {
+                let screen = state.frontend.chrome.screen();
+                let (x, y) = state
+                    .match_state
+                    .input
+                    .window_cursor_position(state.renderer.tactical_zoom(screen));
+                let size = [
+                    state.renderer.render_width(screen) as i32,
+                    state.renderer.render_height(screen) as i32,
+                ];
+                crate::app::dropship_screen::with_screen(
+                    &mut state.match_state,
+                    &state.process_assets,
+                    &mut state.audio,
+                    |screen, keys, rules| {
+                        screen.right_click([x.round() as i32, y.round() as i32], size, keys, rules)
+                    },
+                );
             }
             menu if button == MouseButton::Left => {
                 let rules_source = crate::app::shell_rules::RulesSource::of(

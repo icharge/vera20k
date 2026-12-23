@@ -558,6 +558,18 @@ pub const VERA_CYCLE_PRODUCER_PAYLOAD_LEN: u8 = 1;
 pub const VERA_MODULE_MESSAGE_OPCODE: u8 = 0x34;
 /// Its fixed body: source, length, then [`MODULE_MESSAGE_BYTES`] bytes.
 pub const VERA_MODULE_MESSAGE_PAYLOAD_LEN: u8 = 2 + MODULE_MESSAGE_BYTES as u8;
+/// VERA-only: one House's dropship candidate indices, issued once at start.
+/// 0x36 is Move Together and 0x37 the planning batch, so this record sits after them.
+pub const VERA_DROPSHIP_LOADOUT_OPCODE: u8 = 0x38;
+/// The picks, then the picks they were changed from: each a count followed by
+/// up to fifteen indices, with zero padding.
+pub const VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN: u8 = 2 * DROPSHIP_PICKS_LEN as u8;
+/// One pick list in a 0x38 or 0x39 body.
+const DROPSHIP_PICKS_LEN: usize = 16;
+/// VERA-only: one House's dropship picks so far while it still chooses. It
+/// moves no money: the countdown's end accepts the last one, and observers,
+/// live watchers and replays show it. Same body as 0x38.
+pub const VERA_DROPSHIP_DRAFT_OPCODE: u8 = 0x39;
 /// The largest message (RFC 0001 15.4).
 pub const MODULE_MESSAGE_BYTES: usize = crate::sim::MAX_MESSAGE_BYTES;
 /// VERA-only: `SPECIAL_PLACE` scoped to a specific provider building id for
@@ -665,6 +677,9 @@ pub fn event_body_len(opcode: u8) -> Option<u8> {
         TARGET_HOUSE_OPCODE => Some(TARGET_HOUSE_PAYLOAD_LEN),
         VERA_MODULE_MESSAGE_OPCODE => Some(VERA_MODULE_MESSAGE_PAYLOAD_LEN),
         VERA_SILO_SUPER_OPCODE => Some(VERA_SILO_SUPER_PAYLOAD_LEN),
+        VERA_DROPSHIP_LOADOUT_OPCODE | VERA_DROPSHIP_DRAFT_OPCODE => {
+            Some(VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN)
+        }
         // Ares 3.0 1006A130: TrenchRedirectClick (0x60) carries 10 bytes. Only
         // a game Ares plays in raises one (`context_order`'s trench Enter).
         ARES_TRENCH_REDIRECT_OPCODE => Some(ARES_TRENCH_REDIRECT_PAYLOAD_LEN),
@@ -1033,6 +1048,67 @@ impl ModuleMessageRecord {
             frame: record.frame_stamp(),
             source,
             data: payload[2..2 + len].to_vec(),
+        })
+    }
+}
+
+/// One player's dropship picks, indexed into their agreed candidate list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropshipLoadoutRecord {
+    pub house_id: i8,
+    pub frame: i32,
+    pub picks: Vec<u8>,
+    /// The picks the player changed them from. Players who share a House
+    /// choose at once, so only what differs is applied to the House's picks.
+    pub base: Vec<u8>,
+}
+
+impl DropshipLoadoutRecord {
+    pub fn encode(&self) -> Option<CommandRecord> {
+        self.encode_as(VERA_DROPSHIP_LOADOUT_OPCODE)
+    }
+
+    pub fn decode(record: &CommandRecord) -> Option<Self> {
+        Self::decode_as(record, VERA_DROPSHIP_LOADOUT_OPCODE)
+    }
+
+    /// The same picks as a 0x39 draft preview.
+    pub fn encode_draft(&self) -> Option<CommandRecord> {
+        self.encode_as(VERA_DROPSHIP_DRAFT_OPCODE)
+    }
+
+    pub fn decode_draft(record: &CommandRecord) -> Option<Self> {
+        Self::decode_as(record, VERA_DROPSHIP_DRAFT_OPCODE)
+    }
+
+    fn encode_as(&self, opcode: u8) -> Option<CommandRecord> {
+        let mut payload = [0u8; VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN as usize];
+        for (list, body) in [&self.picks, &self.base]
+            .into_iter()
+            .zip(payload.chunks_exact_mut(DROPSHIP_PICKS_LEN))
+        {
+            body.get_mut(1..1 + list.len())?.copy_from_slice(list);
+            body[0] = list.len() as u8;
+        }
+        CommandRecord::encode(opcode, i32::from(self.house_id), self.frame, &payload).ok()
+    }
+
+    fn decode_as(record: &CommandRecord, opcode: u8) -> Option<Self> {
+        if record.opcode() != opcode {
+            return None;
+        }
+        let payload = &record.payload()[..usize::from(VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN)];
+        let (picks, base) = payload.split_at(DROPSHIP_PICKS_LEN);
+        let list = |body: &[u8]| {
+            let (list, padding) = body[1..].split_at_checked(usize::from(body[0]))?;
+            padding.iter().all(|&byte| byte == 0).then(|| list.to_vec())
+        };
+        let (picks, base) = (list(picks)?, list(base)?);
+        Some(Self {
+            house_id: record.house_id(),
+            frame: record.frame_stamp(),
+            picks,
+            base,
         })
     }
 }
@@ -1793,14 +1869,15 @@ pub enum CommandSender {
 /// module's `OrderRefused` carries (`RefuseReason`, RFC 0001 appendix 8.3
 /// enum 26; the discriminants are its values). gamemd's receiver
 /// (`EventClass::Execute @ 0x004C6CB0`) refuses silently; the reason changes
-/// nothing the receiver does. `IgnoresOrders` and `CannotAfford` have no
-/// refusal here yet (no unit keeps `IgnoreOrders`, and no receiver refuses
-/// for credits: a short wallet stalls a build instead).
+/// nothing the receiver does. `CannotAfford` has no refusal here: no receiver
+/// refuses for credits, a short wallet stalls a build instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandRefusal {
     Other = 0,
     /// The acting object is gone, dead or in limbo.
     Gone = 1,
+    /// The acting object holds a module's `IgnoreOrders` modifier.
+    IgnoresOrders = 2,
     /// The target object is gone, dead or in limbo.
     IllegalTarget = 3,
     /// No factory may build the type, or the house lacks its prerequisites
@@ -2130,6 +2207,12 @@ pub enum Command {
         mutation: SelectionMutation,
         planning: bool,
     },
+    /// One ordered loadout event from the header's issuing House: its picks,
+    /// and the ones they were changed from.
+    DropshipLoadout { picks: Vec<u8>, base: Vec<u8> },
+    /// The issuing House's picks while it still chooses (0x39), shown to
+    /// observers, watchers and replays. Presentation only.
+    DropshipDraft { picks: Vec<u8>, base: Vec<u8> },
 }
 
 /// A local selection clears first, removes individual members, then
@@ -2233,7 +2316,9 @@ impl Command {
             | Self::SetLatencyFudge { .. }
             | Self::SynchronizedRecord { .. }
             | Self::AssignControlGroup { .. }
-            | Self::ModuleMessage { .. } => [None, None],
+            | Self::ModuleMessage { .. }
+            | Self::DropshipLoadout { .. }
+            | Self::DropshipDraft { .. } => [None, None],
         };
         ids.into_iter().flatten()
     }
@@ -2296,7 +2381,9 @@ impl Command {
             | Self::OpenOptions
             | Self::SetLatencyFudge { .. }
             | Self::SynchronizedRecord { .. }
-            | Self::ModuleMessage { .. } => true,
+            | Self::ModuleMessage { .. }
+            | Self::DropshipLoadout { .. }
+            | Self::DropshipDraft { .. } => true,
         }
     }
 
@@ -2335,6 +2422,22 @@ impl Command {
             Self::UnloadPassengers { transport_id } => Some(*transport_id),
             Self::CaptureBuilding { engineer_id, .. } => Some(*engineer_id),
             _ => None,
+        }
+    }
+
+    /// The one object the command orders, if it orders one: a rally point
+    /// names a list, a record is decoded first.
+    pub fn ordered_object(&self) -> Option<u64> {
+        match self {
+            Self::Stop { entity_id }
+            | Self::Scatter { entity_id }
+            | Self::DeployMcv { entity_id }
+            | Self::UndeployBuilding { entity_id }
+            | Self::ToggleRepair { entity_id }
+            | Self::SellBuilding { entity_id }
+            | Self::SetBuildingOnLine { entity_id, .. }
+            | Self::ArchiveObject { entity_id, .. } => Some(*entity_id),
+            _ => self.megamission_actor(),
         }
     }
 }

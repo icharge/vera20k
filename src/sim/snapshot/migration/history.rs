@@ -1209,6 +1209,41 @@ const HISTORY: &[Writer] = &[
         after: &[0x89D3_E5C3],
         adds: &[Variant("Command", "SelectGesture")],
     },
+    // Wasm module modifiers on an object's weapons, targeting, selection,
+    // orders and turret. Older saves hold none of them.
+    Writer {
+        layout: 0xE780_DEA0,
+        after: &[0xE6BC_4DF9],
+        adds: &[
+            Variant("Stat", "PrimaryWeapon"),
+            Variant("Stat", "SecondaryWeapon"),
+            Variant("Stat", "DisableTargeting"),
+            Variant("Stat", "Selectable"),
+            Variant("Stat", "IgnoreOrders"),
+            Variant("Stat", "Targetable"),
+            Variant("Stat", "TurretIdleFacing"),
+            Variant("Stat", "TurretTurnLimit"),
+        ],
+    },
+    // The dropship loadout: its settings, each player's picks and what still
+    // has to arrive. Older games had none.
+    Writer {
+        layout: 0x9105_1694,
+        after: &[0xE780_DEA0],
+        adds: &[
+            Fields("ScenarioSession", &["dropship_loadouts"]),
+            Fields(
+                "BasicSection",
+                &[
+                    "starting_dropships",
+                    "allowable_units",
+                    "allowable_unit_maximums",
+                ],
+            ),
+            Variant("Command", "DropshipLoadout"),
+            Variant("Command", "DropshipDraft"),
+        ],
+    },
 ];
 
 /// The layout this build writes, which every conversion targets.

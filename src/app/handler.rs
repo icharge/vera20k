@@ -287,6 +287,10 @@ impl App {
     /// routed to the region that captured it (the release that would free it
     /// was lost).
     pub(crate) fn release_in_game_pointer_state(match_state: &mut MatchState) {
+        crate::app::dropship_screen::release_pointer(
+            match_state.dropship_screen.as_mut(),
+            match_state.sim_runtime.runtime(),
+        );
         match_state.input.tactical_mouse_mut().reset_on_focus_loss();
         match_state.input.selection_state_mut().cancel_drag();
         // VERA right-click orders: a double-click cannot span a focus change.
@@ -2030,8 +2034,10 @@ impl App {
         let locally_paused_at_event = in_game && state.match_state.local_paused();
         let modifiers = state.platform.modifiers.live();
         // A shared pause must be resumable without a simulation tick,
-        // including while the local Options dialog is open.
+        // including while the local Options dialog is open. On Switch, Pause
+        // is the controller's Deploy button; the menu pauses there.
         if in_game
+            && !cfg!(target_os = "horizon")
             && code == KeyCode::Pause
             && !(modifiers.shift_key()
                 || modifiers.control_key()
@@ -2135,6 +2141,86 @@ impl App {
         }
         let menu = state.match_state.menus.in_game_menu();
         match screen {
+            ScreenPage::InGameShell(InGameMenuState::DropshipLoadout) => {
+                // This page consumes keys before the normal match dispatcher.
+                // Resolve the same player binding that dispatches LayoutEdit
+                // in a match, including remapped keys.
+                if fresh_press {
+                    let unmodified = event.key_without_modifiers();
+                    let key = crate::app::input::hotkeys::binding_logical_key(
+                        &event.logical_key,
+                        &unmodified,
+                        event.location,
+                    );
+                    let resolution = state.match_state.input.hotkey_bindings().resolve_event(
+                        key,
+                        event.location,
+                        state.platform.modifiers.live(),
+                    );
+                    if resolution
+                        == crate::app::input::hotkeys::HotkeyResolution::Command(
+                            HotkeyCommand::LayoutEdit,
+                        )
+                    {
+                        if let Some(screen) = state.match_state.dropship_screen.as_mut() {
+                            screen.toggle_layout_edit();
+                        }
+                        return;
+                    }
+                }
+                if let Some(screen) = state.match_state.dropship_screen.as_mut()
+                    && screen.editing_layout()
+                {
+                    if is_escape {
+                        screen.toggle_layout_edit();
+                    }
+                    return;
+                }
+                // Esc opens the in-game menu over the screen (PR 2270 sells
+                // everything); closing the menu returns here.
+                if is_escape {
+                    let rules_source = state.frontend.chrome.rules_source();
+                    Self::enter_in_game_menu_state(
+                        &mut state.platform,
+                        &state.config,
+                        &state.renderer,
+                        &mut state.shell_art,
+                        &mut state.frontend,
+                        &mut state.dialogs,
+                        &state.shell_layout,
+                        &mut state.match_state,
+                        rules_source,
+                        &state.shell_rules,
+                        &state.process_assets,
+                        &state.strings,
+                        &mut state.audio,
+                        &state.persistence,
+                        &mut state.settings,
+                        InGameMenuState::Menu,
+                    );
+                    return;
+                }
+                // PR 2270: the arrow keys scroll.
+                if fresh_press && matches!(code, KeyCode::ArrowUp | KeyCode::ArrowDown) {
+                    let size = [
+                        state.renderer.render_width(state.frontend.chrome.screen()) as i32,
+                        state.renderer.render_height(state.frontend.chrome.screen()) as i32,
+                    ];
+                    crate::app::dropship_screen::with_screen(
+                        &mut state.match_state,
+                        &state.process_assets,
+                        &mut state.audio,
+                        |screen, _, _| screen.arrow(code == KeyCode::ArrowUp, size),
+                    );
+                    return;
+                }
+                if fresh_press
+                    && matches!(code, KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter)
+                {
+                    crate::app::dropship_screen::commit(&mut state.match_state);
+                }
+                return;
+            }
             ScreenPage::Wol => {
                 let key = WolCall::Key {
                     code: Some(code),
@@ -2509,6 +2595,16 @@ impl App {
                     }
                 }
             }
+            ScreenPage::InGameShell(InGameMenuState::DropshipLoadout) => {
+                // PR 2270: the wheel scrolls the unit list.
+                let size = [
+                    state.renderer.render_width(state.frontend.chrome.screen()) as i32,
+                    state.renderer.render_height(state.frontend.chrome.screen()) as i32,
+                ];
+                if let Some(screen) = state.match_state.dropship_screen.as_mut() {
+                    screen.wheel(lines, size);
+                }
+            }
             ScreenPage::InGameShell(_) | ScreenPage::Battlefield
                 if !state.match_state.paused()
                     && !state.match_state.is_input_locked() =>
@@ -2710,7 +2806,7 @@ impl App {
                 self.pending_initialization = Some(job);
                 event_loop.set_control_flow(ControlFlow::Poll);
             }
-            Ok(super::initialize::InitializationStep::Ready(state, events)) => {
+            Ok(super::initialize::InitializationStep::Ready(state, events, deferred)) => {
                 let mut state = *state;
                 self.canonical_dummy_guard = Some(
                     state
@@ -2828,6 +2924,7 @@ impl App {
                 // default). A focus regain re-applies it if the OS dropped it.
                 let window_id = state.platform.window.id();
                 self.state = Some(state);
+                self.startup_preparation = deferred;
                 for event in events {
                     self.window_event(event_loop, window_id, event);
                 }
@@ -2847,6 +2944,7 @@ impl App {
                     Self::finish_browser_external_launch(state, Some(&error));
                 }
                 log::info!("Initialization complete");
+                crate::app::startup_timing::mark("initialization complete");
             }
             Err(err) => {
                 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
@@ -4645,6 +4743,26 @@ impl ApplicationHandler for App {
             // final admission. Ordinary input starts only with the full state.
             return;
         }
+        if self.startup_preparation.is_some() {
+            // Run the deferred shell work once the startup logo has ended and
+            // any splash is on screen with its hold counting. The splash is
+            // static, and native runs its rules initialization inside the same
+            // hold.
+            let startup_ready = match self.state.as_ref() {
+                Some(state) => state
+                    .startup
+                    .deferred_shell_ready(state.movie_player.is_playing()),
+                None => false,
+            };
+            if startup_ready
+                && let Some(startup_preparation) = self.startup_preparation.take()
+                && let Some(state) = self.state.as_mut()
+            {
+                startup_preparation.finish(state);
+                state.platform.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Poll);
+            }
+        }
         // For the performance panel's Ticks row.
         if let Some(state) = self.state.as_mut() {
             state.platform.frame_pacer.count_loop_turn();
@@ -4676,6 +4794,71 @@ impl ApplicationHandler for App {
                     && state.match_state.sim_runtime.pass_may_run(false)
             });
         self.release_held_events(event_loop);
+        // Commands bound to Switch controller buttons run as the key events
+        // above do, once the tick is finished. Each may open a menu or stop
+        // the match for the next, so each is admitted on its own.
+        #[cfg(target_os = "horizon")]
+        if let Some(state) = self.state.as_mut()
+            && state.persistence.pending_load.is_none()
+            && state.match_state.sim_runtime.pass_may_run(false)
+        {
+            let actions = state.platform.window.horizon_take_pad_actions();
+            if !actions.is_empty() {
+                crate::app::match_runtime::sim_tick_driver::finish_threaded_frame(state);
+            }
+            for id in actions {
+                let layer = crate::app::input::precedence::input_layer(
+                    &state.platform,
+                    &state.renderer,
+                    &state.shell_art,
+                    &state.frontend,
+                    &state.movie_player,
+                    &state.movies,
+                    &state.match_state,
+                    crate::app::shell_rules::active_rules(
+                        state.frontend.chrome.rules_source(),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    ),
+                    &state.settings,
+                    &state.saved_games,
+                    &state.exit,
+                );
+                if !crate::app::input_driver::pad_command_admitted(&state.match_state, layer) {
+                    break;
+                }
+                let Some(metadata) = crate::app::input::hotkeys::catalog::registered_commands()
+                    .iter()
+                    .find(|metadata| metadata.ini_name == id)
+                else {
+                    continue;
+                };
+                // As for a key: off-map lookups stay off the simulation's cell.
+                let _input = state.process_assets.shared_cell_dummy.detach();
+                crate::app::in_game_dispatch::hotkeys::handle_hotkey_pressed(
+                    &mut state.platform,
+                    &state.config,
+                    &mut state.renderer,
+                    &mut state.diag,
+                    &mut state.shell_art,
+                    &mut state.frontend,
+                    &mut state.dialogs,
+                    &state.shell_layout,
+                    &mut state.maps,
+                    &mut state.match_state,
+                    &state.shell_rules,
+                    &state.process_assets,
+                    &mut state.strings,
+                    &mut state.audio,
+                    &mut state.persistence,
+                    &mut state.settings,
+                    crate::app::input::hotkeys::HotkeyResolution::Command(metadata.command),
+                    // The key only reaches developer chords, which pad rows
+                    // never target; match the HUD's placeholder.
+                    KeyCode::F24,
+                );
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Some(state) = self.state.as_mut()
             && state.platform.focus.take_due_x11_focus_recheck()
@@ -4720,14 +4903,16 @@ impl ApplicationHandler for App {
                 &mut state.settings,
             );
             #[cfg(target_os = "horizon")]
-            Self::apply_horizon_touch_pan(
-                &state.platform,
-                &state.renderer,
-                &state.frontend,
-                &mut state.match_state,
-                &state.settings,
-                &state.exit,
-            );
+            {
+                Self::apply_horizon_touch_pan(
+                    &state.platform,
+                    &state.renderer,
+                    &state.frontend,
+                    &mut state.match_state,
+                    &state.settings,
+                    &state.exit,
+                );
+            }
             // cursor lock: the OS drops the clip on focus loss /
             // Windows key, so re-assert the player's choice every frame while
             // the window is focused. Presentation-only, never part of the sim.

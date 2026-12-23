@@ -235,6 +235,9 @@ struct LogicRequest<'a> {
     ingress: &'a [CommandEnvelope],
     lane: TickLane,
     poll_triggers: bool,
+    /// VERA: the dropship loadout phase holds the world; only the command
+    /// steps and the network tail run.
+    loadout_phase: bool,
 }
 
 impl Simulation {
@@ -381,6 +384,10 @@ impl Simulation {
             .frame_profiling
             .then(crate::sim::frame_profile::FrameClock::start);
         self.apply_debug_tools(rules);
+        self.begin_dropship_phase();
+        if self.deliver_dropship_loadouts(rules, overlay_registry, effects) {
+            self.mission_spawned_entities = true;
+        }
         let mut inputs = FrameInputs::new(rules, overlay_registry, tick_ms, effects.reborrow());
         // A failed earlier frame never reached collection; drop its value.
         self.frame_sync_checksum = None;
@@ -413,6 +420,7 @@ impl Simulation {
             ingress: commands,
             lane,
             poll_triggers,
+            loadout_phase: self.dropship_phase_active(),
         };
         self.run_logic_suffix(&mut inputs, request, frame, 0, None, frame_clock)
     }
@@ -450,7 +458,8 @@ impl Simulation {
                 finish_trigger_modules = false;
                 // The module phase follows the native Trigger poll, including
                 // a poll that continues on return from Play_Movie.
-                if !self.ext_modules.is_empty() {
+                // Modules start with the battle, not with the loadout phase.
+                if !request.loadout_phase && !self.ext_modules.is_empty() {
                     self.run_ext_module_phase(
                         inputs.rules,
                         inputs.overlay_registry,
@@ -500,6 +509,11 @@ impl Simulation {
             ref mut effects,
             ..
         } = *inputs;
+        if request.loadout_phase
+            && !matches!(step, FrameStep::SessionCommands | FrameStep::AdmitCommands)
+        {
+            return Ok(());
+        }
         match step {
             FrameStep::SessionCommands => {
                 if request.lane == TickLane::Ordinary {
@@ -1098,6 +1112,10 @@ impl Simulation {
             ref mut effects,
             ..
         } = *inputs;
+        // The loadout phase runs no House update: straight to Queue_AI.
+        if cursor.is_none() && self.dropship_phase_active() {
+            return self.run_late_queue(inputs, frame);
+        }
         if cursor.is_none() {
             enter_frame_step(
                 &mut self.revision,
@@ -1118,7 +1136,8 @@ impl Simulation {
         let generated = match self.house_rung(
             rules,
             overlay_registry,
-            self.session.tick() > 0,
+            // The battle's first frame follows a closed loadout phase.
+            self.session.tick() > u64::from(self.session.dropship_loadouts().phase_length()),
             effects,
             cursor,
         ) {
@@ -1314,8 +1333,13 @@ impl Simulation {
             }
         };
         // Wasm modules' house orders follow the player commands in the same
-        // step (RFC 0001 section 6g). Without modules this does nothing.
-        if failure.is_none() && pass != Some(NetworkQueuePass::SkipDispatch) {
+        // step (RFC 0001 section 6g). Without modules this does nothing. While
+        // the players choose their dropship loadouts, neither these nor VERA
+        // AI's commanders play yet.
+        if failure.is_none()
+            && pass != Some(NetworkQueuePass::SkipDispatch)
+            && !self.dropship_phase_active()
+        {
             frame.spawned_entities |= self.run_ext_module_orders(rules, effects);
             if has_world_follow_ups(&self.substrate.anims, &self.substrate.discovery_follow_ups) {
                 self.apply_world_follow_ups(rules, effects);
@@ -1446,6 +1470,8 @@ impl Simulation {
             );
         }
 
+        // VERA: one completed frame of the dropship loadout phase.
+        self.step_dropship_phase(inputs.rules);
         // The separate Rust session tick has no direct native field; preserve
         // its existing post-debug-validation relation.
         self.session.complete_tick(execute_tick);
@@ -1601,6 +1627,8 @@ impl Simulation {
                         ingress: &[],
                         lane: TickLane::Ordinary,
                         poll_triggers: true,
+                        // A loadout phase polls no triggers, so plays no movie.
+                        loadout_phase: false,
                     };
                     self.run_logic_suffix(
                         &mut inputs,
