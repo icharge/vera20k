@@ -72,13 +72,13 @@ jobs:
           set -euo pipefail
           python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
           import json, os
-          # Apple Silicon builds on the Intel Mac runner (cross target, same SDK): GitHub's
-          # arm64 Mac runners left two runs' jobs unstarted for lack of capacity (2026-12).
+          # Each Mac build has its own kind of runner. GitHub is at times short of either
+          # (2026-12): rerun the job, or change its "os"; both build both targets.
           every = [
               {"os": "windows-latest", "platform": "windows-x64", "rust-target": "x86_64-pc-windows-msvc", "program": "vera20k.exe"},
               # The oldest supported Ubuntu runner, so the build runs on older glibc too.
               {"os": "ubuntu-22.04", "platform": "linux-x64", "rust-target": "x86_64-unknown-linux-gnu", "program": "vera20k"},
-              {"os": "macos-15-intel", "platform": "macos-arm64", "rust-target": "aarch64-apple-darwin", "program": "vera20k"},
+              {"os": "macos-15", "platform": "macos-arm64", "rust-target": "aarch64-apple-darwin", "program": "vera20k"},
               {"os": "macos-15-intel", "platform": "macos-x64", "rust-target": "x86_64-apple-darwin", "program": "vera20k"},
           ]
           wanted = {p.strip() for p in os.environ["PLATFORMS"].split(",") if p.strip()}
