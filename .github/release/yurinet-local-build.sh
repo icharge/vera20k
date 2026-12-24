@@ -7,8 +7,10 @@
 # Meant for a platform the workflow left out or could not build (its `platforms` input), such as
 # Apple Silicon on an M-series Mac.
 #
-#   .github/release/yurinet-local-build.sh <version> [platform] [--no-upload]
+#   FEATURES=wasm-net .github/release/yurinet-local-build.sh <version> [platform] [--no-upload]
 #
+# FEATURES must be what the workflow's `features` input was (wasm-net: to meet browser players);
+# another set is another multiplayer build, which the other platforms' players cannot join.
 # platform defaults to this computer's (macos-arm64, macos-x64 or linux-x64). Run it from a
 # clean checkout of the commit the workflow built (normally yurinet/launch), so the manifest's
 # source link is right. Needs: Rust (rustup), zip, python3, and gh signed in with write access
@@ -49,8 +51,10 @@ echo "Building $PLATFORM ($TARGET) at $SHA, version $VERSION"
 
 rustup target add "$TARGET"
 export MACOSX_DEPLOYMENT_TARGET=11.0
+extra=()
+if [ -n "${FEATURES:-}" ]; then extra=(--features "$FEATURES"); fi
 VERA20K_LANGUAGE_FOLDER=1 cargo build --locked --profile shipping --target "$TARGET" \
-  --no-default-features -p vera20k --bin vera20k
+  --no-default-features ${extra[@]+"${extra[@]}"} -p vera20k --bin vera20k
 
 work="dist/yurinet-local"
 rm -rf "$work" && mkdir -p "$work/out"
