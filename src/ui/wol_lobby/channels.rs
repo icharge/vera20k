@@ -257,14 +257,16 @@ impl WolChannel {
         }
     }
 
-    /// `0x00789960`: the widest screen this game admits.
+    /// `0x00789960`: the widest screen this game admits. A game without a
+    /// limit admits every width: gamemd's 1024 was its widest screen, and
+    /// VERA only carries the player's wider `ScreenWidth=`.
     pub fn screen_limit(&self) -> i32 {
         if self.game_flags & GAME_LIMIT_800 != 0 {
             800
         } else if self.game_flags & GAME_LIMIT_640 != 0 {
             640
         } else {
-            1024
+            i32::MAX
         }
     }
 }
@@ -1061,7 +1063,7 @@ mod tests {
     #[test]
     fn resolution_limits_and_password_gate() {
         let mut channel = game("g", 1, 4, "");
-        assert_eq!(channel.screen_limit(), 1024);
+        assert_eq!(channel.screen_limit(), i32::MAX);
         channel.game_flags = GAME_LIMIT_640;
         assert_eq!(channel.screen_limit(), 640);
         channel.game_flags = GAME_LIMIT_640 | GAME_LIMIT_800;
