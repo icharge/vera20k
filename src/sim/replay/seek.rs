@@ -253,6 +253,34 @@ impl ReplayPlayback {
         self.seek.as_ref().is_some_and(|cache| cache.start_here)
     }
 
+    /// Whether the jump is short enough to be made in one go on the displayed
+    /// world itself ([`Self::step_here`]). Storing that world and restoring it
+    /// costs more than the few frames in between.
+    pub fn seek_steps_here(&self) -> bool {
+        self.seek.as_ref().is_some_and(|cache| {
+            cache.start_here
+                && cache.target.is_some_and(|target| {
+                    target - self.index <= cache.stats.interval / 60 * CLOSE_SECONDS
+                })
+        })
+    }
+
+    /// Make the short jump ([`Self::seek_steps_here`]) on the displayed world.
+    /// A frame that fails ends the replay, as it does in ordinary playback.
+    pub fn step_here(&mut self, runtime: &mut SimRuntime) -> Result<()> {
+        let cache = self.seek.as_mut().context("no viewer cache")?;
+        let target = cache.target.take().context("no replay jump")?;
+        cache.start_here = false;
+        while self.index < target {
+            self.advance(runtime, &mut FrameEffects::empty())?
+                .context("replay stopped during seek")?;
+            if let Some(cache) = &mut self.seek {
+                cache.stats.steps += 1;
+            }
+        }
+        Ok(())
+    }
+
     /// Store the displayed world, at the current record, so that a jump
     /// forward goes on from it instead of from the minute before.
     pub fn remember_here(&mut self, runtime: &mut SimRuntime) {
@@ -457,10 +485,15 @@ mod tests {
     fn jump(playback: &mut ReplayPlayback, runtime: &mut SimRuntime, target: usize) -> usize {
         let before = playback.cache_stats().unwrap().steps;
         playback.request_seek(target).unwrap();
-        if playback.seek_starts_here() {
-            playback.remember_here(runtime);
+        if playback.seek_steps_here() {
+            playback.step_here(runtime).unwrap();
+        } else {
+            if playback.seek_starts_here() {
+                playback.remember_here(runtime);
+            }
+            *runtime = playback.pump_seek(runtime, TICKS).unwrap().unwrap();
         }
-        *runtime = playback.pump_seek(runtime, TICKS).unwrap().unwrap();
+        assert!(playback.seek_progress().is_none());
         let stats = playback.cache_stats().unwrap();
         assert_eq!((playback.position(), stats.rejected), (target, 0));
         stats.steps - before
@@ -486,10 +519,12 @@ mod tests {
         let (mut playback, mut runtime, hashes) = viewer();
         for (target, steps) in [
             (115, 115), // From the start, past one minute.
-            (125, 10),  // Forward from the displayed world.
+            (125, 10),  // Forward on the displayed world.
             (126, 1),
-            (116, 1), // Back to the world the first jump left from.
-            (106, 6), // Back to a close point.
+            (140, 14), // Too far for one go: the displayed world is stored.
+            (127, 1),  // And serves the next jump back.
+            (116, 6),  // Back to a close point.
+            (106, 6),
             (65, 5),
             (61, 1),
             (3, 3),
@@ -505,11 +540,11 @@ mod tests {
         let (mut playback, mut runtime, hashes) = viewer();
         jump(&mut playback, &mut runtime, 115);
         playback.request_seek(119).unwrap();
-        assert!(playback.seek_starts_here());
+        assert!(playback.seek_starts_here() && playback.seek_steps_here());
         playback.remember_here(&mut runtime);
         let cache = playback.seek.as_mut().unwrap();
         cache.discard(115);
-        assert!(!playback.seek_starts_here());
+        assert!(!playback.seek_starts_here() && !playback.seek_steps_here());
         let runtime = playback.pump_seek(&runtime, TICKS).unwrap().unwrap();
         assert_eq!(runtime.simulation.state_hash(), hashes[119]);
     }

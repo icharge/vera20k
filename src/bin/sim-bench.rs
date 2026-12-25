@@ -1729,7 +1729,9 @@ fn verify_replay_seeks(args: &Args, input: &std::path::Path) -> anyhow::Result<(
         let started = std::time::Instant::now();
         let before = player.cache_stats().unwrap();
         player.request_seek(target)?;
-        if player.seek_starts_here() {
+        if player.seek_steps_here() {
+            player.step_here(runtime)?;
+        } else if player.seek_starts_here() {
             player.remember_here(runtime);
             println!(
                 "point {} {}",

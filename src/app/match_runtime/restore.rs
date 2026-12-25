@@ -29,13 +29,23 @@ pub(crate) fn pump_replay_seek(
     audio: &mut AppAudioRuntime,
     settings: &RetailOptionsProfile,
 ) {
-    if game.match_diagnostics.replay_seek_starts_here()
-        && let Some(current) = game.sim_runtime.write_sim(SimWrite::Lifecycle)
-    {
-        game.match_diagnostics.remember_replay_here(current);
+    if game.sim_runtime.home_runtime().is_none() {
+        return;
     }
-    let Some(current) = game.sim_runtime.home_runtime() else { return };
-    let Some(runtime) = game.match_diagnostics.pump_replay_seek(current) else { return };
+    let runtime = if game.match_diagnostics.replay_seek_steps_here() {
+        let Some(mut runtime) = game.sim_runtime.take_runtime() else { return };
+        game.match_diagnostics.step_replay_here(&mut runtime);
+        runtime
+    } else {
+        if game.match_diagnostics.replay_seek_starts_here()
+            && let Some(current) = game.sim_runtime.write_sim(SimWrite::Lifecycle)
+        {
+            game.match_diagnostics.remember_replay_here(current);
+        }
+        let Some(current) = game.sim_runtime.home_runtime() else { return };
+        let Some(runtime) = game.match_diagnostics.pump_replay_seek(current) else { return };
+        runtime
+    };
     if let Some(sfx) = audio.sfx_player.as_mut() {
         sfx.stop_all();
     }

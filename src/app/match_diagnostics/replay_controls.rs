@@ -7,7 +7,7 @@ use crate::sim::runtime::SimRuntime;
 
 /// How long one pass simulates for a jump. The picture stands still
 /// meanwhile, so only the bar's clock and the input wait for it.
-const SEEK_PASS: std::time::Duration = std::time::Duration::from_millis(100);
+const SEEK_PASS: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -346,6 +346,21 @@ impl MatchDiagnosticsState {
     pub fn replay_seek_starts_here(&self) -> bool {
         matches!(&self.replay_playback, Some(ReplayPlaybackState::Playing(playback))
             if self.controls.drag.is_none() && playback.seek_starts_here())
+    }
+
+    /// Whether the jump is made in one go on the displayed world itself.
+    pub fn replay_seek_steps_here(&self) -> bool {
+        matches!(&self.replay_playback, Some(ReplayPlaybackState::Playing(playback))
+            if self.controls.drag.is_none() && playback.seek_steps_here())
+    }
+
+    pub fn step_replay_here(&mut self, now: &mut SimRuntime) {
+        if let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback
+            && let Err(error) = playback.step_here(now)
+        {
+            self.controls.paused = true;
+            log::warn!("Replay stopped in a jump: {error:#}");
+        }
     }
 
     pub fn remember_replay_here(&mut self, now: &mut SimRuntime) {
