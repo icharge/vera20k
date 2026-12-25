@@ -238,9 +238,9 @@ pub struct LocalFramePacer {
     /// chord. Every frame keeps its own transaction, so the simulation and its
     /// replay log are unchanged.
     debug_speed: u8,
-    /// The installed replay's speed, `Normal` for every live match. The
-    /// match service hands it over before each pass.
-    replay_speed: ReplaySpeed,
+    /// The installed replay's speed, `None` for every live match. The match
+    /// service hands it over before each pass.
+    replay_speed: Option<ReplaySpeed>,
     /// The pass `App::service_match_runtime`'s catch-up loop is running: when
     /// the service started, how many passes it has finished and whether it
     /// has a catching-up watcher's budget. `None` outside the loop and when
@@ -958,7 +958,7 @@ impl LocalFramePacer {
             total_render_deferrals: 0,
             online: None,
             debug_speed: 1,
-            replay_speed: ReplaySpeed::Normal,
+            replay_speed: None,
             service_pass: None,
             watcher_tail_deferred: false,
             inline_frame_cost: None,
@@ -1098,7 +1098,7 @@ impl LocalFramePacer {
         }
     }
 
-    pub fn set_replay_speed(&mut self, speed: ReplaySpeed) {
+    pub fn set_replay_speed(&mut self, speed: Option<ReplaySpeed>) {
         self.replay_speed = speed;
     }
 
@@ -1109,12 +1109,13 @@ impl LocalFramePacer {
     }
 
     fn scaled_pass(&self, game_speed: u8, network_fps: Option<u16>) -> Option<(u8, u32)> {
-        (self.replay_speed != ReplaySpeed::Normal).then(|| {
-            // GameSpeed 0 names no pace of its own: scale the fastest timed one.
-            let frame_us = pacing_timer(game_speed, network_fps)
-                .map_or(FRAME_BUCKET_MS as u32 * 1000, PacingTimer::length_us);
-            self.replay_speed.pass(frame_us)
-        })
+        let speed = self.replay_speed?;
+        let timer = pacing_timer(game_speed, network_fps);
+        // The recorded pace itself needs no scaling. GameSpeed 0 names none,
+        // so every speed of its replays scales the fastest timed one:
+        // unpaced, normal speed could outrun double speed.
+        (speed != ReplaySpeed::Normal || timer.is_none())
+            .then(|| speed.pass(timer.map_or(FRAME_BUCKET_MS as u32 * 1000, PacingTimer::length_us)))
     }
 
     fn timer(&self, game_speed: u8, network_fps: Option<u16>) -> Option<PacingTimer> {
@@ -1675,15 +1676,21 @@ mod tests {
     use super::*;
 
     /// Frames a pacer admits in `ms` of a loop that turns every `turn_ms`.
-    fn replayed(speed: ReplaySpeed, fps: Option<u16>, turn_ms: u64, ms: u64) -> u32 {
+    fn replayed(
+        speed: ReplaySpeed,
+        game_speed: u8,
+        fps: Option<u16>,
+        turn_ms: u64,
+        ms: u64,
+    ) -> u32 {
         let mut pacer = LocalFramePacer::new();
-        pacer.set_replay_speed(speed);
+        pacer.set_replay_speed(Some(speed));
         let mut frames = 0;
         for now in (10_000..10_000 + ms).step_by(turn_ms as usize) {
-            while pacer.should_admit(now, 2, fps, false) {
-                let start = pacer.admitted_frame_start_ms(now, 2, fps);
+            while pacer.should_admit(now, game_speed, fps, false) {
+                let start = pacer.admitted_frame_start_ms(now, game_speed, fps);
                 pacer.record_admitted_frame(start);
-                frames += u32::from(pacer.replay_frames(2, fps));
+                frames += u32::from(pacer.replay_frames(game_speed, fps));
             }
         }
         frames
@@ -1691,13 +1698,19 @@ mod tests {
 
     #[test]
     fn a_replay_keeps_each_speeds_multiple_of_its_recorded_pace() {
-        for (fps, turn) in [(None, 1), (None, 16), (Some(60), 1), (Some(45), 16)] {
-            let normal = replayed(ReplaySpeed::Normal, fps, turn, 20_000) as f32;
+        for (game_speed, fps, turn) in [
+            (2, None, 1),
+            (2, None, 16),
+            (0, None, 1),
+            (2, Some(60), 1),
+            (2, Some(45), 16),
+        ] {
+            let normal = replayed(ReplaySpeed::Normal, game_speed, fps, turn, 20_000) as f32;
             for (speed, factor) in ReplaySpeed::ALL.into_iter().zip([0.5, 1., 2., 4., 8., 16.]) {
-                let ratio = replayed(speed, fps, turn, 20_000) as f32 / normal;
+                let ratio = replayed(speed, game_speed, fps, turn, 20_000) as f32 / normal;
                 assert!(
                     (ratio / factor - 1.).abs() < 0.03,
-                    "{fps:?} at {turn} ms: {} played {ratio} times",
+                    "{game_speed} {fps:?} at {turn} ms: {} played {ratio} times",
                     speed.label()
                 );
             }
@@ -1713,11 +1726,14 @@ mod tests {
         assert!(ReplaySpeed::Quadruple.mutes_sounds());
         let mut pacer = LocalFramePacer::new();
         assert_eq!(pacer.replay_frames(2, None), 1);
-        pacer.set_replay_speed(ReplaySpeed::Sixteenfold);
+        pacer.set_replay_speed(Some(ReplaySpeed::Sixteenfold));
         pacer.reset_for_new_world();
         assert!(pacer.replay_frames(2, None) > 1);
-        // Even a match recorded without a timer slows down.
-        pacer.set_replay_speed(ReplaySpeed::Half);
+        // A live match without a timer is never held back; its replay is.
+        pacer.set_replay_speed(None);
+        pacer.record_admitted_frame(1_000);
+        assert!(pacer.should_admit(1_000, 0, None, false));
+        pacer.set_replay_speed(Some(ReplaySpeed::Half));
         pacer.record_admitted_frame(1_000);
         assert!(!pacer.should_admit(1_020, 0, None, false));
         assert!(pacer.should_admit(1_032, 0, None, false));

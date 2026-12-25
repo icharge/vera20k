@@ -363,7 +363,7 @@ impl App {
         let mut any_watcher_catch_up = watcher_catching_up;
         let replay_speed = state.match_state.match_diagnostics.replay_speed();
         state.platform.frame_pacer.set_replay_speed(replay_speed);
-        let fast_replay = replay_speed.mutes_sounds();
+        let fast_replay = replay_speed.is_some_and(|speed| speed.mutes_sounds());
         let restoring = state
             .match_state
             .live_network

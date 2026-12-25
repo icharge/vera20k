@@ -731,17 +731,21 @@ fn catching_up(match_state: PresentationMatch<'_>) -> bool {
             .watcher_catching_up(crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32)
 }
 
-/// This player's view (RFC 10, "Client reads"). A watcher is a spectator
-/// that sees the whole map on the observer's view. Observer seats and shell
-/// replays see the whole map. Read every frame as a live watcher changes view.
+/// This player's view (RFC 10, "Client reads"). A watcher and a
+/// replay viewer are spectators that see the whole map on the observer's view.
+/// Observer seats see it too. Read every frame, as the view changes.
 fn viewer(frontend: PresentationFrontend<'_>, match_state: PresentationMatch<'_>) -> Viewer {
     let spectator = |sees_whole_map| Viewer {
         house: 0,
         spectator: true,
         sees_whole_map,
     };
-    if frontend.replays_playing {
-        return spectator(true);
+    let replay_whole_map = match_state.sim_runtime.runtime().and_then(|runtime| {
+        let session = runtime.simulation.session();
+        session.replay_viewer().then(|| session.replay_observer())
+    });
+    if frontend.replays_playing || replay_whole_map.is_some() {
+        return spectator(replay_whole_map.unwrap_or(true));
     }
     if match_state.is_watching() {
         return spectator(match_state.watching_whole_map());

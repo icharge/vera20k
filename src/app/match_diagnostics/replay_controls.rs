@@ -237,10 +237,9 @@ impl MatchDiagnosticsState {
         })
     }
 
-    /// The installed replay's chosen speed; every other match runs normally.
-    pub fn replay_speed(&self) -> ReplaySpeed {
-        self.replay_time()
-            .map_or(ReplaySpeed::Normal, |time| time.speed)
+    /// The installed replay's chosen speed.
+    pub fn replay_speed(&self) -> Option<ReplaySpeed> {
+        self.replay_time().map(|time| time.speed)
     }
 
     pub fn replay_button(&mut self, button: ReplayButton) -> bool {

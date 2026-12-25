@@ -48,6 +48,22 @@ pub(crate) fn pump_replay_seek(
             .simulation
             .prepare_match_fog_view(&owner, &runtime.resources.rules);
     }
+    // A followed player may have won or lost their radar over the jump.
+    let rules = crate::app::shell_rules::active_rules(
+        frontend.chrome.rules_source(),
+        shell_rules,
+        game.sim_runtime.rules(),
+    );
+    let radar = game.watching_whole_map()
+        || crate::app::match_runtime::tactical_queries::local_has_radar_for(
+            &game.sim_runtime,
+            rules,
+        );
+    crate::app::presentation::building_anim::set_local_tactical_radar(
+        &mut game.presentation_mut(),
+        &mut audio.sfx_player,
+        radar,
+    );
     let presentation = &mut game.match_presentation;
     presentation.retire_frame();
     presentation.reset_for_world_load(None);
