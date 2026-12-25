@@ -10,6 +10,9 @@ use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CACHE: usize = 128 << 20;
+/// The last minute before a jump's target is kept in steps of this many
+/// seconds, so the next short jump back has less to simulate again.
+const CLOSE_SECONDS: usize = 10;
 
 struct Anchor {
     point: ReplayPoint,
@@ -47,6 +50,8 @@ pub(super) struct ViewerCache {
     stats: ReplayCacheStats,
     target: Option<usize>,
     chase: Option<Box<Chase>>,
+    /// One try for each request: a rejected point is not taken again.
+    start_here: bool,
     minutes: Option<Box<dyn super::ReplayMinutes>>,
 }
 
@@ -91,8 +96,9 @@ impl ViewerCache {
                 .copied()
                 .filter(|&i| i != 0)
                 .min_by_key(|&i| {
+                    let minute = i.is_multiple_of(self.stats.interval);
                     (
-                        (i / self.stats.interval).trailing_zeros(),
+                        minute.then(|| (i / self.stats.interval).trailing_zeros()),
                         std::cmp::Reverse(i.abs_diff(index)),
                     )
                 });
@@ -119,7 +125,12 @@ impl ViewerCache {
         index: usize,
         network: &ReplayNetworkBoundary,
     ) {
-        if !index.is_multiple_of(self.stats.interval)
+        let interval = self.stats.interval;
+        let close = self
+            .target
+            .is_some_and(|target| target.abs_diff(index) <= interval)
+            && index.is_multiple_of(interval / 60 * CLOSE_SECONDS);
+        if !(close || index.is_multiple_of(interval))
             || self.points.contains_key(&index)
             || self.indexed.contains(&index)
         {
@@ -165,6 +176,7 @@ impl ReplayPlayback {
             },
             target: None,
             chase: None,
+            start_here: false,
             minutes,
         });
         cache.insert(0, runtime.simulation.replay_point()?, &self.network);
@@ -173,6 +185,7 @@ impl ReplayPlayback {
             "replay origin exceeds cache budget"
         );
         self.seek = Some(cache);
+        self.recorded_hashes_only = true;
         Ok(())
     }
 
@@ -208,6 +221,7 @@ impl ReplayPlayback {
         ensure!(self.failure.is_none(), "cannot seek a failed replay");
         let target = target.min(self.duration_frames());
         let cache = self.seek.as_mut().context("no viewer cache")?;
+        cache.start_here = false;
         if target == self.index {
             cache.target = None;
             cache.chase = None;
@@ -219,6 +233,8 @@ impl ReplayPlayback {
                 cache.chase = None;
             }
         }
+        cache.start_here =
+            cache.chase.is_none() && self.index < target && self.index > cache.nearest(target);
         cache.target = Some(target);
         Ok(())
     }
@@ -227,6 +243,27 @@ impl ReplayPlayback {
         if let Some(cache) = &mut self.seek {
             cache.target = None;
             cache.chase = None;
+            cache.start_here = false;
+        }
+    }
+
+    /// Whether the next pump should first be given the displayed world
+    /// ([`Self::remember_here`]): it is a closer start than every stored one.
+    pub fn seek_starts_here(&self) -> bool {
+        self.seek.as_ref().is_some_and(|cache| cache.start_here)
+    }
+
+    /// Store the displayed world, at the current record, so that a jump
+    /// forward goes on from it instead of from the minute before.
+    pub fn remember_here(&mut self, runtime: &mut SimRuntime) {
+        let Some(cache) = &mut self.seek else { return };
+        cache.start_here = false;
+        match runtime.simulation.replay_point() {
+            Ok(point) => cache.insert(self.index, point, &self.network),
+            Err(error) => {
+                cache.stats.skipped += 1;
+                log::warn!("Skipping replay cache at {}: {error:#}", self.index);
+            }
         }
     }
 
@@ -289,6 +326,7 @@ impl ReplayPlayback {
                 runtime,
                 playback: Self {
                     seek: None,
+                    recorded_hashes_only: true,
                     index: origin,
                     replay: self.replay.clone(),
                     tick_ms: self.tick_ms,
@@ -348,5 +386,131 @@ impl ReplayPlayback {
             .simulation
             .adopt_replay_view(current.simulation.session());
         Ok(Some(chase.runtime))
+    }
+}
+
+#[cfg(all(test, tests_sim_snapshot))]
+mod tests {
+    use super::super::{ReplayHeader, ReplayLog};
+    use super::*;
+    use crate::map::resolved_terrain::{test_flat_cell, test_grid};
+    use crate::sim::world::Simulation;
+    use std::num::NonZeroU64;
+
+    const TICKS: usize = 200;
+
+    /// At one frame a second a minute is 60 records and a close point 10.
+    fn viewer() -> (ReplayPlayback, SimRuntime, Vec<u64>) {
+        let mut sim = Simulation::with_seed(197);
+        let owner = sim.intern("Commander");
+        sim.houses_mut_for_test()
+            .register(crate::sim::house_state::HouseState::new(
+                owner,
+                0,
+                Some(owner),
+                true,
+                1000,
+                10,
+            ));
+        sim.session_mut_for_test()
+            .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::Skirmish);
+        sim.session_mut_for_test().publish_started();
+        sim.play_computer_inputs().unwrap();
+        sim.install_resolved_terrain_for_new_map(test_grid(20, 20, test_flat_cell));
+        *sim.overlay_grid_mut_for_test() = Some(crate::sim::overlay_grid::OverlayGrid::new(20, 20));
+        sim.rebuild_zone_grid(&crate::sim::pathfinding::PathGrid::new(20, 20));
+        sim.prepare_authored_replay_world();
+
+        let mut log = ReplayLog::new(ReplayHeader {
+            pixel_conversion_bounds: sim.session().pixel_conversion_bounds(),
+            version: super::super::REPLAY_VERSION,
+            tick_hz: 1,
+            seed: sim.session().seed(),
+            map_name: sim.session().map_name().to_string(),
+            rules_hash: 0,
+        });
+        let mut recorded = SimRuntime::from_simulation(sim.clone());
+        recorded.simulation.hash_state_every(NonZeroU64::MIN);
+        let mut hashes = vec![sim.state_hash()];
+        for _ in 0..TICKS {
+            let output = recorded
+                .advance_frame(
+                    &[],
+                    67,
+                    crate::sim::world::TickLane::Ordinary,
+                    &mut FrameEffects::empty(),
+                )
+                .unwrap();
+            let hash = output.tick.state_hash.unwrap();
+            let kept = output.tick.tick.is_multiple_of(15).then_some(hash);
+            log.record_tick(output.tick.tick, Vec::new(), kept);
+            hashes.push(hash);
+        }
+        let mut runtime = SimRuntime::from_simulation(sim);
+        let mut playback =
+            ReplayPlayback::from_runtime(&mut runtime, std::sync::Arc::new(log), 67).unwrap();
+        playback.enable_seeking(&mut runtime).unwrap();
+        (playback, runtime, hashes)
+    }
+
+    /// Jump, and return how many frames were simulated for it.
+    fn jump(playback: &mut ReplayPlayback, runtime: &mut SimRuntime, target: usize) -> usize {
+        let before = playback.cache_stats().unwrap().steps;
+        playback.request_seek(target).unwrap();
+        if playback.seek_starts_here() {
+            playback.remember_here(runtime);
+        }
+        *runtime = playback.pump_seek(runtime, TICKS).unwrap().unwrap();
+        let stats = playback.cache_stats().unwrap();
+        assert_eq!((playback.position(), stats.rejected), (target, 0));
+        stats.steps - before
+    }
+
+    #[test]
+    fn a_viewer_hashes_only_the_frames_with_a_recorded_hash() {
+        let (mut playback, mut runtime, hashes) = viewer();
+        while playback.can_advance() {
+            let output = playback
+                .advance(&mut runtime, &mut FrameEffects::empty())
+                .unwrap()
+                .unwrap();
+            let tick = output.tick.tick;
+            let expected = tick.is_multiple_of(15).then(|| hashes[tick as usize]);
+            assert_eq!(output.tick.state_hash, expected, "tick {tick}");
+        }
+        assert_eq!(runtime.simulation.state_hash(), hashes[TICKS]);
+    }
+
+    #[test]
+    fn a_short_jump_simulates_little_and_reaches_the_same_world() {
+        let (mut playback, mut runtime, hashes) = viewer();
+        for (target, steps) in [
+            (115, 115), // From the start, past one minute.
+            (125, 10),  // Forward from the displayed world.
+            (126, 1),
+            (116, 1), // Back to the world the first jump left from.
+            (106, 6), // Back to a close point.
+            (65, 5),
+            (61, 1),
+            (3, 3),
+            (0, 0),
+        ] {
+            assert_eq!(jump(&mut playback, &mut runtime, target), steps, "{target}");
+            assert_eq!(runtime.simulation.state_hash(), hashes[target], "{target}");
+        }
+    }
+
+    #[test]
+    fn a_displayed_world_that_cannot_be_restored_is_tried_once() {
+        let (mut playback, mut runtime, hashes) = viewer();
+        jump(&mut playback, &mut runtime, 115);
+        playback.request_seek(119).unwrap();
+        assert!(playback.seek_starts_here());
+        playback.remember_here(&mut runtime);
+        let cache = playback.seek.as_mut().unwrap();
+        cache.discard(115);
+        assert!(!playback.seek_starts_here());
+        let runtime = playback.pump_seek(&runtime, TICKS).unwrap().unwrap();
+        assert_eq!(runtime.simulation.state_hash(), hashes[119]);
     }
 }

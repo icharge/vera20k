@@ -1045,6 +1045,7 @@ impl SkirmishCheckpoint {
 pub struct ReplayPlayback {
     // Only a rendered viewer or an explicit seek verification builds a cache.
     seek: Option<Box<seek::ViewerCache>>,
+    recorded_hashes_only: bool,
     pub(super) replay: std::sync::Arc<ReplayLog>,
     index: usize,
     tick_ms: u32,
@@ -1246,6 +1247,7 @@ impl ReplayPlayback {
             replay,
             index: 0,
             seek: None,
+            recorded_hashes_only: false,
             tick_ms,
             initial_effects,
             failure: None,
@@ -1332,6 +1334,17 @@ impl ReplayPlayback {
             bots.queue(&entry.bot_inputs)?;
         } else {
             anyhow::ensure!(entry.bot_inputs.is_empty(), "unexpected bot inputs");
+        }
+        if self.recorded_hashes_only {
+            // A hash of the whole world can cost more than the frame itself.
+            // A viewer takes only those it has a recorded one to compare with.
+            if entry.state_hash.is_some() {
+                runtime
+                    .simulation
+                    .hash_state_every(std::num::NonZeroU64::MIN);
+            } else {
+                runtime.simulation.skip_periodic_state_hashing();
+            }
         }
         let commands = runtime
             .simulation

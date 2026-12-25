@@ -5,6 +5,10 @@ use super::{MatchDiagnosticsState, ReplayPlaybackState};
 use crate::app::match_runtime::frame_pacer::ReplaySpeed;
 use crate::sim::runtime::SimRuntime;
 
+/// How long one pass simulates for a jump. The picture stands still
+/// meanwhile, so only the bar's clock and the input wait for it.
+const SEEK_PASS: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Default)]
 pub(super) struct Controls {
     pub(super) controllers: Vec<(String, String)>,
@@ -162,7 +166,12 @@ impl ReplayBar {
     /// height: a press on it goes back to the observer's view.
     pub fn observer_plate(self) -> (i32, i32, i32, i32) {
         let height = self.height - 18;
-        (self.left, self.top - height - 3, 240.min(self.width), height)
+        (
+            self.left,
+            self.top - height - 3,
+            240.min(self.width),
+            height,
+        )
     }
 
     pub fn on_observer_plate(self, (x, y): (f32, f32)) -> bool {
@@ -333,6 +342,18 @@ impl MatchDiagnosticsState {
         self.controls.held = false;
     }
 
+    /// Give a jump forward the displayed world to start from.
+    pub fn replay_seek_starts_here(&self) -> bool {
+        matches!(&self.replay_playback, Some(ReplayPlaybackState::Playing(playback))
+            if self.controls.drag.is_none() && playback.seek_starts_here())
+    }
+
+    pub fn remember_replay_here(&mut self, now: &mut SimRuntime) {
+        if let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback {
+            playback.remember_here(now);
+        }
+    }
+
     pub fn pump_replay_seek(&mut self, now: &SimRuntime) -> Option<SimRuntime> {
         let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback else {
             return None;
@@ -340,13 +361,11 @@ impl MatchDiagnosticsState {
         if self.controls.drag.is_some() || playback.seek_progress().is_none() {
             return None;
         }
-        // A cold seek should use the available simulation time even at
-        // low display refresh rates, without starving redraws and input.
         let start = crate::util::time::Instant::now();
-        for _ in 0..32 {
+        loop {
             match playback.pump_seek(now, 4) {
                 Ok(Some(runtime)) => return Some(runtime),
-                Ok(None) if start.elapsed().as_millis() < 14 => {}
+                Ok(None) if start.elapsed() < SEEK_PASS => {}
                 Ok(None) => break,
                 Err(error) => {
                     playback.cancel_seek();
