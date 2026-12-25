@@ -3761,11 +3761,20 @@ impl App {
                 );
             }
             GameScreen::InGame => {
+                // A dragged replay draws the moment under the pointer, and no
+                // step between two ticks of the displayed world.
+                let replay_moment = state.match_state.match_diagnostics.replay_moment();
+                let dragged = state
+                    .match_state
+                    .match_presentation
+                    .show_replay_moment(&state.match_state.sim_runtime, replay_moment);
                 // Sample after acquiring the surface: VSync may have waited
                 // nearly a refresh since the probe judged the picture.
                 state.match_state.match_presentation.effects_mut().unit_motion_mut().begin_draw(
                     motion_frame,
-                    motion_clock.map(|span| span.fraction(Instant::now())),
+                    motion_clock
+                        .filter(|_| !dragged)
+                        .map(|span| span.fraction(Instant::now())),
                     state.match_state.input.zoom_level(),
                 );
                 //53B460 copies the already-composed surface, before this

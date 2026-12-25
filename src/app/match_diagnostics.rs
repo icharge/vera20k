@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use crate::sim::replay::ReplayLog;
 #[path = "match_diagnostics/replay_controls.rs"]
 mod replay_controls;
-pub use replay_controls::{ReplayBar, ReplayButton, ReplayTime};
+pub use replay_controls::{ReplayBar, ReplayButton, ReplayMoment, ReplayTime};
 
 /// App-owned diagnostic recording state for the running match.
 pub struct MatchDiagnosticsState {

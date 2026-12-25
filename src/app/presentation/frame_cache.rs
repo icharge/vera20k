@@ -54,6 +54,7 @@ impl CachedSlot {
 pub struct PresentationFrameCache {
     slot: std::cell::RefCell<CachedSlot>,
     options: FrameOptions,
+    history: super::replay_history::ReplayHistory,
 }
 
 /// The cache owns the live settings. A capture only borrows them.
@@ -102,13 +103,49 @@ impl PresentationFrameCache {
         Self {
             slot: Default::default(),
             options: FrameOptions::new(high_terrain_lift),
+            history: Default::default(),
         }
     }
 
     /// What drawing reads of the objects: the frame the lent tick started
     /// from, else the home world's, captured on its first read since the
     /// last write.
+    ///
+    /// While a replay's timeline is dragged, a moment kept from it instead
+    /// ([`Self::show_replay_moment`]).
     pub fn frame(&self, host: &SimHost) -> Option<Arc<PresentationFrame>> {
+        if let Some(moment) = self.history.shown() {
+            return Some(Arc::clone(moment));
+        }
+        self.world_frame(host)
+    }
+
+    /// Keep the displayed moment of a replay, and draw the one its timeline
+    /// is dragged to if it was kept. `None` outside a replay. Returns whether
+    /// a kept moment is drawn.
+    pub(crate) fn show_replay_moment(
+        &mut self,
+        host: &SimHost,
+        moment: Option<crate::app::match_diagnostics::ReplayMoment>,
+    ) -> bool {
+        let (Some(moment), Some(runtime)) = (moment, host.home_runtime()) else {
+            self.history = Default::default();
+            return false;
+        };
+        let session = runtime.simulation.session();
+        let view = (session.current_house(), session.replay_observer());
+        let dragged = self.history.shown().is_some();
+        let displayed = moment.target.is_none().then(|| self.world_frame(host));
+        self.history.update(moment, view, displayed.flatten());
+        let shown = self.history.shown().is_some();
+        if shown && !dragged {
+            let (moments, bytes) = self.history.size();
+            log::info!("Replay moments kept: {moments}, {} KiB", bytes >> 10);
+        }
+        shown
+    }
+
+    fn world_frame(&self, host: &SimHost) -> Option<Arc<PresentationFrame>> {
         let mut slot = self.slot.borrow_mut();
         if host.is_lent() || host.has_picture_scene() {
             return slot.frame.as_ref().map(|captured| Arc::clone(&captured.frame));

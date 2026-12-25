@@ -75,6 +75,15 @@ pub struct ReplayTime {
     pub failed: bool,
 }
 
+/// Where the displayed world of a replay stands, and the time its viewer is
+/// dragging or jumping to.
+#[derive(Clone, Copy, Debug)]
+pub struct ReplayMoment {
+    pub displayed: usize,
+    pub target: Option<usize>,
+    pub rate: usize,
+}
+
 impl ReplayTime {
     pub fn clock(&self, index: usize) -> String {
         let seconds = index / self.rate.max(1);
@@ -243,6 +252,19 @@ impl MatchDiagnosticsState {
             dragging: self.controls.drag.is_some(),
             can_seek: playback.cache_stats().is_some(),
             failed: self.controls.error.is_some(),
+        })
+    }
+
+    /// What the picture of an installed replay shows ([`ReplayMoment`]).
+    pub fn replay_moment(&self) -> Option<ReplayMoment> {
+        let time = self.replay_time()?;
+        let Some(ReplayPlaybackState::Playing(playback)) = &self.replay_playback else {
+            return None;
+        };
+        Some(ReplayMoment {
+            displayed: playback.position(),
+            target: (time.dragging || time.seeking).then_some(time.shown),
+            rate: time.rate,
         })
     }
 

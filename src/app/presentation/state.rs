@@ -428,6 +428,15 @@ impl MatchPresentationState {
         self.effects.frame_cache().frame(host)
     }
 
+    /// See [`super::frame_cache::PresentationFrameCache::show_replay_moment`].
+    pub fn show_replay_moment(
+        &mut self,
+        host: &crate::app::match_runtime::sim_host::SimHost,
+        moment: Option<crate::app::match_diagnostics::ReplayMoment>,
+    ) -> bool {
+        self.effects.frame_cache_mut().show_replay_moment(host, moment)
+    }
+
     /// Capture the current home frame before a draw (and the debug world copy).
     pub(crate) fn ensure_frame(
         &mut self,
