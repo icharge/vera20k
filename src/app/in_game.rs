@@ -622,7 +622,7 @@ impl App {
                 // A player who leaves the screen without continuing keeps the
                 // picks so far: the phase must not wait on a screen that is
                 // gone.
-                crate::app::dropship_screen::commit_picks_so_far(match_state);
+                crate::app::dropship_driver::commit_picks_so_far(match_state);
                 match_state.dropship_screen = None;
                 Self::start_battle_theme(match_state, process_assets, audio);
             }

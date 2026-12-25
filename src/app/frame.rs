@@ -650,7 +650,7 @@ impl App {
             choosing,
             crate::app::match_runtime::frame_pacer::wall_clock_ms(),
         );
-        if crate::app::dropship_screen::service(&mut state.match_state) {
+        if crate::app::dropship_driver::service(&mut state.match_state) {
             if state.match_state.menus.in_game_menu()
                 == crate::ui::pause_menu::InGameMenuState::DropshipLoadout
             {
@@ -3674,7 +3674,15 @@ impl App {
                     crate::ui::pause_menu::InGameMenuState::DropshipLoadout,
                 ) =>
             {
-                crate::app::dropship_screen::render(state, &mut encoder, &output.texture);
+                crate::app::dropship_driver::render(
+                    &state.platform,
+                    &state.renderer,
+                    state.frontend.chrome.screen(),
+                    &state.strings,
+                    &mut state.match_state,
+                    &mut encoder,
+                    &output.texture,
+                );
             }
             _ if matches!(screen_page, ScreenPage::InGameShell(_)) => {
                 // 621FCE -> 72F540 clears and paints a complete active-game shell.
@@ -3852,7 +3860,17 @@ impl App {
                         renderer.game_frame_texture(),
                         &output.texture,
                     );
-                    draw_loadout_overlay(state, hide_ui, &mut encoder, &output.texture);
+                    draw_loadout_overlay(
+                        &state.platform,
+                        &mut state.renderer,
+                        state.frontend.chrome.screen(),
+                        &state.match_state,
+                        &state.strings,
+                        &state.settings,
+                        hide_ui,
+                        &mut encoder,
+                        &output.texture,
+                    );
                     if !hide_ui {
                         let cheat_overlay = (!state.match_state.menus.is_open()
                             && state.match_state.cheat_panel().admitted()
@@ -3922,7 +3940,17 @@ impl App {
                         state
                             .renderer
                             .copy_game_frame_to(&mut encoder, &output.texture);
-                        draw_loadout_overlay(state, hide_ui, &mut encoder, &output.texture);
+                        draw_loadout_overlay(
+                            &state.platform,
+                            &mut state.renderer,
+                            state.frontend.chrome.screen(),
+                            &state.match_state,
+                            &state.strings,
+                            &state.settings,
+                            hide_ui,
+                            &mut encoder,
+                            &output.texture,
+                        );
                         if !hide_ui
                             && !state.match_state.menus.is_open()
                             && state.match_state.cheat_panel().admitted()
@@ -4878,31 +4906,31 @@ fn performance_match_sample(
 /// What the players pick while they choose their dropship loadouts, for an
 /// observer, a live watcher or a replay: over the finished battlefield, under
 /// the match's window text and software cursor.
+#[allow(clippy::too_many_arguments)]
 fn draw_loadout_overlay(
-    state: &mut AppState,
+    platform: &crate::app::PlatformState,
+    renderer: &mut crate::app::renderer_state::RendererState,
+    screen: &GameScreen,
+    match_state: &crate::app::match_runtime::state::MatchState,
+    strings: &crate::app::strings::Strings,
+    settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
     hidden: bool,
     encoder: &mut wgpu::CommandEncoder,
     destination: &wgpu::Texture,
 ) {
-    let placement = battlefield_panel_placement(
-        &state.platform,
-        &state.renderer,
-        state.frontend.chrome.screen(),
-        &state.match_state,
-        &state.settings,
-    )
-    .filter(|_| !hidden && !state.match_state.menus.is_open());
-    let message_top = placement.and_then(|placement| {
+    let placement = battlefield_panel_placement(platform, renderer, screen, match_state, settings)
+        .filter(|_| !hidden && !match_state.menus.is_open());
+    let reach = placement.and_then(|placement| {
         crate::app::dropship_overlay::draw(
-            &state.renderer,
-            &state.match_state,
-            &state.strings,
+            renderer,
+            crate::app::dropship_driver::choosing(match_state, strings)?,
+            match_state.match_diagnostics.is_replay_playback(),
             placement,
             encoder,
             destination,
         )
     });
-    state.renderer.loadout_overlay_message_top = message_top.unwrap_or(0);
+    renderer.loadout_overlay_reach.set(reach.unwrap_or(0));
 }
 
 #[cfg_attr(target_os = "android", allow(unused_variables))]

@@ -289,7 +289,7 @@ pub fn message_lane_view(
     let top = renderer
         .performance_overlay
         .message_top()
-        .max(renderer.loadout_overlay_message_top);
+        .max(renderer.loadout_overlay_reach.rows());
     #[cfg(target_os = "android")]
     let (x, mut y) = {
         let window = platform.window.inner_size();

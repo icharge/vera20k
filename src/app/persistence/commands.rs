@@ -630,8 +630,32 @@ pub(crate) fn pump_saved_game_load(state: &mut AppState) -> Option<bool> {
         #[cfg(not(feature = "dev-overlays"))]
         log::warn!("Load: {}: {error}", path.display());
     }
-    if loaded {
-        crate::app::loading::transitions::show_dropship_screen(state);
+    if loaded
+        && let Some(page) =
+            crate::app::loading::transitions::dropship_screen_page(&state.match_state)
+    {
+        let source = crate::app::shell_rules::RulesSource::of(
+            state.frontend.chrome.shell_route(),
+            state.frontend.chrome.screen(),
+        );
+        crate::app::App::enter_in_game_menu_state(
+            &mut state.platform,
+            &state.config,
+            &state.renderer,
+            &mut state.shell_art,
+            &mut state.frontend,
+            &mut state.dialogs,
+            &state.shell_layout,
+            &mut state.match_state,
+            source,
+            &state.shell_rules,
+            &state.process_assets,
+            &state.strings,
+            &mut state.audio,
+            &state.persistence,
+            &mut state.settings,
+            page,
+        );
     }
     state.platform.window.request_redraw();
     Some(false)

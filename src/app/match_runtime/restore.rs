@@ -512,6 +512,14 @@ pub(crate) fn commit_prepared_load(
             .cursor_visibility_mut()
             .reconcile_for_loaded_scenario(locked);
     }
-    crate::app::loading::transitions::open_dropship_screen(state, true);
+    crate::app::loading::transitions::open_dropship_screen(
+        &state.platform,
+        &state.frontend.replays,
+        &state.renderer,
+        &state.process_assets,
+        &mut state.audio,
+        &mut state.match_state,
+        true,
+    );
     log::info!("Load: restored simulation from {}", path.display());
 }

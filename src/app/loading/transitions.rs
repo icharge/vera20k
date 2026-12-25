@@ -668,21 +668,28 @@ fn dropship_opening_house(
 }
 
 /// Opens the local player's loadout screen when the match asks for one, with
-/// its music and, in a new match, `DropshipStartEVA`. [`show_dropship_screen`]
+/// its music and, in a new match, `DropshipStartEVA`. [`dropship_screen_page`]
 /// puts it in front.
-pub(crate) fn open_dropship_screen(state: &mut AppState, restored: bool) {
+pub(crate) fn open_dropship_screen(
+    platform: &crate::app::PlatformState,
+    replays: &crate::app::recent_replays::ReplayPage,
+    renderer: &crate::app::renderer_state::RendererState,
+    process_assets: &crate::app::process_assets::ProcessAssets,
+    audio: &mut crate::app::audio_runtime::AppAudioRuntime,
+    match_state: &mut crate::app::match_runtime::state::MatchState,
+    restored: bool,
+) {
     // A map picture (`app::map_picture`) draws the battlefield alone, and nobody
     // is there to choose.
-    if state.platform.capture.map_picture() {
+    if platform.capture.map_picture() {
         return;
     }
     // Also a replay opened with `--replay` or rendered to video, which the
     // Replays page did not start.
-    let replaying = state.match_state.match_diagnostics.is_replay_playback()
-        || state.frontend.replays.playing();
+    let replaying = match_state.match_diagnostics.is_replay_playback() || replays.playing();
     // Observers, watchers and replays see every player's picks over the match
     // (`app::dropship_overlay`).
-    let Some(runtime) = state.match_state.sim_runtime.runtime() else {
+    let Some(runtime) = match_state.sim_runtime.runtime() else {
         return;
     };
     let opening = (!replaying)
@@ -691,75 +698,52 @@ pub(crate) fn open_dropship_screen(state: &mut AppState, restored: bool) {
     let Some(house) = opening else { return };
     // `DropshipType=Sidebar` draws the side's sidebar art.
     let sidebar = crate::app::presentation::sidebar_render::current_sidebar_chrome(
-        state.match_state.presentation_view(),
+        match_state.presentation_view(),
         Some(&runtime.resources.rules),
     )
-    .map(|atlas| {
-        (
-            atlas,
-            state.match_state.match_presentation.sidebar_layout_spec(),
-        )
-    });
+    .map(|atlas| (atlas, match_state.match_presentation.sidebar_layout_spec()));
     let screen = crate::app::dropship_screen::DropshipScreen::new(
         runtime,
         house,
-        &state.renderer,
-        state.process_assets.manager(),
+        renderer,
+        process_assets.manager(),
         sidebar,
     );
     // `DropshipTheme` music when set, else the edition's `LOADING` track; the
     // look is `DropshipStyle`.
     let theme = screen.opening_music_theme().to_owned();
-    let eva = screen.look.start_eva.clone().filter(|_| !restored);
-    state.match_state.dropship_screen = Some(screen);
-    let Some(assets) = state.process_assets.manager() else {
+    let eva = screen
+        .opening_eva()
+        .filter(|_| !restored)
+        .map(str::to_owned);
+    match_state.dropship_screen = Some(screen);
+    let Some(assets) = process_assets.manager() else {
         return;
     };
     let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
-    state.audio.play_theme(&theme, assets, wall_ms);
+    audio.play_theme(&theme, assets, wall_ms);
     if let (Some(eva), Some(sfx), Some(catalog)) = (
         eva,
-        state.audio.sfx_player.as_mut(),
-        state.process_assets.audio_catalog(),
+        audio.sfx_player.as_mut(),
+        process_assets.audio_catalog(),
     ) {
         let _ = sfx.play_eva(&eva, None, catalog.eva(), assets, catalog.index());
     }
 }
 
-/// Makes the menu state follow the loadout screen after a match starts or a
+/// The menu state that follows the loadout screen after a match starts or a
 /// saved game loads: the screen in front while there is one, and not left in
-/// front without one.
-pub(crate) fn show_dropship_screen(state: &mut AppState) {
+/// front without one. `None` when the menus stand as they should.
+pub(crate) fn dropship_screen_page(
+    match_state: &crate::app::match_runtime::state::MatchState,
+) -> Option<crate::ui::pause_menu::InGameMenuState> {
     use crate::ui::pause_menu::InGameMenuState;
-    let next = if state.match_state.dropship_screen.is_some() {
-        InGameMenuState::DropshipLoadout
-    } else if state.match_state.menus.in_game_menu() == InGameMenuState::DropshipLoadout {
-        InGameMenuState::Closed
+    let shown = match_state.menus.in_game_menu() == InGameMenuState::DropshipLoadout;
+    if match_state.dropship_screen.is_some() {
+        Some(InGameMenuState::DropshipLoadout)
     } else {
-        return;
-    };
-    let source = crate::app::shell_rules::RulesSource::of(
-        state.frontend.chrome.shell_route(),
-        state.frontend.chrome.screen(),
-    );
-    crate::app::App::enter_in_game_menu_state(
-        &mut state.platform,
-        &state.config,
-        &state.renderer,
-        &mut state.shell_art,
-        &mut state.frontend,
-        &mut state.dialogs,
-        &state.shell_layout,
-        &mut state.match_state,
-        source,
-        &state.shell_rules,
-        &state.process_assets,
-        &state.strings,
-        &mut state.audio,
-        &state.persistence,
-        &mut state.settings,
-        next,
-    );
+        shown.then_some(InGameMenuState::Closed)
+    }
 }
 
 pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadResult) {
@@ -1392,8 +1376,39 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
             );
             // Start_Scenario -> Dropship_Screen (0x004B6C30), before the first
             // simulation frame. The picks enter the synchronized command path.
-            open_dropship_screen(state, false);
-            show_dropship_screen(state);
+            open_dropship_screen(
+                &state.platform,
+                &state.frontend.replays,
+                &state.renderer,
+                &state.process_assets,
+                &mut state.audio,
+                &mut state.match_state,
+                false,
+            );
+            if let Some(page) = dropship_screen_page(&state.match_state) {
+                let source = crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                );
+                crate::app::App::enter_in_game_menu_state(
+                    &mut state.platform,
+                    &state.config,
+                    &state.renderer,
+                    &mut state.shell_art,
+                    &mut state.frontend,
+                    &mut state.dialogs,
+                    &state.shell_layout,
+                    &mut state.match_state,
+                    source,
+                    &state.shell_rules,
+                    &state.process_assets,
+                    &state.strings,
+                    &mut state.audio,
+                    &state.persistence,
+                    &mut state.settings,
+                    page,
+                );
+            }
             if !initial_replay_effects.is_empty() {
                 crate::app::match_runtime::sim_tick_driver::apply_trigger_effects(
                     state,
