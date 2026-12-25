@@ -1423,8 +1423,15 @@ fn advance_in_game_runtime_mode(
         } else {
             CatchUpPass::None
         };
-        let debug_frames = if !frame_stepping
-            && !replaying
+        // A fast replay's pass budget runs from its first frame.
+        let pass_started = crate::util::time::Instant::now();
+        let debug_frames = if replaying {
+            if matches!(mode, RuntimeAdvanceMode::WallClock { .. }) && !frame_stepping {
+                pacer.replay_frames(game_speed, network_fps).saturating_sub(1)
+            } else {
+                0
+            }
+        } else if !frame_stepping
             && debug_speed_allowed(
                 state.match_state.session_mode(),
                 state.match_state.live_network.is_some(),
@@ -1441,16 +1448,23 @@ fn advance_in_game_runtime_mode(
             inline || debug_frames > 0,
             catch_up_pass,
         );
-        // Debug speed runs further frames in this paced pass, each through
-        // the same frame transaction; the pacer interval is unchanged.
+        // Debug speed and a fast replay run further frames in this paced pass,
+        // each through the same frame transaction; the pacer interval is
+        // unchanged.
         for frame in 1..=debug_frames {
             // A stopped frame's world must not run again.
             if state.match_state.control.frame_stopped()
-                || state.match_state.scenario_outcome.is_some()
-                || state.match_state.scenario_exit.is_some()
-                || crate::app::App::local_outcome_exit_ready(&state.match_state)
                 || crate::app::App::house_outcome_wait_pending(&state.match_state.sim_runtime)
                 || pending_trigger_movie(&state.match_state.sim_runtime)
+                || if replaying {
+                    // The recorder's defeat does not end the recording.
+                    !state.match_state.match_diagnostics.playback_can_advance()
+                        || pass_started.elapsed() >= super::frame_pacer::REPLAY_PASS_BUDGET
+                } else {
+                    state.match_state.scenario_outcome.is_some()
+                        || state.match_state.scenario_exit.is_some()
+                        || crate::app::App::local_outcome_exit_ready(&state.match_state)
+                }
             {
                 break;
             }

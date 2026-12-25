@@ -860,6 +860,10 @@ impl App {
                     KeyCode::End => Some(ReplayButton::End),
                     KeyCode::Comma => Some(ReplayButton::Previous),
                     KeyCode::Period => Some(ReplayButton::Next),
+                    KeyCode::BracketLeft => Some(ReplayButton::BackShort),
+                    KeyCode::BracketRight => Some(ReplayButton::ForwardShort),
+                    KeyCode::Minus | KeyCode::NumpadSubtract => Some(ReplayButton::Slower),
+                    KeyCode::Equal | KeyCode::NumpadAdd => Some(ReplayButton::Faster),
                     _ => None,
                 };
                 if let Some(button) = action

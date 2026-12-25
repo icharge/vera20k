@@ -149,6 +149,73 @@ pub fn wall_clock_ms() -> u64 {
     }
 }
 
+/// How fast a replay plays, against the pace its match was recorded at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReplaySpeed {
+    Half,
+    #[default]
+    Normal,
+    Double,
+    Quadruple,
+    Eightfold,
+    Sixteenfold,
+}
+
+impl ReplaySpeed {
+    pub const ALL: [Self; 6] = [
+        Self::Half,
+        Self::Normal,
+        Self::Double,
+        Self::Quadruple,
+        Self::Eightfold,
+        Self::Sixteenfold,
+    ];
+
+    fn halves(self) -> u32 {
+        1 << self as u32
+    }
+
+    pub fn label(self) -> &'static str {
+        ["0.5x", "1x", "2x", "4x", "8x", "16x"][self as usize]
+    }
+
+    /// The next slower speed; the slowest keeps itself.
+    pub fn slower(self) -> Self {
+        Self::ALL[(self as usize).saturating_sub(1)]
+    }
+
+    /// The next faster speed; the fastest keeps itself.
+    pub fn faster(self) -> Self {
+        Self::ALL[(self as usize + 1).min(Self::ALL.len() - 1)]
+    }
+
+    /// Above double speed a battle's sounds pile up, so they stay off, as
+    /// they do while a watcher catches up.
+    pub fn mutes_sounds(self) -> bool {
+        self.halves() > 4
+    }
+
+    /// Split a frame time in microseconds into the frames one paced pass
+    /// runs and the pass's interval. Past one frame a bucket half, several
+    /// frames share a pass of at least one bucket: a pass rarely comes more
+    /// than once a screen refresh.
+    fn pass(self, frame_us: u32) -> (u8, u32) {
+        let mut interval = frame_us * 2 / self.halves();
+        let mut frames = 1;
+        if interval < FRAME_BUCKET_MS as u32 * 500 {
+            while interval < FRAME_BUCKET_MS as u32 * 1000 && frames < 64 {
+                interval *= 2;
+                frames *= 2;
+            }
+        }
+        (frames, interval)
+    }
+}
+
+/// The longest one paced pass of a fast replay may simulate before the
+/// screen and the controls get their turn. A slower computer plays slower.
+pub const REPLAY_PASS_BUDGET: Duration = Duration::from_millis(50);
+
 #[derive(Debug, Default)]
 pub struct LocalFramePacer {
     last_frame_start_ms: Option<u32>,
@@ -171,6 +238,9 @@ pub struct LocalFramePacer {
     /// chord. Every frame keeps its own transaction, so the simulation and its
     /// replay log are unchanged.
     debug_speed: u8,
+    /// The installed replay's speed, `Normal` for every live match. The
+    /// match service hands it over before each pass.
+    replay_speed: ReplaySpeed,
     /// The pass `App::service_match_runtime`'s catch-up loop is running: when
     /// the service started, how many passes it has finished and whether it
     /// has a catching-up watcher's budget. `None` outside the loop and when
@@ -888,6 +958,7 @@ impl LocalFramePacer {
             total_render_deferrals: 0,
             online: None,
             debug_speed: 1,
+            replay_speed: ReplaySpeed::Normal,
             service_pass: None,
             watcher_tail_deferred: false,
             inline_frame_cost: None,
@@ -1024,6 +1095,32 @@ impl LocalFramePacer {
         match (self.inline_frame_cost, self.lent_frame_cost) {
             (Some(inline), Some(lent)) => inline.min(lent),
             (inline, lent) => inline.or(lent).unwrap_or_default(),
+        }
+    }
+
+    pub fn set_replay_speed(&mut self, speed: ReplaySpeed) {
+        self.replay_speed = speed;
+    }
+
+    /// The frames one paced pass runs for the replay's speed.
+    pub fn replay_frames(&self, game_speed: u8, network_fps: Option<u16>) -> u8 {
+        self.scaled_pass(game_speed, network_fps)
+            .map_or(1, |(frames, _)| frames)
+    }
+
+    fn scaled_pass(&self, game_speed: u8, network_fps: Option<u16>) -> Option<(u8, u32)> {
+        (self.replay_speed != ReplaySpeed::Normal).then(|| {
+            // GameSpeed 0 names no pace of its own: scale the fastest timed one.
+            let frame_us = pacing_timer(game_speed, network_fps)
+                .map_or(FRAME_BUCKET_MS as u32 * 1000, PacingTimer::length_us);
+            self.replay_speed.pass(frame_us)
+        })
+    }
+
+    fn timer(&self, game_speed: u8, network_fps: Option<u16>) -> Option<PacingTimer> {
+        match self.scaled_pass(game_speed, network_fps) {
+            Some((_, interval)) => Some(PacingTimer::Microseconds(interval)),
+            None => pacing_timer(game_speed, network_fps),
         }
     }
 
@@ -1282,7 +1379,7 @@ impl LocalFramePacer {
 
     /// Read the same interval used by `should_admit`, for diagnostics.
     pub fn budget_ms(&self, game_speed: u8, network_fps: Option<u16>) -> Option<f32> {
-        pacing_timer(game_speed, network_fps).map(PacingTimer::length_ms)
+        self.timer(game_speed, network_fps).map(PacingTimer::length_ms)
     }
 
     pub fn should_admit(
@@ -1298,7 +1395,7 @@ impl LocalFramePacer {
         // MainTick55D4FB chooses 1000/FPS for network games, and
         // MainThrottle55E1BC consumes that millisecond timer. Offline pacing
         // retains its distinct 16ms bucket clock (55E2B4).
-        pacing_timer(game_speed, network_fps)
+        self.timer(game_speed, network_fps)
             .zip(self.last_frame_start_ms)
             .is_none_or(|(timer, start)| timer.elapsed(now_ms, start) >= timer.length(start) as i32)
     }
@@ -1326,7 +1423,7 @@ impl LocalFramePacer {
         network_fps: Option<u16>,
     ) -> u64 {
         let Some((timer, start)) =
-            pacing_timer(game_speed, network_fps).zip(self.last_frame_start_ms)
+            self.timer(game_speed, network_fps).zip(self.last_frame_start_ms)
         else {
             return now_ms;
         };
@@ -1375,7 +1472,7 @@ impl LocalFramePacer {
                     duration: p.span(1),
                 })
         } else {
-            pacing_timer(game_speed, network_fps)
+            self.timer(game_speed, network_fps)
                 .zip(self.last_frame_start_ms)
                 .and_then(|(timer, start)| {
                     let elapsed =
@@ -1406,6 +1503,7 @@ impl LocalFramePacer {
         // timeline. Slow draws suppress repeats; a fluctuating cost mustn't
         // alternate between this pose and one a full tick ahead. The 90 TPS
         // preset alternates between intervals differing by one millisecond.
+        let one_frame = self.replay_frames(game_speed, network_fps) == 1;
         self.motion_frame = interval
             .filter(|span| {
                 let continuous = self.motion_frame.is_some_and(|(previous, old)| {
@@ -1413,6 +1511,7 @@ impl LocalFramePacer {
                         && old.duration.abs_diff(span.duration) <= Duration::from_millis(1)
                 });
                 self.debug_speed == 1
+                    && one_frame
                     && !span.duration.is_zero()
                     && (continuous || span.repeat_fits(picture_interval, self.draw_work()))
             })
@@ -1450,7 +1549,7 @@ impl LocalFramePacer {
         game_speed: u8,
         network_fps: Option<u16>,
     ) -> Option<Duration> {
-        let (timer, start) = pacing_timer(game_speed, network_fps).zip(self.last_frame_start_ms)?;
+        let (timer, start) = self.timer(game_speed, network_fps).zip(self.last_frame_start_ms)?;
         // Signed: the millisecond word wraps, and a due frame reads negative.
         let left = timer.due_ms(start).wrapping_sub(now_ms as u32) as i32;
         Some(Duration::from_millis(left.max(0) as u64))
@@ -1467,6 +1566,9 @@ enum PacingTimer {
     /// VERA's extra preset uses alternating 11/12 ms deadlines. A fixed
     /// 11 ms interval would run at 90.9 ticks/s instead of the requested 90.
     NinetyHz,
+    /// A replay's scaled interval. Deadlines are whole milliseconds on a
+    /// grid of this many microseconds, so the pace does not drift.
+    Microseconds(u32),
 }
 
 impl PacingTimer {
@@ -1486,6 +1588,10 @@ impl PacingTimer {
             Self::NinetyHz => {
                 let phase = u64::from(start) * 90 % 1000;
                 (1000 - phase).div_ceil(90) as u32
+            }
+            Self::Microseconds(interval) => {
+                let phase = u64::from(start) * 1000 % u64::from(interval);
+                (u64::from(interval) - phase).div_ceil(1000) as u32
             }
         }
     }
@@ -1513,6 +1619,16 @@ impl PacingTimer {
             Self::Buckets(length) => (length << FRAME_BUCKET_SHIFT) as f32,
             Self::Milliseconds(length) => length as f32,
             Self::NinetyHz => 1000.0 / 90.0,
+            Self::Microseconds(interval) => interval as f32 / 1000.0,
+        }
+    }
+
+    fn length_us(self) -> u32 {
+        match self {
+            Self::Buckets(length) => (length << FRAME_BUCKET_SHIFT) * 1000,
+            Self::Milliseconds(length) => length * 1000,
+            Self::NinetyHz => 1_000_000 / 90,
+            Self::Microseconds(interval) => interval,
         }
     }
 }
@@ -1557,6 +1673,55 @@ pub fn wall_clock_bucket() -> u32 {
 #[cfg(all(test, tests_app_leaf))]
 mod tests {
     use super::*;
+
+    /// Frames a pacer admits in `ms` of a loop that turns every `turn_ms`.
+    fn replayed(speed: ReplaySpeed, fps: Option<u16>, turn_ms: u64, ms: u64) -> u32 {
+        let mut pacer = LocalFramePacer::new();
+        pacer.set_replay_speed(speed);
+        let mut frames = 0;
+        for now in (10_000..10_000 + ms).step_by(turn_ms as usize) {
+            while pacer.should_admit(now, 2, fps, false) {
+                let start = pacer.admitted_frame_start_ms(now, 2, fps);
+                pacer.record_admitted_frame(start);
+                frames += u32::from(pacer.replay_frames(2, fps));
+            }
+        }
+        frames
+    }
+
+    #[test]
+    fn a_replay_keeps_each_speeds_multiple_of_its_recorded_pace() {
+        for (fps, turn) in [(None, 1), (None, 16), (Some(60), 1), (Some(45), 16)] {
+            let normal = replayed(ReplaySpeed::Normal, fps, turn, 20_000) as f32;
+            for (speed, factor) in ReplaySpeed::ALL.into_iter().zip([0.5, 1., 2., 4., 8., 16.]) {
+                let ratio = replayed(speed, fps, turn, 20_000) as f32 / normal;
+                assert!(
+                    (ratio / factor - 1.).abs() < 0.03,
+                    "{fps:?} at {turn} ms: {} played {ratio} times",
+                    speed.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replay_speeds_step_within_their_range_and_a_new_world_keeps_them() {
+        assert_eq!(ReplaySpeed::Half.slower(), ReplaySpeed::Half);
+        assert_eq!(ReplaySpeed::Half.faster(), ReplaySpeed::Normal);
+        assert_eq!(ReplaySpeed::Sixteenfold.faster(), ReplaySpeed::Sixteenfold);
+        assert!(!ReplaySpeed::Double.mutes_sounds());
+        assert!(ReplaySpeed::Quadruple.mutes_sounds());
+        let mut pacer = LocalFramePacer::new();
+        assert_eq!(pacer.replay_frames(2, None), 1);
+        pacer.set_replay_speed(ReplaySpeed::Sixteenfold);
+        pacer.reset_for_new_world();
+        assert!(pacer.replay_frames(2, None) > 1);
+        // Even a match recorded without a timer slows down.
+        pacer.set_replay_speed(ReplaySpeed::Half);
+        pacer.record_admitted_frame(1_000);
+        assert!(!pacer.should_admit(1_020, 0, None, false));
+        assert!(pacer.should_admit(1_032, 0, None, false));
+    }
 
     #[test]
     fn repeat_budget_accounts_for_the_time_between_worlds() {

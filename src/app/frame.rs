@@ -361,12 +361,16 @@ impl App {
             .match_state
             .watcher_catching_up(crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32);
         let mut any_watcher_catch_up = watcher_catching_up;
+        let replay_speed = state.match_state.match_diagnostics.replay_speed();
+        state.platform.frame_pacer.set_replay_speed(replay_speed);
+        let fast_replay = replay_speed.mutes_sounds();
         let restoring = state
             .match_state
             .live_network
             .as_ref()
             .is_some_and(|live| live.restoring_match())
-            || watcher_catching_up;
+            || watcher_catching_up
+            || fast_replay;
         let profile = &state.settings;
         let (sound, voice) = (
             f64::from(profile.sound_volume()),
@@ -527,7 +531,8 @@ impl App {
                 .live_network
                 .as_ref()
                 .is_some_and(|live| live.restoring_match())
-                || still_catching_up;
+                || still_catching_up
+                || fast_replay;
             let profile = &state.settings;
             state.audio.mute_for_restore(
                 still_restoring,

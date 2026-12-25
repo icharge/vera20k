@@ -2,12 +2,14 @@
 //! position. The release submits one seek against the immutable input log.
 
 use super::{MatchDiagnosticsState, ReplayPlaybackState};
+use crate::app::match_runtime::frame_pacer::ReplaySpeed;
 use crate::sim::runtime::SimRuntime;
 
 #[derive(Default)]
 pub(super) struct Controls {
     pub(super) controllers: Vec<(String, String)>,
     pub(super) paused: bool,
+    speed: ReplaySpeed,
     pub(super) drag: Option<usize>,
     /// The bar took the left button's press, so its release belongs here too.
     pub(super) held: bool,
@@ -62,6 +64,7 @@ pub struct ReplayTime {
     pub total: usize,
     pub rate: usize,
     pub paused: bool,
+    pub speed: ReplaySpeed,
     pub seeking: bool,
     pub dragging: bool,
     pub can_seek: bool,
@@ -80,11 +83,18 @@ pub enum ReplayButton {
     PlayPause,
     Back,
     Forward,
+    BackShort,
+    ForwardShort,
     Start,
     End,
     Previous,
     Next,
     Seek(usize),
+    Slower,
+    Faster,
+    Speed(ReplaySpeed),
+    /// The one speed button of a narrow bar: faster, then the slowest again.
+    NextSpeed,
 }
 
 #[derive(Clone, Copy)]
@@ -148,12 +158,30 @@ impl ReplayBar {
             && (self.top..self.top + self.height).contains(&y)
     }
 
-    pub fn buttons(self) -> [(i32, i32, ReplayButton); 3] {
-        [
-            (self.left + 5, 62, ReplayButton::PlayPause),
-            (self.left + 70, 43, ReplayButton::Back),
-            (self.left + 116, 43, ReplayButton::Forward),
-        ]
+    /// Left edge, width and action of each button, left to right. A narrow
+    /// bar keeps room for the clock: it shows one speed button instead of
+    /// six, then no 10 second jumps. Their keys work at any width.
+    pub fn buttons(self) -> impl Iterator<Item = (i32, i32, ReplayButton)> {
+        use ReplayButton::{Back, BackShort, Forward, ForwardShort, NextSpeed, PlayPause, Speed};
+        let mut row = vec![(62, PlayPause), (43, Back)];
+        if self.width >= 440 {
+            row.extend([(43, BackShort), (43, ForwardShort)]);
+        }
+        row.push((43, Forward));
+        if self.width >= 620 {
+            row.extend(ReplaySpeed::ALL.map(|speed| (34, Speed(speed))));
+        } else if self.width >= 340 {
+            row.push((34, NextSpeed));
+        }
+        let mut next = self.left + 5;
+        row.into_iter().map(move |(width, button)| {
+            if matches!(button, Speed(ReplaySpeed::Half) | NextSpeed) {
+                next += 7;
+            }
+            let left = next;
+            next += width + 3;
+            (left, width, button)
+        })
     }
 }
 
@@ -189,11 +217,18 @@ impl MatchDiagnosticsState {
             total: playback.duration_frames(),
             rate: playback.tick_hz() as usize,
             paused: self.controls.paused || playback.is_finished() && pending.is_none(),
+            speed: self.controls.speed,
             seeking: pending.is_some(),
             dragging: self.controls.drag.is_some(),
             can_seek: playback.cache_stats().is_some(),
             failed: self.controls.error.is_some(),
         })
+    }
+
+    /// The installed replay's chosen speed; every other match runs normally.
+    pub fn replay_speed(&self) -> ReplaySpeed {
+        self.replay_time()
+            .map_or(ReplaySpeed::Normal, |time| time.speed)
     }
 
     pub fn replay_button(&mut self, button: ReplayButton) -> bool {
@@ -203,6 +238,21 @@ impl MatchDiagnosticsState {
         let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback else {
             return false;
         };
+        // A speed needs no jump: it also works where the timeline is off.
+        let speed = match button {
+            ReplayButton::Slower => Some(time.speed.slower()),
+            ReplayButton::Faster => Some(time.speed.faster()),
+            ReplayButton::Speed(speed) => Some(speed),
+            ReplayButton::NextSpeed if time.speed.faster() == time.speed => {
+                Some(ReplaySpeed::ALL[0])
+            }
+            ReplayButton::NextSpeed => Some(time.speed.faster()),
+            _ => None,
+        };
+        if let Some(speed) = speed {
+            self.controls.speed = speed;
+            return true;
+        }
         if !time.can_seek && (button != ReplayButton::PlayPause || playback.is_finished()) {
             return true;
         }
@@ -219,6 +269,8 @@ impl MatchDiagnosticsState {
             }
             ReplayButton::Back => time.shown.saturating_sub(time.rate * 60),
             ReplayButton::Forward => time.shown.saturating_add(time.rate * 60),
+            ReplayButton::BackShort => time.shown.saturating_sub(time.rate * 10),
+            ReplayButton::ForwardShort => time.shown.saturating_add(time.rate * 10),
             ReplayButton::Start => 0,
             ReplayButton::End => time.total,
             ReplayButton::Previous => {
@@ -230,6 +282,10 @@ impl MatchDiagnosticsState {
                 time.shown.saturating_add(1)
             }
             ReplayButton::Seek(target) => target,
+            ReplayButton::Slower
+            | ReplayButton::Faster
+            | ReplayButton::Speed(_)
+            | ReplayButton::NextSpeed => return true,
         };
         if let Err(error) = playback.request_seek(goal) {
             self.controls.error = Some(error.to_string());
@@ -252,7 +308,6 @@ impl MatchDiagnosticsState {
                     self.controls.drag = Some(index);
                 } else if let Some((_, _, button)) = bar
                     .buttons()
-                    .into_iter()
                     .find(|&(left, width, _)| (left..left + width).contains(&x))
                 {
                     return self.replay_button(button);
@@ -305,6 +360,7 @@ fn timeline_minute_ticks_are_inverse_even_for_fractional_pixels() {
         total: 56_571,
         rate: 15,
         paused: true,
+        speed: ReplaySpeed::Normal,
         seeking: false,
         dragging: false,
         can_seek: true,
@@ -344,4 +400,31 @@ fn the_bar_takes_only_the_releases_of_its_own_presses() {
     assert_eq!(controls.route(true, 0, Some(true)), BarInput::Press);
     assert_eq!(controls.route(false, 0, Some(true)), BarInput::Pass);
     assert_eq!(controls.route(false, 0, Some(false)), BarInput::Pass);
+}
+
+#[cfg(all(test, tests_app_match))]
+#[test]
+fn every_bar_width_keeps_its_buttons_apart_and_left_of_the_clock() {
+    for viewport in 328..1_000 {
+        let bar = ReplayBar::new((40, 0, viewport, 740), 12).unwrap();
+        let buttons: Vec<_> = bar.buttons().collect();
+        for pair in buttons.windows(2) {
+            assert!(pair[0].0 + pair[0].1 < pair[1].0, "{viewport}: {pair:?}");
+        }
+        let &(left, width, _) = buttons.last().unwrap();
+        assert!(left + width + 120 <= bar.left + bar.width, "{viewport}");
+    }
+    let actions = |viewport| -> Vec<_> {
+        ReplayBar::new((0, 0, viewport, 740), 12)
+            .unwrap()
+            .buttons()
+            .map(|(_, _, button)| button)
+            .collect()
+    };
+    let wide = actions(1_000);
+    assert!(wide.contains(&ReplayButton::BackShort));
+    for speed in ReplaySpeed::ALL {
+        assert!(wide.contains(&ReplayButton::Speed(speed)));
+    }
+    assert!(actions(500).contains(&ReplayButton::NextSpeed));
 }

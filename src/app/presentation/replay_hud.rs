@@ -41,8 +41,15 @@ pub(super) fn draw(
     let handle = bar.x_at(time.shown, time.total);
     panel(x, y, bar.width, bar.height, [12, 19, 23], 0.000219);
     panel(x, y, bar.width, 1, [126, 142, 145], 0.000218);
-    for (left, width, _) in bar.buttons() {
-        panel(left, y + 4, width, height, [47, 61, 66], 0.000218);
+    let mut row_end = x;
+    for (left, width, button) in bar.buttons() {
+        let color = if button == ReplayButton::Speed(time.speed) {
+            ACCENT
+        } else {
+            [47, 61, 66]
+        };
+        panel(left, y + 4, width, height, color, 0.000218);
+        row_end = left + width;
     }
     panel(x + 10, line - 2, bar.width - 20, 4, [84, 95, 99], 0.000218);
     if time.can_seek {
@@ -85,11 +92,17 @@ pub(super) fn draw(
         let label = match button {
             ReplayButton::Back => "-60s".to_owned(),
             ReplayButton::Forward => "+60s".to_owned(),
+            ReplayButton::BackShort => "-10s".to_owned(),
+            ReplayButton::ForwardShort => "+10s".to_owned(),
+            ReplayButton::Speed(speed) => speed.label().to_owned(),
+            ReplayButton::NextSpeed => time.speed.label().to_owned(),
             _ if time.paused => crate::i18n::tr("VERA:ReplayPlay"),
             _ => crate::i18n::tr("VERA:ReplayPause"),
         };
         let color = match button {
             ReplayButton::PlayPause => ACCENT,
+            ReplayButton::Speed(speed) if speed == time.speed => [12, 19, 23],
+            ReplayButton::Speed(_) | ReplayButton::NextSpeed => LIGHT,
             _ if time.can_seek => LIGHT,
             _ => [110, 118, 120],
         };
@@ -119,9 +132,9 @@ pub(super) fn draw(
     if let &[(first, a), (second, b)] = names {
         let separator = "  vs  ";
         let middle = width(first) + width(second) + width(separator);
-        let room = end - x - 171;
+        let room = end - row_end - 12;
         if middle + 10 <= room {
-            let left = x + 168 + (room - middle) / 2;
+            let left = row_end + 9 + (room - middle) / 2;
             text(first, left, a);
             text(separator, left + width(first), [154, 168, 170]);
             text(second, left + width(first) + width(separator), b);
