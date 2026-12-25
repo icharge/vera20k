@@ -860,7 +860,7 @@ impl App {
                 if let Some(view) = view {
                     Self::show_replay_view(
                         &state.platform,
-                        &state.renderer,
+                        &mut state.renderer,
                         &state.diag,
                         &state.frontend,
                         &mut state.match_state,
@@ -1089,7 +1089,7 @@ impl App {
     /// Show the replay through `view`, also while it is paused.
     fn show_replay_view(
         platform: &crate::app::PlatformState,
-        renderer: &crate::app::renderer_state::RendererState,
+        renderer: &mut crate::app::renderer_state::RendererState,
         diag: &crate::app::diagnostics::state::DiagnosticsState,
         frontend: &crate::app::frontend::state::FrontendState,
         match_state: &mut crate::app::match_runtime::state::MatchState,
@@ -1109,6 +1109,18 @@ impl App {
             &mut audio.sfx_player,
             view,
         );
+        if let crate::app::match_runtime::watching::WatchView::Player(owner) = view {
+            crate::app::input_driver::find_followed_player(
+                platform,
+                renderer,
+                frontend,
+                match_state,
+                rules_source,
+                shell_rules,
+                settings,
+                owner,
+            );
+        }
         let frontend_view = frontend.presentation_view(match_state.session_mode());
         crate::app::presentation::sidebar_render::refresh_sidebar_projection(
             platform,
@@ -1208,7 +1220,7 @@ impl App {
         {
             Self::show_replay_view(
                         &state.platform,
-                        &state.renderer,
+                        &mut state.renderer,
                         &state.diag,
                         &state.frontend,
                         &mut state.match_state,

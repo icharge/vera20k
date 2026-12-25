@@ -164,6 +164,23 @@ pub fn advance_sidebar_credits(
         .push(crate::audio::events::GameSoundEvent::CreditTick { sound_id });
 }
 
+/// Start the counter afresh for a replay's new time or player. The observer's
+/// match time and a player's money share it, and a paused replay visits the
+/// sidebar no more.
+pub fn reset_replay_counter(
+    match_state: &mut PresentationMatchMut<'_>,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
+) {
+    match_state
+        .match_presentation
+        .sidebar_mut()
+        .projection_mut()
+        .model
+        .restore_credits_counter(None, None);
+    advance_sidebar_credits(match_state, rules_source, shell_rules, 1);
+}
+
 /// Reconcile state-derived sidebar inputs and replace the retained immutable
 /// projection. This is called only from explicit simulation/input/lifecycle
 /// transitions, never from a view consumer. It derives the simulation's

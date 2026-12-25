@@ -3144,7 +3144,13 @@ fn apply_watch_view_switched(
     if let Some(minimap) = presentation.radar_mut().minimap_mut() {
         minimap.mark_stale();
     }
-    crate::app::presentation::building_anim::set_local_tactical_radar(
+    let replay = match_state.match_diagnostics.is_replay_playback();
+    let radar = if replay {
+        crate::app::presentation::building_anim::settle_replay_radar
+    } else {
+        crate::app::presentation::building_anim::set_local_tactical_radar
+    };
+    radar(
         &mut match_state.presentation_mut(),
         sfx_player,
         switched.radar_available,
@@ -3306,6 +3312,50 @@ pub(crate) fn show_replay_view(
         view,
     ) {
         apply_watch_view_switched(platform, match_state, sfx_player, switched);
+        crate::app::presentation::sidebar_render::reset_replay_counter(
+            &mut match_state.presentation_mut(),
+            rules_source,
+            shell_rules,
+        );
+    }
+}
+
+/// Go to the followed player's base when the middle of the screen is still
+/// black to them. Elsewhere the camera stays, so that one place can be
+/// compared through each player's eyes.
+pub(crate) fn find_followed_player(
+    platform: &PlatformState,
+    renderer: &mut RendererState,
+    frontend: &FrontendState,
+    match_state: &mut MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
+    settings: &RetailOptionsProfile,
+    owner: crate::sim::intern::InternedId,
+) {
+    let (input, world) = match_state.camera_mut();
+    let (rx, ry) = crate::app::input::camera::tactical_centre_cell(
+        platform,
+        renderer,
+        frontend.chrome.screen(),
+        input,
+        world,
+        settings,
+    );
+    let seen = match_state
+        .sim_runtime
+        .runtime()
+        .is_none_or(|runtime| runtime.simulation.fog().is_cell_revealed(owner, rx, ry));
+    if !seen {
+        crate::app::in_game_dispatch::hotkeys::jump_camera_to_base(
+            platform,
+            renderer,
+            frontend,
+            match_state,
+            rules_source,
+            shell_rules,
+            settings,
+        );
     }
 }
 

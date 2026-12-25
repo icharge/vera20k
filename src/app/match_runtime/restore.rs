@@ -64,7 +64,7 @@ pub(crate) fn pump_replay_seek(
             &game.sim_runtime,
             rules,
         );
-    crate::app::presentation::building_anim::set_local_tactical_radar(
+    crate::app::presentation::building_anim::settle_replay_radar(
         &mut game.presentation_mut(),
         &mut audio.sfx_player,
         radar,
@@ -86,12 +86,20 @@ pub(crate) fn pump_replay_seek(
     effects.reset_outcome_banner_presentation();
     effects.reset_pause_and_narrative();
     presentation.sidebar_mut().reset_projection();
+    // The skipped frames built objects that no picture has shown yet, and a
+    // paused viewer runs no frame that would ask for their art.
+    crate::app::presentation::entity_atlases::refresh_entity_atlases(
+        renderer, &game.sim_runtime, presentation, process_assets,
+    );
     let width = crate::app::input::camera::tactical_viewport_size(
         platform, renderer, frontend.chrome.screen(), presentation.sidebar_layout_spec(), settings,
     ).0 as i32;
     game.messages.reset_for_restore(width);
     platform.frame_pacer.reset_for_new_world();
     let rules_source = frontend.chrome.rules_source();
+    crate::app::presentation::sidebar_render::reset_replay_counter(
+        &mut game.presentation_mut(), rules_source, shell_rules,
+    );
     let frontend_view = frontend.presentation_view(game.session_mode());
     crate::app::presentation::sidebar_render::refresh_sidebar_projection(
         platform, renderer, diag, frontend_view, &mut game.presentation_mut(), rules_source,

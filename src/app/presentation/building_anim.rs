@@ -577,6 +577,24 @@ pub fn set_local_tactical_radar(
     }
 }
 
+/// Show the radar of a replay's new time or player as it already stands.
+pub fn settle_replay_radar(
+    match_state: &mut PresentationMatchMut<'_>,
+    sfx_player: &mut Option<SfxPlayer>,
+    available: bool,
+) {
+    let presentation = &mut match_state.match_presentation;
+    let (has_radar, radar_anim) = presentation.radar_mut().tactical_radar_parts_mut();
+    *has_radar = available;
+    if let Some(radar) = radar_anim {
+        radar.settle_availability(available);
+    }
+    // No housing is left to settle and end its sound.
+    if let Some(sfx) = sfx_player.as_mut() {
+        crate::app::radar_movie::end_radar_sound_loop_with(sfx);
+    }
+}
+
 /// Maintain persistent looping-sound and unit-voice handle state while a
 /// watcher fast-forwards through history with audio muted.
 ///

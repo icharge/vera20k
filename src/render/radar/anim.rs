@@ -257,6 +257,30 @@ impl RadarPresentation {
             self.needs_show = true;
         }
     }
+    /// Be up or down at once, without the opening, the closing or their cue:
+    /// a replay's viewer changed the time or the player shown, and a paused
+    /// replay draws no composite to step the housing. A movie keeps its own.
+    pub fn settle_availability(&mut self, has_radar: bool) {
+        if self.movie.is_some() {
+            self.pending_radar = has_radar;
+            return;
+        }
+        if self.pending_radar == has_radar && !self.housing_moving() {
+            return;
+        }
+        self.pending_radar = has_radar;
+        if has_radar {
+            self.animation.phase = RadarAnimPhase::Online;
+            self.animation.frame = 32;
+        } else {
+            self.animation.phase = RadarAnimPhase::Offline;
+            self.animation.frame = 0;
+            // Frame 0's holes would show the last map.
+            self.paints.push(RadarPaint::Clear);
+        }
+        self.paints.push(RadarPaint::Frame(self.animation.frame));
+        self.needs_show = true;
+    }
     /// What a save keeps of this radar (`restore_saved`). Stage 0 never
     /// outlasts the service pass that admits its clip.
     pub fn saved(&self) -> SavedRadarHousing {
@@ -599,6 +623,10 @@ impl RadarAnimState {
     /// see [`RadarPresentation::restore_availability`].
     pub fn restore_availability(&mut self, has_radar: bool) {
         self.presentation.restore_availability(has_radar);
+    }
+    /// See [`RadarPresentation::settle_availability`].
+    pub fn settle_availability(&mut self, has_radar: bool) {
+        self.presentation.settle_availability(has_radar);
     }
     /// See [`RadarPresentation::saved`].
     pub fn saved_housing(&self) -> SavedRadarHousing {
@@ -975,6 +1003,25 @@ mod tests {
         radar.finish_movie(false);
         assert!(!radar.movie_pause_latch);
         assert_eq!(radar.animation.phase, RadarAnimPhase::Closing);
+    }
+    #[test]
+    fn a_settled_radar_owes_no_further_draw() {
+        let mut radar = RadarPresentation::new(&housing(), 2, 1).unwrap();
+        for (available, phase, frame) in [
+            (true, RadarAnimPhase::Online, 32),
+            (false, RadarAnimPhase::Offline, 0),
+            (true, RadarAnimPhase::Online, 32),
+        ] {
+            radar.settle_availability(available);
+            assert_eq!((radar.animation.phase, radar.animation.frame), (phase, frame));
+            assert!(radar.advance_draw(0), "shown at once");
+            assert!(!radar.advance_draw(10_000));
+        }
+        // It also ends a movement that a paused replay left under way.
+        let _ = radar.set_has_radar(false);
+        assert!(radar.housing_moving());
+        radar.settle_availability(false);
+        assert_eq!(radar.animation.phase, RadarAnimPhase::Offline);
     }
     /// After `5BF450` empties the queue mid-announcement, the radar waits for
     /// the announcement, takes one pass to reach stage 2, then winds down

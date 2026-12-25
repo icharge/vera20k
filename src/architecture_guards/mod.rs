@@ -765,6 +765,8 @@ fn engine_per_client_reads_have_pinned_callers() {
                 ("sim/scenario_session.rs", 1),
                 ("sim/world/command_schedule.rs", 2),
                 ("sim/world/house_defeat.rs", 2),
+                // A replay's observer looks from the recording player's side.
+                ("sim/world/lifecycle/discovery.rs", 1),
                 ("sim/world/world_commands.rs", 1),
             ],
         ),

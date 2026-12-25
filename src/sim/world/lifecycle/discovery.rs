@@ -271,9 +271,15 @@ impl Simulation {
     }
 
     /// Set the replay's local observer view while keeping its recorded House
-    /// and command stream.
+    /// and command stream. The observer looks from the recording player's
+    /// side, whoever was followed before.
     pub fn set_replay_observer(&mut self, shown: bool) {
         if shown {
+            if self.session.replay_viewer()
+                && let Some(recorder) = self.session.command_house()
+            {
+                self.follow_replay_house(recorder);
+            }
             self.session.enter_replay_observer_view();
         } else {
             self.session.leave_replay_observer_view();

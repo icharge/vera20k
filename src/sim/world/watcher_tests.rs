@@ -251,6 +251,10 @@ fn a_replay_follows_each_human_player_of_an_online_recording() {
     sim.set_replay_observer(true);
     assert_eq!(sim.session.active_player_view_house(), None);
     assert_eq!(sim.session.command_house(), Some(ann));
+    sim.follow_replay_house(bob);
+    sim.set_replay_observer(true);
+    assert_eq!(sim.session().current_house(), Some(ann), "the recorder's side");
+    assert!(sim.session().replay_observer());
 }
 
 /// An offline recording's current House is shared state: it stays put.

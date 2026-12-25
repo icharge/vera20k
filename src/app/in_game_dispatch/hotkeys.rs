@@ -1714,7 +1714,7 @@ pub(crate) fn dispatch_command_bar(
 
 /// Home7315A0 is shared with TAction145. The client's map query forks
 /// Dummy writes so a local H press cannot change authoritative simulation.
-fn jump_camera_to_base(
+pub(crate) fn jump_camera_to_base(
     platform: &PlatformState,
     renderer: &mut RendererState,
     frontend: &FrontendState,
