@@ -1893,10 +1893,8 @@ fn add_to_top_left(
 /// The player's local time of day in minutes after midnight, for the chat
 /// box's timestamps; midnight where the platform cannot say.
 pub fn local_clock_min() -> u16 {
-    use crate::util::time::{SystemTime, UNIX_EPOCH};
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let now = crate::util::time::SystemTime::now()
+        .duration_since(crate::util::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     crate::util::native_file_time::local_hour_minute(now)
         .map_or(0, |(hour, minute)| u16::from(hour) * 60 + u16::from(minute))

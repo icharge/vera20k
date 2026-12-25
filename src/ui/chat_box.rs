@@ -52,8 +52,7 @@ pub enum ChatTab {
     All,
     /// Chat sent to the player's team.
     Allied,
-    /// The player's private messages, with players in the match and, online,
-    /// with anyone the service can page.
+    /// The player's private messages with others in the match.
     Pm,
     /// The read-only log of system and game messages.
     System,
@@ -133,6 +132,8 @@ pub enum ChatLineKind {
     Allied,
     /// A private message the player received.
     PmFrom,
+    /// A delayed translation of a PM, which must not change the reply target.
+    PmTranslation,
     /// A private message the player sent to `to`.
     PmTo { to: String },
     /// A system or game message.
@@ -146,7 +147,10 @@ impl ChatLineKind {
             (ChatLineKind::System, _) => false,
             (_, ChatTab::All) => true,
             (ChatLineKind::Allied, ChatTab::Allied) => true,
-            (ChatLineKind::PmFrom | ChatLineKind::PmTo { .. }, ChatTab::Pm) => true,
+            (
+                ChatLineKind::PmFrom | ChatLineKind::PmTranslation | ChatLineKind::PmTo { .. },
+                ChatTab::Pm,
+            ) => true,
             _ => false,
         }
     }
@@ -156,7 +160,9 @@ impl ChatLineKind {
         match self {
             ChatLineKind::Public => None,
             ChatLineKind::Allied => Some(ChatTab::Allied),
-            ChatLineKind::PmFrom | ChatLineKind::PmTo { .. } => Some(ChatTab::Pm),
+            ChatLineKind::PmFrom | ChatLineKind::PmTranslation | ChatLineKind::PmTo { .. } => {
+                Some(ChatTab::Pm)
+            }
             ChatLineKind::System => Some(ChatTab::System),
         }
     }
@@ -204,8 +210,8 @@ pub enum ChatDestination {
 /// keeps the typed text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatBoxError {
-    /// `/w` or `/pm` named no player in the match, with no online service
-    /// to page them through.
+    /// `/w`, `/pm` or `/mute` named no player in the match, or a reply is
+    /// for one who left it.
     UnknownPlayer(String),
     /// `/w` or `/pm` naming the local player.
     Yourself,
@@ -228,6 +234,9 @@ pub enum ChatBoxError {
     /// A lobby command the match cannot carry out; sent as chat it would
     /// show others a private line.
     LobbyCommand,
+    /// The match took no PM from the player, as when they are out or two
+    /// players share the name.
+    Refused,
 }
 
 /// A line ready to send.
@@ -274,10 +283,13 @@ fn same_name(a: &str, b: &str) -> bool {
 
 /// The player that `rest` starts with, by the longest name followed by a
 /// space or the end, ignoring case, and the text after it.
-fn match_player<'a, 'p>(rest: &'a str, players: &[&'p str]) -> Option<(&'p str, &'a str)> {
+fn match_player<'a, 'p>(
+    rest: &'a str,
+    players: impl IntoIterator<Item = &'p str>,
+) -> Option<(&'p str, &'a str)> {
     let rest = rest.trim_start();
     let mut best: Option<(&'p str, &'a str)> = None;
-    for &name in players {
+    for name in players {
         if name.is_empty() || rest.len() < name.len() || !rest.is_char_boundary(name.len()) {
             continue;
         }
@@ -293,15 +305,6 @@ fn match_player<'a, 'p>(rest: &'a str, players: &[&'p str]) -> Option<(&'p str, 
         }
     }
     best
-}
-
-/// Online, a name that is no player in the match: the first word, which the
-/// service's page takes, and the text after it. Only once a space ends it.
-fn outside_player(rest: &str) -> Option<(&str, &str)> {
-    let rest = rest.trim_start();
-    let at = rest.find(' ')?;
-    let (name, tail) = rest.split_at(at);
-    (!name.is_empty()).then(|| (name, &tail[1..]))
 }
 
 /// How a line that names no player picks the one it is for.
@@ -341,6 +344,8 @@ pub struct ChatBox {
     muted: BTreeSet<String>,
     /// Who last sent the player a PM, for `/r`.
     reply_to: Option<String>,
+    /// The name selected in the log, until the player edits the address.
+    clicked_player: Option<String>,
     /// Who the player last messaged or replied to, for the PM tab.
     partner: Option<String>,
     /// Who the line being typed replies to, kept from when it began: a PM
@@ -367,8 +372,8 @@ pub struct ChatBox {
     own_name: String,
     /// A network match: the box takes typing (otherwise it only shows lines).
     can_type: bool,
-    /// An online match with the service's pages: `/w` reaches anyone online.
-    online_pm: bool,
+    /// An online match with the service's buddy list.
+    online_buddies: bool,
 }
 
 /// What the menu on a player's name offers.
@@ -551,6 +556,7 @@ impl ChatBox {
             drag: None,
             muted: BTreeSet::new(),
             reply_to: None,
+            clicked_player: None,
             partner: None,
             replying_to: None,
             focused: false,
@@ -564,7 +570,7 @@ impl ChatBox {
             players: Vec::new(),
             own_name: String::new(),
             can_type: false,
-            online_pm: false,
+            online_buddies: false,
         }
     }
 
@@ -594,19 +600,19 @@ impl ChatBox {
             || self.drag.is_some()
     }
 
-    /// What the match lets the box do: type (a network match) and page
-    /// players outside the match (an online match).
-    pub fn set_modes(&mut self, can_type: bool, online_pm: bool) {
+    /// What the match lets the box do: type (a network match) and add
+    /// buddies (an online match).
+    pub fn set_modes(&mut self, can_type: bool, online_buddies: bool) {
         self.can_type = can_type;
-        self.online_pm = can_type && online_pm;
+        self.online_buddies = can_type && online_buddies;
     }
 
     pub fn can_type(&self) -> bool {
         self.can_type
     }
 
-    pub fn online_pm(&self) -> bool {
-        self.online_pm
+    pub fn online_buddies(&self) -> bool {
+        self.online_buddies
     }
 
     /// Opens the menu on `name` for a right click at (x, y), with Add friend
@@ -911,6 +917,12 @@ impl ChatBox {
 
     pub fn set_draft(&mut self, draft: impl Into<String>) {
         self.draft = draft.into();
+        if let Some(name) = &self.clicked_player
+            && self.draft.strip_prefix("/w ").and_then(|rest| rest.strip_prefix(name.as_str()))
+                .is_none_or(|tail| !tail.is_empty() && !tail.starts_with(' '))
+        {
+            self.clicked_player = None;
+        }
         self.hold_player();
     }
 
@@ -927,7 +939,7 @@ impl ChatBox {
             }
         }
         self.set_draft(match command(line) {
-            // The space ends the name of a player outside the match.
+            // The space ends a bare name, ready for its text.
             Some(_) => format!("{line} "),
             None => format!("{} {line}", self.draft.trim_end()),
         });
@@ -957,6 +969,9 @@ impl ChatBox {
     /// Keeps the player the input's reply began with, or lets go of them once
     /// the line is no reply.
     fn hold_player(&mut self) {
+        if self.draft.is_empty() {
+            self.clicked_player = None;
+        }
         self.replying_to = self
             .reply_by()
             .and_then(|by| Some((by, self.reply_player(by)?.clone())));
@@ -1184,6 +1199,7 @@ impl ChatBox {
     pub fn click_name(&mut self, name: &str) {
         self.open(None);
         self.set_draft(format!("/w {name} "));
+        self.clicked_player = Some(name.to_owned());
     }
 
     /// Escape: the input loses focus and the draft goes.
@@ -1213,17 +1229,23 @@ impl ChatBox {
         self.destination_on(self.tab, players)
     }
 
+    // A click names one player even when the message starts with part
+    // of another player's name. Submission still checks they are present.
+    fn whisper<'a, 'p>(&'p self, rest: &'a str, players: &[&'p str]) -> Option<(&'p str, &'a str)> {
+        if let Some(name) = self.clicked_player.as_deref() {
+            return match_player(rest, [name]);
+        }
+        match_player(
+            rest,
+            players.iter().copied().chain([self.own_name.as_str()]),
+        )
+    }
+
     fn destination_on(&self, tab: ChatTab, players: &[&str]) -> ChatDestination {
         match command(&self.draft) {
             Some(Command::Whisper(rest)) => {
-                if match_player(rest, &[self.own_name.as_str()]).is_some() {
-                    return self.tab_destination(tab);
-                }
-                if let Some((name, _)) = match_player(rest, players) {
-                    return ChatDestination::Player(name.to_string());
-                }
-                if self.online_pm
-                    && let Some((name, _)) = outside_player(rest)
+                if let Some((name, _)) = self.whisper(rest, players)
+                    && !same_name(name, &self.own_name)
                 {
                     return ChatDestination::Player(name.to_string());
                 }
@@ -1274,8 +1296,8 @@ impl ChatBox {
         Ok(send)
     }
 
-    /// Whom `/mute name` or `/unmute name` is about. Online that may be
-    /// anyone, as anyone can page; a muted player may have left the match.
+    /// Whom `/mute name` or `/unmute name` is about; a muted player may have
+    /// left the match.
     fn mute_name(&self, name: &str, on: bool, players: &[&str]) -> Result<String, ChatBoxError> {
         if name.is_empty() {
             return Err(ChatBoxError::MuteNoName);
@@ -1286,7 +1308,7 @@ impl ChatBox {
         let known = players.iter().find(|player| same_name(name, player));
         let named = known.map_or(name, |player| *player).to_string();
         if on {
-            if known.is_none() && !self.online_pm {
+            if known.is_none() {
                 return Err(ChatBoxError::UnknownPlayer(named));
             }
         } else if !self.is_muted(name) {
@@ -1301,15 +1323,13 @@ impl ChatBox {
                 if rest.trim().is_empty() {
                     return Err(ChatBoxError::MissingPlayer);
                 }
-                if match_player(rest, &[self.own_name.as_str()]).is_some() {
-                    return Err(ChatBoxError::Yourself);
-                }
-                let found = match_player(rest, players)
-                    .or_else(|| self.online_pm.then(|| outside_player(rest)).flatten());
-                let (name, text) = found.ok_or_else(|| {
+                let (name, text) = self.whisper(rest, players).ok_or_else(|| {
                     let word = rest.split_whitespace().next().unwrap_or_default();
                     ChatBoxError::UnknownPlayer(word.to_string())
                 })?;
+                if same_name(name, &self.own_name) {
+                    return Err(ChatBoxError::Yourself);
+                }
                 (ChatDestination::Player(name.to_string()), text)
             }
             Some(Command::Reply(text)) => {
@@ -1334,6 +1354,12 @@ impl ChatBox {
         let text = text.trim();
         if text.is_empty() {
             return Err(ChatBoxError::Empty);
+        }
+        // A reply's player may have left; the PM would reach no one.
+        if let ChatDestination::Player(name) = &to
+            && !players.contains(&name.as_str())
+        {
+            return Err(ChatBoxError::UnknownPlayer(name.clone()));
         }
         Ok(ChatSend {
             to,
@@ -1510,35 +1536,35 @@ mod tests {
     }
 
     #[test]
-    fn online_a_pm_reaches_a_name_outside_the_match() {
+    fn a_pm_only_goes_to_a_player_in_the_match_online_too() {
         let mut chat = ChatBox::new();
-        chat.set_draft("/w Zed hello");
-        assert_eq!(
-            chat.submit(&PLAYERS, 0),
-            Err(ChatBoxError::UnknownPlayer("Zed".into()))
-        );
         chat.set_modes(true, true);
+        chat.open(None);
+        for draft in ["/w Zed hello", "/page Zed hello", "/mute Zed"] {
+            chat.set_draft(draft);
+            assert_ne!(
+                chat.destination(&PLAYERS),
+                ChatDestination::Player("Zed".into())
+            );
+            assert_eq!(
+                chat.submit(&PLAYERS, 0),
+                Err(ChatBoxError::UnknownPlayer("Zed".into())),
+                "{draft}"
+            );
+            assert_eq!(chat.draft(), draft, "it stays");
+        }
+        // A reply to someone who has left goes nowhere either.
+        chat.push(line(ChatLineKind::PmFrom, Some("Ann"), "psst"), 0);
+        chat.set_draft("/r hi");
         assert_eq!(
-            chat.destination(&PLAYERS),
-            ChatDestination::Player("Zed".into())
+            chat.submit(&["Bob"], 0),
+            Err(ChatBoxError::UnknownPlayer("Ann".into()))
         );
-        chat.set_draft("/page Zed  hello there ");
-        assert_eq!(
-            chat.submit(&PLAYERS, 0).unwrap(),
-            ChatSend {
-                to: ChatDestination::Player("Zed".into()),
-                text: "hello there".into()
-            }
-        );
-        // A name in the match still wins over the first word.
-        chat.set_draft("/w Bobby Tables hi");
-        assert_eq!(
-            chat.submit(&PLAYERS, 0).unwrap().to,
-            ChatDestination::Player("Bobby Tables".into())
-        );
-        // Outside a network match nothing is paged.
+        assert_eq!(chat.draft(), "/r hi");
+        // Only a network match has buddies to add to.
+        assert!(chat.online_buddies());
         chat.set_modes(false, true);
-        assert!(!chat.online_pm());
+        assert!(!chat.online_buddies());
     }
 
     #[test]
@@ -1639,6 +1665,60 @@ mod tests {
         );
         chat.set_draft("/wave hi");
         assert!(!chat.draft_is_command());
+    }
+
+    #[test]
+    fn a_delayed_translation_does_not_redirect_a_reply() {
+        let mut chat = ChatBox::new();
+        chat.push(line(ChatLineKind::PmFrom, Some("Ann"), "one"), 1);
+        chat.push(line(ChatLineKind::PmFrom, Some("Bob"), "two"), 2);
+        chat.push(line(ChatLineKind::PmTranslation, Some("Ann"), "first"), 3);
+        assert_eq!(chat.lines(ChatTab::Pm, 1)[0].text, "first");
+        chat.open(None);
+        chat.set_draft("/r yes");
+        assert_eq!(
+            chat.submit(&PLAYERS, 4).unwrap().to,
+            ChatDestination::Player("Bob".into())
+        );
+    }
+
+    #[test]
+    fn a_name_shared_with_the_sender_is_resolved_before_refusing_self_chat() {
+        let mut chat = ChatBox::new();
+        chat.set_own_name("Ann");
+        chat.click_name("Ann Lee");
+        chat.type_line("hello");
+        let to = ChatDestination::Player("Ann Lee".into());
+        assert_eq!(chat.destination(&["Ann Lee"]), to);
+        assert_eq!(chat.submit(&["Ann Lee"], 1).unwrap().to, to);
+        chat.set_draft("/w Ann Lee hello");
+        assert_eq!(chat.submit(&["Ann Lee"], 2).unwrap().to, to);
+        chat.set_own_name("Ann Lee");
+        chat.click_name("Ann");
+        chat.type_line("Lee is coming");
+        let sent = chat.submit(&["Ann"], 3).unwrap();
+        assert_eq!(sent.to, ChatDestination::Player("Ann".into()));
+        assert_eq!(sent.text, "Lee is coming");
+    }
+
+    #[test]
+    fn a_clicked_player_stays_the_recipient_when_names_overlap() {
+        let mut chat = ChatBox::new();
+        let names = ["Ann", "Ann Lee"];
+        chat.click_name("Ann");
+        chat.type_line("Lee is coming");
+        assert_eq!(chat.destination(&names), ChatDestination::Player("Ann".into()));
+        let sent = chat.submit(&names, 1).unwrap();
+        assert_eq!(sent.to, ChatDestination::Player("Ann".into()));
+        assert_eq!(sent.text, "Lee is coming");
+        chat.click_name("Ann Lee");
+        chat.set_draft("/w Ann Lee hello");
+        assert_eq!(
+            chat.submit(&["Ann"], 2),
+            Err(ChatBoxError::UnknownPlayer("Ann Lee".into()))
+        );
+        chat.set_draft("/w Ann hello");
+        assert_eq!(chat.submit(&names, 3).unwrap().to, ChatDestination::Player("Ann".into()));
     }
 
     #[test]
@@ -2098,10 +2178,6 @@ mod tests {
             chat.set_draft(draft);
             assert_eq!(chat.submit(&PLAYERS, 0), Err(error), "{draft}");
         }
-        chat.set_modes(true, true);
-        chat.set_draft("/mute Zed");
-        chat.submit(&PLAYERS, 0).unwrap();
-        assert!(chat.is_muted("zed"), "online, anyone can page");
     }
 
     #[test]
