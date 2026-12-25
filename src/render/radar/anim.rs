@@ -220,10 +220,19 @@ impl RadarPresentation {
             self.size = [width, height];
             self.paints
                 .extend([RadarPaint::Clear, frame, RadarPaint::Show]);
-        } else {
+            self.needs_show = true;
+        } else if self.housing_moving() || self.movie.is_some() {
             self.paints.push(frame);
+            self.needs_show = true;
+        } else {
+            // A housing at rest shows its new art at once: a paused replay
+            // draws no composite. The closed one's holes would show the art
+            // it replaces.
+            if self.animation.phase == RadarAnimPhase::Offline {
+                self.paints.push(RadarPaint::Clear);
+            }
+            self.paints.extend([frame, RadarPaint::Show]);
         }
-        self.needs_show = true;
         true
     }
     pub fn set_has_radar(&mut self, has_radar: bool) -> Option<RadarAvailabilityCue> {
@@ -278,8 +287,9 @@ impl RadarPresentation {
             // Frame 0's holes would show the last map.
             self.paints.push(RadarPaint::Clear);
         }
-        self.paints.push(RadarPaint::Frame(self.animation.frame));
-        self.needs_show = true;
+        self.paints
+            .extend([RadarPaint::Frame(self.animation.frame), RadarPaint::Show]);
+        self.needs_show = false;
     }
     /// What a save keeps of this radar (`restore_saved`). Stage 0 never
     /// outlasts the service pass that admits its clip.
@@ -1004,8 +1014,27 @@ mod tests {
         assert!(!radar.movie_pause_latch);
         assert_eq!(radar.animation.phase, RadarAnimPhase::Closing);
     }
+    /// What the paints put on the shown surface, bottom first, of the housing
+    /// frames only; `None` before the first show.
+    fn shown_frames(paints: &[RadarPaint]) -> Option<Vec<usize>> {
+        let last = paints.iter().rposition(|p| matches!(p, RadarPaint::Show))?;
+        let clear = paints[..last]
+            .iter()
+            .rposition(|p| matches!(p, RadarPaint::Clear))?;
+        Some(
+            paints[clear..last]
+                .iter()
+                .filter_map(|p| match p {
+                    RadarPaint::Frame(frame) => Some(*frame),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+    /// A paused replay draws no composite (`draw` is never called), so what a
+    /// view change settles on is shown by its own paints.
     #[test]
-    fn a_settled_radar_owes_no_further_draw() {
+    fn a_settled_radar_is_shown_without_a_composite() {
         let mut radar = RadarPresentation::new(&housing(), 2, 1).unwrap();
         for (available, phase, frame) in [
             (true, RadarAnimPhase::Online, 32),
@@ -1014,14 +1043,39 @@ mod tests {
         ] {
             radar.settle_availability(available);
             assert_eq!((radar.animation.phase, radar.animation.frame), (phase, frame));
-            assert!(radar.advance_draw(0), "shown at once");
-            assert!(!radar.advance_draw(10_000));
+            let shown = shown_frames(&radar.paints).unwrap();
+            assert_eq!(shown.last(), Some(&frame), "shown at once");
+            assert!(!radar.advance_draw(10_000), "and owes no draw");
         }
         // It also ends a movement that a paused replay left under way.
         let _ = radar.set_has_radar(false);
         assert!(radar.housing_moving());
         radar.settle_availability(false);
         assert_eq!(radar.animation.phase, RadarAnimPhase::Offline);
+    }
+    /// The next player's side brings its own housing: closed, it replaces the
+    /// last side's emblem without a composite.
+    #[test]
+    fn a_resting_housing_shows_replaced_art_at_once() {
+        let mut radar = RadarPresentation::new(&housing(), 2, 1).unwrap();
+        for (available, frame) in [(false, 0), (true, 32)] {
+            radar.settle_availability(available);
+            radar.paints.clear();
+            assert!(radar.replace_frames(&housing(), 2, 1));
+            assert!(matches!(radar.paints.last(), Some(RadarPaint::Show)));
+            assert_eq!(
+                matches!(radar.paints.first(), Some(RadarPaint::Clear)),
+                !available
+            );
+            assert!(radar.paints.iter().any(|p| matches!(p, RadarPaint::Frame(f) if *f == frame)));
+        }
+        let _ = radar.set_has_radar(false);
+        radar.paints.clear();
+        assert!(radar.replace_frames(&housing(), 2, 1));
+        assert!(
+            !radar.paints.iter().any(|p| matches!(p, RadarPaint::Show)),
+            "a moving housing waits for its own draw"
+        );
     }
     /// After `5BF450` empties the queue mid-announcement, the radar waits for
     /// the announcement, takes one pass to reach stage 2, then winds down
