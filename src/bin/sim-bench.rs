@@ -1823,6 +1823,9 @@ fn verify_replay_seeks(args: &Args, input: &std::path::Path) -> anyhow::Result<(
     );
     for (n, hash) in linear.into_iter().enumerate() {
         let boundary = ((n + 1) * interval).min(len);
+        // The last ten seconds as a short jump, made on the shown world.
+        let short = (interval / 6).min(boundary - 1);
+        seek(&mut player, &mut runtime, boundary - 1 - short)?;
         seek(&mut player, &mut runtime, boundary - 1)?;
         player.advance(&mut runtime, &mut FrameEffects::empty())?;
         anyhow::ensure!(
