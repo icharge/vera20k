@@ -694,8 +694,8 @@ fn engine_per_client_reads_have_pinned_callers() {
                 ("sim/scenario_bootstrap/launch_houses.rs", 2),
                 // Local identity owner, legacy restoration, accessor, and
                 // observer-view presentation helpers (`is_observer_view`,
-                // `active_player_view_house`).
-                ("sim/scenario_session.rs", 6),
+                // `active_player_view_house`), and `command_house`.
+                ("sim/scenario_session.rs", 8),
                 // Cheat input reads the local player only in offline skirmish.
                 ("sim/skirmish_cheats.rs", 1),
                 ("sim/snapshot/simulation_restore.rs", 2),
@@ -723,13 +723,14 @@ fn engine_per_client_reads_have_pinned_callers() {
                 // presentation-only IsVeins palette key selection.
                 ("sim/world/atlas_world.rs", 2),
                 ("sim/world/camera_home.rs", 2),
-                ("sim/world/command_schedule.rs", 2),
                 ("sim/world/fog_objects.rs", 1),
                 ("sim/world/gap_generator.rs", 1),
-                ("sim/world/house_defeat.rs", 8),
+                ("sim/world/house_defeat.rs", 6),
                 ("sim/world/house_sight.rs", 3),
                 ("sim/world/jumpjet_cruise.rs", 1),
-                ("sim/world/lifecycle/discovery.rs", 5),
+                // Following a player moves this process's view only
+                // (`follow_house`, `follow_replay_house`).
+                ("sim/world/lifecycle/discovery.rs", 9),
                 ("sim/world/lifecycle/limbo.rs", 1),
                 ("sim/world/lifecycle/reveal.rs", 1),
                 ("sim/world/object_sight.rs", 4),
@@ -744,7 +745,7 @@ fn engine_per_client_reads_have_pinned_callers() {
                 ("sim/world/techno_ai/common_body.rs", 1),
                 ("sim/world/techno_ai/mission_handlers.rs", 1),
                 ("sim/world/techno_ai_cloak.rs", 3),
-                ("sim/world/world_commands.rs", 2),
+                ("sim/world/world_commands.rs", 1),
                 // Includes the Ares Guard key's own-actor check (1005CAF0)
                 // in the input producer `area_guard_key_command`.
                 ("sim/world/world_commands/records.rs", 1),
@@ -753,6 +754,18 @@ fn engine_per_client_reads_have_pinned_callers() {
                 ("sim/world/world_spawn.rs", 1),
                 ("sim/world/world_spawn/construction.rs", 1),
                 ("sim/world/world_spawn/wall_unlimbo.rs", 1),
+            ],
+        ),
+        (
+            // The House this process commands: its current one, or in a
+            // replay the recording player's whomever the viewer follows. It
+            // tells whose sender, EXIT and result were this process's own.
+            "command_house",
+            &[
+                ("sim/scenario_session.rs", 1),
+                ("sim/world/command_schedule.rs", 2),
+                ("sim/world/house_defeat.rs", 2),
+                ("sim/world/world_commands.rs", 1),
             ],
         ),
         (
@@ -791,6 +804,8 @@ fn engine_per_client_reads_have_pinned_callers() {
                 // The third is `only_ai_play`: it asks of every House,
                 // and each peer holds the same observer list from the room.
                 ("sim/world/house_defeat.rs", 3),
+                // A replay never follows an observer's House.
+                ("sim/world/lifecycle/discovery.rs", 1),
                 // LAN AI-only observer matches keep their seated observer host
                 // eligible as network timing publisher after frame-1 defeat;
                 // every peer shares the same observer list from room launch.

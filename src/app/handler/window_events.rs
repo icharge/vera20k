@@ -858,7 +858,19 @@ impl App {
                     .runtime()
                     .and_then(|runtime| replay_key_view(&runtime.simulation, code));
                 if let Some(view) = view {
-                    Self::show_replay_view(state, view);
+                    Self::show_replay_view(
+                        &state.platform,
+                        &state.renderer,
+                        &state.diag,
+                        &state.frontend,
+                        &mut state.match_state,
+                        &state.shell_rules,
+                        &state.process_assets,
+                        &state.strings,
+                        &mut state.audio,
+                        &state.settings,
+                        view,
+                    );
                     return;
                 }
                 use crate::app::match_diagnostics::ReplayButton;
@@ -1076,45 +1088,55 @@ impl App {
 
     /// Show the replay through `view`, also while it is paused.
     fn show_replay_view(
-        state: &mut AppState,
+        platform: &crate::app::PlatformState,
+        renderer: &crate::app::renderer_state::RendererState,
+        diag: &crate::app::diagnostics::state::DiagnosticsState,
+        frontend: &crate::app::frontend::state::FrontendState,
+        match_state: &mut crate::app::match_runtime::state::MatchState,
+        shell_rules: &crate::app::shell_rules::ShellRules,
+        process_assets: &crate::app::process_assets::ProcessAssets,
+        strings: &crate::app::strings::Strings,
+        audio: &mut crate::app::audio_runtime::AppAudioRuntime,
+        settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
         view: crate::app::match_runtime::watching::WatchView,
     ) {
-        let rules_source = state.frontend.chrome.rules_source();
+        let rules_source = frontend.chrome.rules_source();
         crate::app::input_driver::show_replay_view(
-            &state.platform,
-            &mut state.match_state,
+            platform,
+            match_state,
             rules_source,
-            &state.shell_rules,
-            &mut state.audio.sfx_player,
+            shell_rules,
+            &mut audio.sfx_player,
             view,
         );
-        let frontend_view = state
-            .frontend
-            .presentation_view(state.match_state.session_mode());
+        let frontend_view = frontend.presentation_view(match_state.session_mode());
         crate::app::presentation::sidebar_render::refresh_sidebar_projection(
-            &state.platform,
-            &state.renderer,
-            &state.diag,
+            platform,
+            renderer,
+            diag,
             frontend_view,
-            &mut state.match_state.presentation_mut(),
+            &mut match_state.presentation_mut(),
             rules_source,
-            &state.shell_rules,
-            &state.process_assets,
-            &state.strings,
-            &mut state.audio,
-            &state.settings,
+            shell_rules,
+            process_assets,
+            strings,
+            audio,
+            settings,
         );
     }
 
     /// The view a left press asks for: a player's from their card on the
     /// observer's sidebar, the observer's from the followed player's plate.
     fn replay_view_under_cursor(
-        state: &AppState,
+        platform: &crate::app::PlatformState,
+        renderer: &crate::app::renderer_state::RendererState,
+        screen: &GameScreen,
+        game: &crate::app::match_runtime::state::MatchState,
+        settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
     ) -> Option<crate::app::match_runtime::watching::WatchView> {
         use crate::app::match_runtime::watching::{WatchView, replay_card_view};
-        let game = &state.match_state;
         if !game.match_diagnostics.is_replay_playback()
-            || *state.frontend.chrome.screen() != GameScreen::InGame
+            || *screen != GameScreen::InGame
         {
             return None;
         }
@@ -1123,13 +1145,13 @@ impl App {
         if !sim.session().replay_observer() {
             let bar = crate::app::match_diagnostics::ReplayBar::new(
                 crate::app::input::camera::tactical_viewport_px(
-                    &state.platform,
-                    &state.renderer,
-                    state.frontend.chrome.screen(),
+                    platform,
+                    renderer,
+                    screen,
                     spec,
-                    &state.settings,
+                    settings,
                 ),
-                state.renderer.bit_font.cell_height() as i32,
+                renderer.bit_font.cell_height() as i32,
             )?;
             return (game.match_diagnostics.replay_time().is_some()
                 && sim.session().replay_viewer()
@@ -1137,10 +1159,10 @@ impl App {
             .then_some(WatchView::ReplayObserver);
         }
         let (x, y) = crate::app::presentation::sidebar_surface::sidebar_frame(
-            &state.platform,
-            &state.settings,
-            &state.renderer,
-            state.frontend.chrome.screen(),
+            platform,
+            settings,
+            renderer,
+            screen,
             spec,
         )
         .point_to_layout(game.input.cursor_x(), game.input.cursor_y());
@@ -1176,9 +1198,27 @@ impl App {
         if button == MouseButton::Left
             && pressed
             && !crate::app::ui_modules::holds_pointer(&state.match_state.ui_modules)
-            && let Some(view) = Self::replay_view_under_cursor(state)
+            && let Some(view) = Self::replay_view_under_cursor(
+                &state.platform,
+                &state.renderer,
+                state.frontend.chrome.screen(),
+                &state.match_state,
+                &state.settings,
+            )
         {
-            Self::show_replay_view(state, view);
+            Self::show_replay_view(
+                        &state.platform,
+                        &state.renderer,
+                        &state.diag,
+                        &state.frontend,
+                        &mut state.match_state,
+                        &state.shell_rules,
+                        &state.process_assets,
+                        &state.strings,
+                        &mut state.audio,
+                        &state.settings,
+                        view,
+                    );
             return;
         }
         if observer_mouse && pressed {
