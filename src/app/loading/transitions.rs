@@ -652,7 +652,7 @@ fn dropship_opening_house(
         return None;
     }
     let session = sim.session();
-    if session.is_watching() || session.replay_observer() {
+    if session.is_watching() || session.replay_viewer() {
         return None;
     }
     let house = if session.execution_topology().is_lockstep() {

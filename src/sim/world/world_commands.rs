@@ -1989,7 +1989,7 @@ impl Simulation {
                         (Some(local), Some(sender)) => local == sender,
                         _ => self
                             .session
-                            .current_house()
+                            .command_house()
                             .is_none_or(|local| local == owner),
                     };
                 if local {

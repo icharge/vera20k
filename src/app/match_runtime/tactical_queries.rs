@@ -311,6 +311,17 @@ pub fn shows_observer_sidebar(sim: &Simulation, local: InternedId) -> bool {
     session.is_observer_house(local) || session.watcher_observes() || session.replay_observer()
 }
 
+/// The Houses that play the match, in House order.
+pub fn participants(sim: &Simulation) -> impl Iterator<Item = InternedId> + '_ {
+    sim.houses().order().iter().copied().filter(|&id| {
+        !sim.session().is_observer_house(id)
+            && sim
+                .houses()
+                .get(&id)
+                .is_some_and(|house| !house.multiplay_passive())
+    })
+}
+
 /// The observer strip lists participating Houses in House order. Live LAN
 /// and online matches list up to eight human players (`SidebarClass::Init`
 /// at `0x006A5310`, with the list at `0x006A55B7..`). Replay playback lists
@@ -342,14 +353,10 @@ pub fn observer_houses(sim: &Simulation, local: InternedId) -> Option<Vec<Observ
         OBSERVER_HOUSES
     };
     Some(
-        sim.houses()
-            .order()
-            .iter()
-            .filter_map(|&id| {
+        participants(sim)
+            .filter_map(|id| {
                 let house = sim.houses().get(&id)?;
-                ((roster || house.is_human())
-                    && !house.multiplay_passive()
-                    && !session.is_observer_house(id))
+                (roster || house.is_human())
                     .then(|| ObserverHouse {
                         house: id,
                         kills: house.stats().kills() as i32,

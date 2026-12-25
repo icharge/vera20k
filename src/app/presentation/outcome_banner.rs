@@ -193,6 +193,7 @@ pub fn visible_verdict(match_state: PresentationMatch<'_>) -> Option<HouseOutcom
             .presentation()
             .is_some_and(|presentation| {
                 presentation.simulation.session().is_observer_view()
+                    || presentation.simulation.session().replay_viewer()
                     || crate::app::match_runtime::scenario_exit::watching_only_ai(
                         &presentation.simulation,
                     )

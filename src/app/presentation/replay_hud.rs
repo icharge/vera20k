@@ -10,12 +10,20 @@ use vera20k_gui::Rect;
 const LIGHT: [u8; 3] = [236, 234, 207];
 const ACCENT: [u8; 3] = [244, 197, 74];
 
+/// The player whose view the replay shows, and the observer view's name.
+pub(super) struct Following<'a> {
+    pub(super) name: &'a str,
+    pub(super) rgb: [u8; 3],
+    pub(super) observer: &'a str,
+}
+
 pub(super) fn draw(
     bar: ReplayBar,
     time: ReplayTime,
     font: &BitFont,
     offset: [f32; 2],
     names: &[(&str, [u8; 3])],
+    following: Option<Following<'_>>,
     panels: &mut Vec<SpriteInstance>,
     glyphs: &mut Vec<SpriteInstance>,
 ) {
@@ -41,6 +49,22 @@ pub(super) fn draw(
     let handle = bar.x_at(time.shown, time.total);
     panel(x, y, bar.width, bar.height, [12, 19, 23], 0.000219);
     panel(x, y, bar.width, 1, [126, 142, 145], 0.000218);
+    let (plate_x, plate_y, plate_width, plate_height) = bar.observer_plate();
+    let observer_width = following
+        .as_ref()
+        .map_or(0, |shown| font.text_width(shown.observer) as i32 + 14);
+    let observer_x = plate_x + plate_width - observer_width - 4;
+    if following.is_some() {
+        panel(plate_x, plate_y, plate_width, plate_height, [12, 19, 23], 0.000219);
+        panel(
+            observer_x,
+            plate_y + 3,
+            observer_width,
+            plate_height - 6,
+            [47, 61, 66],
+            0.000218,
+        );
+    }
     let mut row_end = x;
     for (left, width, button) in bar.buttons() {
         let color = if button == ReplayButton::Speed(time.speed) {
@@ -79,7 +103,7 @@ pub(super) fn draw(
     }
     let width = |s: &str| font.text_width(s) as i32;
     let row = y + 4 + (height - font.cell_height() as i32) / 2;
-    let mut text = |s: &str, left: i32, color| {
+    let mut text_at = |s: &str, left: i32, row: i32, color| {
         hud.text(
             Rect::new(left, row, width(s), font.cell_height() as i32),
             s,
@@ -88,6 +112,15 @@ pub(super) fn draw(
             Some((0.000214, 0)),
         );
     };
+    if let Some(shown) = following {
+        let row = plate_y + (plate_height - font.cell_height() as i32) / 2;
+        // A long name gives way to the button beside it.
+        let mut name = shown.name.to_owned();
+        while width(&name) > observer_x - plate_x - 18 && name.pop().is_some() {}
+        text_at(&name, plate_x + 9, row, shown.rgb);
+        text_at(shown.observer, observer_x + 7, row, LIGHT);
+    }
+    let mut text = |s: &str, left: i32, color| text_at(s, left, row, color);
     for (left, w, button) in bar.buttons() {
         let label = match button {
             ReplayButton::Back => "-60s".to_owned(),

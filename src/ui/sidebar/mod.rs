@@ -31,6 +31,7 @@ pub use sidebar_view::append_added_grids;
 ))]
 pub use sidebar_view::strip_items;
 pub use sidebar_view::apply_observer_strip;
+pub use sidebar_view::observer_card_at;
 pub use sidebar_view::build_sidebar_view_with_spec;
 pub use sidebar_view::{CameoFactoryStatus, ObjectCameoDrawInputs, draw_object_cameo};
 

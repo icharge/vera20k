@@ -180,7 +180,19 @@ pub fn follow_house(
     if current == Some(owner) {
         return true;
     }
-    for (house, controlled) in [(current, false), (Some(owner), true)] {
+    move_view(entities, session, houses, owner, view);
+    true
+}
+
+/// Make `owner`, whose discovery bit is `view`, this process's current House.
+fn move_view(
+    entities: &mut EntityStore,
+    session: &mut ScenarioSession,
+    houses: &mut Houses,
+    owner: InternedId,
+    view: u32,
+) {
+    for (house, controlled) in [(session.current_house(), false), (Some(owner), true)] {
         if let Some(house) = house.and_then(|house| houses.get_mut(&house)) {
             house.assign_player_control(controlled);
         }
@@ -190,7 +202,62 @@ pub fn follow_house(
         let owned = entity.owner() == owner;
         entity.seldom.discovery.follow_view(owned, view);
     }
-    true
+}
+
+impl Simulation {
+    /// Show a replay through `owner`'s eyes. A LAN or online recording can
+    /// show every human player, as its peers' worlds agree whoever looks. An
+    /// offline recording's current House is part of its shared state, so it
+    /// shows only the player who recorded it.
+    pub fn follow_replay_house(&mut self, owner: InternedId) -> bool {
+        if !self.can_follow_replay_house(owner) {
+            return false;
+        }
+        if self.session.current_house() != Some(owner)
+            && let Some(view) = network_discovery_view_bit(&self.session, &self.houses, owner)
+        {
+            move_view(
+                &mut self.substrate.entities,
+                &mut self.session,
+                &mut self.houses,
+                owner,
+                view,
+            );
+        }
+        self.session.leave_replay_observer_view();
+        true
+    }
+
+    pub fn can_follow_replay_house(&self, owner: InternedId) -> bool {
+        self.session.replay_viewer()
+            && !self.session.is_observer_house(owner)
+            && self.houses.get(&owner).is_some_and(|house| house.is_human())
+            && (self.session.current_house() == Some(owner)
+                || network_discovery_view_bit(&self.session, &self.houses, owner).is_some())
+    }
+
+    /// Give a world restored by a replay jump the view of the world it
+    /// replaces. The restored objects and Houses can hold any view the
+    /// recording was cached under, so an equal current House proves nothing.
+    pub fn adopt_replay_view(&mut self, shown: &ScenarioSession) {
+        self.session.show_replay_view(shown);
+        let Some(owner) = shown.current_house().filter(|_| shown.replay_viewer()) else {
+            return;
+        };
+        let Some(view) = network_discovery_view_bit(&self.session, &self.houses, owner) else {
+            return;
+        };
+        for house in self.houses.values_mut() {
+            house.assign_player_control(false);
+        }
+        move_view(
+            &mut self.substrate.entities,
+            &mut self.session,
+            &mut self.houses,
+            owner,
+            view,
+        );
+    }
 }
 
 impl Simulation {

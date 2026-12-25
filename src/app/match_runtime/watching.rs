@@ -63,6 +63,7 @@ pub enum WatchView {
     /// The observer's sidebar, with the last player's sounds
     /// (`Simulation::observe`).
     Observer,
+    /// A replay's whole map with the observer's sidebar.
     ReplayObserver,
 }
 
@@ -140,6 +141,35 @@ pub fn key_parts(
             switched: None,
         },
     }
+}
+
+/// The view a replay viewer's key asks for: Tab the next one ([`next_view`]),
+/// 0 the observer's, 1 to 8 that player's in the order of the observer's
+/// sidebar. `None` for any other key and for a player the recording cannot
+/// follow (`Simulation::can_follow_replay_house`).
+pub fn replay_key_view(sim: &Simulation, code: KeyCode) -> Option<WatchView> {
+    let player = match code {
+        KeyCode::Tab => return next_view(sim),
+        KeyCode::Digit0 | KeyCode::Numpad0 => return Some(WatchView::ReplayObserver),
+        KeyCode::Digit1 | KeyCode::Numpad1 => 0,
+        KeyCode::Digit2 | KeyCode::Numpad2 => 1,
+        KeyCode::Digit3 | KeyCode::Numpad3 => 2,
+        KeyCode::Digit4 | KeyCode::Numpad4 => 3,
+        KeyCode::Digit5 | KeyCode::Numpad5 => 4,
+        KeyCode::Digit6 | KeyCode::Numpad6 => 5,
+        KeyCode::Digit7 | KeyCode::Numpad7 => 6,
+        KeyCode::Digit8 | KeyCode::Numpad8 => 7,
+        _ => return None,
+    };
+    replay_card_view(sim, player)
+}
+
+/// The view of the player on the observer sidebar's card `index`.
+pub fn replay_card_view(sim: &Simulation, index: usize) -> Option<WatchView> {
+    crate::app::match_runtime::tactical_queries::participants(sim)
+        .nth(index)
+        .filter(|&owner| sim.can_follow_replay_house(owner))
+        .map(WatchView::Player)
 }
 
 /// A watcher's mouse button edge on narrow input state + caller hit tests.
@@ -221,8 +251,18 @@ fn next_view(sim: &Simulation) -> Option<WatchView> {
         .map(|house| house.name())
         .collect();
     let session = sim.session();
+    let replay = session.replay_viewer();
+    let players: Vec<InternedId> = players
+        .into_iter()
+        .filter(|&owner| !replay || sim.can_follow_replay_house(owner))
+        .collect();
+    let observer = if replay {
+        WatchView::ReplayObserver
+    } else {
+        WatchView::Observer
+    };
     let first = players.first().map(|&owner| WatchView::Player(owner));
-    if session.watcher_observes() {
+    if session.watcher_observes() || session.replay_observer() {
         return first;
     }
     let current = session.current_house();
@@ -230,14 +270,17 @@ fn next_view(sim: &Simulation) -> Option<WatchView> {
         match players.iter().position(|owner| Some(*owner) == current) {
             Some(at) => players
                 .get(at + 1)
-                .map_or(WatchView::Observer, |&owner| WatchView::Player(owner)),
-            None => first.unwrap_or(WatchView::Observer),
+                .map_or(observer, |&owner| WatchView::Player(owner)),
+            None => first.unwrap_or(observer),
         },
     )
 }
 
 fn show(sim: &mut Simulation, view: WatchView) -> bool {
     match view {
+        WatchView::Player(owner) if sim.session().replay_viewer() => {
+            sim.follow_replay_house(owner)
+        }
         WatchView::Player(owner) => sim.follow_house(owner),
         WatchView::Observer => sim.observe(),
         WatchView::ReplayObserver => {
@@ -331,6 +374,47 @@ mod tests {
         assert_eq!(tab(&mut sim), WatchView::Player(ann));
         assert!(!sim.session().watcher_observes());
         assert_eq!(sim.session().current_house(), Some(ann));
+    }
+
+    /// A replay's keys: Tab goes through the players and back to the whole
+    /// map, 0 goes there at once, and 1 to 8 pick a card of the sidebar.
+    #[test]
+    fn replay_keys_pick_each_view() {
+        let mut sim = Simulation::with_seed(5);
+        let [ann, ai, bob] = [("Ann", true), ("AI", false), ("Bob", true)].map(|(name, human)| {
+            let id = sim.intern(name);
+            sim.houses_mut_for_test()
+                .register(HouseState::new(id, 0, None, human, 0, 10));
+            id
+        });
+        let session = sim.session_mut_for_test();
+        session.set_game_mode(ScenarioGameMode::Lan);
+        session.set_current_house_for_test(Some(ann));
+        assert!(show(&mut sim, WatchView::ReplayObserver));
+        let cards: Vec<_> = observer_houses(&sim, ann)
+            .unwrap()
+            .iter()
+            .map(|house| house.house)
+            .collect();
+        assert_eq!(cards, [ann, ai, bob]);
+        for expected in [
+            WatchView::Player(ann),
+            WatchView::Player(bob),
+            WatchView::ReplayObserver,
+            WatchView::Player(ann),
+        ] {
+            let view = replay_key_view(&sim, KeyCode::Tab).unwrap();
+            assert_eq!(view, expected);
+            assert!(show(&mut sim, view));
+        }
+        assert_eq!(observer_houses(&sim, ann), None);
+        let key = |code| replay_key_view(&sim, code);
+        assert_eq!(key(KeyCode::Digit0), Some(WatchView::ReplayObserver));
+        assert_eq!(key(KeyCode::Digit1), Some(WatchView::Player(ann)));
+        assert_eq!(key(KeyCode::Digit2), None, "a computer has no view");
+        assert_eq!(key(KeyCode::Numpad3), Some(WatchView::Player(bob)));
+        assert_eq!(key(KeyCode::Digit4), None);
+        assert_eq!(key(KeyCode::Space), None);
     }
 
     /// In an AI-only watched match, Observer Mode has no human player view to

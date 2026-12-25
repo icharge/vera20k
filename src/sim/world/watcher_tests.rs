@@ -230,6 +230,71 @@ fn only_a_watchers_online_world_follows() {
     }
 }
 
+/// A replay follows any human player of a LAN or online recording and goes
+/// back to its observer view, which nothing every player shares can see.
+#[test]
+fn a_replay_follows_each_human_player_of_an_online_recording() {
+    let (mut sim, ann, bob, computer) = watched_world(ScenarioGameMode::Wol, false);
+    let shared = sim.state_hash();
+    assert!(!sim.follow_replay_house(bob), "no replay is shown");
+    sim.set_replay_observer(true);
+    assert!(!sim.follow_replay_house(computer));
+    for (owner, seen) in [(bob, true), (ann, false), (bob, true)] {
+        assert!(sim.follow_replay_house(owner));
+        assert!(!sim.session.replay_observer());
+        assert_eq!(sim.session.active_player_view_house(), Some(owner));
+        assert_eq!(sim.session.command_house(), Some(ann), "Ann recorded it");
+        let tank = sim.substrate.entities.get(1).unwrap().seldom.discovery;
+        assert_eq!(tank.discovered_by_current_house(), seen);
+        assert_eq!(sim.state_hash(), shared);
+    }
+    sim.set_replay_observer(true);
+    assert_eq!(sim.session.active_player_view_house(), None);
+    assert_eq!(sim.session.command_house(), Some(ann));
+}
+
+/// An offline recording's current House is shared state: it stays put.
+#[test]
+fn an_offline_replay_shows_only_the_recording_player() {
+    let (mut sim, ann, bob, _) =
+        watched_world(ScenarioGameMode::from_legacy_nonzero(true), false);
+    let shared = sim.state_hash();
+    sim.set_replay_observer(true);
+    assert!(!sim.follow_replay_house(bob));
+    assert!(sim.session.replay_observer());
+    assert!(sim.follow_replay_house(ann));
+    assert_eq!(sim.session.active_player_view_house(), Some(ann));
+    assert_eq!(sim.state_hash(), shared);
+}
+
+/// Whose EXIT ends the match was settled when it was recorded: Bob's is a
+/// remote one in Ann's recording, and Ann's a local one, whoever is followed.
+#[test]
+fn a_followed_player_leaves_a_replay_as_they_left_the_match() {
+    for leaver in 0..2 {
+        let play = |follow_bob: bool| {
+            let (mut sim, ann, bob, _) = players(ScenarioGameMode::Wol, false);
+            install_wol_start(&mut sim.session, 1, Default::default());
+            if follow_bob {
+                sim.set_replay_observer(true);
+                assert!(sim.follow_replay_house(bob));
+            }
+            let owner = [ann, bob][leaver];
+            sim.advance_app_frame(
+                &[CommandEnvelope::new(owner, 1, Command::ExitMatch)],
+                RuleSet::empty_for_test(),
+                33,
+                TickLane::Ordinary,
+                &mut FrameEffects::default(),
+            )
+            .unwrap();
+            (sim.quit_requested, sim.state_hash())
+        };
+        assert_eq!(play(true), play(false));
+        assert_eq!(play(true).0, leaver == 0);
+    }
+}
+
 /// A watcher stands in the followed player's seat but sends nothing: that
 /// player's OPTIONS opens nothing here, and their EXIT is another game's
 /// (`0x0064C9B1`), whose WOL tournament tail kills their House as on the

@@ -28,7 +28,7 @@ fn secondary_for(
     campaign_installed: bool,
     sim: Option<&crate::sim::world::Simulation>,
 ) -> AbortSecondary {
-    if sim.is_some_and(|sim| sim.session().is_watching() || sim.session().replay_observer()) {
+    if sim.is_some_and(|sim| sim.session().is_watching() || sim.session().replay_viewer()) {
         return AbortSecondary::Hidden;
     }
     let live_humans = sim.map_or(0, |sim| {

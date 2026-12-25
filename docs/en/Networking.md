@@ -800,6 +800,16 @@ lack standalone diagnostic startup.
 `--replay-verify` uses the recorded room rules when present. Older recordings
 use the installation’s rules and still check the recorded simulation hash.
 
+The bar under a replay plays, pauses and jumps by 60 or 10 seconds, and sets the
+speed from 0.5x to 16x; sounds stay off above 2x. Keys: Space pauses, Page Up and
+Page Down jump 60 seconds, `[` and `]` 10 seconds, Home and End go to the ends,
+comma and period step one frame, `-` and `=` change the speed. A replay opens on
+the observer's view. 1 to 8 or a click on a player's card shows that player's
+view, with their sidebar, radar and fog, Tab the next player's, and 0 the
+observer's again. A LAN or online replay can show every human player; a skirmish
+replay only the player who recorded it, because an offline world depends on
+whose view it is. Following a player changes nothing in the replayed match.
+
 An offline skirmish records what its bots and computer players do next to the
 player's commands, so its replay runs neither: a bot may change, or be gone.
 It also keeps one restorable world a minute, so playback can jump.

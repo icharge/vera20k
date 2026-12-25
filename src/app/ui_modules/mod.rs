@@ -938,7 +938,7 @@ pub fn install(
                 || sim_session.watcher_observes(),
             ctx.frontend.replays_playing
                 || match_view.match_diagnostics.is_replay_playback()
-                || sim_session.replay_observer(),
+                || sim_session.replay_viewer(),
             viewer.spectator,
         )
     };

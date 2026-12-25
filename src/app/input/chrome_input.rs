@@ -1091,7 +1091,7 @@ pub fn route_mouse_button(
     let observer_arrows_only = frontend.replays_playing
         || match_state.sim_runtime.runtime().is_some_and(|rt| {
             let session = rt.simulation.session();
-            session.is_watching() || session.replay_observer()
+            session.is_watching() || session.replay_viewer()
         });
     if !observer_arrows_only && match_state.is_input_locked() {
         return early(ChromeRoute::Consumed);
@@ -1453,7 +1453,7 @@ pub fn scroll_sidebar(
         && (frontend.replays_playing
             || match_state.sim_runtime.runtime().is_some_and(|rt| {
                 let session = rt.simulation.session();
-                session.is_watching() || session.replay_observer()
+                session.is_watching() || session.replay_viewer()
             }))
     {
         // A paused or final replay/watch frame can remain on screen without another tick.

@@ -1678,6 +1678,8 @@ fn upload_to_gpu(
         )
     {
         let mut names = Vec::new();
+        let mut followed = None;
+        let observer = state.strings.text("GUI:Observer");
         if let Some(runtime) = state.match_state.sim_runtime.presentation() {
             let sources = crate::app::match_protocol::house_ui::HouseUiSources::new(
                 state.match_state.match_presentation.house_color_map(),
@@ -1691,11 +1693,25 @@ fn upload_to_gpu(
                     names.push((name.as_str(), sources.text_rgb(sim, id)));
                 }
             }
+            if sim.session().replay_viewer()
+                && let Some(id) = sim.session().active_player_view_house()
+            {
+                let house = sim.interner().resolve(id);
+                followed = Some(replay_hud::Following {
+                    name: state
+                        .match_state
+                        .match_diagnostics
+                        .controller_label(house)
+                        .unwrap_or(house),
+                    rgb: sources.text_rgb(sim, id),
+                    observer: &observer,
+                });
+            }
         }
         replay_hud::draw(
             bar, time, &state.renderer.bit_font,
             [state.match_state.input.camera_x(), state.match_state.input.camera_y()],
-            &names, &mut message_fill, &mut message_text,
+            &names, followed, &mut message_fill, &mut message_text,
         );
     }
     let verdict =

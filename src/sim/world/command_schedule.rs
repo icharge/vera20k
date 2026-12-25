@@ -502,7 +502,8 @@ fn local_view_command_source(session: &ScenarioSession, houses: &Houses) -> Opti
     if let Some(source) = view.shared_house_source {
         return Some(source);
     }
-    view.current_house
+    session
+        .command_house()
         .and_then(|owner| {
             houses
                 .order()
@@ -1811,7 +1812,7 @@ impl Simulation {
                 let current_player = !watcher
                     && match local_source {
                         Some(local) => local == source,
-                        None => self.session.current_house() == Some(owner),
+                        None => self.session.command_house() == Some(owner),
                     };
                 Some(
                     CommandDispatchHouse::new(owner, source, true)

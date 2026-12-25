@@ -158,6 +158,18 @@ impl ReplayBar {
             && (self.top..self.top + self.height).contains(&y)
     }
 
+    /// The followed player's plate over the bar, as left, top, width and
+    /// height: a press on it goes back to the observer's view.
+    pub fn observer_plate(self) -> (i32, i32, i32, i32) {
+        let height = self.height - 18;
+        (self.left, self.top - height - 3, 240.min(self.width), height)
+    }
+
+    pub fn on_observer_plate(self, (x, y): (f32, f32)) -> bool {
+        let (left, top, width, height) = self.observer_plate();
+        (left..left + width).contains(&(x as i32)) && (top..top + height).contains(&(y as i32))
+    }
+
     /// Left edge, width and action of each button, left to right. A narrow
     /// bar keeps room for the clock: it shows one speed button instead of
     /// six, then no 10 second jumps. Their keys work at any width.

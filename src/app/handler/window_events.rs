@@ -722,7 +722,7 @@ impl App {
                     .match_state
                     .sim_runtime
                     .runtime()
-                    .is_some_and(|rt| rt.simulation.session().replay_observer()));
+                    .is_some_and(|rt| rt.simulation.session().replay_viewer()));
         let observer_mouse = watching || replay_observer;
         let modal_or_menu_open = Self::modal_or_menu_open(&state.match_state, &state.frontend);
         if replay && (modal_or_menu_open || matches!(event, WindowEvent::Focused(false))) {
@@ -851,6 +851,16 @@ impl App {
             // before observer hotkeys such as Page Up for HD art.
             let plain_key = !pressed || state.platform.modifiers.live().is_empty();
             if replay && in_game && plain_key && pressed && !event.repeat {
+                use crate::app::match_runtime::watching::replay_key_view;
+                let view = state
+                    .match_state
+                    .sim_runtime
+                    .runtime()
+                    .and_then(|runtime| replay_key_view(&runtime.simulation, code));
+                if let Some(view) = view {
+                    Self::show_replay_view(state, view);
+                    return;
+                }
                 use crate::app::match_diagnostics::ReplayButton;
                 let action = match code {
                     KeyCode::Space => Some(ReplayButton::PlayPause),
@@ -1064,6 +1074,83 @@ impl App {
         taken
     }
 
+    /// Show the replay through `view`, also while it is paused.
+    fn show_replay_view(
+        state: &mut AppState,
+        view: crate::app::match_runtime::watching::WatchView,
+    ) {
+        let rules_source = state.frontend.chrome.rules_source();
+        crate::app::input_driver::show_replay_view(
+            &state.platform,
+            &mut state.match_state,
+            rules_source,
+            &state.shell_rules,
+            &mut state.audio.sfx_player,
+            view,
+        );
+        let frontend_view = state
+            .frontend
+            .presentation_view(state.match_state.session_mode());
+        crate::app::presentation::sidebar_render::refresh_sidebar_projection(
+            &state.platform,
+            &state.renderer,
+            &state.diag,
+            frontend_view,
+            &mut state.match_state.presentation_mut(),
+            rules_source,
+            &state.shell_rules,
+            &state.process_assets,
+            &state.strings,
+            &mut state.audio,
+            &state.settings,
+        );
+    }
+
+    /// The view a left press asks for: a player's from their card on the
+    /// observer's sidebar, the observer's from the followed player's plate.
+    fn replay_view_under_cursor(
+        state: &AppState,
+    ) -> Option<crate::app::match_runtime::watching::WatchView> {
+        use crate::app::match_runtime::watching::{WatchView, replay_card_view};
+        let game = &state.match_state;
+        if !game.match_diagnostics.is_replay_playback()
+            || *state.frontend.chrome.screen() != GameScreen::InGame
+        {
+            return None;
+        }
+        let sim = &game.sim_runtime.runtime()?.simulation;
+        let spec = game.match_presentation.sidebar_layout_spec();
+        if !sim.session().replay_observer() {
+            let bar = crate::app::match_diagnostics::ReplayBar::new(
+                crate::app::input::camera::tactical_viewport_px(
+                    &state.platform,
+                    &state.renderer,
+                    state.frontend.chrome.screen(),
+                    spec,
+                    &state.settings,
+                ),
+                state.renderer.bit_font.cell_height() as i32,
+            )?;
+            return (game.match_diagnostics.replay_time().is_some()
+                && sim.session().replay_viewer()
+                && bar.on_observer_plate(game.input.cursor_position()))
+            .then_some(WatchView::ReplayObserver);
+        }
+        let (x, y) = crate::app::presentation::sidebar_surface::sidebar_frame(
+            &state.platform,
+            &state.settings,
+            &state.renderer,
+            state.frontend.chrome.screen(),
+            spec,
+        )
+        .point_to_layout(game.input.cursor_x(), game.input.cursor_y());
+        let view = crate::app::presentation::sidebar_render::current_sidebar_view(
+            &game.match_presentation,
+        )?;
+        let card = crate::ui::sidebar::observer_card_at(view, &spec, x, y)?;
+        replay_card_view(sim, card)
+    }
+
     fn window_event_replay_mouse(
         state: &mut AppState,
         button: MouseButton,
@@ -1084,6 +1171,14 @@ impl App {
                 Some(pressed),
             )
         {
+            return;
+        }
+        if button == MouseButton::Left
+            && pressed
+            && !crate::app::ui_modules::holds_pointer(&state.match_state.ui_modules)
+            && let Some(view) = Self::replay_view_under_cursor(state)
+        {
+            Self::show_replay_view(state, view);
             return;
         }
         if observer_mouse && pressed {

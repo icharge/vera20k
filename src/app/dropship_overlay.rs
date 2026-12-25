@@ -144,7 +144,7 @@ fn watches(sim: &Simulation, replaying: bool) -> bool {
     let session = sim.session();
     replaying
         || session.is_watching()
-        || session.replay_observer()
+        || session.replay_viewer()
         || sim
             .control_projection()
             .local_command_house()

@@ -1039,6 +1039,12 @@ pub struct LocalViewIdentity {
     /// Full-map presentation of a replay opened by the game shell.
     #[serde(skip)]
     replay_observer: bool,
+    /// The game shows a recording, whose own player [`Self::recorded_house`]
+    /// keeps while the viewer looks through another's eyes.
+    #[serde(skip)]
+    replay_viewer: bool,
+    #[serde(skip)]
+    recorded_house: Option<InternedId>,
 }
 
 impl ScenarioSession {
@@ -1554,6 +1560,10 @@ impl ScenarioSession {
         self.view = reconstructed.map_or_else(LocalViewIdentity::default, |session| session.view);
         self
     }
+
+    pub(crate) fn show_replay_view(&mut self, shown: &Self) {
+        self.view = shown.view;
+    }
     pub const fn game_mode_nonzero(&self) -> bool {
         self.game_mode.is_nonzero()
     }
@@ -1877,7 +1887,28 @@ impl ScenarioSession {
             .filter(|&house| !self.is_observer_house(house))
     }
 
+    /// Whether this world plays a recording for a viewer, in the observer
+    /// view or through a player's eyes.
+    pub fn replay_viewer(&self) -> bool {
+        self.view.replay_viewer
+    }
+
+    /// The House this process commands. In a replay it stays the recording
+    /// player's whomever the viewer follows: that player's commands, exit and
+    /// result were local when the match was recorded, and nobody else's.
+    pub fn command_house(&self) -> Option<InternedId> {
+        if self.view.replay_viewer {
+            self.view.recorded_house
+        } else {
+            self.view.current_house
+        }
+    }
+
     pub(crate) fn enter_replay_observer_view(&mut self) {
+        if !self.view.replay_viewer {
+            self.view.replay_viewer = true;
+            self.view.recorded_house = self.view.current_house;
+        }
         self.view.replay_observer = true;
     }
 

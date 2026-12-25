@@ -596,7 +596,7 @@ fn admit_house_outcome(
     kind: crate::sim::house_state::HouseOutcomeKind,
 ) {
     use crate::sim::house_state::HouseOutcomeKind;
-    let viewed_house = session.current_house();
+    let viewed_house = session.command_house();
     if session.watcher() {
         // Elimination can end the watch when another House's victory
         // timer matures. Use the shared verdict, including the
@@ -657,7 +657,7 @@ fn outcomes_follow_player_control(session: &ScenarioSession) -> bool {
 /// app route or restart its local Vox timer. Offline routing is unchanged.
 fn handles_house_outcome_locally(session: &ScenarioSession, owner: InternedId) -> bool {
     !session.watcher()
-        && (!session.execution_topology().is_lockstep() || session.current_house() == Some(owner))
+        && (!session.execution_topology().is_lockstep() || session.command_house() == Some(owner))
 }
 
 /// MPlayer_Defeated4FC680/4FC6AC and TAction6DDD77/6DEA37 target

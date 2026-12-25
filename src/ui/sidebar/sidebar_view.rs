@@ -577,6 +577,23 @@ pub fn apply_observer_strip(
     view.scroll_up_button.frame_index = gadget_state.scroll_up_frame(disabled);
 }
 
+/// The observer strip's House under layout point `(x, y)`, counted from the
+/// first of the list rather than the first shown.
+pub fn observer_card_at(
+    view: &SidebarView,
+    layout_spec: &SidebarChromeLayoutSpec,
+    x: f32,
+    y: f32,
+) -> Option<usize> {
+    let width = layout_spec.columns() as f32 * layout_spec.cameo_column_pitch;
+    let height = 2.0 * layout_spec.cameo_row_height;
+    let shown = view.observer.as_ref()?.iter().position(|house| {
+        let [left, top] = house.origin;
+        (left..left + width).contains(&x) && (top..top + height).contains(&y)
+    })?;
+    Some(view.scroll_rows + shown)
+}
+
 /// The cameos of one grid: `entries` in rows of `columns`, the first at
 /// `origin`, each `cameo_column_pitch` and `cameo_row_height` on.
 fn grid_items<'a>(

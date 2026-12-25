@@ -3270,12 +3270,31 @@ pub(crate) fn begin_watching_on_observers_view(
     );
 }
 
+/// A replay always opens in the observer's view.
 pub(crate) fn begin_replay_observer_view(
     platform: &crate::app::PlatformState,
     match_state: &mut crate::app::match_runtime::state::MatchState,
     rules_source: crate::app::shell_rules::RulesSource,
     shell_rules: &crate::app::shell_rules::ShellRules,
     sfx_player: &mut Option<crate::audio::sfx::SfxPlayer>,
+) {
+    show_replay_view(
+        platform,
+        match_state,
+        rules_source,
+        shell_rules,
+        sfx_player,
+        crate::app::match_runtime::watching::WatchView::ReplayObserver,
+    );
+}
+
+pub(crate) fn show_replay_view(
+    platform: &crate::app::PlatformState,
+    match_state: &mut crate::app::match_runtime::state::MatchState,
+    rules_source: crate::app::shell_rules::RulesSource,
+    shell_rules: &crate::app::shell_rules::ShellRules,
+    sfx_player: &mut Option<crate::audio::sfx::SfxPlayer>,
+    view: crate::app::match_runtime::watching::WatchView,
 ) {
     let live_present = match_state.live_network.is_some();
     if let Some(switched) = crate::app::match_runtime::watching::switch_view_parts(
@@ -3284,7 +3303,7 @@ pub(crate) fn begin_replay_observer_view(
         live_present,
         rules_source,
         shell_rules,
-        crate::app::match_runtime::watching::WatchView::ReplayObserver,
+        view,
     ) {
         apply_watch_view_switched(platform, match_state, sfx_player, switched);
     }

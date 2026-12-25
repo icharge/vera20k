@@ -361,6 +361,7 @@ impl SimRuntime {
                 );
             }
         }
+        restored.adopt_replay_view(&fresh.session);
         ensure!(
             restored.state_hash() == hash,
             "checkpoint hash differs: expected {hash:#018x}, restored {:#018x}",
@@ -465,6 +466,46 @@ mod tests {
             viewer.simulation.set_replay_observer(observer);
             let restored = viewer.restore_replay_point(&point).unwrap();
             assert_eq!(restored.simulation.session().replay_observer(), observer);
+        }
+    }
+
+    #[test]
+    fn a_jump_keeps_the_followed_player_of_an_online_recording() {
+        use crate::map::resolved_terrain::{test_flat_cell, test_grid};
+
+        let mut sim = Simulation::with_seed(197);
+        let [ann, bob] = ["Ann", "Bob"].map(|name| {
+            let id = sim.intern(name);
+            sim.houses
+                .register(HouseState::new(id, 0, Some(id), true, 1000, 10));
+            id
+        });
+        sim.session
+            .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::Lan);
+        sim.session.install_network_timing(10);
+        sim.session.set_current_house_for_test(Some(ann));
+        sim.session.publish_started();
+        sim.play_computer_inputs().unwrap();
+        sim.install_resolved_terrain_for_new_map(test_grid(20, 20, test_flat_cell));
+        *sim.overlay_grid_mut_for_test() = Some(crate::sim::overlay_grid::OverlayGrid::new(20, 20));
+        sim.rebuild_zone_grid(&crate::sim::pathfinding::PathGrid::new(20, 20));
+        sim.prepare_authored_replay_world();
+        let recorded = sim.replay_point().unwrap();
+        sim.set_replay_observer(true);
+        assert!(sim.follow_replay_house(bob));
+        // The viewer's own cache can hold a world that was following Bob.
+        let cached = sim.replay_point().unwrap();
+        for point in [&recorded, &cached] {
+            for follow in [ann, bob] {
+                let mut viewer = SimRuntime::from_simulation(sim.clone());
+                viewer.simulation.follow_replay_house(follow);
+                let restored = viewer.restore_replay_point(point).unwrap().simulation;
+                assert_eq!(restored.session().active_player_view_house(), Some(follow));
+                assert_eq!(restored.session().command_house(), Some(ann));
+                for house in [ann, bob] {
+                    assert_eq!(restored.houses()[&house].player_control(), house == follow);
+                }
+            }
         }
     }
 }

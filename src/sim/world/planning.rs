@@ -3189,7 +3189,11 @@ impl Simulation {
             PlanningEdit::Closed(actor) => (actor, &mut self.planning.closed_locally),
             PlanningEdit::Joined(actor) => (actor, &mut self.planning.joined_locally),
         };
-        if *applied || self.session.watcher() || self.session.is_observer_view() {
+        if *applied
+            || self.session.watcher()
+            || self.session.replay_viewer()
+            || self.session.is_observer_view()
+        {
             return;
         }
         let control = control_projection(&self.session, &self.houses);

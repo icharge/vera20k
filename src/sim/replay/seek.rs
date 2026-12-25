@@ -342,6 +342,11 @@ impl ReplayPlayback {
         self.index = target;
         self.network = chase.playback.network;
         self.initial_effects.clear();
+        // The viewer can change the view while the jump runs.
+        chase
+            .runtime
+            .simulation
+            .adopt_replay_view(current.simulation.session());
         Ok(Some(chase.runtime))
     }
 }
