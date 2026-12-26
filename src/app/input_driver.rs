@@ -3145,6 +3145,10 @@ fn apply_watch_view_switched(
         minimap.mark_stale();
     }
     let replay = match_state.match_diagnostics.is_replay_playback();
+    if replay && let Some(sfx) = sfx_player.as_mut() {
+        // The lines waiting were for the view just left.
+        sfx.stop_eva(true);
+    }
     let radar = if replay {
         crate::app::presentation::building_anim::settle_replay_radar
     } else {

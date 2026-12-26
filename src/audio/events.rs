@@ -363,6 +363,24 @@ pub enum GameSoundEvent {
 }
 
 impl GameSoundEvent {
+    /// This event without the announcer's voice: a voice line is gone, and an
+    /// event that also speaks keeps only its sound.
+    pub fn without_eva(mut self) -> Option<Self> {
+        use crate::sim::world::TriggerSoundTarget;
+        match &mut self {
+            Self::Eva { .. }
+            | Self::TriggerEva { .. }
+            | Self::TriggerAudio {
+                target: TriggerSoundTarget::Eva,
+                ..
+            } => return None,
+            Self::SuperWeaponActivated { eva_event, .. }
+            | Self::BridgeRepaired { eva_event, .. } => *eva_event = None,
+            _ => {}
+        }
+        Some(self)
+    }
+
     /// Resolve without changing the simulation or consuming RNG. Missing local
     /// audio is silent; the authored request still lives in the shared world.
     pub fn resolve_trigger_audio(
@@ -737,6 +755,29 @@ mod trigger_audio_tests {
     use crate::rules::ini_parser::IniFile;
     use crate::rules::sound_ini::{EvaRegistry, SoundReference, SoundRegistry};
     use crate::sim::world::TriggerSoundTarget;
+
+    #[test]
+    fn an_event_without_eva_keeps_its_sound() {
+        let line = GameSoundEvent::Eva {
+            event: "EVA_LowPower".into(),
+            type_override: None,
+        };
+        assert!(line.without_eva().is_none());
+        assert!(GameSoundEvent::TriggerEva { index: 1 }.without_eva().is_none());
+        let launch = GameSoundEvent::SuperWeaponActivated {
+            sound_id: SoundName::Unlisted("Siren".into()),
+            source: None,
+            eva_event: Some("EVA_NuclearMissileLaunched".into()),
+        };
+        assert!(matches!(
+            launch.without_eva(),
+            Some(GameSoundEvent::SuperWeaponActivated {
+                sound_id: SoundName::Unlisted(sound),
+                eva_event: None,
+                ..
+            }) if *sound == *"Siren"
+        ));
+    }
 
     #[test]
     fn trigger_references_resolve_only_against_the_listeners_catalog() {
