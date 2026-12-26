@@ -572,6 +572,18 @@ impl MatchState {
         super::watching::active_parts(&self.session, self.live_network.is_some())
     }
 
+    /// Whether the match statistics are this game's to show: it plays a
+    /// replay, watches a live match, or sits in it as an observer (a room's
+    /// spectator, a LAN observer, Skirmish's Observer).
+    pub(crate) fn shows_statistics(&self) -> bool {
+        self.is_watching()
+            || self.match_diagnostics.replay_time().is_some()
+            || self
+                .sim_runtime
+                .runtime()
+                .is_some_and(|runtime| runtime.simulation.session().sits_as_observer())
+    }
+
     /// Whether the viewer sees the whole map in the observer's view.
     pub(crate) fn watching_whole_map(&self) -> bool {
         super::watching::whole_map_parts(

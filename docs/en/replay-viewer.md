@@ -95,8 +95,9 @@ graphs. The keys work without the list:
 | F9 | Army value graph |
 
 In a replay, the figures and graphs follow the timeline, also while you drag it.
-The panel is there too when you watch a live match. Its graphs then begin when
-you began to watch. Income is what came in over the last minute. Map explored is
+The panel is there too when you watch a live match, or sit in one as an
+observer: a room's spectator, a LAN observer or Observer in Skirmish. The graphs
+of a live match begin when you began to watch. Income is what came in over the last minute. Map explored is
 counted for human players only.
 
 The tables follow the observer panel of [OpenRA](https://www.openra.net/).

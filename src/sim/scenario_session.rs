@@ -1879,9 +1879,13 @@ impl ScenarioSession {
     pub fn is_observer_view(&self) -> bool {
         self.watcher_observes()
             || self.replay_observer()
-            || self
-                .current_house()
-                .is_some_and(|house| self.is_observer_house(house))
+            || self.sits_as_observer()
+    }
+
+    /// Whether the local player's own House is an observer's.
+    pub fn sits_as_observer(&self) -> bool {
+        self.current_house()
+            .is_some_and(|house| self.is_observer_house(house))
     }
 
     /// The playing house the local view represents, or `None` while in any

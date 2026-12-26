@@ -1,8 +1,8 @@
 //! The match statistics of an observer, after OpenRA's observer UI
 //! (`mods/ra/chrome/ingame-observer.yaml`, `ObserverStatsLogic`,
 //! `ObserverProductionIconsWidget`, `LineGraphWidget`, `PlayerStatistics`):
-//! while this game watches a match (`MatchState::is_watching`) or plays a
-//! replay, a small button at the battlefield's top left, which opens a list, and the keys F1 none, F2
+//! while this game watches a match, sits in it as an observer or plays a
+//! replay (`MatchState::shows_statistics`), a small button at the battlefield's top left, which opens a list, and the keys F1 none, F2
 //! basic, F3 economy, F4 production, F5 support powers, F6 combat, F7 army,
 //! F8/F9 the economy and army graphs choose a table in OpenRA's row layout.
 //! The economy graph draws one figure of the table, picked above it or with F8

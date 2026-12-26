@@ -757,6 +757,25 @@ impl App {
             && match_state.observer_stats.click()
     }
 
+    /// Offer a key to the match statistics of a player who sits in the match
+    /// as an observer; `true` when they took it. A replay's and a watcher's
+    /// keys come by [`Self::window_event_replay_key`].
+    fn observer_stats_key(state: &mut AppState, event: &winit::event::KeyEvent) -> bool {
+        let PhysicalKey::Code(code) = event.physical_key else {
+            return false;
+        };
+        let taken = event.state.is_pressed()
+            && !event.repeat
+            && state.platform.modifiers.live().is_empty()
+            && *state.frontend.chrome.screen() == GameScreen::InGame
+            && !Self::modal_or_menu_open(&state.match_state, &state.frontend)
+            && state.match_state.observer_stats.key(code);
+        if taken {
+            state.platform.window.request_redraw();
+        }
+        taken
+    }
+
     fn window_event_replay_observer(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1990,7 +2009,9 @@ impl App {
         match event {
             WindowEvent::KeyboardInput { event, .. } => {
                 // An open composition owns the keys (`app::input::ime`).
-                if !(event.state.is_pressed() && state.platform.ime.composing()) {
+                if !(event.state.is_pressed() && state.platform.ime.composing())
+                    && !Self::observer_stats_key(state, &event)
+                {
                     Self::route_input(state, Input::Key(&event));
                 }
             }

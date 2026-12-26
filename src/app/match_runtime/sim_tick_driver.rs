@@ -2840,9 +2840,7 @@ fn advance_one_simulation_frame(
         // Sample observer statistics while the full live Simulation (entities
         // and all houses' fog) is still home, before `prepare_lend` hands it
         // off to the simulation worker.
-        if state.match_state.is_watching()
-            || state.match_state.match_diagnostics.replay_time().is_some()
-        {
+        if state.match_state.shows_statistics() {
             let match_state = &mut state.match_state;
             let view = crate::app::observer_stats::MatchView {
                 runtime: match_state.sim_runtime.runtime(),

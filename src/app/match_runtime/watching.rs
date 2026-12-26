@@ -331,6 +331,21 @@ mod tests {
         assert_eq!(observer_houses(&sim, ann), None);
     }
 
+    /// A room's spectator holds an observer's House and no watcher's
+    /// connection; a player holds neither.
+    #[test]
+    fn an_observer_house_sits_as_observer_and_a_player_does_not() {
+        let mut sim = Simulation::with_seed(2);
+        let [ann, eve] = ["Ann", "Eve"].map(|name| sim.intern(name));
+        let session = sim.session_mut_for_test();
+        session.install_observer_houses_for_test(vec![eve]);
+        session.set_current_house_for_test(Some(ann));
+        assert!(!session.sits_as_observer());
+        session.set_current_house_for_test(Some(eve));
+        assert!(session.sits_as_observer());
+        assert!(!session.watcher_observes());
+    }
+
     /// Every watched match starts in Observer Mode; Tab cycles through each
     /// active player's view and back to Observer Mode.
     #[test]

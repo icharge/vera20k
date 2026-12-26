@@ -4251,8 +4251,7 @@ impl App {
         if *state.frontend.chrome.screen() == GameScreen::InGame {
             // The observer's statistics panel over the finished picture
             // (`observer_stats`), below the performance overlay's rows.
-            let watching = state.match_state.is_watching()
-                || state.match_state.match_diagnostics.replay_time().is_some();
+            let watching = state.match_state.shows_statistics();
             let hide_controls = state.settings.replay().hide_controls;
             let modal_open = state.match_state.menus.is_open()
                 || state.match_state.network_wait.dialog_open()
