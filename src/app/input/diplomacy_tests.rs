@@ -28,6 +28,12 @@ fn alliance_order_admission_uses_the_admitted_policy_in_skirmish() {
         stock.with_allows_manual_alliances(false),
     );
     assert!(!alliance_change_allowed(sim.session(), &rules));
+
+    // Nobody changes the alliances of a recorded match by watching it.
+    sim.install_session_admission(mode, Some(MpModeClass::Battle), stock);
+    assert!(alliance_change_allowed(sim.session(), &rules));
+    sim.set_replay_observer(true);
+    assert!(!alliance_change_allowed(sim.session(), &rules));
 }
 
 /// Entry: the sidebar gadget 0x006538FE and Request_Diplomacy_Menu 0x006ABC40.

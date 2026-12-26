@@ -1088,12 +1088,12 @@ pub fn route_mouse_button(
         effect: ChromeEffect::None,
         hovered_before: None,
     };
-    let observer_arrows_only = frontend.replays_playing
+    let viewer = frontend.replays_playing
         || match_state.sim_runtime.runtime().is_some_and(|rt| {
             let session = rt.simulation.session();
             session.is_watching() || session.replay_viewer()
         });
-    if !observer_arrows_only && match_state.is_input_locked() {
+    if !viewer && match_state.is_input_locked() {
         return early(ChromeRoute::Consumed);
     }
     // VERA's radar order owns one button. The retail gadget's sticky byte
@@ -1128,7 +1128,12 @@ pub fn route_mouse_button(
     // The edge is routed as it comes, so the event's point is the live
     // cursor (G6).
     let (x, y) = match_state.input.cursor_px();
-    let replay_arrow = if observer_arrows_only {
+    let replay = frontend.replays_playing
+        || match_state
+            .sim_runtime
+            .runtime()
+            .is_some_and(|rt| rt.simulation.session().replay_viewer());
+    let viewer_button = if viewer {
         let Some((gui, nodes)) = chrome(&match_state.match_presentation) else {
             return early(ChromeRoute::NotConsumed);
         };
@@ -1138,8 +1143,13 @@ pub fn route_mouse_button(
             gui.pressed_in(nodes.layer)
         };
         match node {
-            Some(node) if node == nodes.scroll_down => Some((node, true)),
-            Some(node) if node == nodes.scroll_up => Some((node, false)),
+            Some(node)
+                if node == nodes.scroll_down
+                    || node == nodes.scroll_up
+                    || replay && node == nodes.top[0] =>
+            {
+                Some(node)
+            }
             _ => return early(ChromeRoute::NotConsumed),
         }
     } else {
@@ -1178,17 +1188,25 @@ pub fn route_mouse_button(
         .or(held);
     kept.last_fired = fired;
     let routed = classify(&match_state.match_presentation, result);
-    let effect = if let Some((arrow, down)) = replay_arrow {
+    let effect = if let Some(held) = viewer_button {
         if routed == ChromeRoute::Consumed {
             match_state
                 .input
                 .tactical_mouse_mut()
                 .record_viewer_button(button, pressed);
         }
-        if fired.is_some_and(|(node, _)| node == arrow) {
-            ChromeEffect::ScrollArrow {
-                down,
-                request_redraw: true,
+        let nodes = chrome(&match_state.match_presentation).map(|(_, nodes)| nodes);
+        if let Some(nodes) = nodes.filter(|_| fired.is_some_and(|(node, _)| node == held)) {
+            if held == nodes.top[0] {
+                ChromeEffect::SidebarAction {
+                    action: SidebarAction::OpenDiplomacy,
+                    post_sound: None,
+                }
+            } else {
+                ChromeEffect::ScrollArrow {
+                    down: held == nodes.scroll_down,
+                    request_redraw: true,
+                }
             }
         } else {
             platform.window.request_redraw();

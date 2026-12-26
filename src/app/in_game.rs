@@ -795,6 +795,15 @@ impl App {
     fn state_machine_admits_modal(
         match_state: &mut crate::app::match_runtime::state::MatchState,
     ) -> bool {
+        // A replay's viewer may look at any time: the recorded player's result
+        // is not theirs.
+        if match_state
+            .sim_runtime
+            .runtime()
+            .is_some_and(|runtime| runtime.simulation.session().replay_viewer())
+        {
+            return true;
+        }
         if Self::house_outcome_wait_pending(&match_state.sim_runtime) {
             return false;
         }

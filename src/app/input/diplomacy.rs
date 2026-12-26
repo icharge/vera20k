@@ -122,7 +122,7 @@ pub struct DiplomacyRules<'a> {
     pub allies_allowed: bool,
     /// Online quick cooperative match.
     pub quick_coop: bool,
-    /// Local player is defeated or observing.
+    /// Local player is defeated or observing, or a replay is watched.
     pub local_inactive: bool,
     /// Chat receive mask indexed by house order.
     pub listeners: &'a [bool],
@@ -303,7 +303,7 @@ pub fn view(
             && session
                 .network_wol_start()
                 .is_some_and(|terms| terms.quick_coop),
-        local_inactive: sim.local_player_defeated(),
+        local_inactive: sim.local_player_defeated() || sim.session().replay_viewer(),
         listeners: &listeners,
     };
     let mut resolved = resolve_rows(
@@ -355,7 +355,7 @@ pub fn view(
             .and_then(|launch| crate::skirmish_modes::mode_by_id(maps.modes(), launch.mode.id))
             .map(|mode| strings.text(&mode.ui_name_key));
     }
-    view.taunts = taunts_on;
+    view.taunts = taunts_on.filter(|_| !sim.session().replay_viewer());
     view.map_name = if mode.execution_topology().is_lockstep() {
         map_display_name(maps.catalog(), session)
     } else {
@@ -639,7 +639,8 @@ fn alliance_change_allowed(
     session: &crate::sim::scenario_session::ScenarioSession,
     rules: &RuleSet,
 ) -> bool {
-    session.rule_policy().allows_manual_alliances()
+    !session.replay_viewer()
+        && session.rule_policy().allows_manual_alliances()
         && !session.fixed_alliance()
         && rules.general.allies_allowed
         && rules.general.ally_change_allowed
