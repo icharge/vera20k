@@ -421,6 +421,26 @@ fn samples_due(last: Option<usize>, now: usize) -> usize {
 struct Started {
     frame: u32,
     progress: u16,
+    /// It stands still, for its owner cannot pay.
+    unpaid: bool,
+}
+
+impl Started {
+    /// Where to measure an item's rate from. The time spent without money is no
+    /// measure of it, so it is taken anew from there.
+    fn next(before: Option<Self>, frame: u32, progress: u16, unpaid: bool) -> Self {
+        match before {
+            Some(before) if !unpaid && before.progress <= progress => Self {
+                unpaid,
+                ..before
+            },
+            _ => Self {
+                frame,
+                progress,
+                unpaid,
+            },
+        }
+    }
 }
 
 /// What the tables of icons read of the displayed world.
@@ -492,17 +512,21 @@ impl Icons {
                     continue;
                 }
                 let key = (id, sim.interner().resolve(item.type_id).to_owned());
-                let started = match self.production.get(&key) {
-                    Some(s) if s.progress <= item.progress => *s,
-                    _ => Started {
-                        frame,
-                        progress: item.progress,
-                    },
-                };
+                let unpaid = item.state == crate::sim::production::BuildQueueState::Building
+                    && crate::sim::production::waits_for_money(sim, id, item.type_id);
+                let before = self.production.get(&key).copied();
+                let started = Started::next(before, frame, item.progress, unpaid);
                 live.insert(key, started);
             }
         }
         self.production = live;
+    }
+
+    /// Whether a factory item stands still for want of money.
+    fn unpaid(&self, owner: InternedId, type_name: &str) -> bool {
+        self.production
+            .get(&(owner, type_name.to_owned()))
+            .is_some_and(|started| started.unpaid)
     }
 
     /// Remaining frames of a factory item at `progress`, from its rate.
@@ -1255,6 +1279,7 @@ fn production_icons(
         let (order, text) = match current.state {
             Q::Done => (0, tr("VERA:StatsReady")),
             Q::Paused => (u32::MAX, tr("VERA:StatsOnHold")),
+            _ if icons.unpaid(owner, &name) => (u32::MAX, tr("VERA:StatsOnHold")),
             _ => (
                 1 + remaining.unwrap_or(u32::MAX - 2),
                 remaining.map_or_else(
@@ -1641,6 +1666,29 @@ mod tests {
         assert_eq!(samples_due(Some(30), 30), 0);
         // A match that stood still for a while keeps its place on the axis.
         assert_eq!(samples_due(Some(59), 125), 3);
+    }
+
+    #[test]
+    fn an_unpaid_item_has_no_time_and_is_measured_anew() {
+        let owner = crate::sim::intern::test_intern("Ann");
+        let left = |started: Started, progress, frame| {
+            let production = HashMap::from([((owner, "MTNK".to_owned()), started)]);
+            let icons = Icons {
+                production,
+                ..Default::default()
+            };
+            let unpaid = icons.unpaid(owner, "MTNK");
+            (unpaid, icons.remaining(owner, "MTNK", progress, frame))
+        };
+        let steps = u32::from(crate::sim::production::PRODUCTION_STEPS);
+        let paid = Started::next(None, 100, 0, false);
+        let going = Started::next(Some(paid), 200, 10, false);
+        assert_eq!(left(going, 10, 200), (false, Some((steps - 10) * 10)));
+        // The money runs out for a thousand frames.
+        let held = Started::next(Some(going), 1200, 10, true);
+        assert_eq!(left(held, 10, 1200), (true, None));
+        let again = Started::next(Some(held), 1210, 11, false);
+        assert_eq!(left(again, 11, 1210), (false, Some((steps - 11) * 10)));
     }
 
     #[test]

@@ -4795,6 +4795,7 @@ dependencies = [
  "vera20k-wasm-ext-abi",
  "wasm_sync",
  "web-time",
+ "zstd",
 ]
 
 [[package]]

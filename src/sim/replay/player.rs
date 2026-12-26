@@ -216,6 +216,9 @@ mod blueprint;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[path = "ahead.rs"]
 mod ahead;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[path = "squeeze.rs"]
+pub(super) mod squeeze;
 #[path = "events.rs"]
 #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(dead_code))]
 mod events;

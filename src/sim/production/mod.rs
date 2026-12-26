@@ -91,6 +91,7 @@ pub(in crate::sim) use self::production_queue::house_for_test;
 pub use self::production_queue::{
     build_options_for_owner, credits_for_owner, power_balance_for_owner,
     publish_production_changes, queue_view_for_owner, ready_buildings_for_owner,
+    waits_for_money,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use self::production_queue::{

@@ -218,6 +218,8 @@ vera20k-sim-movement-core = { path = "../movement_core", features = ["test-suppo
 vera20k-sim-combat-core = { path = "../combat_core", features = ["test-support"] }
 vera20k-sim-production = { path = "../production_crate", features = ["test-support"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+# The replay player's packed worlds, in the tests that mount it.
+zstd = { version = "0.13.3", default-features = false }
 
 [lints]
 workspace = true

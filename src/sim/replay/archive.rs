@@ -2,6 +2,7 @@
 //! The first boundary is a shared compression dictionary. Other boundaries
 //! never depend on one another, so seeking requires no chain of restores.
 
+use super::player::squeeze::{compress, decompress};
 use super::player::{
     ReplayArchive, ReplayLog, ReplayMinutes, ReplayPlayback, ReplayStartup, ReplayTick,
 };
@@ -29,10 +30,6 @@ const MAX_JOURNAL: usize = 256 << 20;
 const MAX_POINT: usize = Simulation::MAX_CHECKPOINT_BYTES + (8 << 20);
 const MAX_MINUTES: usize = 1440;
 const COMPRESSION: i32 = 10;
-/// Covers the largest minute together with its dictionary, the first minute.
-/// zstd takes less for smaller blocks. A smaller window would leave most of
-/// the dictionary out of reach and store a large map's worlds almost whole.
-const WINDOW_LOG: u32 = 27;
 
 impl ReplayLog {
     /// The startup of a recording that can be packed.
@@ -128,29 +125,6 @@ impl Part {
         ensure!(sha256_hex(&input) == self.sha256, "damaged replay block");
         decompress(&input, self.raw, dictionary)
     }
-}
-
-/// A world is mostly the world before it: `dictionary` is an earlier one.
-pub(super) fn compress(raw: &[u8], dictionary: &[u8], level: i32) -> Result<Vec<u8>> {
-    let mut writer = zstd::bulk::Compressor::new(level)?;
-    writer.window_log(WINDOW_LOG)?;
-    // The ordinary match tables forget all but the last few million
-    // positions. The long-distance one covers a whole large world.
-    writer.long_distance_matching(true)?;
-    writer
-        .context_mut()
-        .ref_prefix(dictionary)
-        .map_err(|code| anyhow::anyhow!("zstd error {code:#x}"))?;
-    Ok(writer.compress(raw)?)
-}
-
-/// The `len` bytes that [`compress`] was given.
-pub(super) fn decompress(data: &[u8], len: usize, dictionary: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = zstd::bulk::Decompressor::with_dictionary(dictionary)?;
-    decoder.window_log_max(WINDOW_LOG)?;
-    let bytes = decoder.decompress(data, len)?;
-    ensure!(bytes.len() == len, "bad replay block length");
-    Ok(bytes)
 }
 
 #[derive(Debug, Serialize, Deserialize)]

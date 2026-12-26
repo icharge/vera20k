@@ -1446,6 +1446,14 @@ fn a_build_starts_without_money_owing_its_cost_of() {
         .unwrap();
     assert_eq!(factory.balance(), 675);
     assert!(factory.on_hold() && factory.progress() == 0);
+    // An observer reads the same of it, until the money comes.
+    let htnk = sim.interner.get("HTNK").unwrap();
+    assert!(super::waits_for_money(&sim, owner, htnk));
+    crate::sim::credit_income::add_credits(&mut sim.houses, owner, 1000);
+    for _ in 0..30 {
+        sim.advance_tick(&[], Some(&rules), None, None, 67);
+    }
+    assert!(!super::waits_for_money(&sim, owner, htnk));
 }
 
 /// The cancel refund is the Cost_Of at cancel time less the Balance still owed

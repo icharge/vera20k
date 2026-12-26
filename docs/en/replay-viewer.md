@@ -97,8 +97,9 @@ graphs. The keys work without the list:
 In a replay, the figures and graphs follow the timeline, also while you drag it.
 The panel is there too when you watch a live match, or sit in one as an
 observer: a room's spectator, a LAN observer or Observer in Skirmish. The graphs
-of a live match begin when you began to watch and go by the match clock. Income is what came in over the last minute. Map explored is
-counted for human players only.
+of a live match begin when you began to watch and go by the match clock. Income is what came in over the
+last minute. Map explored is counted for human players only. An item in
+production is on hold when its player paused it or cannot pay for it.
 
 The tables follow the observer panel of [OpenRA](https://www.openra.net/).
 

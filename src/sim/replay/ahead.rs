@@ -5,8 +5,8 @@
 //! draws never waits for a restored world. Both own their worlds: they share
 //! the match's immutable resources with the displayed one, and nothing else.
 
-use super::super::archive::{compress, decompress};
 use super::events::EventWatch;
+use super::squeeze::{compress, decompress};
 use super::{
     MatchTally, MatchTotals, ReplayEvent, ReplayMinutes, ReplayNetworkBoundary, ReplayPlayback,
 };

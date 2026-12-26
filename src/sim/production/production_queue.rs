@@ -1658,6 +1658,19 @@ fn exit_aircraft(
     }
 }
 
+/// Whether a factory of `owner` stands still over a `type_id` because the owner
+/// could not pay its last step.
+pub fn waits_for_money(sim: &Simulation, owner: InternedId, type_id: InternedId) -> bool {
+    sim.production
+        .factories()
+        .holders_insertion_ordered()
+        .any(|(_, factory)| {
+            factory.owner() == owner
+                && factory.on_hold()
+                && factory.object().is_some_and(|object| object.type_id == type_id)
+        })
+}
+
 /// Build a queue snapshot for one owner, including progress metadata for UI.
 ///
 /// Projects the player-visible build queue from the registry (the queue-of-record).
