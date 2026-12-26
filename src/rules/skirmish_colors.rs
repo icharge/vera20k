@@ -21,6 +21,19 @@
 //! eight get no built-in colour: an appended entry would land where the
 //! table points and repaint one of the eight.
 //!
+//! ## A mod's Ares colour slots
+//!
+//! Ares lets a mod choose the lobby's colours in `uimd.ini [Colors]`:
+//! `SlotN.ColorScheme=` names slot N's `[Colors]` entry, `SlotN.DisplayColor=`
+//! its swatch, `Observer.ColorScheme=` the observer's entry, and `Count=` (8 to
+//! 16) how many slots a lobby lists. [`ares_color_slots`] copies those keys
+//! into the rules of an Ares game as `[AresColorSlots]`. Slots 1..=8 are
+//! priorities 0..=7 and the later ones follow at [`FIRST_EXTRA_PRIORITY`], as
+//! 8 stays the observer's here. A mod that sets `Count=` gets its slots and
+//! the colours its own `[SkirmishColors]` adds, not the built-in ones.
+//! Ares source: `Ares.UISettings.cpp` (the defaults) and
+//! `Misc/Interface.PlayerColors.cpp` (the conversion).
+//!
 //! ## Dependency rules
 //! - Part of rules/ — depends on rules/color_scheme, rules/house_colors and
 //!   rules/ini_parser only.
@@ -30,7 +43,7 @@ use std::sync::LazyLock;
 use crate::rules::color_scheme::{
     ColorSchemeEntry, read_scheme_hsv, scheme_entry_by_name, scheme_entry_for_priority,
 };
-use crate::rules::ini_parser::IniFile;
+use crate::rules::ini_parser::{IniFile, IniSection};
 
 /// YR's lobby colours: priorities 0..=7 of the SessionClass table.
 pub const RETAIL_COLOR_COUNT: usize = 8;
@@ -46,6 +59,61 @@ const LIST_SECTION: &str = "SkirmishColors";
 /// The buffer the `[Colors]` reader takes its values into (`0x00474C70`); a
 /// listed name is cut the same way.
 const NAME_CAPACITY: usize = 0x40;
+
+/// Where the rules of an Ares game hold the mod's `uimd.ini [Colors]` slots.
+const SLOT_SECTION: &str = "AresColorSlots";
+/// Ares' `MaxColorCount`.
+const MAX_ARES_SLOTS: usize = 16;
+/// The `[Colors]` entry of a slot whose scheme does not exist: Ares falls back
+/// to runtime scheme 4 (hook `0x0069A310`).
+const MISSING_SCHEME_ENTRY: u8 = 2;
+/// Ares' default scheme of each slot, `Slot1` first; slots 15 and 16 take the
+/// observer's.
+const DEFAULT_SLOT_SCHEMES: [&str; 14] = [
+    "Gold",
+    "DarkRed",
+    "DarkBlue",
+    "DarkGreen",
+    "Orange",
+    "DarkSky",
+    "Purple",
+    "Magenta",
+    "NeonBlue",
+    "LightBlue",
+    "Yellow",
+    "Green",
+    "Red",
+    "Grey",
+];
+const DEFAULT_OBSERVER_SCHEME: &str = "LightGrey";
+/// Ares' default swatch of slots 9 to 14; white after them.
+const DEFAULT_EXTRA_SWATCHES: [[u8; 3]; 6] = [
+    [0x94, 0x5D, 0xEF],
+    [0x73, 0xFF, 0xE7],
+    [0xFF, 0xEF, 0x63],
+    [0x08, 0xC3, 0x5A],
+    [0xBD, 0x55, 0x00],
+    [0x80, 0x80, 0x80],
+];
+
+/// The `[AresColorSlots]` section a mod's `uimd.ini` asks for; `None` when its
+/// `[Colors]` sets no slot.
+pub fn ares_color_slots(uimd: &IniFile) -> Option<IniFile> {
+    let colors = uimd.section("Colors")?;
+    let mut text = String::new();
+    let mut copy = |key: &str| {
+        if let Some(value) = colors.read_name(key, 2048) {
+            text.push_str(&format!("{key}={value}\n"));
+        }
+    };
+    copy("Count");
+    copy("Observer.ColorScheme");
+    for slot in 1..=MAX_ARES_SLOTS {
+        copy(&format!("Slot{slot}.ColorScheme"));
+        copy(&format!("Slot{slot}.DisplayColor"));
+    }
+    (!text.is_empty()).then(|| IniFile::from_str(&format!("[{SLOT_SECTION}]\n{text}")))
+}
 
 /// `skirmish_colors.ini`: the default list and the H,S,V of its names.
 fn built_in() -> &'static IniFile {
@@ -82,9 +150,7 @@ fn built_in_scheme(name: &str) -> Option<ColorSchemeEntry> {
 /// lobby lists.
 ///
 /// `Default` is YR's own: the eight-priority table and no extra colours.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SkirmishColorMode {
     /// The `[Colors]` entry of each extra lobby colour, in list order; only
     /// the first `extra_count` are set.
@@ -92,6 +158,26 @@ pub struct SkirmishColorMode {
     extra_entries: [u8; MAX_EXTRA_COLORS],
     #[serde(default)]
     extra_count: u8,
+    /// The `[Colors]` entries of priorities 0..=8 when a mod's Ares colour
+    /// slots choose them; `None` is gamemd's table.
+    #[serde(default)]
+    slot_entries: Option<[u8; RETAIL_COLOR_COUNT + 1]>,
+    /// Each Ares slot's own swatch, `Slot1` first; `None` is gamemd's.
+    #[serde(default)]
+    slot_swatches: [Option<[u8; 3]>; MAX_ARES_SLOTS],
+}
+
+/// The rules digest peers and saves compare folds this in: the slots only when
+/// a mod has them, so every other game keeps its digest, and never a swatch,
+/// which no match reads.
+impl std::hash::Hash for SkirmishColorMode {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.extra_entries.hash(state);
+        self.extra_count.hash(state);
+        if let Some(entries) = self.slot_entries {
+            entries.hash(state);
+        }
+    }
 }
 
 impl SkirmishColorMode {
@@ -100,6 +186,8 @@ impl SkirmishColorMode {
     pub const VANILLA: Self = Self {
         extra_entries: [0; MAX_EXTRA_COLORS],
         extra_count: 0,
+        slot_entries: None,
+        slot_swatches: [None; MAX_ARES_SLOTS],
     };
 
     /// A mode whose extra lobby colours are these `[Colors]` entries.
@@ -126,6 +214,21 @@ impl SkirmishColorMode {
         let index = priority.checked_sub(i32::from(FIRST_EXTRA_PRIORITY))?;
         let entry = self.extras().get(usize::try_from(index).ok()?)?;
         Some(usize::from(*entry))
+    }
+
+    /// The entry a mod's Ares slots give a retail priority, the observer's 8
+    /// or the random -2, which Ares also answers with the observer's.
+    fn slot_entry(self, priority: i32) -> Option<usize> {
+        let index = match priority {
+            -2 => usize::from(OBSERVER_PRIORITY),
+            priority => usize::try_from(priority).ok()?,
+        };
+        Some(usize::from(*self.slot_entries?.get(index)?))
+    }
+
+    /// Whether a mod's Ares colour slots choose the first eight colours.
+    pub fn has_ares_slots(self) -> bool {
+        self.slot_entries.is_some()
     }
 
     /// The colour priorities a lobby lists, in order: YR's eight, then the
@@ -163,7 +266,7 @@ impl SkirmishColorMode {
     /// ([`Self::entry_for_priority`]). An extra colour answers the odd half of
     /// its entry's pair, the half a player colour selects.
     pub fn scheme_index_for_priority(self, priority: i32) -> usize {
-        if let Some(entry) = self.extra_entry(priority) {
+        if let Some(entry) = self.extra_entry(priority).or(self.slot_entry(priority)) {
             entry * 2 + 1
         } else {
             crate::rules::color_scheme::scheme_index_for_priority(priority)
@@ -175,29 +278,99 @@ impl SkirmishColorMode {
     /// The vanilla answer stays owned by
     /// [`crate::rules::color_scheme::scheme_entry_for_priority`].
     pub fn entry_for_priority(self, priority: i32) -> usize {
-        if let Some(entry) = self.extra_entry(priority) {
+        if let Some(entry) = self.extra_entry(priority).or(self.slot_entry(priority)) {
             entry
         } else {
             scheme_entry_for_priority(priority)
         }
     }
 
+    /// The swatch a mod's Ares colour slot gives `priority`.
+    pub fn slot_swatch(self, priority: i32) -> Option<[u8; 3]> {
+        let priority = usize::try_from(priority).ok()?;
+        let slot = match priority.checked_sub(usize::from(OBSERVER_PRIORITY)) {
+            None => priority,
+            Some(0) => return None,
+            Some(_) => priority - 1,
+        };
+        *self.slot_swatches.get(slot)?
+    }
+
+    /// The slots of `[AresColorSlots]`; those past the eighth only when the
+    /// mod sets `Count=`.
+    fn from_slots(section: &IniSection, schemes: &[ColorSchemeEntry]) -> Self {
+        let entry = |key: String, default: &str| {
+            let name = section.read_name(&key, NAME_CAPACITY).unwrap_or(default);
+            scheme_entry_by_name(schemes, name)
+                .and_then(|entry| u8::try_from(entry).ok())
+                .filter(|&entry| entry != crate::rules::house_colors::NO_REMAP.0)
+                .unwrap_or_else(|| {
+                    log::warn!("uimd.ini [Colors] {key}: [Colors] has no entry {name}");
+                    MISSING_SCHEME_ENTRY
+                })
+        };
+        let slot_entry = |slot: usize| {
+            let default = DEFAULT_SLOT_SCHEMES
+                .get(slot)
+                .copied()
+                .unwrap_or(DEFAULT_OBSERVER_SCHEME);
+            entry(format!("Slot{}.ColorScheme", slot + 1), default)
+        };
+        let swatch = |slot: usize| {
+            let key = format!("Slot{}.DisplayColor", slot + 1);
+            let default = slot.checked_sub(RETAIL_COLOR_COUNT).map(|extra| {
+                DEFAULT_EXTRA_SWATCHES
+                    .get(extra)
+                    .copied()
+                    .unwrap_or([0xFF; 3])
+            });
+            section
+                .read_int_fields_present(
+                    &key,
+                    NAME_CAPACITY,
+                    default.unwrap_or_default().map(i32::from),
+                )
+                .map(|rgb| rgb.map(|channel| channel as u8))
+                .or(default)
+        };
+        let mut mode = Self::VANILLA;
+        let mut entries = [0; RETAIL_COLOR_COUNT + 1];
+        for slot in 0..RETAIL_COLOR_COUNT {
+            entries[slot] = slot_entry(slot);
+            mode.slot_swatches[slot] = swatch(slot);
+        }
+        entries[RETAIL_COLOR_COUNT] =
+            entry("Observer.ColorScheme".to_owned(), DEFAULT_OBSERVER_SCHEME);
+        mode.slot_entries = Some(entries);
+        let count = section
+            .read_int("Count", RETAIL_COLOR_COUNT as i32)
+            .clamp(RETAIL_COLOR_COUNT as i32, MAX_ARES_SLOTS as i32) as usize;
+        for slot in RETAIL_COLOR_COUNT..count {
+            mode.push_extra(slot_entry(slot));
+            mode.slot_swatches[slot] = swatch(slot);
+        }
+        mode
+    }
+
     /// Read the mode from one rules load. A listed name the rules `[Colors]`
     /// leaves out is appended to `schemes` from the built-in definitions, so
     /// every consumer of the scheme list sees it.
     pub fn from_ini(ini: &IniFile, schemes: &mut Vec<ColorSchemeEntry>) -> Self {
+        let slots = ini.section(SLOT_SECTION);
+        let mut mode = slots.map_or(Self::VANILLA, |slots| Self::from_slots(slots, schemes));
+        let counted = slots.is_some_and(|slots| slots.read_name("Count", NAME_CAPACITY).is_some());
         let names = listed_names(ini)
-            .or_else(|| listed_names(built_in()))
+            .or_else(|| listed_names(built_in()).filter(|_| !counted))
             .unwrap_or_default();
         // An extra colour that repeats one of YR's eight helps nobody tell two
         // players apart.
-        let mut shown: Vec<usize> = (0..RETAIL_COLOR_COUNT as i32)
-            .map(scheme_entry_for_priority)
+        let mut shown: Vec<usize> = mode
+            .lobby_priorities()
+            .map(|priority| mode.entry_for_priority(i32::from(priority)))
             .collect();
         // Appending to a list too short for the eight would put a built-in
         // colour where the priority table points.
         let rules_hold_the_eight = shown.iter().all(|&entry| entry < schemes.len());
-        let mut mode = Self::VANILLA;
         for name in names {
             if name.eq_ignore_ascii_case("none") || name.eq_ignore_ascii_case("<none>") {
                 continue;

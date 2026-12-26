@@ -123,6 +123,50 @@ fn ini_roots_custom_triplet_reaches_rules_art_and_standalone_ai_without_yr_mixin
     assert_eq!(restored.content_hash(), art.content_hash());
 }
 
+/// A mod's Ares colour slots (`uimd.ini [Colors]`) decide what a lobby colour
+/// is in the shell and in the match, and only in an Ares game.
+#[test]
+fn ares_colour_slots_reach_the_shell_and_the_match_rules() {
+    let dir = TestDirectory::new("ares-colour-slots");
+    let mut colors = String::from("[Colors]\n");
+    for index in 0..15 {
+        colors.push_str(&format!("Stock{index}={index},200,200\n"));
+    }
+    dir.write("rulesmd.ini", colors.as_bytes());
+    dir.write("artmd.ini", b"[TEST]\nVoxel=no\n");
+    dir.write(
+        "uimd.ini",
+        b"[Colors]\nCount=9\nObserver.ColorScheme=Stock11\n\
+          Slot1.ColorScheme=stock4\nSlot1.DisplayColor=1,2,3\n\
+          Slot2.ColorScheme=NoSuchColour\nSlot9.ColorScheme=Stock0\n",
+    );
+    let assets = AssetManager::from_loose_root_for_test(dir.path());
+    let entries = |ships_ares: bool| {
+        let (shell, _, mut owner) = RetailRulesSources::select_for_game(&assets, ships_ares)
+            .unwrap()
+            .into_startup(Default::default(), Default::default())
+            .unwrap()
+            .into_parts();
+        let (rules, ..) = owner
+            .load_scenario(
+                crate::rules::process_owner::NativeScenarioRulesPrefix::NonCampaign(None),
+                &IniFile::empty(),
+            )
+            .unwrap()
+            .into_parts();
+        let mode = rules.skirmish_colors();
+        assert_eq!(shell.unwrap().skirmish_colors(), mode);
+        (mode, [0, 1, 8, 9].map(|slot| mode.entry_for_priority(slot)))
+    };
+    let (mode, slots) = entries(true);
+    assert_eq!(slots, [4, 2, 11, 0]);
+    assert_eq!(mode.lobby_color_count(), 9);
+    assert_eq!(mode.slot_swatch(0), Some([1, 2, 3]));
+    let (mode, slots) = entries(false);
+    assert_eq!(slots[..3], [1, 5, 2]);
+    assert_eq!(mode.lobby_color_count(), 30);
+}
+
 #[test]
 fn ini_roots_process_diagnostics_freeze_selected_names_and_hashes() {
     use crate::assets::asset_manager::{MediaArchiveMode, test_support::audio_test_install};

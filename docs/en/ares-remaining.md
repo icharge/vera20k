@@ -111,8 +111,9 @@ Resurrection's nine pairs) have no such pair.
   [ares-anim-particles.md](ares-anim-particles.md) and [ares-bugfixes.md](ares-bugfixes.md).
 - Audio: the move sound under a Magnetron (`0x4DAA68`, `0x7101CF`), the amphibious
   water sound (`0x51D799`), and loose WAV samples and extra audio bags (`0x4016F0`).
-- Unlimited player colours (`[Colors] Count` above 8). Ares' defaults match the
-  engine. See [ares-sidebar-ui-hooks.md](ares-sidebar-ui-hooks.md).
+- The rest of `uimd.ini [Colors]`: a colour slot's `Tooltip` and a random colour drawn
+  from all `Count` slots. The slots themselves are ported. See
+  [ares-sidebar-ui-hooks.md](ares-sidebar-ui-hooks.md).
 - Ares' MapSnapshot keyboard command (hook `0x533058`); FPSCounter, TogglePower
   and the debug commands are in [ares-commands.md](ares-commands.md).
 - The front-end hook among the untouched ones below: the skirmish MultiEngineer
