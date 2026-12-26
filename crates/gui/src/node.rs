@@ -181,6 +181,9 @@ pub enum Prop {
     /// List: a press still selects, but the selected row shows no fill
     /// (`LBS_NOSEL`, a chat transcript).
     NoSelectionFill,
+    /// List: a row that takes no press (-1 or unset: none). The host shows it
+    /// as such.
+    DisabledRow,
     /// List: `LBS_MULTIPLESEL`: a press toggles its row in `SelectedRows`
     /// (and reports it as `ListSelected`); `Selected` stays as it is.
     MultiSelect,
@@ -352,6 +355,7 @@ impl Prop {
             | Prop::Fill
             | Prop::Buttons
             | Prop::ToggleOnRelease
+            | Prop::DisabledRow
             | Prop::WheelStep => ValueType::Int,
         }
     }
@@ -378,9 +382,11 @@ impl Prop {
             | Prop::PopupFlipBelow
             | Prop::PopupRect
             | Prop::WheelPicks => kind == NodeKind::Combo,
-            Prop::NoSelectionFill | Prop::WheelStep | Prop::MultiSelect | Prop::SelectedRows => {
-                kind == NodeKind::List
-            }
+            Prop::NoSelectionFill
+            | Prop::DisabledRow
+            | Prop::WheelStep
+            | Prop::MultiSelect
+            | Prop::SelectedRows => kind == NodeKind::List,
             Prop::RowHeight => matches!(kind, NodeKind::List | NodeKind::Combo),
             Prop::ScaleScreen => kind == NodeKind::Trackbar,
             Prop::Min | Prop::Step => kind == NodeKind::Trackbar,

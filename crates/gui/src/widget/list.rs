@@ -236,6 +236,11 @@ pub(crate) fn press(ctx: &mut Ctx<'_>, node: NodeId, x: i32, y: i32) -> Capture 
         .tree
         .node(node)
         .is_ok_and(|n| n.bool_prop(Prop::MultiSelect, false));
+    let disabled = ctx
+        .tree
+        .node(node)
+        .ok()
+        .and_then(|n| usize::try_from(n.int_prop(Prop::DisabledRow, -1)).ok());
     let mut toggled = None;
     let capture = with_list(ctx, node, |s, rect, metrics, events| {
         s.pointer = (x, y);
@@ -246,10 +251,16 @@ pub(crate) fn press(ctx: &mut Ctx<'_>, node: NodeId, x: i32, y: i32) -> Capture 
             s.scroll.press(part, geometry, &mut s.top, y, now);
             return Capture::Yes;
         }
+        let row = geometry.row_at(s.rows, s.top, x, y);
+        // Nor may a press there be the first of a double click.
+        let blocked = row.is_some() && row == disabled;
+        if blocked {
+            s.last_press = None;
+        }
         // CS_DBLCLKS: the second press only forwards LBN_DBLCLK
         // (0x0061A904..0x0061A945), wherever it landed; the host opens the
         // current selection.
-        if is_double_click(&mut s.last_press, now, x, y, limits) {
+        if !blocked && is_double_click(&mut s.last_press, now, x, y, limits) {
             if let Some(row) = s.selected {
                 events.push(UiEvent::ListDoubleClicked {
                     node,
@@ -260,7 +271,7 @@ pub(crate) fn press(ctx: &mut Ctx<'_>, node: NodeId, x: i32, y: i32) -> Capture 
         }
         // 0x0061A948: a press selects the row under it (the host plays
         // GenericClick); presses below the last row are ignored.
-        if let Some(row) = geometry.row_at(s.rows, s.top, x, y) {
+        if let Some(row) = row.filter(|_| !blocked) {
             if cfg!(target_os = "android") {
                 // A drag must not select the row it started on; the release
                 // decides, once the press has stayed put.
@@ -513,6 +524,22 @@ mod tests {
             (g.poll(1300), g.list_view(list).unwrap().pressed),
             (None, None)
         );
+    }
+
+    /// A press on the disabled row chooses nothing, and with the press before
+    /// or after it is no double click.
+    #[test]
+    fn a_disabled_row_takes_no_press() {
+        let (mut g, list) = list_page(Value::Int(3));
+        g.set(list, Prop::DisabledRow, Value::Int(0)).unwrap();
+        let [row0, row1] = [20 + 5, 20 + 19 + 1];
+        assert_eq!(click(&mut g, 50, row0, 0), vec![]);
+        assert_eq!(click(&mut g, 50, row0, 100), vec![]);
+        let chosen = vec![UiEvent::ListSelected { node: list, row: 1 }];
+        assert_eq!(click(&mut g, 50, row1, 200), chosen);
+        assert_eq!(click(&mut g, 50, row0, 300), vec![]);
+        assert_eq!(click(&mut g, 50, row1, 400), chosen);
+        assert_eq!(g.get(list, Prop::Selected).unwrap(), Some(&Value::Int(1)));
     }
 
     /// A transcript never scrolled shows its end and follows new rows; one

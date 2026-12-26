@@ -151,6 +151,9 @@ fn node(id: u16) -> NodeSpec {
     if SPEEDS.contains(&id) {
         return new(NodeKind::Button).tooltip("VERA:ReplayOpeningSpeedHelp");
     }
+    if let Some(heading) = HEADINGS.iter().position(|of| *of == id) {
+        return new(NodeKind::Text).label(HEADING_LABELS[heading]);
+    }
     let align = |align: ShellAlign| Value::Int(i32::from(align.0));
     match id {
         LIST => new(NodeKind::List)

@@ -258,11 +258,7 @@ impl ReplayBar {
 
     /// The top of the box over the line with the time under the pointer.
     pub fn time_box_top(&self, font_height: i32) -> i32 {
-        let over = match self.panel {
-            Some(_) if self.strip.is_some() => self.line.y - 3 * self.scale,
-            Some(panel) => panel.y.min(self.line.y),
-            None => self.line.y,
-        };
+        let over = self.panel.map_or(self.line.y, |panel| panel.y.min(self.line.y));
         over - font_height - 12
     }
 
@@ -380,6 +376,8 @@ mod tests {
         assert_eq!(large.buttons[1].0, RectPx::new(80, 736, 52, 32));
         assert_eq!(large.panel, Some(RectPx::new(18, 669, 820, 46)));
         assert_eq!(large.views.len(), NAMES.len());
+        // Clear of the names and the clock over the line.
+        assert_eq!(large.time_box_top(16), 641);
     }
 
     #[test]

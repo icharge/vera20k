@@ -852,9 +852,9 @@ fn sync_values(
     template: PauseMenuTemplate,
     states: &PauseMenuButtonStates,
     positions: [i32; 2],
-    replay: ([bool; 3], usize),
+    replay: ([bool; 3], usize, Option<usize>),
 ) {
-    super::replay_menu::sync(gui, root, template, replay.0, replay.1);
+    super::replay_menu::sync(gui, root, template, replay.0, replay.1, replay.2);
     use crate::ui::shell::page::set;
     use vera20k_gui::{Prop, Value};
     for button in PauseMenuButton::ALL
@@ -1051,14 +1051,16 @@ pub fn pointer(
     effects
 }
 
-/// The options that are on, and the length of Load Replay's list.
+/// The options that are on, the length of Load Replay's list and its row of
+/// the replay being watched.
 fn replay_values(
     presentation: &MatchPresentationState,
     menus: &MatchMenusState,
     settings: &RetailOptionsProfile,
-) -> ([bool; 3], usize) {
+) -> ([bool; 3], usize, Option<usize>) {
     let rows = menus.replay_menu().map_or(0, |menu| menu.replays().len());
-    (super::replay_menu::checks(presentation, settings), rows)
+    let watched = menus.replay_menu().and_then(|menu| menu.watched());
+    (super::replay_menu::checks(presentation, settings), rows, watched)
 }
 
 fn replay_button(

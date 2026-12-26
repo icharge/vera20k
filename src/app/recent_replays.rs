@@ -65,6 +65,17 @@ pub struct RecentReplay {
 }
 
 impl RecentReplay {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(path: &str) -> Self {
+        Self {
+            path: path.into(),
+            map: String::new(),
+            mode: ScenarioGameMode::Skirmish,
+            seconds: 0,
+            length: None,
+        }
+    }
+
     /// The table's columns: the date, the kind of match, the map and the
     /// length.
     pub fn columns(&self, strings: &crate::app::strings::Strings) -> [String; 4] {

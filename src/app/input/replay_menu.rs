@@ -45,8 +45,9 @@ pub struct ReplayMenu {
     /// The match: its kind, players and length.
     game: String,
     replays: Vec<RecentReplay>,
-    /// The number of the replay being watched, in `replays`.
-    watched: Option<usize>,
+    /// The replay being watched is the first of `replays`; it cannot be
+    /// chosen.
+    watched: bool,
     /// The replay asked for could not be read.
     refused: bool,
     request: Option<ReplayRequest>,
@@ -61,11 +62,15 @@ impl ReplayMenu {
         }
     }
 
-    /// Fill Load Replay's list.
-    pub fn list(&mut self, replays: Vec<RecentReplay>, watched: Option<&Path>) {
-        self.watched = replays
+    /// Fill Load Replay's list, the replay being watched first.
+    pub fn list(&mut self, mut replays: Vec<RecentReplay>, watched: Option<&Path>) {
+        let place = replays
             .iter()
             .position(|replay| Some(replay.path.as_path()) == watched);
+        if let Some(place) = place {
+            replays[..=place].rotate_right(1);
+        }
+        self.watched = place.is_some();
         self.replays = replays;
         self.refused = false;
     }
@@ -92,8 +97,9 @@ impl ReplayMenu {
         &self.replays
     }
 
+    /// The list's row of the replay being watched.
     pub fn watched(&self) -> Option<usize> {
-        self.watched
+        self.watched.then_some(0)
     }
 
     /// The text of control `id`, which its node does not hold.
@@ -151,6 +157,7 @@ pub fn sync(
     template: PauseMenuTemplate,
     checks: [bool; 3],
     rows: usize,
+    watched: Option<usize>,
 ) {
     match template {
         PauseMenuTemplate::Replay => {
@@ -166,6 +173,8 @@ pub fn sync(
         PauseMenuTemplate::ReplayList => {
             if let Some(list) = gui.find_id(root, LIST.into()) {
                 page::set_if_changed(gui, list, Prop::RowCount, Value::Int(rows as i32));
+                let row = watched.map_or(-1, |row| row as i32);
+                page::set_if_changed(gui, list, Prop::DisabledRow, Value::Int(row));
             }
         }
         _ => {}
@@ -185,9 +194,10 @@ pub fn checks(presentation: &MatchPresentationState, settings: &RetailOptionsPro
 pub fn selected(ui: &DialogController, menus: &MatchMenusState) -> Option<usize> {
     let root = ui.root_in(PauseMenuTemplate::ReplayList.dialog())?;
     let row = page::int(ui.gui(), root, LIST, Prop::Selected)?;
+    let menu = menus.replay_menu()?;
     usize::try_from(row)
         .ok()
-        .filter(|row| *row < menus.replay_menu().map_or(0, |menu| menu.replays.len()))
+        .filter(|row| *row < menu.replays.len() && menu.watched() != Some(*row))
 }
 
 /// What a control's event asks for; the buttons of the column are the pause
@@ -264,6 +274,23 @@ mod tests {
             Some(PauseMenuAction::WatchReplay(3))
         );
         assert_eq!(of(PageEvent::Activated(LIST)), None);
+    }
+
+    #[test]
+    fn the_watched_replay_comes_first_and_cannot_be_chosen() {
+        let replays = || ["new", "watched", "old"].map(RecentReplay::for_test).into();
+        let names = |menu: &ReplayMenu| -> Vec<_> {
+            let name = |replay: &RecentReplay| replay.path.display().to_string();
+            menu.replays().iter().map(name).collect()
+        };
+        let mut menu = ReplayMenu::default();
+        menu.list(replays(), Some(Path::new("watched")));
+        assert_eq!(names(&menu), ["watched", "new", "old"]);
+        assert_eq!(menu.watched(), Some(0));
+        // A replay from outside the folder is not on the list.
+        menu.list(replays(), Some(Path::new("elsewhere")));
+        assert_eq!(names(&menu), ["new", "watched", "old"]);
+        assert_eq!(menu.watched(), None);
     }
 
     #[test]

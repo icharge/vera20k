@@ -58,7 +58,7 @@ The library tests only use things in `crates/gui/`. Testing of native execution 
 | `Pos`, `Min`, `Max`, `Step`, `ShowValue`, `ScaleScreen` | Trackbar (`Pos`, `Max` also used in ScrollBar) | Values and ranges |
 | `Items`, `RowCount`, `Selected`, `Top`, `VisibleRows` | List, Combo (`RowCount`, `VisibleRows` are also used for ScrollBar’s sliders) | Row, Selection, First Row |
 | `RowHeight` | List, Combo | Row height (not accepted by ScrollBar) |
-| `NoSelectionFill`, `MultiSelect`, `SelectedRows`, `WheelStep` | List | Chat history, multi-selection, number of scroll wheel lines per grid (default 3) |
+| `NoSelectionFill`, `DisabledRow`, `MultiSelect`, `SelectedRows`, `WheelStep` | List | Chat history, a row that takes no press, multi-selection, number of scroll wheel lines per grid (default 3) |
 | `Open`, `OpenAnywhere`, `PopupBottom`, `PopupWiden`, `PopupFlipBelow`, `PopupRect`, `PopupHidden`, `Swatches` | Combo | Drop-down window |
 | `WheelPicks` | Combo | When the drop-down window is opened, the scroll wheel selects adjacent rows and closes silently (§4.2) |
 | `FocusTarget` | All (labels) | When pressing it, first give focus to the edit box of the host id (§4.1) |

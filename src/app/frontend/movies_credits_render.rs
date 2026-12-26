@@ -37,8 +37,8 @@ use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::geom::ShellAlign;
 use crate::ui::shell::menu_page;
 use crate::ui::shell::slide::ShellFrameWave;
-use vera20k_gui::ListView;
-use vera20k_gui::shell::list::ShellListGeometry;
+use vera20k_gui::shell::list::{ShellListGeometry, list_box_rect};
+use vera20k_gui::{ListView, Prop, Value};
 
 /// The family page `dialog`'s list as its `List` node shows it, with its
 /// geometry on the node's window.
@@ -121,6 +121,12 @@ pub fn render_playback_list(
         )
     };
     let (page, dialog) = (&layout.page, spec.dialog);
+    // The window may have changed size since the pointer last moved.
+    if let Some(list) = find_family_list(dialogs, dialog) {
+        dialogs.set_scale(page.scale);
+        let rect = Value::Rect(list_box_rect(layout.list));
+        crate::ui::shell::page::set_if_changed(dialogs.gui_mut(), list, Prop::Rect, rect);
+    }
     let enabled = [(
         replays_shell::WATCH,
         family_list_selected(dialogs, dialog).is_some(),

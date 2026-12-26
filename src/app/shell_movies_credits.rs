@@ -488,17 +488,32 @@ pub fn handle_replays_mouse(
     let layout = sync_replays_list(renderer, shell_layout, replays, dialogs);
     let has_selection = family_list_selected(dialogs, REPLAYS_DIALOG).is_some();
     let mut sounds = UiSounds::default();
-    let pressed = super::shell_main_menu::screen_page_pointer(
-        chrome,
+    crate::ui::shell::menu_page::sync_nodes(
         dialogs,
-        input,
-        &mut sounds,
         REPLAYS_DIALOG,
         replays_shell::nodes,
         |id| replays_shell::rect_of(&layout, id),
         &[(WATCH, has_selection)],
-        down,
     );
+    let (x, y) = input.cursor_px();
+    dialogs.on_input(crate::app::input::dialog_page::event_at(x, y, down));
+    if down.is_none() {
+        chrome.status_line_mut().repaint();
+    }
+    let raw = dialogs.drain_events();
+    // A double click on a row watches it, as on the match's Load Replay.
+    let opened = raw
+        .iter()
+        .any(|event| matches!(event, vera20k_gui::UiEvent::ListDoubleClicked { .. }));
+    let events = crate::ui::shell::page::page_events(dialogs.gui(), raw);
+    let pressed = super::shell_main_menu::take_page_cues(&mut sounds, events, true)
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            crate::ui::shell::page::PageEvent::Activated(id) => Some(id),
+            _ => None,
+        })
+        .or(opened.then_some(WATCH));
     play_ui_sounds(
         shell_rules.rules(),
         process_assets.audio_catalog(),

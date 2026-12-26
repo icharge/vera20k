@@ -46,7 +46,11 @@ fn replay_rows(menu: &ReplayMenu, layout: &PauseMenuLayout, strings: &Strings) -
         for (column, text) in texts.enumerate() {
             let (x, w) = replay_menu::column(column, width);
             let align = ShellAlign::V_CENTER;
-            cells.text(x, w, &text, align, super::SHELL_LABEL_TEXT_RGB);
+            // The replay being watched cannot be chosen: only its mark is lit.
+            let dim = watched && column < 4;
+            let light = if dim { 0.5 } else { 1.0 };
+            let rgb = super::SHELL_LABEL_TEXT_RGB.map(|part| part * light);
+            cells.text(x, w, &text, align, rgb);
         }
         cells
     };
