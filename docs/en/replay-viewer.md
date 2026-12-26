@@ -91,7 +91,7 @@ graphs. The keys work without the list:
 | F5 | Superweapons: their countdowns |
 | F6 | Combat: value destroyed and lost, units and buildings killed and lost, army value, map explored |
 | F7 | Army: units by type |
-| F8 | Income graph |
+| F8 | Economy graph: income, cash, assets, earned, spent, harvesters or derricks. Click the figure above the graph, or press F8 again for the next one |
 | F9 | Army value graph |
 
 In a replay, the figures and graphs follow the timeline, also while you drag it.

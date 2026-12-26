@@ -4,7 +4,9 @@
 //! while this game watches a match (`MatchState::is_watching`) or plays a
 //! replay, a small button at the battlefield's top left, which opens a list, and the keys F1 none, F2
 //! basic, F3 economy, F4 production, F5 support powers, F6 combat, F7 army,
-//! F8/F9 the earnings and army graphs choose a table in OpenRA's row layout.
+//! F8/F9 the economy and army graphs choose a table in OpenRA's row layout.
+//! The economy graph draws one figure of the table, picked above it or with F8
+//! again.
 //!
 //! The figures are the simulation crate's ([`MatchTotals`]). A replay's are
 //! known for every second of the match ahead of time, so the tables follow
@@ -48,7 +50,7 @@ enum Tab {
     SupportPowers,
     Combat,
     Army,
-    EarningsGraph,
+    EconomyGraph,
     ArmyGraph,
 }
 
@@ -61,7 +63,7 @@ impl Tab {
         Tab::SupportPowers,
         Tab::Combat,
         Tab::Army,
-        Tab::EarningsGraph,
+        Tab::EconomyGraph,
         Tab::ArmyGraph,
     ];
 
@@ -75,7 +77,7 @@ impl Tab {
             Tab::SupportPowers => "VERA:StatsSuperweapons",
             Tab::Combat => "VERA:StatsCombat",
             Tab::Army => "VERA:StatsArmy",
-            Tab::EarningsGraph => "VERA:StatsIncomeGraph",
+            Tab::EconomyGraph => "VERA:StatsEconomyGraph",
             Tab::ArmyGraph => "VERA:StatsArmyGraph",
         }
     }
@@ -89,7 +91,7 @@ impl Tab {
             KeyCode::F5 => Tab::SupportPowers,
             KeyCode::F6 => Tab::Combat,
             KeyCode::F7 => Tab::Army,
-            KeyCode::F8 => Tab::EarningsGraph,
+            KeyCode::F8 => Tab::EconomyGraph,
             KeyCode::F9 => Tab::ArmyGraph,
             _ => return None,
         })
@@ -101,6 +103,8 @@ enum Hit {
     /// Open or close the list.
     List,
     Tab(Tab),
+    /// Draw this one of [`GRAPHED`].
+    Figure(usize),
 }
 
 /// The observer's statistics panel: the table shown, the open list, the
@@ -110,6 +114,8 @@ enum Hit {
 pub(crate) struct ObserverStats {
     active: bool,
     tab: Tab,
+    /// The economy graph's figure, one of [`GRAPHED`].
+    figure: usize,
     /// Whether the list is open.
     open: bool,
     /// Whether the button was last drawn wide: it stays so while the cursor
@@ -220,6 +226,9 @@ impl ObserverStats {
             return false;
         }
         if let Some(tab) = Tab::key(code) {
+            if tab == Tab::EconomyGraph && self.tab == tab {
+                self.figure = (self.figure + 1) % GRAPHED.len();
+            }
             self.tab = tab;
             self.open = false;
             return true;
@@ -260,6 +269,10 @@ impl ObserverStats {
             Hit::List => self.open = !self.open,
             Hit::Tab(tab) => {
                 self.tab = tab;
+                self.open = false;
+            }
+            Hit::Figure(figure) => {
+                self.figure = figure;
                 self.open = false;
             }
         }
@@ -782,6 +795,18 @@ const ECONOMY: &[Column] = &[
     ("VERA:StatsHarvesters", COUNT, |of| number(of.harvesters)),
     ("VERA:StatsDerricks", COUNT, |of| number(of.derricks)),
 ];
+/// The economy graph's figures: the heading, the value, and whether it is money.
+type Graphed = (&'static str, fn(&HouseTotals) -> i64, bool);
+const GRAPHED: &[Graphed] = &[
+    ("VERA:StatsIncome", |of| of.income, true),
+    ("VERA:StatsCash", |of| of.cash, true),
+    ("VERA:StatsAssets", |of| of.assets, true),
+    ("VERA:StatsEarned", |of| of.earned, true),
+    ("VERA:StatsSpent", |of| of.spent, true),
+    ("VERA:StatsHarvesters", |of| of.harvesters.into(), false),
+    ("VERA:StatsDerricks", |of| of.derricks.into(), false),
+];
+const ARMY: Graphed = ("VERA:StatsArmyValue", |of| of.army, true);
 const COMBAT: &[Column] = &[
     ("VERA:StatsDestroyed", MONEY, |of| dollars(of.destroyed)),
     ("VERA:StatsLost", MONEY, |of| dollars(of.lost)),
@@ -913,13 +938,23 @@ impl ObserverStats {
         }
 
         let top = 30.0;
+        let graph_width = GRAPH_W.min(placement.max_width / s).max(400.0);
+        // The figures to pick from stand above the economy graph.
+        let picks = match sp.tab {
+            Tab::EconomyGraph => {
+                let wide = GRAPHED.iter().map(|(heading, ..)| p.width_of(&tr(heading)) + 16.0);
+                in_rows(wide, graph_width)
+            }
+            _ => Vec::new(),
+        };
+        let picks_height = picks.last().map_or(0.0, |&(_, row, _)| ROW * (row + 1) as f32);
         let docked_height = match sp.tab {
             Tab::None => 25.0,
             Tab::Basic | Tab::Economy | Tab::Combat => top + ROW * (1 + houses.len()) as f32,
             Tab::Production | Tab::SupportPowers | Tab::Army => {
                 top + ROW + ICON_ROW * houses.len() as f32
             }
-            Tab::EarningsGraph | Tab::ArmyGraph => top + GRAPH_H,
+            Tab::EconomyGraph | Tab::ArmyGraph => top + picks_height + GRAPH_H,
         };
         // The messages stand under an open list too.
         let list = if sp.open { LIST_H + list_height() } else { 0.0 };
@@ -1030,8 +1065,25 @@ impl ObserverStats {
                 }
                 p.row = ROW;
             }
-            Tab::EarningsGraph | Tab::ArmyGraph => {
-                let army = sp.tab == Tab::ArmyGraph;
+            Tab::EconomyGraph | Tab::ArmyGraph => {
+                let (heading, value, dollars) = match sp.tab {
+                    Tab::ArmyGraph => ARMY,
+                    _ => GRAPHED[sp.figure],
+                };
+                if !picks.is_empty() {
+                    p.quad(0.0, top, graph_width, picks_height, SHADE);
+                }
+                for (figure, &(x, row, wide)) in picks.iter().enumerate() {
+                    let y = top + ROW * row as f32;
+                    let shown = figure == sp.figure;
+                    if shown || p.hovered(x, y, wide, ROW) {
+                        p.quad(x, y, wide, ROW, BACK_LIT);
+                    }
+                    let rgb = if shown { ACCENT } else { WHITE };
+                    let text = tr(GRAPHED[figure].0);
+                    p.label(x + 8.0, y, wide - 16.0, ROW, &text, Align::Left, rgb);
+                    p.hit(x, y, wide, ROW, Hit::Figure(figure));
+                }
                 // A replay's graph has room for the whole match.
                 let replay = view.diagnostics.replay_course(SAMPLE_SECONDS);
                 let (course, room) = match &replay {
@@ -1043,7 +1095,6 @@ impl ObserverStats {
                     * SAMPLE_SECONDS;
                 let now = view.diagnostics.replay_totals().filter(|_| step > 0);
                 let tail = now.as_ref().map(|now| (now, (now.at % step) as f32 / step as f32));
-                let value = |totals: &HouseTotals| if army { totals.army } else { totals.income };
                 let of = |totals: &MatchTotals, house| totals.of(house).map_or(0, value);
                 let series: Vec<Series<'_>> = houses
                     .iter()
@@ -1054,9 +1105,8 @@ impl ObserverStats {
                         now: tail.map(|(now, part)| (of(now, house.id), part)),
                     })
                     .collect();
-                let heading = tr(if army { "VERA:StatsArmyValue" } else { "VERA:StatsIncome" });
-                let width = GRAPH_W.min(placement.max_width / s).max(400.0);
-                line_graph(&mut p, top, width, GRAPH_H, room, &series, &heading);
+                let size = [graph_width, GRAPH_H];
+                line_graph(&mut p, top + picks_height, size, room, &series, &tr(heading), dollars);
             }
         }
 
@@ -1069,6 +1119,21 @@ impl ObserverStats {
         sp.hits = hits;
         Some(panel)
     }
+}
+
+/// Buttons `wide` in as few rows of `room` as hold them: where each begins, its
+/// row and its width.
+fn in_rows(wide: impl Iterator<Item = f32>, room: f32) -> Vec<(f32, usize, f32)> {
+    let (mut x, mut row) = (0.0, 0);
+    let place = |wide: f32| {
+        if x > 0.0 && x + wide > room {
+            (x, row) = (0.0, row + 1);
+        }
+        let placed = (x, row, wide);
+        x += wide;
+        placed
+    };
+    wide.map(place).collect()
 }
 
 /// Fit columns `wide` into `room`: where they begin, the space between them,
@@ -1315,12 +1380,13 @@ impl Series<'_> {
 fn line_graph(
     p: &mut Painter<'_>,
     top: f32,
-    width: f32,
-    height: f32,
+    [width, height]: [f32; 2],
     room: usize,
     series: &[Series<'_>],
     y_label: &str,
+    dollars: bool,
 ) {
+    let figure = if dollars { money } else { grouped };
     const PADDING: f32 = 5.0;
     const Y_AXIS_SIZE: usize = 10;
     /// Samples in a minute, and the least room for its number.
@@ -1343,9 +1409,10 @@ fn line_graph(
         .unwrap_or(0)
         .max(0) as f32;
     // The largest value, rounded up to $1,000 and at least $5,000, at the
-    // top of the plot.
-    let scale = gh / ((max_value / 1000.0).ceil() * 1000.0).max(5000.0);
-    let y_value_w = p.width_of(&money((gh / scale).round() as i64));
+    // top of the plot. A count goes up in tens, so that each line is whole.
+    let (unit, least) = if dollars { (1000.0, 5000.0) } else { (10.0, 10.0) };
+    let scale = gh / ((max_value / unit).ceil() * unit).max(least);
+    let y_value_w = p.width_of(&figure((gh / scale).round() as i64));
     let longest = series
         .iter()
         .map(|series| p.width_of(series.name))
@@ -1387,7 +1454,7 @@ fn line_graph(
         if let Some(&last) = points.last()
             && last.1 != 0
         {
-            let text = money(last.1);
+            let text = figure(last.1);
             let tw = p.width_of(&text);
             let (x, y) = place(last);
             let lx = x.min(origin_x + gw - tw).max(origin_x);
@@ -1455,7 +1522,7 @@ fn line_graph(
     let mut y = y_step;
     while y <= gh + 0.01 {
         p.quad(origin_x, origin_y - y, 5.0, 1.0, [1.0; 4]);
-        let text = money((y / scale).round() as i64);
+        let text = figure((y / scale).round() as i64);
         let w = p.width_of(&text);
         p.label(
             origin_x - (w + 3.0),
@@ -1515,6 +1582,28 @@ mod tests {
         assert_eq!(split_number("Original AI 3"), ("Original AI", " 3"));
         assert_eq!(split_number("Original AI"), ("Original AI", ""));
         assert_eq!(split_number("Yuri"), ("Yuri", ""));
+    }
+
+    #[test]
+    fn a_figure_that_has_no_room_starts_a_new_row() {
+        let placed = in_rows([60.0, 50.0, 40.0].into_iter(), 120.0);
+        assert_eq!(placed, [(0.0, 0, 60.0), (60.0, 0, 50.0), (0.0, 1, 40.0)]);
+    }
+
+    #[test]
+    fn f8_again_draws_the_next_figure() {
+        let mut stats = ObserverStats {
+            active: true,
+            ..Default::default()
+        };
+        assert!(stats.key(KeyCode::F8));
+        assert_eq!(stats.figure, 0);
+        for _ in 1..GRAPHED.len() {
+            stats.key(KeyCode::F8);
+        }
+        assert_eq!(stats.figure, GRAPHED.len() - 1);
+        stats.key(KeyCode::F8);
+        assert_eq!(stats.figure, 0);
     }
 
     #[test]
