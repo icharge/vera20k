@@ -509,10 +509,9 @@ fn money(value: i64) -> String {
 // ---- Panel ----------------------------------------------------------------
 
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
-/// OpenRA's `00000090` backgrounds.
-const SHADE: [f32; 4] = [0.0, 0.0, 0.0, 144.0 / 255.0];
-/// Under a graph, whose thin lines have to show on snow.
-const GRAPH_SHADE: [f32; 4] = [0.0, 0.0, 0.0, 0.75];
+/// OpenRA's `00000090` backgrounds, darker: white figures and thin lines have
+/// to show on snow.
+const SHADE: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
 /// The list's colours are the replay bar's.
 const ACCENT: [f32; 3] = [0.957, 0.773, 0.29];
 const LIT: [f32; 4] = [0.925, 0.918, 0.812, 1.0];
@@ -789,7 +788,7 @@ const NAMES: f32 = 160.0;
 /// Room for the names and between columns on a narrow screen.
 const NARROW_NAMES: f32 = 110.0;
 const BETWEEN: f32 = 14.0;
-const NARROW_BETWEEN: f32 = 6.0;
+const NARROW_BETWEEN: f32 = 9.0;
 const GRAPH_W: f32 = 760.0;
 const GRAPH_H: f32 = 240.0;
 /// The button that opens the list, and the list.
@@ -1022,7 +1021,7 @@ impl ObserverStats {
                     .iter()
                     .map(|house| Series {
                         name: &house.label,
-                        rgb: house.color,
+                        rgb: house.color.map(|part| part + (1.0 - part) * 0.35),
                         values: course.iter().map(|totals| of(totals, house.id)).collect(),
                         now: tail.map(|(now, part)| (of(now, house.id), part)),
                     })
@@ -1070,8 +1069,8 @@ fn player_cells(
 ) {
     let row = p.row;
     let hover = p.hovered(0.0, y, width, row);
-    p.row_background(y, width, [0.0; 3], 0.5);
-    p.row_background(y, width, house.color, if hover { 0.75 } else { 0.5 });
+    p.row_background(y, width, [0.0; 3], SHADE[3]);
+    p.row_background(y, width, house.color, if hover { 0.5 } else { 0.35 });
     if let Some(flag) = house
         .country
         .as_deref()
@@ -1217,8 +1216,8 @@ fn list_height() -> f32 {
 fn dropdown_list(p: &mut Painter<'_>, shown: Tab) {
     let y0 = LIST_H;
     let h = list_height();
-    // Over the table: what it drew under the list goes, the list's own
-    // backgrounds go above its images.
+    // Over the table: the list's backgrounds cover its images, and the text
+    // under them goes, as text is drawn last.
     let s = p.s;
     let (left, top) = (p.ox, p.oy + y0 * s);
     let (right, bottom) = (left + LIST_W * s, top + h * s);
@@ -1228,8 +1227,6 @@ fn dropdown_list(p: &mut Painter<'_>, shown: Tab) {
     };
     let font = p.font;
     p.panel.texts.retain(|t| apart(t.x, t.y, font.text_width(&t.text) as f32 * s, line));
-    p.panel.images.retain(|i| apart(i.x, i.y, i.w, i.h));
-    p.panel.over_quads.retain(|q| apart(q.x, q.y, q.w, q.h));
     let back = |p: &mut Painter<'_>, x: f32, y: f32, w: f32, h: f32, rgba| {
         let (x, y) = ((p.ox + x * s).floor(), (p.oy + y * s).floor());
         p.over(x, y, (w * s).ceil(), (h * s).ceil(), rgba);
@@ -1250,7 +1247,7 @@ fn dropdown_list(p: &mut Painter<'_>, shown: Tab) {
     }
 }
 
-/// One player's line: a value for each sample, and the one of now, a part of a
+/// One player's line in a light shade of their colour: a value for each sample, and the one of now, a part of a
 /// sample later.
 struct Series<'a> {
     name: &'a str,
@@ -1292,7 +1289,7 @@ fn line_graph(
     const MINUTE: usize = 60 / SAMPLE_SECONDS;
     const LABEL_W: f32 = 24.0;
     const MAX_LEGEND_WIDTH: f32 = 140.0;
-    p.quad(0.0, top, width, height, GRAPH_SHADE);
+    p.quad(0.0, top, width, height, SHADE);
     let width = width - 5.0;
     let line = p.font.cell_height();
     let x_axis_size = if room > 0 { room } else { 40 };
@@ -1454,7 +1451,7 @@ mod tests {
     #[test]
     fn columns_narrow_before_one_is_left_out() {
         assert_eq!(arrange(&[60.0; 8], 2000.0), (NAMES, BETWEEN, 8));
-        let (names, between, fits) = arrange(&[60.0; 8], 648.0);
+        let (names, between, fits) = arrange(&[60.0; 8], 672.0);
         assert_eq!((names, fits), (120.0, 8));
         assert_eq!(between, NARROW_BETWEEN);
         assert_eq!(arrange(&[60.0; 8], 600.0), (NARROW_NAMES, NARROW_BETWEEN, 7));
