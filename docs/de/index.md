@@ -51,6 +51,7 @@ Gleicher Zustand, gleiche Eingaben und gleicher Zufalls-Seed müssen auf jeder P
 Im normalen Spiel wird der gesamte Zustand alle 15 Frames für das Diagnose-Replay-Log gehasht; Tests und Benchmarks können jeden Frame hashen. Der Mehrspielermodus hat eine eigene Synchronisations-Prüfsumme pro Frame; Berechnung, Austausch und Vergleich übernehmen die Zuständigen für Simulation, Sitzung und Netzwerkbefehl.
 ## Funktionsübersicht
 
+- [Wiedergabe ansehen](../en/replay-viewer.md): eine Partie noch einmal ansehen: Tempo, Sprünge, ziehbare Zeitleiste, die Sicht jedes Spielers, Statistiken und Diagramme.
 - [Wiedergabe als Video](../en/replay-video.md): eine aufgezeichnete Partie mit dem echten Renderer und ffmpeg als MP4 rendern.
 - [Kampagnenserien](campaign-manifest.md) beschreibt Etappen, Rollen, Übertragung, lokale Prüfung und Raumeinrichtung.
 - [Automatische Reparatur](auto-repair.md): In den Optionen aktivieren, dann reparieren sich beschädigte Gebäude selbst.

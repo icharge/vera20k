@@ -194,6 +194,11 @@ In a match
 │   Ctrl+Alt+H Convenience Help,
 │   Ctrl+Alt+T superweapon building timers【[VERA] SuperweaponBuildingTimers; no Options control】,
 │   Alt+A relation colours, Alt+T team colours; /pause and /resume in chat drive the shared pause
+├─ While watching (a replay or a live match): the small button at the top left, or F1 to F9 → match statistics (see replay-viewer.md)
+├─ Replay menu (Esc in a replay; pauses it)
+│   ├─ Game Controls, Load Replay (list, Watch Replay, Back), Leave Replay, Resume Replay
+│   └─ Replay options: Hide controls while playing【[VERA] ReplayHideControls】, Team colours, Superweapon timers,
+│         Replay bar Compact/Large【[VERA] ReplayBar】, Speed when a replay opens【[VERA] ReplaySpeed】
 └─ Result screens
     ├─ Skirmish / multiplayer score, campaign score: Continue only
     ├─ Co-op campaign results: Continue / Quit, chat

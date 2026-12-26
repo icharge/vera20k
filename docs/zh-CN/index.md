@@ -59,6 +59,7 @@ lang: zh-CN
 
 ## 功能文档
 
+- [回放观看器](../en/replay-viewer.md)：重看一场对局：速度、跳转、可拖动的时间轴、每位玩家的视角、统计与图表。
 - [回放导出视频](replay-video.md)：用真实渲染器与 ffmpeg 把录像渲染成 MP4。
 - [战役清单](campaign-manifest.md)：关卡、角色、结转、本地检查与房间设置。
 - [自动修复](auto-repair.md)：在选项中开启后，受损建筑会自行修复。

@@ -52,6 +52,7 @@ Normal oyun, tanılama amaçlı tekrar kaydı için tüm durumun hash'ini 15 kar
 
 ## Özellik belgeleri
 
+- [Tekrar izleme](../en/replay-viewer.md): bir maçı yeniden izleyin: hız, atlamalar, sürüklenebilir zaman çizelgesi, her oyuncunun görünümü, istatistikler ve grafikler.
 - [Tekrarı videoya aktarma](../en/replay-video.md): kaydedilmiş bir maçı gerçek işleyici ve ffmpeg ile MP4'e işleyin.
 - [Harekât bildirimleri](campaign-manifest.md) — aşamalar, roller, aktarılan durum, yerel denetimler ve oda kurulumu.
 - [Otomatik onarım](../en/auto-repair.md): Seçenekler'de işaretleyin, hasarlı binalarınız kendi kendine onarılsın.

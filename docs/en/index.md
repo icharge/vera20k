@@ -68,6 +68,7 @@ simulation, session and network command owners.
 
 ## Feature docs
 
+- [Replay viewer](replay-viewer.md): watch a match again: speed, jumps, a timeline to drag, each player's view, statistics and graphs.
 - [Replay to video](replay-video.md): render a recorded match to an MP4 with the real game renderer and ffmpeg.
 - [Campaign manifests](campaign-manifest.md) covers stages, roles, carry-over, local checks and room setup.
 - [Auto Repair](auto-repair.md): tick it in Options and your damaged buildings start repairing by themselves.

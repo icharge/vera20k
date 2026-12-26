@@ -52,6 +52,7 @@ Vanligt spel hashar hela tillståndet en gång var 15:e bildruta för sin diagno
 
 ## Funktionsdokumentation
 
+- [Visa repriser](../en/replay-viewer.md): se en match igen: hastighet, hopp, en tidslinje att dra i, varje spelares vy, statistik och diagram.
 - [Återuppspelning som video](../en/replay-video.md): rendera en inspelad match till MP4 med den riktiga renderaren och ffmpeg.
 - [Kampanjmanifest](campaign-manifest.md) — etapper, roller, överfört tillstånd, lokala kontroller och rummets uppsättning.
 - [Autoreparation](../en/auto-repair.md): kryssa i den i Inställningar så reparerar skadade byggnader sig själva.
