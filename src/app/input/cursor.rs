@@ -239,6 +239,13 @@ fn find_cursor_feedback_kind(
     ) {
         return kind;
     }
+    // A replay's viewer gives no orders, whatever the recording selected.
+    if sim_runtime
+        .runtime()
+        .is_some_and(|runtime| runtime.simulation.session().replay_viewer())
+    {
+        return Some(CursorFeedbackKind::Default);
+    }
     if let Some(radar) = crate::app::input::radar::cursor(
         input,
         sim_runtime,
