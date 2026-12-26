@@ -32,24 +32,21 @@ use crate::ui::shell::replay_menu;
 /// The dark blue under a replay menu's texts, on any side's picture.
 const REPLAY_BOX_RGB: [f32; 3] = [0.008, 0.024, 0.07];
 
-/// Load Replay's rows: date, type, map, length, and which one plays now.
+/// Load Replay's rows: date, type, map and length.
 fn replay_rows(menu: &ReplayMenu, layout: &PauseMenuLayout, strings: &Strings) -> Vec<CellRow> {
     let width = layout.rect(replay_menu::LIST).map_or(0, |list| list.w);
     let row = |(index, replay): (usize, &RecentReplay)| {
+        // The replay being watched cannot be chosen.
         let watched = menu.watched() == Some(index);
-        let mark = watched.then(|| crate::i18n::tr("VERA:ReplayWatchingNow"));
-        let texts = replay.columns(strings).into_iter().chain(mark);
+        let light = if watched { 0.5 } else { 1.0 };
+        let rgb = super::SHELL_LABEL_TEXT_RGB.map(|part| part * light);
         let mut cells = CellRow {
             window: true,
             ..Default::default()
         };
-        for (column, text) in texts.enumerate() {
+        for (column, text) in replay.columns(strings).into_iter().enumerate() {
             let (x, w) = replay_menu::column(column, width);
             let align = ShellAlign::V_CENTER;
-            // The replay being watched cannot be chosen: only its mark is lit.
-            let dim = watched && column < 4;
-            let light = if dim { 0.5 } else { 1.0 };
-            let rgb = super::SHELL_LABEL_TEXT_RGB.map(|part| part * light);
             cells.text(x, w, &text, align, rgb);
         }
         cells

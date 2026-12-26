@@ -8,6 +8,8 @@ use crate::ui::shell::menu_page::{self, MenuPageButtonSpec, MenuPageSpec};
 use crate::ui::shell::replay_menu;
 use vera20k_gui::shell::list::ROW_HEIGHT;
 
+pub use crate::ui::shell::replay_menu::column;
+
 pub const DIALOG: DialogResourceId = DialogResourceId(0x7FA2);
 pub const WATCH: u16 = 0x0745;
 pub const BACK: u16 = 0x0686;
@@ -27,9 +29,6 @@ pub const PAGE: MenuPageSpec = MenuPageSpec {
 /// The column headings, and the words where there is no replay.
 pub const HEADINGS: [u16; 4] = replay_menu::HEADINGS;
 pub const EMPTY: u16 = MOVIE_LIST_PROMPT;
-
-/// The columns, in hundredths of the list: date, type, map and length.
-const COLUMNS: [i32; 5] = [0, 27, 42, 85, 100];
 
 pub fn nodes() -> vera20k_gui::NodeSpec {
     let page = crate::ui::movies_credits_shell::list_nodes(&PAGE, "VERA:NoRecentReplays");
@@ -58,11 +57,6 @@ pub fn compute_wide_layout(screen_w: u32, screen_h: u32) -> Option<MovieListLayo
         prompt: page.wide_content(authored.prompt),
         page,
     })
-}
-
-/// Column `index`'s start and width in a row `w` authored pixels wide.
-pub fn column(index: usize, w: i32) -> (i32, i32) {
-    replay_menu::column_of(&COLUMNS, index, w)
 }
 
 /// Where control `id` of [`nodes`] sits.
