@@ -2850,6 +2850,12 @@ fn advance_one_simulation_frame(
                     .atlases()
                     .sidebar_cameo_atlas(),
                 diagnostics: &match_state.match_diagnostics,
+                clock: match_state.clock_seconds(),
+                frame_ms: super::network_match::game_frame_ms(
+                    &state.platform.frame_pacer,
+                    match_state.live_network.as_ref(),
+                    &match_state.sim_runtime,
+                ),
             };
             match_state.observer_stats.update(view, true, true);
         }

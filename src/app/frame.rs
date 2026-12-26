@@ -4277,6 +4277,12 @@ impl App {
                     .atlases()
                     .sidebar_cameo_atlas(),
                 diagnostics: &match_state.match_diagnostics,
+                clock: match_state.clock_seconds(),
+                frame_ms: crate::app::match_runtime::network_match::game_frame_ms(
+                    &state.platform.frame_pacer,
+                    match_state.live_network.as_ref(),
+                    &match_state.sim_runtime,
+                ),
             };
             let stats = &mut match_state.observer_stats;
             stats.update(view, watching, sim_home);

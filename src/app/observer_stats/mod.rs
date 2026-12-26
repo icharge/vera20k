@@ -35,8 +35,9 @@ use crate::sim::intern::InternedId;
 use crate::sim::replay::{HouseTotals, MatchTally, MatchTotals};
 use crate::sim::runtime::SimRuntime;
 
-/// RA2's game frames a second, the sampling clock.
-const FRAMES_PER_SECOND: u32 = 15;
+/// The frames in one second of a superweapon's countdown, as in the game's own
+/// timers (`presentation::super_timers`) at any game speed.
+const COUNTDOWN_FRAMES_PER_SECOND: u32 = 15;
 /// Graph samples every 30 seconds, as OpenRA's.
 pub(crate) const SAMPLE_SECONDS: usize = 30;
 
@@ -142,6 +143,21 @@ pub(crate) struct MatchView<'a> {
     pub(crate) cameos: Option<&'a SidebarCameoAtlas>,
     /// The players' names, and a replay's timeline.
     pub(crate) diagnostics: &'a MatchDiagnosticsState,
+    /// The seconds on the live match's clock, which the sidebar shows.
+    pub(crate) clock: usize,
+    /// How long a live match's frame lasts; `None` at unlimited speed.
+    pub(crate) frame_ms: Option<f32>,
+}
+
+impl MatchView<'_> {
+    /// `frames` of this match in whole seconds, rounded up: at the speed that
+    /// a live match is played at, or on a replay's timeline.
+    fn seconds(&self, frames: u32) -> u32 {
+        let replay = self.diagnostics.replay_time();
+        let frame_ms = replay.map_or(self.frame_ms, |time| Some(1000.0 / time.rate.max(1) as f32));
+        // Unlimited speed shows a frame with each picture.
+        (frames as f32 * frame_ms.unwrap_or(1000.0 / 60.0) / 1000.0).ceil() as u32
+    }
 }
 
 impl ObserverStats {
@@ -193,7 +209,7 @@ impl ObserverStats {
         if watching {
             if sim_home && let Some(runtime) = view.runtime {
                 if !view.diagnostics.replay_has_totals() {
-                    self.live.observe(runtime, self.tab == Tab::Combat);
+                    self.live.observe(runtime, view.clock, self.tab == Tab::Combat);
                 }
                 self.icons.observe(runtime, self.tab);
             }
@@ -358,6 +374,8 @@ fn playing(view: MatchView<'_>) -> Vec<Playing> {
 struct Live {
     seed: u64,
     frame: Option<u32>,
+    /// The match clock's seconds then.
+    clock: Option<usize>,
     tally: Option<MatchTally>,
     now: Arc<MatchTotals>,
     /// The figures at each graph sample since this game began to watch.
@@ -365,9 +383,10 @@ struct Live {
 }
 
 impl Live {
-    /// Once per new simulation frame. `vision` counts what each player has
-    /// uncovered, once a second.
-    fn observe(&mut self, runtime: &SimRuntime, vision: bool) {
+    /// Once per new simulation frame. The figures go by the match clock
+    /// (`clock`, in seconds), for a match may run at any speed. `vision`
+    /// counts what each player has uncovered, once a second.
+    fn observe(&mut self, runtime: &SimRuntime, clock: usize, vision: bool) {
         let session = runtime.simulation.session();
         let (seed, frame) = (session.seed(), session.binary_frame());
         if self.frame == Some(frame) && self.seed == seed {
@@ -379,16 +398,21 @@ impl Live {
                 ..Self::default()
             };
         }
-        let rate = FRAMES_PER_SECOND as usize;
-        let last = self.frame.replace(frame).map(|last| last as usize);
-        let at = frame as usize;
-        let passes = |step: usize| last.is_none_or(|last| last / step < at / step);
-        let tally = self.tally.get_or_insert_with(|| MatchTally::new(rate));
-        self.now = Arc::new(tally.observe(at, runtime, vision && passes(rate)));
-        if passes(rate * SAMPLE_SECONDS) {
+        self.frame = Some(frame);
+        let last = self.clock.replace(clock);
+        let samples = samples_due(last, clock);
+        let tally = self.tally.get_or_insert_with(|| MatchTally::new(1));
+        self.now = Arc::new(tally.observe(clock, runtime, vision && last != Some(clock)));
+        for _ in 0..samples {
             self.course.push(Arc::clone(&self.now));
         }
     }
+}
+
+/// How many graph samples fall due as the match clock goes from `last` to `now`
+/// seconds: the first at once, then one for every [`SAMPLE_SECONDS`].
+fn samples_due(last: Option<usize>, now: usize) -> usize {
+    last.map_or(1, |last| (now / SAMPLE_SECONDS).saturating_sub(last / SAMPLE_SECONDS))
 }
 
 /// A factory item's progress when first seen: the remaining time follows
@@ -496,9 +520,8 @@ impl Icons {
     }
 }
 
-/// "m:ss" for game frames (OpenRA's `WidgetUtils.FormatTime`).
-fn format_time(frames: u32) -> String {
-    let seconds = frames.div_ceil(FRAMES_PER_SECOND);
+/// "m:ss" (OpenRA's `WidgetUtils.FormatTime`).
+fn format_time(seconds: u32) -> String {
     let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
@@ -1031,7 +1054,7 @@ impl ObserverStats {
                 let mut rows: Vec<Vec<IconCell>> = Vec::new();
                 for house in &houses {
                     rows.push(match sp.tab {
-                        Tab::Production => production_icons(sim, rules, &sp.icons, house.id, frame),
+                        Tab::Production => production_icons(view, sim, rules, &sp.icons, house.id, frame),
                         Tab::SupportPowers => power_icons(sim, rules, house.id, frame),
                         _ => {
                             let units = sp.icons.army.get(&house.id);
@@ -1204,6 +1227,7 @@ struct IconCell {
 /// `ObserverProductionIconsWidget`: ready first, then building by remaining
 /// time, then on hold; the count of queued copies on top.
 fn production_icons(
+    view: MatchView<'_>,
     sim: &crate::sim::world::Simulation,
     rules: &crate::rules::ruleset::RuleSet,
     icons: &Icons,
@@ -1233,7 +1257,10 @@ fn production_icons(
             Q::Paused => (u32::MAX, tr("VERA:StatsOnHold")),
             _ => (
                 1 + remaining.unwrap_or(u32::MAX - 2),
-                remaining.map_or_else(|| "...".to_owned(), format_time),
+                remaining.map_or_else(
+                    || "...".to_owned(),
+                    |frames| format_time(view.seconds(frames)),
+                ),
             ),
         };
         cells.push((
@@ -1271,7 +1298,7 @@ fn power_icons(
             } else if view.display.status == Some(SuperWeaponStatus::Hold) || !view.is_online {
                 tr("VERA:StatsOnHold")
             } else {
-                format_time(remaining)
+                format_time(remaining.div_ceil(COUNTDOWN_FRAMES_PER_SECOND))
             };
             IconCell {
                 image: Icon::Super(sim.interner().resolve(view.type_id).to_owned()),
@@ -1546,8 +1573,8 @@ mod tests {
     #[test]
     fn times_and_numbers_read_like_openra() {
         assert_eq!(format_time(0), "0:00");
-        assert_eq!(format_time(15 * 61), "1:01");
-        assert_eq!(format_time(15 * 3661), "1:01:01");
+        assert_eq!(format_time(61), "1:01");
+        assert_eq!(format_time(3661), "1:01:01");
         assert_eq!(money(1_234_567), "$1,234,567");
         assert_eq!(money(-950), "$-950");
         assert_eq!(grouped(1000), "1,000");
@@ -1607,6 +1634,16 @@ mod tests {
     }
 
     #[test]
+    fn a_live_graph_is_sampled_by_the_match_clock() {
+        assert_eq!(samples_due(None, 0), 1);
+        assert_eq!(samples_due(Some(0), 29), 0);
+        assert_eq!(samples_due(Some(29), 30), 1);
+        assert_eq!(samples_due(Some(30), 30), 0);
+        // A match that stood still for a while keeps its place on the axis.
+        assert_eq!(samples_due(Some(59), 125), 3);
+    }
+
+    #[test]
     fn f_keys_pick_openra_tabs() {
         assert_eq!(Tab::key(KeyCode::F1), Some(Tab::None));
         assert_eq!(Tab::key(KeyCode::F4), Some(Tab::Production));
@@ -1624,7 +1661,11 @@ mod tests {
             house_colors: &colors,
             cameos: None,
             diagnostics: &diagnostics,
+            clock: 0,
+            frame_ms: Some(1000.0 / 60.0),
         };
+        // A minute at 60 frames a second, not four at 15.
+        assert_eq!(empty_view.seconds(3600), 60);
         // Non-watching player cannot activate panel or trigger F-keys.
         stats.update(empty_view, false, true);
         assert!(!stats.active());

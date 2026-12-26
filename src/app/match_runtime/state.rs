@@ -584,6 +584,12 @@ impl MatchState {
                 .is_some_and(|runtime| runtime.simulation.session().sits_as_observer())
     }
 
+    /// The seconds that the match has run, as the observer's sidebar shows them.
+    pub(crate) fn clock_seconds(&self) -> usize {
+        let now = super::frame_pacer::wall_clock_ms();
+        usize::try_from(self.scenario_elapsed_clock.elapsed_seconds(now)).unwrap_or(0)
+    }
+
     /// Whether the viewer sees the whole map in the observer's view.
     pub(crate) fn watching_whole_map(&self) -> bool {
         super::watching::whole_map_parts(
