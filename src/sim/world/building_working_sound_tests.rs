@@ -3,7 +3,8 @@
 //! state. Control flow is instruction-level reading (see the module doc);
 //! these are Rust behaviour tests, not native executions.
 
-use super::{SimSoundEvent, Simulation, working_sound_owner};
+use super::{SimSoundEvent, working_sound_owner};
+use crate::sim::world::Simulation;
 use crate::map::resolved_terrain::test_flat_ground_grid;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::native_processing::RulesLayerStack;

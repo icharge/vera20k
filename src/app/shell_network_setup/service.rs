@@ -1351,6 +1351,24 @@ pub fn fail_go_handoff_with_notice(
     label: &str,
     fallback: &str,
 ) -> bool {
+    fail_go_handoff_with_message(
+        multiplayer_setup,
+        protocol,
+        dialogs,
+        strings,
+        strings.label(label, fallback),
+    )
+}
+
+/// Record a GO handoff failure with a preformatted notice message, returning
+/// `true` when an external direct launch must terminate instead.
+pub fn fail_go_handoff_with_message(
+    multiplayer_setup: &mut MultiplayerSetupOwner,
+    protocol: &mut Option<NetworkSetupProtocol>,
+    dialogs: &mut DialogController,
+    strings: &Strings,
+    message: String,
+) -> bool {
     if protocol.as_ref().is_some_and(|protocol| {
         matches!(
             protocol.lan_go,
@@ -1365,7 +1383,6 @@ pub fn fail_go_handoff_with_notice(
         }
         return true;
     }
-    let message = strings.label(label, fallback);
     let ok = strings.label("TXT_OK", "OK");
     multiplayer_setup.as_mut().expect("setup interaction").notice =
         Some(ShellBox::notice(message, ok));
@@ -1676,7 +1693,8 @@ fn invalidate_local_acceptance(
 /// MPGameOptions5E3D10's material-change report consumed by5E3AB0.
 /// Human color and AI color/difficulty are deliberately outside this test.
 /// VERA's room adds its own options: bridges, allying, the bans, No
-/// Harvester Auto-Attack, Upgrade Crate Limit and Extra Upgrade Crates.
+/// Harvester Auto-Attack, Upgrade Crate Limit, Extra Upgrade Crates and the
+/// seats' own starting credits.
 pub(super) fn settings_materially_changed(
     old: &SkirmishLaunchSession,
     new: &SkirmishLaunchSession,
@@ -1698,6 +1716,7 @@ pub(super) fn settings_materially_changed(
         || a.upgrade_crate_limit != b.upgrade_crate_limit
         || a.extra_upgrade_crates != b.extra_upgrade_crates
         || a.host_rules != b.host_rules
+        || a.seat_credits != b.seat_credits
         || old.humans.len() != new.humans.len()
         || old
             .humans
