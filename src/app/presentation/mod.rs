@@ -25,6 +25,7 @@ pub mod flying_credits;
 pub mod frame;
 pub mod frame_cache;
 mod replay_history;
+pub mod replay_hud;
 pub(crate) mod frame_scene;
 pub mod house_ui;
 pub mod instances;

@@ -585,13 +585,24 @@ pub fn observer_card_at(
     x: f32,
     y: f32,
 ) -> Option<usize> {
-    let width = layout_spec.columns() as f32 * layout_spec.cameo_column_pitch;
-    let height = 2.0 * layout_spec.cameo_row_height;
-    let shown = view.observer.as_ref()?.iter().position(|house| {
-        let [left, top] = house.origin;
-        (left..left + width).contains(&x) && (top..top + height).contains(&y)
-    })?;
-    Some(view.scroll_rows + shown)
+    observer_card_rects(view, layout_spec)
+        .find(|(_, rect)| rect.contains(x, y))
+        .map(|(card, _)| card)
+}
+
+/// Each card the observer's sidebar shows, with its number in the whole list.
+pub fn observer_card_rects(
+    view: &SidebarView,
+    layout_spec: &SidebarChromeLayoutSpec,
+) -> impl Iterator<Item = (usize, Rect)> {
+    let w = layout_spec.columns() as f32 * layout_spec.cameo_column_pitch;
+    let h = 2.0 * layout_spec.cameo_row_height;
+    let first = view.scroll_rows;
+    let cards = view.observer.as_deref().unwrap_or_default();
+    cards.iter().enumerate().map(move |(shown, house)| {
+        let [x, y] = house.origin;
+        (first + shown, Rect { x, y, w, h })
+    })
 }
 
 /// The cameos of one grid: `entries` in rows of `columns`, the first at

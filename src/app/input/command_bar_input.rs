@@ -55,6 +55,7 @@ pub(crate) fn places(
         .match_presentation
         .sidebar().gadgets()
         .command_bar_closed;
+    let layout = layout.filter(|_| match_state.match_diagnostics.replay_time().is_none());
     places_for(
         layout.as_ref(),
         closed,

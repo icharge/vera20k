@@ -107,6 +107,7 @@ pub mod app {
     pub mod match_runtime {
         pub mod frame_pacer;
         pub mod redraw_gate;
+        pub mod replay_options;
         #[cfg(feature = "telemetry-dashboard")]
         pub mod telemetry;
     }

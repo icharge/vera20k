@@ -1,179 +1,521 @@
-//! Keep replay controls in the same pixel space as the pointer and chat.
-//! Houses keep their in-game colours even if the camera moves.
+//! The replay bar on the screen: its layout for this frame, its tips and its
+//! drawing. It keeps to the same pixel space as the pointer and chat, and
+//! houses keep their in-game colours even if the camera moves.
 
-use crate::app::match_diagnostics::{ReplayBar, ReplayButton, ReplayTime};
+use crate::app::PlatformState;
+use crate::app::match_diagnostics::{
+    CommandStrip, ReplayBar, ReplayBarSpace, ReplayButton, ReplayTime,
+};
+use crate::app::match_protocol::house_ui::HouseUiSources;
+use crate::app::match_runtime::watching::{self, WatchView};
+use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::text_hud::{TextHud, rgb};
+use crate::app::presentation::world::PresentationMatch;
+use crate::app::renderer_state::RendererState;
+use crate::i18n::{tr, tr_fill};
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
+use crate::rules::ruleset::RuleSet;
+use crate::ui::game_screen::GameScreen;
+use crate::ui::shell::geom::RectPx;
 use vera20k_gui::Rect;
 
-const LIGHT: [u8; 3] = [236, 234, 207];
-const ACCENT: [u8; 3] = [244, 197, 74];
+type Rgb = [u8; 3];
+const LIGHT: Rgb = [236, 234, 207];
+const ACCENT: Rgb = [244, 197, 74];
+const PANEL: Rgb = [12, 19, 23];
+const PLATE: Rgb = [47, 61, 66];
+const EMPTY_LINE: Rgb = [84, 95, 99];
+/// The part of the line that a drag shows without waiting.
+const KEPT_LINE: Rgb = [58, 142, 158];
+/// The buttons' own colour on the Allied, the Soviet and Yuri's bar.
+const SIDES: [Rgb; 3] = [[125, 185, 255], [240, 192, 80], [206, 160, 255]];
 
-/// The player whose view the replay shows, and the observer view's name.
-pub(super) struct Following<'a> {
-    pub(super) name: &'a str,
-    pub(super) rgb: [u8; 3],
-    pub(super) observer: &'a str,
+/// A view that the replay can show.
+pub struct ReplayView {
+    pub view: WatchView,
+    /// The number key that shows it.
+    pub key: usize,
+    pub name: String,
+    pub rgb: Rgb,
 }
 
+/// The replay bar as this frame shows it.
+pub struct ReplayScreen {
+    pub bar: ReplayBar,
+    pub time: ReplayTime,
+    pub views: Vec<ReplayView>,
+    /// The number of the view shown, in `views`, and of the one after it.
+    pub view: usize,
+    next: usize,
+    side: i32,
+}
+
+/// The whole map, then each player that the recording can follow; the number
+/// of the view shown and of the one after it.
+fn views(
+    match_state: PresentationMatch<'_>,
+    rules: Option<&RuleSet>,
+) -> (Vec<ReplayView>, usize, usize) {
+    let whole = ReplayView {
+        view: WatchView::ReplayObserver,
+        key: 0,
+        name: tr("VERA:ReplayWholeMap"),
+        rgb: LIGHT,
+    };
+    let mut views = vec![whole];
+    let Some(runtime) = match_state.sim_runtime.presentation() else {
+        return (views, 0, 0);
+    };
+    let sim = &runtime.simulation;
+    let sources = HouseUiSources::new(
+        match_state.match_presentation.house_color_map(),
+        rules,
+        None,
+        "Computer",
+    );
+    for card in 0..8 {
+        if let Some(view @ WatchView::Player(owner)) = watching::replay_card_view(sim, card) {
+            let house = sim.interner().resolve(owner);
+            let name = match_state.match_diagnostics.controller_label(house);
+            views.push(ReplayView {
+                view,
+                key: card + 1,
+                name: name.unwrap_or(house).to_owned(),
+                rgb: sources.text_rgb(sim, owner),
+            });
+        }
+    }
+    let session = sim.session();
+    let shown = (!session.replay_observer())
+        .then(|| session.current_house().map(WatchView::Player))
+        .flatten()
+        .and_then(|shown| views.iter().position(|view| view.view == shown))
+        .unwrap_or(0);
+    let next = watching::replay_key_view(sim, winit::keyboard::KeyCode::Tab)
+        .and_then(|next| views.iter().position(|view| view.view == next))
+        .unwrap_or(shown);
+    (views, shown, next)
+}
+
+/// The bar of a replay on the match screen, and `None` on any other screen.
+pub fn on_screen(
+    platform: &PlatformState,
+    renderer: &RendererState,
+    screen: &GameScreen,
+    match_state: PresentationMatch<'_>,
+    rules: Option<&RuleSet>,
+    settings: &RetailOptionsProfile,
+) -> Option<ReplayScreen> {
+    if *screen != GameScreen::InGame {
+        return None;
+    }
+    let time = match_state.match_diagnostics.replay_time()?;
+    let spec = match_state.match_presentation.sidebar_layout_spec();
+    let (x, y, w, h) =
+        crate::app::input::camera::tactical_viewport_px(platform, renderer, screen, spec, settings);
+    let frame = crate::app::presentation::sidebar_surface::sidebar_frame(
+        platform, settings, renderer, screen, spec,
+    );
+    let strip = crate::app::presentation::sidebar_build::command_bar::layout_and_slots(
+        platform, renderer, screen, match_state, rules, settings,
+    )
+    .and_then(|(bar, _)| {
+        let place = |rect| {
+            let [x, y, w, h] = frame.bar_rect_to_frame_px(rect);
+            RectPx::new(x, y, w, h)
+        };
+        let first = place(bar.slot(0)?);
+        Some(CommandStrip {
+            area: RectPx {
+                w: place(bar.right_cap).x - first.x,
+                ..first
+            },
+            tile: first.w,
+            tiles: bar.tile_count as i32,
+        })
+    });
+    let (views, view, next) = views(match_state, rules);
+    let font = &renderer.bit_font;
+    let width = |text: &str| font.text_width(text) as i32;
+    let names: Vec<_> = views.iter().map(|view| width(&view.name)).collect();
+    let bar = ReplayBar::new(ReplayBarSpace {
+        style: settings.replay().bar,
+        battlefield: RectPx::new(x as i32, y as i32, w as i32, h as i32),
+        strip,
+        font_height: font.cell_height() as i32,
+        // Digits may differ in width: no clock is wider than this one.
+        clock: width(&"00:00 / 00:00".replace('0', "8")).max(width(&clock(&time))),
+        names: &names,
+        view,
+    })?;
+    let side =
+        crate::app::presentation::sidebar_render::current_sidebar_side(match_state.sim_runtime, rules);
+    Some(ReplayScreen {
+        bar,
+        time,
+        views,
+        view,
+        next,
+        side,
+    })
+}
+
+fn clock(time: &ReplayTime) -> String {
+    if time.seeking {
+        format!("{} > {}", time.clock(time.position), time.clock(time.shown))
+    } else {
+        format!("{} / {}", time.clock(time.shown), time.clock(time.total))
+    }
+}
+
+/// `text`, then the key that does the same.
+fn with_key(text: String, key: &str) -> String {
+    format!("{text} ({key})")
+}
+
+impl ReplayScreen {
+    /// The view that a button of the bar asks for.
+    pub fn asked_view(&self, button: ReplayButton) -> Option<WatchView> {
+        let index = match button {
+            ReplayButton::NextView => self.next,
+            ReplayButton::View(index) => index,
+            _ => return None,
+        };
+        self.views.get(index).map(|view| view.view)
+    }
+
+    /// What a button does, and its key.
+    pub fn tip(&self, button: ReplayButton) -> String {
+        use ReplayButton as B;
+        let jump = |key, seconds: i32| tr_fill(key, &[("seconds", &seconds)]);
+        match button {
+            B::Start => with_key(tr("VERA:ReplayTipStart"), "Home"),
+            B::End => with_key(tr("VERA:ReplayTipEnd"), "End"),
+            B::Back => with_key(jump("VERA:ReplayTipBack", 60), "PgUp"),
+            B::Forward => with_key(jump("VERA:ReplayTipForward", 60), "PgDn"),
+            B::BackShort => with_key(jump("VERA:ReplayTipBack", 10), "["),
+            B::ForwardShort => with_key(jump("VERA:ReplayTipForward", 10), "]"),
+            B::Previous => with_key(tr("VERA:ReplayTipPrevious"), ","),
+            B::Next => with_key(tr("VERA:ReplayTipNext"), "."),
+            B::PlayPause if self.time.paused => with_key(tr("VERA:ReplayPlay"), "Space"),
+            B::PlayPause => with_key(tr("VERA:ReplayPause"), "Space"),
+            B::Slower => with_key(tr("VERA:ReplayTipSlower"), "-"),
+            B::Faster => with_key(tr("VERA:ReplayTipFaster"), "="),
+            B::NextSpeed | B::Speed(_) => tr_fill(
+                "VERA:ReplayTipSpeed",
+                &[("speed", &self.time.speed.label())],
+            ),
+            B::NextView => with_key(
+                tr_fill(
+                    "VERA:ReplayTipNextView",
+                    &[
+                        ("name", &self.views[self.view].name),
+                        ("next", &self.views[self.next].name),
+                    ],
+                ),
+                "Tab",
+            ),
+            B::View(index) => self.views.get(index).map_or_else(String::new, |view| {
+                with_key(
+                    tr_fill("VERA:ReplayTipView", &[("name", &view.name)]),
+                    &view.key.to_string(),
+                )
+            }),
+            B::Seek(_) => String::new(),
+        }
+    }
+}
+
+/// A picture of 22 by 13 pixels.
+type Icon = [&'static str; 13];
+
+/// The start's picture turned round.
+const END: Icon = [
+    "......................",
+    "...#.............##...",
+    "...####..........##...",
+    "...######........##...",
+    "...########......##...",
+    "...###########...##...",
+    "...############..##...",
+    "...###########...##...",
+    "...########......##...",
+    "...######........##...",
+    "...####..........##...",
+    "...#.............##...",
+    "......................",
+];
+/// One frame forward; one frame back is it turned round.
+const STEP: Icon = [
+    "......................",
+    "......###..#..........",
+    "......###..##.........",
+    "......###..####.......",
+    "......###..#####......",
+    "......###..#######....",
+    "......###..########...",
+    "......###..#######....",
+    "......###..#####......",
+    "......###..####.......",
+    "......###..##.........",
+    "......###..#..........",
+    "......................",
+];
+const PLAY: Icon = [
+    "......#...............",
+    "......###.............",
+    "......#####...........",
+    "......#######.........",
+    "......########........",
+    "......##########......",
+    "......############....",
+    "......##########......",
+    "......########........",
+    "......#######.........",
+    "......#####...........",
+    "......###.............",
+    "......#...............",
+];
+const PAUSE: Icon = [".....####....####....."; 13];
+const EYE: Icon = [
+    "......................",
+    "........######........",
+    ".....############.....",
+    "....##############....",
+    "...######....######...",
+    "..######......######..",
+    ".#######......#######.",
+    "..######......######..",
+    "...######....######...",
+    "....##############....",
+    ".....############.....",
+    "........######........",
+    "......................",
+];
+const ICON: [i32; 2] = [22, 13];
+
+/// The runs of a picture's row, as start and length.
+fn runs(row: &str) -> impl Iterator<Item = (i32, i32)> + '_ {
+    let mut at = 0;
+    row.split_inclusive('.').filter_map(move |part| {
+        let start = at;
+        at += part.len() as i32;
+        let filled = part.trim_end_matches('.').len() as i32;
+        (filled > 0).then_some((start, filled))
+    })
+}
+
+fn mixed(color: Rgb, with: Rgb, percent: u32) -> Rgb {
+    std::array::from_fn(|i| {
+        ((u32::from(color[i]) * (100 - percent) + u32::from(with[i]) * percent) / 100) as u8
+    })
+}
+
+/// A picture's colour from its top to its bottom, as the bar's own buttons
+/// are shaded.
+fn shade(color: Rgb, row: usize) -> Rgb {
+    match row {
+        0..=2 => mixed(color, [255; 3], 60),
+        3..=4 => mixed(color, [255; 3], 30),
+        5..=8 => color,
+        9..=10 => mixed(color, [0; 3], 20),
+        _ => mixed(color, [0; 3], 40),
+    }
+}
+
+/// Draw the bar. `kept` are the times that a drag shows at once.
 pub(super) fn draw(
-    bar: ReplayBar,
-    time: ReplayTime,
+    screen: &ReplayScreen,
     font: &BitFont,
     offset: [f32; 2],
-    names: &[(&str, [u8; 3])],
-    following: Option<Following<'_>>,
+    cursor: (i32, i32),
+    kept: Option<(usize, usize)>,
     panels: &mut Vec<SpriteInstance>,
     glyphs: &mut Vec<SpriteInstance>,
 ) {
+    let ReplayScreen { bar, time, views, .. } = screen;
     let mut hud = TextHud::named("ReplayControls");
     hud.begin();
     let at = |x: i32, y: i32| [x as f32 + offset[0], y as f32 + offset[1]];
-    let mut panel = |x, y, w, h, color, depth| {
-        if w > 0 && h > 0 {
+    let mut fill = |area: RectPx, color, depth| {
+        if area.w > 0 && area.h > 0 {
             hud.fill(
-                Rect::new(x, y, w, h),
-                at(x, y),
-                [w as f32, h as f32],
+                Rect::new(area.x, area.y, area.w, area.h),
+                at(area.x, area.y),
+                [area.w as f32, area.h as f32],
                 rgb(color),
                 depth,
             );
         }
     };
-    let x = bar.left;
-    let y = bar.top;
-    let right = x + bar.width;
-    let line = y + bar.height - 11;
-    let height = bar.height - 22;
-    let handle = bar.x_at(time.shown, time.total);
-    panel(x, y, bar.width, bar.height, [12, 19, 23], 0.000219);
-    panel(x, y, bar.width, 1, [126, 142, 145], 0.000218);
-    let (plate_x, plate_y, plate_width, plate_height) = bar.observer_plate();
-    let observer_width = following
-        .as_ref()
-        .map_or(0, |shown| font.text_width(shown.observer) as i32 + 14);
-    let observer_x = plate_x + plate_width - observer_width - 4;
-    if following.is_some() {
-        panel(plate_x, plate_y, plate_width, plate_height, [12, 19, 23], 0.000219);
-        panel(
-            observer_x,
-            plate_y + 3,
-            observer_width,
-            plate_height - 6,
-            [47, 61, 66],
-            0.000218,
-        );
+    let cell = font.cell_height() as i32;
+    let width = |text: &str| font.text_width(text) as i32;
+    let mut texts: Vec<(String, i32, i32, Rgb)> = Vec::new();
+    // `text` in `area`: its left edge `inset` pixels in, or in the middle.
+    let mut write = |text: String, area: RectPx, inset: Option<i32>, color| {
+        let x = area.x + inset.unwrap_or((area.w - width(&text)) / 2);
+        texts.push((text, x, area.y + (area.h - cell) / 2, color));
+    };
+
+    if let Some(area) = bar.panel {
+        fill(area, PANEL, 0.000219);
+        fill(RectPx { h: 1, ..area }, [126, 142, 145], 0.000218);
     }
-    let mut row_end = x;
-    for (left, width, button) in bar.buttons() {
-        let color = if button == ReplayButton::Speed(time.speed) {
-            ACCENT
-        } else {
-            [47, 61, 66]
-        };
-        panel(left, y + 4, width, height, color, 0.000218);
-        row_end = left + width;
-    }
-    panel(x + 10, line - 2, bar.width - 20, 4, [84, 95, 99], 0.000218);
+
+    // The timeline.
+    let line = bar.line;
+    let part = |from: i32, to: i32, grow: i32| {
+        RectPx::new(from, line.y - grow, to - from, line.h + 2 * grow)
+    };
+    fill(line, EMPTY_LINE, 0.000218);
     if time.can_seek {
-        panel(
-            x + 10,
-            line - 2,
-            bar.x_at(time.position, time.total) - x - 10,
-            4,
-            ACCENT,
-            0.000217,
-        );
-        let mut stride = time.rate * 60;
-        while time.total / stride > (bar.width / 10) as usize {
+        let x = |index| bar.x_at(index, time.total);
+        if let Some((from, to)) = kept {
+            fill(part(x(from), x(to), 2 * bar.scale), KEPT_LINE, 0.0002178);
+            fill(part(x(from), x(to), 0), EMPTY_LINE, 0.0002175);
+        }
+        fill(part(line.x, x(time.position), 0), ACCENT, 0.000217);
+        let mut stride = time.rate.max(1) * 60;
+        while time.total / stride > (line.w / 10).max(1) as usize {
             stride *= 5;
         }
-        for i in (stride..time.total).step_by(stride) {
-            panel(
-                bar.x_at(i, time.total),
-                line - 4,
-                1,
-                8,
-                [183, 187, 174],
-                0.000216,
-            );
+        for index in (stride..time.total).step_by(stride) {
+            fill(part(x(index), x(index) + 1, bar.scale), [183, 187, 174], 0.000216);
         }
-        panel(handle - 3, line - 6, 7, 12, LIGHT, 0.000215);
+        let middle = x(time.shown);
+        let half = 3 * bar.scale;
+        fill(part(middle - half, middle + half + 1, 3 * bar.scale), LIGHT, 0.000215);
     }
-    let width = |s: &str| font.text_width(s) as i32;
-    let row = y + 4 + (height - font.cell_height() as i32) / 2;
-    let mut text_at = |s: &str, left: i32, row: i32, color| {
+
+    // The view names of the large bar.
+    for &(place, index) in &bar.views {
+        let Some(view) = views.get(index) else { continue };
+        let shown = index == screen.view;
+        let plate = if shown { ACCENT } else { PLATE };
+        let hovered = place.contains(cursor.0, cursor.1) && !shown;
+        fill(place, if hovered { mixed(plate, LIGHT, 25) } else { plate }, 0.000218);
+        write(view.name.clone(), place, None, if shown { PANEL } else { view.rgb });
+    }
+
+    // The buttons.
+    let side = SIDES[usize::try_from(screen.side).unwrap_or(0).min(2)];
+    for &(place, button) in &bar.buttons {
+        use ReplayButton as B;
+        let color = match button {
+            B::PlayPause | B::NextSpeed => ACCENT,
+            B::Slower | B::Faster => side,
+            B::NextView => views[screen.view].rgb,
+            _ if time.can_seek => side,
+            _ => [110, 118, 120],
+        };
+        let color = if place.contains(cursor.0, cursor.1) && !time.dragging {
+            mixed(color, [255; 3], 55)
+        } else {
+            color
+        };
+        let (picture, turned) = match button {
+            B::Start => (&END, true),
+            B::End => (&END, false),
+            B::Previous => (&STEP, true),
+            B::Next => (&STEP, false),
+            B::PlayPause if time.paused => (&PLAY, false),
+            B::PlayPause => (&PAUSE, false),
+            B::NextView => (&EYE, false),
+            _ => {
+                let label = match button {
+                    B::Back => "-60s",
+                    B::BackShort => "-10s",
+                    B::ForwardShort => "+10s",
+                    B::Forward => "+60s",
+                    B::Slower => "-",
+                    B::Faster => "+",
+                    _ => time.speed.label(),
+                };
+                write(label.to_owned(), place, None, color);
+                continue;
+            }
+        };
+        let size = ICON.map(|pixels| pixels * bar.scale);
+        let named = button == B::NextView && bar.names_view;
+        let left = place.x + if named { 4 * bar.scale } else { (place.w - size[0]) / 2 };
+        let top = place.y + (place.h - size[1]) / 2;
+        for (row, line) in picture.iter().enumerate() {
+            for (start, length) in runs(line) {
+                let start = if turned { ICON[0] - start - length } else { start };
+                let run = RectPx::new(
+                    left + start * bar.scale,
+                    top + row as i32 * bar.scale,
+                    length * bar.scale,
+                    bar.scale,
+                );
+                fill(run, shade(color, row), 0.000215);
+            }
+        }
+        if named {
+            let inset = 4 * bar.scale + size[0] + 4;
+            write(views[screen.view].name.clone(), place, Some(inset), color);
+        }
+    }
+
+    let text = clock(time);
+    let busy = time.seeking || time.dragging;
+    let inset = bar.clock.w - width(&text);
+    write(text, bar.clock, Some(inset), if busy { ACCENT } else { LIGHT });
+
+    // The time under the pointer, or that a jump failed, over the line.
+    let pointed = time.can_seek && (time.dragging || bar.on_timeline(cursor.0, cursor.1));
+    let (label, middle) = if pointed {
+        let index = bar.pointer_index(cursor.0, *time);
+        let x = cursor.0.clamp(line.x, line.x + line.w);
+        (Some(time.clock(index)), x)
+    } else {
+        let failed = time.failed.then(|| tr("VERA:ReplaySeekFailed"));
+        (failed, bar.x_at(time.shown, time.total))
+    };
+    if let Some(label) = label {
+        let w = width(&label) + 12;
+        let left = (middle - w / 2).clamp(line.x, (line.x + line.w - w).max(line.x));
+        let top = bar.panel.map_or(line.y, |area| area.y.min(line.y));
+        let over = if bar.strip.is_some() && bar.panel.is_some() {
+            line.y - 3 * bar.scale
+        } else {
+            top
+        };
+        let box_ = RectPx::new(left, over - cell - 12, w, cell + 6);
+        fill(box_, ACCENT, 0.0002142);
+        fill(RectPx::new(left + 1, box_.y + 1, w - 2, box_.h - 2), [0; 3], 0.0002141);
+        write(label, box_, None, ACCENT);
+    }
+
+    for (text, x, y, color) in texts {
         hud.text(
-            Rect::new(left, row, width(s), font.cell_height() as i32),
-            s,
-            at(left, row),
+            Rect::new(x, y, width(&text), cell),
+            &text,
+            at(x, y),
             rgb(color),
             Some((0.000214, 0)),
         );
-    };
-    if let Some(shown) = following {
-        let row = plate_y + (plate_height - font.cell_height() as i32) / 2;
-        // A long name gives way to the button beside it.
-        let mut name = shown.name.to_owned();
-        while width(&name) > observer_x - plate_x - 18 && name.pop().is_some() {}
-        text_at(&name, plate_x + 9, row, shown.rgb);
-        text_at(shown.observer, observer_x + 7, row, LIGHT);
-    }
-    let mut text = |s: &str, left: i32, color| text_at(s, left, row, color);
-    for (left, w, button) in bar.buttons() {
-        let label = match button {
-            ReplayButton::Back => "-60s".to_owned(),
-            ReplayButton::Forward => "+60s".to_owned(),
-            ReplayButton::BackShort => "-10s".to_owned(),
-            ReplayButton::ForwardShort => "+10s".to_owned(),
-            ReplayButton::Speed(speed) => speed.label().to_owned(),
-            ReplayButton::NextSpeed => time.speed.label().to_owned(),
-            _ if time.paused => crate::i18n::tr("VERA:ReplayPlay"),
-            _ => crate::i18n::tr("VERA:ReplayPause"),
-        };
-        let color = match button {
-            ReplayButton::PlayPause => ACCENT,
-            ReplayButton::Speed(speed) if speed == time.speed => [12, 19, 23],
-            ReplayButton::Speed(_) | ReplayButton::NextSpeed => LIGHT,
-            _ if time.can_seek => LIGHT,
-            _ => [110, 118, 120],
-        };
-        text(&label, left + (w - width(&label)) / 2, color);
-    }
-    let clock = if time.failed {
-        format!(
-            "{}  {}",
-            crate::i18n::tr("VERA:ReplaySeekFailed"),
-            time.clock(time.position)
-        )
-    } else if time.seeking {
-        format!("{} > {}", time.clock(time.position), time.clock(time.shown))
-    } else {
-        format!("{} / {}", time.clock(time.shown), time.clock(time.total))
-    };
-    let end = right - 11 - width(&clock);
-    text(
-        &clock,
-        end,
-        if time.seeking || time.dragging {
-            ACCENT
-        } else {
-            LIGHT
-        },
-    );
-    if let &[(first, a), (second, b)] = names {
-        let separator = "  vs  ";
-        let middle = width(first) + width(second) + width(separator);
-        let room = end - row_end - 12;
-        if middle + 10 <= room {
-            let left = row_end + 9 + (room - middle) / 2;
-            text(first, left, a);
-            text(separator, left + width(first), [154, 168, 170]);
-            text(second, left + width(first) + width(separator), b);
-        }
     }
     hud.finish(font);
     panels.extend(hud.boxes().copied());
     glyphs.extend(hud.glyphs().copied());
+}
+
+#[cfg(all(test, tests_app_presentation))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pictures_are_whole_and_read_as_runs() {
+        for icon in [END, STEP, PLAY, PAUSE, EYE] {
+            for (row, mirror) in icon.iter().zip(icon.iter().rev()) {
+                assert_eq!(row.len(), ICON[0] as usize);
+                assert_eq!(row, mirror, "the same above and below");
+                let filled: i32 = runs(row).map(|(_, length)| length).sum();
+                assert_eq!(filled as usize, row.matches('#').count());
+            }
+        }
+        assert_eq!(runs(EYE[4]).collect::<Vec<_>>(), [(3, 6), (13, 6)]);
+    }
 }

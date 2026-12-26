@@ -444,6 +444,9 @@ pub struct RetailOptionsProfile {
     /// (Page Up) set it. Client presentation only: the frame reads it live,
     /// and the simulation never sees it.
     hd_art_on: bool,
+    /// What the replay menu's options set: `[VERA] ReplayBar=`,
+    /// `ReplayHideControls=` and `ReplaySpeed=`.
+    replay: crate::app::match_runtime::replay_options::ReplayOptions,
     // [VERA] Font, used only by client presentation.
     font: crate::ui::main_menu_dialogs::options::ClientFont,
     /// `[VERA] TranslateChat=` and `TranslateMatches=`: the language other
@@ -702,6 +705,7 @@ impl Default for RetailOptionsProfile {
             phobos: crate::util::phobos_launch::PhobosSetting::Auto,
             color_vision: crate::ui::main_menu_dialogs::options::ColorVisionMode::Off,
             hd_art_on: false,
+            replay: Default::default(),
             font: Default::default(),
             chat_translation: Default::default(),
             language: None,
@@ -750,7 +754,7 @@ pub struct FormattedProfileSections {
     pub network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
     /// Android also stores the gesture choice and the two targeting offsets.
-    pub vera: [(&'static str, String); 91 + 3 * cfg!(target_os = "android") as usize],
+    pub vera: [(&'static str, String); 94 + 3 * cfg!(target_os = "android") as usize],
 }
 
 impl RetailOptionsLoad {
@@ -1194,6 +1198,10 @@ impl RetailOptionsProfile {
                 );
             // Absent keeps the current value.
             self.hd_art_on = vera.read_bool("HdArt", self.hd_art_on);
+            self.replay
+                .read(&|key| vera.read_name(key, 16).map(str::to_owned));
+            self.replay.hide_controls =
+                vera.read_bool("ReplayHideControls", self.replay.hide_controls);
             if let Some(font) = vera.read_name("Font", 24) {
                 self.font = crate::ui::main_menu_dialogs::options::ClientFont::from_ini_value(font);
             }
@@ -1570,6 +1578,12 @@ impl RetailOptionsProfile {
                 ),
                 ("ColorVisionMode", self.color_vision.ini_value().to_string()),
                 ("HdArt", format_bool(self.hd_art_on).to_string()),
+                ("ReplayBar", self.replay.bar.ini_value().to_owned()),
+                (
+                    "ReplayHideControls",
+                    format_bool(self.replay.hide_controls).to_string(),
+                ),
+                ("ReplaySpeed", self.replay.speed.label().to_owned()),
                 ("Font", self.font.ini_value().to_owned()),
                 ("ActiveProfile", self.active_profile.clone()),
             ],
@@ -2070,6 +2084,18 @@ impl RetailOptionsProfile {
 
     pub fn choose_font(&mut self, font: crate::ui::main_menu_dialogs::options::ClientFont) {
         self.font = font;
+    }
+
+    pub fn replay(&self) -> crate::app::match_runtime::replay_options::ReplayOptions {
+        self.replay
+    }
+
+    /// The replay menu's options.
+    pub fn choose_replay(
+        &mut self,
+        replay: crate::app::match_runtime::replay_options::ReplayOptions,
+    ) {
+        self.replay = replay;
     }
 
     pub fn hd_art_on(&self) -> bool {
@@ -3734,6 +3760,23 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
         );
         let off = b"[VERA]\nHdArt=no\n";
         assert!(!load_snapshot(&startup, off).retained_profile.hd_art_on);
+    }
+
+    #[test]
+    fn the_replay_menus_options_survive_the_profile_writer() {
+        use crate::app::match_runtime::frame_pacer::ReplaySpeed;
+        use crate::app::match_runtime::replay_options::{ReplayBarStyle, ReplayOptions};
+        let startup = RetailStartupOptions::default();
+        let mut profile = load_snapshot(&startup, b"[VERA]\nReplayBar=Other\n").retained_profile;
+        assert_eq!(profile.replay(), ReplayOptions::default());
+        for bar in ReplayBarStyle::ALL {
+            for speed in ReplaySpeed::ALL {
+                let chosen = ReplayOptions { bar, hide_controls: true, speed };
+                profile.choose_replay(chosen);
+                let written = profile.transform_settings(b"");
+                assert_eq!(load_snapshot(&startup, &written).retained_profile.replay(), chosen);
+            }
+        }
     }
 
     /// The three `CustomEndGame*=` switches start off and are independent:

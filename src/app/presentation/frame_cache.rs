@@ -145,6 +145,11 @@ impl PresentationFrameCache {
         shown
     }
 
+    /// The first and last kept moments of a replay played at `rate`.
+    pub(crate) fn kept_replay_times(&self, rate: usize) -> Option<(usize, usize)> {
+        self.history.kept(rate)
+    }
+
     /// Whether a kept moment stands for the dragged time of a replay.
     pub(crate) fn keeps_replay_target(&self) -> bool {
         self.history.near()

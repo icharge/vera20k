@@ -24,6 +24,9 @@ pub fn layout_and_slots(
     settings: &RetailOptionsProfile,
 ) -> Option<(CommandBarLayout, Vec<Option<usize>>)> {
     let art = &current_sidebar_chrome(match_state, rules)?.command_bar;
+    // A replay's viewer commands nothing: the bar stands open for the replay
+    // controls (`presentation::replay_hud`).
+    let replay = match_state.match_diagnostics.replay_time().is_some();
     let layout = layout_on_frame(
         art,
         crate::app::presentation::sidebar_surface::sidebar_frame(
@@ -36,8 +39,12 @@ pub fn layout_and_slots(
         match_state
             .match_presentation
             .sidebar().gadgets()
-            .command_bar_closed,
+            .command_bar_closed
+            && !replay,
     )?;
+    if replay {
+        return Some((layout, Vec::new()));
+    }
     let multiplayer = !match_state.session_mode().is_single_player();
     Some((layout, art.slots[usize::from(multiplayer)].clone()))
 }

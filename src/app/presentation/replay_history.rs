@@ -66,6 +66,15 @@ impl ReplayHistory {
         self.shown.as_ref().map(|(_, frame)| frame)
     }
 
+    /// The first and last kept moments, in frames of a replay played at
+    /// `rate`.
+    pub(super) fn kept(&self, rate: usize) -> Option<(usize, usize)> {
+        let (first, _) = self.moments.first_key_value()?;
+        let (last, _) = self.moments.last_key_value()?;
+        let frame = |index: usize| index * rate.max(1) / RATE;
+        (last > first).then(|| (frame(*first), frame(*last)))
+    }
+
     /// Whether a kept moment stands for the dragged time. If none does, the
     /// world itself has to come there.
     pub(super) fn near(&self) -> bool {

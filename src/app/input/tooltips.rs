@@ -47,6 +47,12 @@ pub(crate) const LEFT_SW_BAR_TOGGLE_TIP_ID: u32 = 2498;
 pub(crate) const LEFT_SW_BAR_PANEL_TIP_ID: u32 = 2499;
 pub(crate) const LEFT_SW_BAR_TIP_ID_BASE: u32 = 2500;
 
+/// The replay bar's buttons, one id each, then the rest of the bar and the
+/// observer sidebar's player cards.
+const REPLAY_TIP_ID_BASE: u32 = 3000;
+const REPLAY_BAR_TIP_ID: u32 = 3100;
+const REPLAY_CARD_TIP_ID_BASE: u32 = 3200;
+
 /// CSF label carrying the cameo tooltip money format. Retail English value is
 /// `"%s $%d"` — name, space, currency sign, cost.
 ///
@@ -1015,13 +1021,53 @@ fn in_game_regions(
             sidebar_button_tip_text(strings, cursor, view, id)
         }));
     }
+    let replay = crate::app::presentation::replay_hud::on_screen(
+        platform,
+        renderer,
+        frontend.screen,
+        match_state,
+        rules,
+        settings,
+    );
+    if let Some(replay) = &replay {
+        for (index, (rect, button)) in replay.bar.places().enumerate() {
+            let rect = TipRect::new(rect.x, rect.y, rect.w, rect.h);
+            regions.push(region(REPLAY_TIP_ID_BASE + index as u32, rect, &|| {
+                dynamic_tip_text(cursor, || replay.tip(button))
+            }));
+        }
+        // The rest of the bar hides what is behind it.
+        for (index, rect) in replay.bar.areas().enumerate() {
+            regions.push(TipRegion::new(
+                REPLAY_BAR_TIP_ID + index as u32,
+                TipRect::new(rect.x, rect.y, rect.w, rect.h),
+                String::new(),
+            ));
+        }
+        let spec = *match_state.match_presentation.sidebar_layout_spec();
+        for (card, rect) in crate::ui::sidebar::observer_card_rects(view, &spec) {
+            let shown = replay.views.iter().position(|view| view.key == card + 1);
+            if let Some(index) = shown {
+                let id = REPLAY_CARD_TIP_ID_BASE + card as u32;
+                regions.push(region(id, tip_rect(frame, rect), &|| {
+                    dynamic_tip_text(cursor, || {
+                        replay.tip(crate::app::match_diagnostics::ReplayButton::View(index))
+                    })
+                }));
+            }
+        }
+    }
     let game_mode_nonzero = match_state.session_mode().is_nonzero();
     for ((id, label), button) in radar_button_tip_labels(game_mode_nonzero)
         .into_iter()
         .zip(&view.top_buttons)
     {
         regions.push(region(u32::from(id), tip_rect(frame, button.rect), &|| {
-            dynamic_tip_text(cursor, || strings.text(label))
+            dynamic_tip_text(cursor, || match (&replay, id) {
+                (Some(_), ID_DIPLOMACY) => crate::i18n::tr("VERA:ReplayTipDiplomacy"),
+                (Some(_), ID_OPTIONS) => crate::i18n::tr("VERA:ReplayTipMenu"),
+                _ => strings.text(label),
+            })
         }));
     }
     for (slot, item) in view.items.iter().enumerate() {

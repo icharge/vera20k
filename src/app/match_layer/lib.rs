@@ -72,7 +72,7 @@ pub mod app {
     pub mod match_protocol;
 
     pub mod match_runtime {
-        pub use vera20k_app_leaf::app::match_runtime::{frame_pacer, redraw_gate};
+        pub use vera20k_app_leaf::app::match_runtime::{frame_pacer, redraw_gate, replay_options};
         #[cfg(feature = "telemetry-dashboard")]
         pub use vera20k_app_leaf::app::match_runtime::telemetry;
 
