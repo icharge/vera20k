@@ -257,6 +257,13 @@ impl ReplayBar {
         3 * self.scale
     }
 
+    /// Where a battle's stretch ends: it reaches out from under a mark at
+    /// its start.
+    pub fn battle_end(&self, event: &ReplayEvent, total: usize) -> i32 {
+        let shortest = self.x_at(event.first, total) + 4 * self.mark_reach();
+        self.x_at(event.last, total).max(shortest)
+    }
+
     /// The number of the event whose mark is under a point of the timeline:
     /// the nearest one, the later where two share a place, and a battle only
     /// where no other is.
@@ -270,7 +277,7 @@ impl ReplayBar {
         let away = |event: &ReplayEvent| {
             let first = self.x_at(event.first, total);
             if matches!(event.kind, ReplayEventKind::Battle { .. }) {
-                let last = self.x_at(event.last, total).max(first + reach);
+                let last = self.battle_end(event, total);
                 // Behind every mark.
                 (x - x.clamp(first, last)).abs() + reach + 1
             } else {

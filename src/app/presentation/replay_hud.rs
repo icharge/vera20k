@@ -32,7 +32,7 @@ const PLATE: Rgb = [47, 61, 66];
 const EMPTY_LINE: Rgb = [84, 95, 99];
 /// The part of the line that a drag shows without waiting.
 const KEPT_LINE: Rgb = [58, 142, 158];
-/// The stretch of a big battle over the line.
+/// The stretch of a big battle, under the line.
 const BATTLE: Rgb = [222, 84, 52];
 /// The buttons' own colour on the Allied, the Soviet and Yuri's bar.
 const SIDES: [Rgb; 3] = [[125, 185, 255], [240, 192, 80], [206, 160, 255]];
@@ -388,13 +388,15 @@ const EYE: Icon = [
 ];
 const ICON: [i32; 2] = [22, 13];
 
-/// A mark on the timeline: seven by five pixels, over the line.
-const MARK_ROWS: i32 = 5;
+/// A mark on the timeline: seven by seven pixels, across the line.
+const MARK_ROWS: i32 = 7;
 type Mark = [&'static str; MARK_ROWS as usize];
 const SUPER_WEAPON: Mark = [
     "...#...",
     "..###..",
+    ".#####.",
     "#######",
+    ".#####.",
     "..###..",
     "...#...",
 ];
@@ -402,14 +404,18 @@ const BUILDINGS: Mark = [
     "...#...",
     "..###..",
     ".#####.",
+    "#######",
     ".#####.",
-    ".#####.",
+    ".##.##.",
+    ".##.##.",
 ];
 const DEFEATED: Mark = [
     "##...##",
-    ".##.##.",
+    "###.###",
+    ".#####.",
     "..###..",
-    ".##.##.",
+    ".#####.",
+    "###.###",
     "##...##",
 ];
 
@@ -502,25 +508,34 @@ pub(super) fn draw(
             fill(part(x(index), x(index) + 1, bar.scale), [183, 187, 174], 0.000216);
         }
         let size = bar.scale;
-        let over = |x: i32, row: i32, w: i32, rows: i32| {
-            RectPx::new(x, line.y - (MARK_ROWS - row) * size, w, rows * size)
-        };
+        let top = line.y + line.h / 2 - (MARK_ROWS * size + 1) / 2;
         for (event, colour) in &screen.events {
             let first = x(event.first);
             let picture = match event.kind {
                 ReplayEventKind::Battle { .. } => {
-                    let wide = (x(event.last) - first).max(bar.mark_reach());
-                    fill(over(first, MARK_ROWS - 2, wide, 2), *colour, 0.0002158);
+                    let wide = bar.battle_end(event, time.total) - first;
+                    let under = line.y + line.h + size;
+                    fill(RectPx::new(first, under, wide, 2 * size), *colour, 0.0002158);
                     continue;
                 }
                 ReplayEventKind::BuildingsLost { .. } => &BUILDINGS,
                 ReplayEventKind::SuperWeapon { .. } => &SUPER_WEAPON,
                 ReplayEventKind::Defeated { .. } => &DEFEATED,
             };
-            for (row, line) in (0..).zip(picture) {
-                for (start, length) in runs(line) {
-                    let left = first - bar.mark_reach() + start * size;
-                    fill(over(left, row, length * size, 1), *colour, 0.0002155);
+            let run = |row: i32, (start, length): (i32, i32), grow: i32| {
+                RectPx::new(
+                    first - bar.mark_reach() + start * size - grow,
+                    top + row * size - grow,
+                    length * size + 2 * grow,
+                    size + 2 * grow,
+                )
+            };
+            // A dark edge, then the mark: what is drawn later covers.
+            for (grow, colour) in [(1, [0; 3]), (0, *colour)] {
+                for (row, pixels) in (0..).zip(picture) {
+                    for part in runs(pixels) {
+                        fill(run(row, part, grow), colour, 0.0002155);
+                    }
                 }
             }
         }
