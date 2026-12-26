@@ -36,7 +36,8 @@ pub struct HouseTotals {
     pub assets: i64,
     pub harvesters: u32,
     pub derricks: u32,
-    /// The part of the map uncovered, in percent, as last asked for.
+    /// The part of the map uncovered, in percent, as last asked for. `None`
+    /// for a computer player.
     pub vision: Option<u32>,
 }
 
@@ -179,7 +180,8 @@ impl MatchTally {
                 let object = rules.object(sim.interner().resolve(type_id));
                 (
                     i64::from(object.map_or(0, |object| object.cost.max(0))),
-                    object.is_some_and(|object| object.harvester),
+                    // A Slave Miner, driving or deployed.
+                    object.is_some_and(|object| object.harvester || object.enslaves.is_some()),
                     object.is_some_and(|object| object.produce_cash_amount > 0),
                     // A Slave Miner's slaves are part of the miner.
                     object.is_none_or(|object| object.deploys_into.is_none() && !object.slaved),
@@ -198,11 +200,11 @@ impl MatchTally {
             }
             let holding = holdings.entry(owner).or_default();
             holding.assets += value;
-            match (structure, harvests) {
-                (true, _) => holding.derricks += u32::from(pays),
-                (false, true) => holding.harvesters += 1,
-                (false, false) if fights => holding.army += value,
-                (false, false) => {}
+            holding.harvesters += u32::from(harvests);
+            if structure {
+                holding.derricks += u32::from(pays);
+            } else if fights && !harvests {
+                holding.army += value;
             }
         }
         self.losses(runtime, &objects);
@@ -280,7 +282,8 @@ impl MatchTally {
             return;
         };
         for (&id, house) in sim.houses().iter() {
-            if plays(runtime, id, house) {
+            // A computer player's map is not uncovered: it plays without one.
+            if house.is_human() && plays(runtime, id, house) {
                 let seen = every().filter(|&(x, y)| fog.is_cell_revealed(id, x, y)).count();
                 let account = self.accounts.entry(id).or_default();
                 account.vision = Some((seen as u32).min(cells) * 100 / cells);

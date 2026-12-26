@@ -115,8 +115,8 @@ pub(crate) struct ObserverStats {
     cursor: (f32, f32),
     hits: Vec<([f32; 4], Hit)>,
     captured_press: bool,
-    /// Docked bottom edge of the last drawn panel in window pixels (excluding
-    /// any transiently open dropdown menu), or `0.0` when hidden.
+    /// Bottom edge of the last drawn panel in window pixels, with an open
+    /// list, or `0.0` when hidden.
     window_bottom: f32,
     live: Live,
     icons: Icons,
@@ -511,6 +511,8 @@ fn money(value: i64) -> String {
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 /// OpenRA's `00000090` backgrounds.
 const SHADE: [f32; 4] = [0.0, 0.0, 0.0, 144.0 / 255.0];
+/// Under a graph, whose thin lines have to show on snow.
+const GRAPH_SHADE: [f32; 4] = [0.0, 0.0, 0.0, 0.75];
 /// The list's colours are the replay bar's.
 const ACCENT: [f32; 3] = [0.957, 0.773, 0.29];
 const LIT: [f32; 4] = [0.925, 0.918, 0.812, 1.0];
@@ -632,10 +634,11 @@ impl Painter<'_> {
         cx >= x && cy >= y && cx < x + w * s && cy < y + h * s
     }
 
-    /// A ColorBlock of `width - 200` and a GradientColorBlock fading over the
-    /// last 200 (OpenRA's player/header row background).
+    /// OpenRA's player and header row background, a block that fades at its
+    /// right end. It fades over less than OpenRA's 200, and a player's colour
+    /// lies on a shade: white figures have to show on snow.
     fn row_background(&mut self, y: f32, width: f32, rgb: [f32; 3], alpha: f32) {
-        let solid = (width - 200.0).max(0.0);
+        let solid = (width - 40.0).max(0.0);
         let row = self.row;
         self.quad(0.0, y, solid, row, [rgb[0], rgb[1], rgb[2], alpha]);
         const STEPS: usize = 20;
@@ -783,7 +786,10 @@ const COMBAT: &[Column] = &[
 
 /// Where the columns begin, after the player's flag and name.
 const NAMES: f32 = 160.0;
+/// Room for the names and between columns on a narrow screen.
+const NARROW_NAMES: f32 = 110.0;
 const BETWEEN: f32 = 14.0;
+const NARROW_BETWEEN: f32 = 6.0;
 const GRAPH_W: f32 = 760.0;
 const GRAPH_H: f32 = 240.0;
 /// The button that opens the list, and the list.
@@ -891,7 +897,9 @@ impl ObserverStats {
             }
             Tab::EarningsGraph | Tab::ArmyGraph => top + GRAPH_H,
         };
-        sp.window_bottom = oy + docked_height * s;
+        // The messages stand under an open list too.
+        let list = if sp.open { LIST_H + list_height() } else { 0.0 };
+        sp.window_bottom = oy + list.max(docked_height) * s;
         let frame = sim.session().binary_frame();
         match sp.tab {
             Tab::None => {}
@@ -905,6 +913,12 @@ impl ObserverStats {
                     Some(totals) => totals,
                     None => Arc::clone(&sp.live.now),
                 };
+                // Among computer players nobody uncovers the map.
+                let explored = now.houses.iter().any(|(_, totals)| totals.vision.is_some());
+                let columns = match columns.split_last() {
+                    Some((_, others)) if sp.tab == Tab::Combat && !explored => others,
+                    _ => columns,
+                };
                 let unknown = HouseTotals::default();
                 let rows: Vec<Vec<Cell>> = houses
                     .iter()
@@ -912,8 +926,7 @@ impl ObserverStats {
                     .map(|totals| columns.iter().map(|(_, _, cell)| cell(totals)).collect())
                     .collect();
                 // Each column is as wide as its heading and its figures.
-                let mut right = NAMES;
-                let columns: Vec<(String, f32, f32)> = columns
+                let columns: Vec<(String, f32)> = columns
                     .iter()
                     .enumerate()
                     .map(|(at, (heading, usual, _))| {
@@ -922,8 +935,18 @@ impl ObserverStats {
                         let wide = figures
                             .fold(p.width_of(&heading), f32::max)
                             .max(p.width_of(usual));
+                        (heading, wide)
+                    })
+                    .collect();
+                let wide: Vec<f32> = columns.iter().map(|&(_, wide)| wide).collect();
+                let (names, between, fits) = arrange(&wide, placement.max_width / s);
+                let mut right = names;
+                let columns: Vec<(String, f32, f32)> = columns
+                    .into_iter()
+                    .take(fits)
+                    .map(|(heading, wide)| {
                         let left = right;
-                        right += wide + BETWEEN;
+                        right += wide + between;
                         (heading, left, wide)
                     })
                     .collect();
@@ -935,7 +958,7 @@ impl ObserverStats {
                 }
                 for (i, (house, row)) in houses.iter().zip(&rows).enumerate() {
                     let y = top + ROW * (i + 1) as f32;
-                    player_cells(&mut p, house, y, width, atlas);
+                    player_cells(&mut p, house, y, width, names, atlas);
                     for ((_, x, w), (figure, rgb)) in columns.iter().zip(row) {
                         p.label(*x, y, *w, ROW, figure, Align::Right, *rgb);
                     }
@@ -972,7 +995,7 @@ impl ObserverStats {
                 p.label(NAMES, top, 200.0, ROW, &heading, Align::Left, WHITE);
                 for (i, (house, icons)) in houses.iter().zip(rows).enumerate() {
                     let y = top + ROW + ICON_ROW * i as f32;
-                    player_cells(&mut p, house, y, width, atlas);
+                    player_cells(&mut p, house, y, width, NAMES, atlas);
                     for (n, icon) in icons.iter().enumerate() {
                         let x = NAMES + n as f32 * (ICON_W + ICON_SPACING);
                         draw_icon(&mut p, atlas, icon, x, y + (ICON_ROW - ICON_H) / 2.0);
@@ -985,16 +1008,23 @@ impl ObserverStats {
                 // A replay's graph has room for the whole match.
                 let replay = view.diagnostics.replay_course(SAMPLE_SECONDS);
                 let (course, room) = match &replay {
-                    Some((course, room)) => (course, *room),
+                    Some((course, room)) => (course, (*room).max(10)),
                     None => (&sp.live.course, 0),
                 };
+                // From the last sample to the time shown.
+                let step = view.diagnostics.replay_time().map_or(0, |time| time.rate.max(1))
+                    * SAMPLE_SECONDS;
+                let now = view.diagnostics.replay_totals().filter(|_| step > 0);
+                let tail = now.as_ref().map(|now| (now, (now.at % step) as f32 / step as f32));
                 let value = |totals: &HouseTotals| if army { totals.army } else { totals.income };
-                let series: Vec<(&str, [f32; 3], Vec<i64>)> = houses
+                let of = |totals: &MatchTotals, house| totals.of(house).map_or(0, value);
+                let series: Vec<Series<'_>> = houses
                     .iter()
-                    .map(|house| {
-                        let points = course.iter();
-                        let points = points.map(|totals| totals.of(house.id).map_or(0, value));
-                        (house.label.as_str(), house.color, points.collect())
+                    .map(|house| Series {
+                        name: &house.label,
+                        rgb: house.color,
+                        values: course.iter().map(|totals| of(totals, house.id)).collect(),
+                        now: tail.map(|(now, part)| (of(now, house.id), part)),
                     })
                     .collect();
                 let heading = tr(if army { "VERA:StatsArmyValue" } else { "VERA:StatsIncome" });
@@ -1014,16 +1044,33 @@ impl ObserverStats {
     }
 }
 
+/// Fit columns `wide` into `room`: where they begin, the space between them,
+/// and how many of them there is room for.
+fn arrange(wide: &[f32], room: f32) -> (f32, f32, usize) {
+    let figures: f32 = wide.iter().sum();
+    let count = wide.len().max(1) as f32;
+    let between = ((room - NAMES - figures) / count).clamp(NARROW_BETWEEN, BETWEEN);
+    let names = (room - figures - between * count).clamp(NARROW_NAMES, NAMES);
+    let mut right = names;
+    let fits = wide.iter().take_while(|&&wide| {
+        right += wide + between;
+        right <= room + 1.0
+    });
+    (names, between, fits.count())
+}
+
 /// Flag and name over the player's colour (OpenRA's player row).
 fn player_cells(
     p: &mut Painter<'_>,
     house: &Playing,
     y: f32,
     width: f32,
+    names: f32,
     atlas: Option<&crate::render::sidebar_cameo_atlas::SidebarCameoAtlas>,
 ) {
     let row = p.row;
     let hover = p.hovered(0.0, y, width, row);
+    p.row_background(y, width, [0.0; 3], 0.5);
     p.row_background(y, width, house.color, if hover { 0.75 } else { 0.5 });
     if let Some(flag) = house
         .country
@@ -1032,8 +1079,8 @@ fn player_cells(
     {
         p.image(5.0, y + (row - 20.0) / 2.0, 35.0, 20.0, flag, 1.0);
     }
-    let name = p.fit(&house.label, 118.0);
-    p.label(42.0, y, 118.0, row, &name, Align::Left, WHITE);
+    let name = p.fit(&house.label, names - 46.0);
+    p.label(42.0, y, names - 46.0, row, &name, Align::Left, WHITE);
 }
 
 enum Icon {
@@ -1154,18 +1201,22 @@ fn draw_icon(
     }
     let line = p.font.cell_height();
     if let Some(text) = &icon.text {
-        // Centred at the bottom, as the widget's Tiny text.
-        p.icon_text(x + ICON_W / 2.0, y + ICON_H - line, text, true);
+        // In the middle: a cameo has its name at the bottom.
+        p.icon_text(x + ICON_W / 2.0, y + (ICON_H - line) / 2.0 - 2.0, text, true);
     }
     if let Some(count) = icon.count {
         p.icon_text(x + ICON_W - 1.0, y, &count.to_string(), false);
     }
 }
 
+fn list_height() -> f32 {
+    ROW * Tab::ALL.len() as f32 + 4.0
+}
+
 /// The tables to choose from, each with its key.
 fn dropdown_list(p: &mut Painter<'_>, shown: Tab) {
     let y0 = LIST_H;
-    let h = ROW * Tab::ALL.len() as f32 + 4.0;
+    let h = list_height();
     // Over the table: what it drew under the list goes, the list's own
     // backgrounds go above its images.
     let s = p.s;
@@ -1199,6 +1250,30 @@ fn dropdown_list(p: &mut Painter<'_>, shown: Tab) {
     }
 }
 
+/// One player's line: a value for each sample, and the one of now, a part of a
+/// sample later.
+struct Series<'a> {
+    name: &'a str,
+    rgb: [f32; 3],
+    values: Vec<i64>,
+    now: Option<(i64, f32)>,
+}
+
+impl Series<'_> {
+    fn last(&self) -> i64 {
+        self.now.map(|(now, _)| now).or(self.values.last().copied()).unwrap_or(0)
+    }
+
+    /// The newest `room` samples and now: how far along, and the value.
+    fn points(&self, room: usize) -> Vec<(f32, i64)> {
+        let shown = &self.values[self.values.len().saturating_sub(room)..];
+        let end = shown.len().saturating_sub(1) as f32;
+        let now = self.now.map(|(value, part)| (end + part, value));
+        let samples = shown.iter().enumerate().map(|(i, &value)| (i as f32, value));
+        samples.chain(now).collect()
+    }
+}
+
 /// `LineGraphWidget` (the newest 40 samples, or `room` for a whole match, the
 /// largest value of at least $5,000 at the plot's top, the legend top right
 /// sorted by the last value).
@@ -1208,7 +1283,7 @@ fn line_graph(
     width: f32,
     height: f32,
     room: usize,
-    series: &[(&str, [f32; 3], Vec<i64>)],
+    series: &[Series<'_>],
     y_label: &str,
 ) {
     const PADDING: f32 = 5.0;
@@ -1217,27 +1292,28 @@ fn line_graph(
     const MINUTE: usize = 60 / SAMPLE_SECONDS;
     const LABEL_W: f32 = 24.0;
     const MAX_LEGEND_WIDTH: f32 = 140.0;
-    p.quad(0.0, top, width, height, SHADE);
+    p.quad(0.0, top, width, height, GRAPH_SHADE);
     let width = width - 5.0;
     let line = p.font.cell_height();
-    let x_axis_size = room.max(40);
+    let x_axis_size = if room > 0 { room } else { 40 };
     let x_label = tr("VERA:StatsMinute");
     let graph_bottom = PADDING * 2.0 + line * 2.0;
     // One line more than OpenRA at the top: the Y label stands there.
     let gh = height - (graph_bottom + PADDING * 2.0 + line);
     let max_value = series
         .iter()
-        .flat_map(|(_, _, v)| v[v.len().saturating_sub(x_axis_size)..].iter().copied())
+        .flat_map(|series| series.points(x_axis_size))
+        .map(|(_, value)| value)
         .max()
         .unwrap_or(0)
         .max(0) as f32;
     // The largest value, rounded up to $1,000 and at least $5,000, at the
     // top of the plot.
     let scale = gh / ((max_value / 1000.0).ceil() * 1000.0).max(5000.0);
-    let y_value_w = p.width_of(&money((gh / scale) as i64));
+    let y_value_w = p.width_of(&money((gh / scale).round() as i64));
     let longest = series
         .iter()
-        .map(|(n, _, _)| p.width_of(n))
+        .map(|series| p.width_of(series.name))
         .fold(0.0, f32::max)
         .min(MAX_LEGEND_WIDTH);
     let y_label_w = line;
@@ -1246,40 +1322,42 @@ fn line_graph(
     let y_step = gh / Y_AXIS_SIZE as f32;
     let origin_x = PADDING * 2.0 + y_value_w + y_label_w;
     let origin_y = top + height - graph_bottom;
-    let point_count = series.iter().map(|(_, _, v)| v.len()).max().unwrap_or(0);
+    let point_count = series.iter().map(|series| series.values.len()).max().unwrap_or(0);
     let point_start = point_count.saturating_sub(x_axis_size);
     let point_end = point_count.max(x_axis_size);
 
-    let mut sorted: Vec<&(&str, [f32; 3], Vec<i64>)> = series.iter().collect();
-    sorted.sort_by_key(|(_, _, v)| std::cmp::Reverse(v.last().copied().unwrap_or(0)));
-    for (key, (name, rgb, values)) in sorted.iter().enumerate() {
-        let shown = &values[values.len().saturating_sub(x_axis_size)..];
+    let mut sorted: Vec<&Series<'_>> = series.iter().collect();
+    sorted.sort_by_key(|series| std::cmp::Reverse(series.last()));
+    // The lowest line that a last value may stand on without covering another.
+    let mut free = top + PADDING;
+    for (key, series) in sorted.iter().enumerate() {
+        let (name, rgb) = (series.name, &series.rgb);
         let color = [rgb[0], rgb[1], rgb[2], 1.0];
         // Clamped to >= 0 so negative income (e.g. Spy credit theft) never
         // draws below the X-axis over the Game Minute labels.
-        for (i, pair) in shown.windows(2).enumerate() {
-            let (x1, y1) = (
-                origin_x + i as f32 * x_step,
-                origin_y - pair[0].max(0) as f32 * scale,
-            );
-            let (x2, y2) = (x1 + x_step, origin_y - pair[1].max(0) as f32 * scale);
+        let place = |(along, value): (f32, i64)| {
+            (origin_x + along * x_step, origin_y - value.max(0) as f32 * scale)
+        };
+        let points = series.points(x_axis_size);
+        for pair in points.windows(2) {
+            let ((x1, y1), (x2, y2)) = (place(pair[0]), place(pair[1]));
             let n = ((x2 - x1).abs().max((y2 - y1).abs()) * p.s)
                 .ceil()
-                .clamp(1.0, 64.0) as usize;
+                .clamp(1.0, 1000.0) as usize;
             for k in 0..=n {
                 let t = k as f32 / n as f32;
-                p.quad(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 1.0, 1.0, color);
+                p.quad(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 2.0, 2.0, color);
             }
         }
-        if let Some(&last) = shown.last()
-            && last != 0
+        if let Some(&last) = points.last()
+            && last.1 != 0
         {
-            let text = money(last);
+            let text = money(last.1);
             let tw = p.width_of(&text);
-            let lx = (origin_x + (shown.len() - 1) as f32 * x_step)
-                .min(origin_x + gw - tw)
-                .max(origin_x);
-            let ly = (origin_y - last.max(0) as f32 * scale - 2.0 - line).max(top + PADDING);
+            let (x, y) = place(last);
+            let lx = x.min(origin_x + gw - tw).max(origin_x);
+            let ly = (y - 2.0 - line).max(free);
+            free = ly + line;
             p.label(lx, ly, tw, line, &text, Align::Left, *rgb);
         }
         let fitted = p.fit(name, longest);
@@ -1342,7 +1420,7 @@ fn line_graph(
     let mut y = y_step;
     while y <= gh + 0.01 {
         p.quad(origin_x, origin_y - y, 5.0, 1.0, [1.0; 4]);
-        let text = money((y / scale) as i64);
+        let text = money((y / scale).round() as i64);
         let w = p.width_of(&text);
         p.label(
             origin_x - (w + 3.0),
@@ -1371,6 +1449,30 @@ mod tests {
         assert_eq!(money(1_234_567), "$1,234,567");
         assert_eq!(money(-950), "$-950");
         assert_eq!(grouped(1000), "1,000");
+    }
+
+    #[test]
+    fn columns_narrow_before_one_is_left_out() {
+        assert_eq!(arrange(&[60.0; 8], 2000.0), (NAMES, BETWEEN, 8));
+        let (names, between, fits) = arrange(&[60.0; 8], 648.0);
+        assert_eq!((names, fits), (120.0, 8));
+        assert_eq!(between, NARROW_BETWEEN);
+        assert_eq!(arrange(&[60.0; 8], 600.0), (NARROW_NAMES, NARROW_BETWEEN, 7));
+    }
+
+    #[test]
+    fn a_line_ends_at_the_time_shown() {
+        let mut line = Series {
+            name: "Ann",
+            rgb: WHITE,
+            values: vec![1, 2, 3],
+            now: Some((9, 0.5)),
+        };
+        assert_eq!(line.points(2), [(0.0, 2), (1.0, 3), (1.5, 9)]);
+        assert_eq!(line.last(), 9);
+        line.now = None;
+        assert_eq!(line.points(40), [(0.0, 1), (1.0, 2), (2.0, 3)]);
+        assert_eq!(line.last(), 3);
     }
 
     #[test]
