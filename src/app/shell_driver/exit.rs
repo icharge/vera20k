@@ -169,6 +169,7 @@ impl ShellExitThen {
                     &mut state.frontend.chrome,
                     &mut state.frontend.main_menu,
                     &mut state.frontend.replays,
+                    state.maps.catalog(),
                     &mut state.dialogs,
                 );
             }

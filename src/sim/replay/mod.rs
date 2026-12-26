@@ -52,6 +52,9 @@ impl ReplayLog {
             header: ReplayHeader,
             startup: Option<ReplayStartup>,
             ending: Option<serde::de::IgnoredAny>,
+            /// Counted only: an ignored value takes no room.
+            #[serde(default)]
+            ticks: Vec<serde::de::IgnoredAny>,
         }
 
         let file: Inspection = serde_json::from_reader(std::io::BufReader::new(
@@ -66,8 +69,20 @@ impl ReplayLog {
         Ok(ReplaySummary {
             map_name: file.header.map_name,
             mode: startup.recorded_game_mode(),
-            seconds: None,
+            seconds: (file.header.tick_hz > 0)
+                .then(|| file.ticks.len() as u64 / u64::from(file.header.tick_hz)),
         })
+    }
+
+    /// The name the map inside a recording gives itself (`[Basic] Name`).
+    /// Only a packed recording holds its map.
+    pub fn recorded_map_title(path: &Path) -> Option<String> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if archive::matches(path) {
+            return archive::map_title(path);
+        }
+        let _ = path;
+        None
     }
 }
 
@@ -75,7 +90,7 @@ impl ReplayLog {
 pub struct ReplaySummary {
     pub map_name: String,
     pub mode: crate::sim::scenario_session::ScenarioGameMode,
-    /// How long the match lasted. The older plain logs do not say.
+    /// How long the match lasted.
     pub seconds: Option<u64>,
 }
 

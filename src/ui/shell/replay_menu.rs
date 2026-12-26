@@ -240,7 +240,7 @@ fn menu_rect(page: RectPx, id: u16) -> Option<RectPx> {
 
 /// The list's columns, in hundredths of its width: date, type, map, length
 /// and the word beside the replay that is being watched.
-const COLUMNS: [i32; 6] = [0, 30, 44, 72, 83, 100];
+const COLUMNS: [i32; 6] = [0, 24, 38, 71, 82, 100];
 
 /// Column `index`'s start and width in a list row `w` wide.
 pub fn column(index: usize, w: i32) -> (i32, i32) {

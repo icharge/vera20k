@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::app::scenario_catalog::{ScenarioCatalog, network_map_title};
 use crate::sim::replay::ReplayLog;
 use crate::sim::scenario_session::ScenarioGameMode;
 
@@ -24,8 +25,8 @@ impl ReplayPage {
     pub fn entries(&self) -> &[RecentReplay] {
         &self.recent
     }
-    pub fn open(&mut self) {
-        self.recent = list(Path::new(REPLAYS_DIR));
+    pub fn open(&mut self, maps: &ScenarioCatalog) {
+        self.recent = list(Path::new(REPLAYS_DIR), maps);
     }
     pub fn close(&mut self) {
         self.recent.clear();
@@ -70,19 +71,21 @@ impl RecentReplay {
         format!("{date}{gap}{}  {}", mode_label(self.mode, strings), self.map)
     }
 
-    /// The day and time of the match, as this system writes them.
+    /// The day and time of the match, as this system writes them, to the
+    /// minute.
     pub fn date(&self) -> String {
         crate::util::time::UNIX_EPOCH
             .checked_add(crate::util::time::Duration::from_secs(self.seconds))
             .map(crate::map::rmg::saved_seeds::system_time_to_file_time)
             .and_then(crate::util::native_file_time::format_file_time_parts)
-            .map_or_else(String::new, |(date, time)| format!("{date} {time}"))
+            .map_or_else(String::new, |(date, time)| format!("{date} {}", to_the_minute(&time)))
     }
 
     pub fn mode(&self) -> ScenarioGameMode {
         self.mode
     }
 
+    /// The map's name, as Choose Map lists it.
     pub fn map(&self) -> &str {
         &self.map
     }
@@ -92,6 +95,40 @@ impl RecentReplay {
         self.length
             .map_or_else(String::new, |s| format!("{:02}:{:02}", s / 60, s % 60))
     }
+}
+
+/// A written time without its seconds, where they follow the minutes as
+/// `:55` or `.55`.
+fn to_the_minute(time: &str) -> String {
+    let mut groups = 0;
+    let mut last = ' ';
+    for (at, ch) in time.char_indices() {
+        if ch.is_ascii_digit() && !last.is_ascii_digit() {
+            groups += 1;
+            if groups == 3 && matches!(last, ':' | '.') {
+                let rest = time[at..].trim_start_matches(|ch: char| ch.is_ascii_digit());
+                return format!("{}{rest}", &time[..at - 1]);
+            }
+        }
+        last = ch;
+    }
+    time.to_owned()
+}
+
+/// The name of a recording's map: this game's own for that file, else the one
+/// the map in the recording gives itself (a launcher starts every match from
+/// a file of the same name), else the file's.
+fn map_title(path: &Path, file: &str, maps: &ScenarioCatalog) -> String {
+    let file = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let title = maps
+        .records()
+        .iter()
+        .find(|record| record.file_name.eq_ignore_ascii_case(file))
+        .map(|record| record.display_name.clone())
+        .or_else(|| ReplayLog::recorded_map_title(path))
+        .filter(|title| !title.eq_ignore_ascii_case(file));
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    network_map_title(title.as_deref().unwrap_or_default().trim(), stem)
 }
 
 /// The word for the kind of match.
@@ -117,7 +154,7 @@ pub fn is_packed(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("vrep"))
 }
 
-pub fn list(root: &Path) -> Vec<RecentReplay> {
+pub fn list(root: &Path, maps: &ScenarioCatalog) -> Vec<RecentReplay> {
     if !AVAILABLE {
         return Vec::new();
     }
@@ -160,8 +197,8 @@ pub fn list(root: &Path) -> Vec<RecentReplay> {
         records_mode(summary.mode).then_some((
             (seconds, tick, n),
             RecentReplay {
+                map: map_title(&path, &summary.map_name, maps),
                 path,
-                map: summary.map_name,
                 mode: summary.mode,
                 seconds,
                 length: summary.seconds,
@@ -225,6 +262,28 @@ mod tests {
         assert_eq!(segment_age("replay_tick9_70.json.gz"), Some((70, 9, 0)));
         assert_eq!(segment_age("my match.vrep"), None);
         assert_eq!(segment_age("replay_tick9_70.map"), None);
+    }
+
+    #[test]
+    fn a_match_is_dated_to_the_minute() {
+        for (written, short) in [
+            ("12:21:55 PM", "12:21 PM"),
+            ("03:48:49", "03:48"),
+            ("3.48.49", "3.48"),
+            ("上午 3:48:49", "上午 3:48"),
+            ("12:21", "12:21"),
+            ("3시 48분 49초", "3시 48분 49초"),
+        ] {
+            assert_eq!(to_the_minute(written), short);
+        }
+    }
+
+    #[test]
+    fn a_map_no_name_is_known_for_goes_by_its_file() {
+        let maps = ScenarioCatalog::from_records(Vec::new());
+        let title = |file| map_title(Path::new("no recording.json"), file, &maps);
+        assert_eq!(title("XMP32S8.MAP"), "XMP32S8");
+        assert_eq!(title("maps\\My map.yrm"), "My map");
     }
 
     #[test]

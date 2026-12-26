@@ -426,10 +426,11 @@ pub fn open_replays(
     chrome: &mut ShellChromeOwner,
     main_menu: &mut MainMenuOwner,
     replays: &mut ReplayPage,
+    maps: &crate::app::scenario_catalog::ScenarioCatalog,
     dialogs: &mut DialogController,
 ) {
     destroy_current_shell_dialog(chrome, main_menu, dialogs);
-    replays.open();
+    replays.open(maps);
     show_shell_page(chrome, dialogs, ShellRoute::Replays, REPLAYS_DIALOG);
     sync_replays_list(renderer, shell_layout, replays, dialogs);
 }

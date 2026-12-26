@@ -150,6 +150,7 @@ pub(crate) fn in_game_pointer(
                     frontend,
                     dialogs,
                     shell_layout,
+                    maps,
                     match_state,
                     rules_source,
                     shell_rules,
@@ -512,6 +513,7 @@ pub(crate) fn apply_pause_menu_options_output(
             frontend,
             dialogs,
             shell_layout,
+            maps,
             match_state,
             rules_source,
             shell_rules,
@@ -555,6 +557,7 @@ pub(crate) fn apply_pause_menu_action(
     frontend: &mut FrontendState,
     dialogs: &mut DialogController,
     shell_layout: &ShellLayout,
+    maps: &Maps,
     match_state: &mut MatchState,
     rules_source: RulesSource,
     shell_rules: &ShellRules,
@@ -709,9 +712,10 @@ pub(crate) fn apply_pause_menu_action(
         PauseMenuAction::ReplayList(open) => {
             use crate::ui::shell::pause_menu::PauseMenuTemplate;
             if open {
-                let replays = crate::app::recent_replays::list(std::path::Path::new(
-                    crate::app::recent_replays::REPLAYS_DIR,
-                ));
+                let replays = crate::app::recent_replays::list(
+                    std::path::Path::new(crate::app::recent_replays::REPLAYS_DIR),
+                    maps.catalog(),
+                );
                 if let Some(menu) = match_state.menus.replay_menu_mut() {
                     menu.list(replays, frontend.replays.watched());
                 }

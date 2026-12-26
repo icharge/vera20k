@@ -933,7 +933,10 @@ mod tests {
             replay
                 .write_json(&mut std::fs::File::create(&path).unwrap())
                 .unwrap();
-            let entries = recent_replays::list(&root);
+            let entries = recent_replays::list(
+                &root,
+                &crate::app::scenario_catalog::ScenarioCatalog::from_records(Vec::new()),
+            );
             assert_eq!(entries.len(), 1);
             let AppLaunchMode::Replay(request) = parse_launch_args([
                 OsString::from("--replay"),

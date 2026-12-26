@@ -246,6 +246,17 @@ pub(super) fn inspect(path: &Path) -> Result<super::ReplaySummary> {
     })
 }
 
+/// The name the recorded map gives itself, read from its own block.
+pub(super) fn map_title(path: &Path) -> Option<String> {
+    let mut file = file_system::regular_file(path).ok()?;
+    let (directory, _) = Directory::read(&mut file).ok()?;
+    let map = directory.map.read(&mut file, &[]).ok()?;
+    let ini = crate::rules::ini_parser::IniFile::from_bytes(&map).ok()?;
+    crate::map::basic::parse_basic_section(&ini)
+        .name
+        .filter(|name| !name.trim().is_empty())
+}
+
 #[derive(Debug)]
 struct Container {
     path: PathBuf,
@@ -671,6 +682,38 @@ mod tests {
         index.records = 901;
         index.minutes[0].as_mut().unwrap().world.raw = MAX_POINT + 1;
         assert!(!valid(&encode(&serde_json::to_vec(&index).unwrap())));
+    }
+
+    #[test]
+    fn a_recording_tells_the_name_its_map_gives_itself() {
+        let named = |map: &[u8]| {
+            let mut body = Vec::new();
+            let index = Directory {
+                map_name: "spawnmap.ini".to_owned(),
+                version: 9,
+                mode: ScenarioGameMode::Lan,
+                layout: crate::sim::snapshot::snapshot_layout(),
+                records: 1800,
+                interval: 1800,
+                journal: Part::append(&mut body, b"journal", &[], MAX_JOURNAL).unwrap(),
+                map: Part::append(&mut body, map, &[], MAX_MAP).unwrap(),
+                minutes: Vec::new(),
+            };
+            let header = serde_json::to_vec(&index).unwrap();
+            let mut bytes = SIGNATURE.to_vec();
+            bytes.extend_from_slice(&(header.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&sha256_bytes(&header));
+            bytes.extend_from_slice(&header);
+            bytes.extend_from_slice(&body);
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("match.vrep");
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(inspect(&path).unwrap().seconds, Some(60));
+            map_title(&path)
+        };
+        let title = named(b"[Basic]\nName=Dry Heat\n[Map]\nTheater=DESERT\n");
+        assert_eq!(title.as_deref(), Some("Dry Heat"));
+        assert_eq!(named(b"[Map]\nTheater=DESERT\n"), None);
     }
 
     #[test]

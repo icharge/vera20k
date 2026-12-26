@@ -378,6 +378,7 @@ fn reopen_replays(
     shell_layout: &ShellLayout,
     match_state: &mut MatchState,
     process_assets: &mut ProcessAssets,
+    maps: &Maps,
 ) {
     match_state.match_diagnostics.end_playback();
     if let Some(runtime) = match_state
@@ -398,6 +399,7 @@ fn reopen_replays(
         &mut frontend.chrome,
         &mut frontend.main_menu,
         &mut frontend.replays,
+        maps.catalog(),
         dialogs,
     );
 }
@@ -1964,6 +1966,7 @@ impl App {
                     &state.shell_layout,
                     &mut state.match_state,
                     &mut state.process_assets,
+                    &state.maps,
                 );
             }
         }
