@@ -164,6 +164,11 @@ impl TooltipService {
         self.tactical_rect
     }
 
+    /// The registered regions, in the order that they take the pointer.
+    pub fn regions(&self) -> &[TipRegion] {
+        &self.regions
+    }
+
     pub fn sticky_size(&self) -> [u32; 2] {
         self.sticky_size
     }

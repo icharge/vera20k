@@ -1198,8 +1198,14 @@ pub(crate) fn build_tooltip_instances(
     let tips = match_state.match_presentation.tooltips();
     let camera = [match_state.input.camera_x(), match_state.input.camera_y()];
     if let (Some((text, key)), Some(owner)) = (tip.text.split_once(TIP_KEY), tip.anchor_rect) {
+        // The bar's own tips stand clear of all of the bar.
+        let on_bar = (REPLAY_TIP_ID_BASE..REPLAY_CARD_TIP_ID_BASE).contains(&tip.id);
+        let areas = tips.regions().iter().filter(|region| {
+            on_bar && (REPLAY_BAR_TIP_ID..REPLAY_CARD_TIP_ID_BASE).contains(&region.id)
+        });
+        let top = areas.map(|region| region.rect.y).min().unwrap_or(owner.y);
         let (fill, border, text) =
-            draw_replay_tip(&renderer.bit_font, text, key, owner, [sw, sh], camera, hud);
+            draw_replay_tip(&renderer.bit_font, text, key, owner, top, [sw, sh], camera, hud);
         return (fill, border, text, None);
     }
     let region = tooltip_surface_region(
@@ -1239,11 +1245,10 @@ pub(crate) fn build_tooltip_instances(
 }
 
 /// Where a replay tip of `size` stands: over the middle of its `owner` and
-/// clear of the timeline above the buttons, below an owner at the top of the
-/// screen, and always inside the `screen`.
-fn replay_tip_place(owner: TipRect, size: [i32; 2], screen: [f32; 2]) -> [i32; 2] {
-    let gap = (owner.h * 3 / 4).min(24);
-    let above = owner.y - gap - size[1];
+/// above `top`, below an owner at the top of the screen, and always inside
+/// the `screen`.
+fn replay_tip_place(owner: TipRect, top: i32, size: [i32; 2], screen: [f32; 2]) -> [i32; 2] {
+    let above = top.min(owner.y) - 4 - size[1];
     let y = if above < 0 { owner.y + owner.h + 4 } else { above };
     let inside = |at: i32, size: i32, screen: f32| at.min(screen as i32 - size).max(0);
     [
@@ -1253,11 +1258,13 @@ fn replay_tip_place(owner: TipRect, size: [i32; 2], screen: [f32; 2]) -> [i32; 2
 }
 
 /// A tip of the replay's controls: `text`, and `key` in a small blue box.
+#[allow(clippy::too_many_arguments)]
 fn draw_replay_tip(
     font: &crate::render::bit_font::BitFont,
     text: &str,
     key: &str,
     owner: TipRect,
+    top: i32,
     screen: [f32; 2],
     camera: [f32; 2],
     hud: &mut TextHud,
@@ -1278,7 +1285,7 @@ fn draw_replay_tip(
     let text_w = width(text);
     let gap = if key_w > 0 { 8 } else { 0 };
     let size = [text_w + gap + key_w + 16, cell + 8];
-    let [x, y] = replay_tip_place(owner, size, screen);
+    let [x, y] = replay_tip_place(owner, top, size, screen);
 
     hud.begin();
     let at = |x: i32, y: i32| [x as f32 + camera[0], y as f32 + camera[1]];
@@ -2076,14 +2083,15 @@ mod tests {
     #[test]
     fn a_replay_tip_stands_over_its_button_and_inside_the_screen() {
         let screen = [1024.0, 768.0];
-        // Over the middle of a button, above the timeline at y 741.
+        // Over the middle of a button and above the bar, small or large.
         let button = TipRect::new(204, 748, 44, 18);
-        assert_eq!(replay_tip_place(button, [100, 22], screen), [176, 713]);
+        assert_eq!(replay_tip_place(button, 736, [100, 22], screen), [176, 710]);
+        assert_eq!(replay_tip_place(button, 668, [100, 22], screen), [176, 642]);
         // The first button and the menu's button, at the edges.
         let first = TipRect::new(28, 748, 44, 18);
-        assert_eq!(replay_tip_place(first, [120, 22], screen)[0], 0);
+        assert_eq!(replay_tip_place(first, 736, [120, 22], screen)[0], 0);
         let menu = TipRect::new(942, 19, 70, 18);
-        assert_eq!(replay_tip_place(menu, [140, 22], screen), [884, 41]);
+        assert_eq!(replay_tip_place(menu, 19, [140, 22], screen), [884, 41]);
     }
 
     #[test]
