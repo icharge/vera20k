@@ -505,13 +505,8 @@ pub fn replays_layout(
     gpu: &GpuContext,
     wide: bool,
 ) -> movies_credits_shell::MovieListLayout {
-    let page = &crate::ui::replays_shell::PAGE;
-    pick_wide(
-        gpu,
-        wide,
-        |w, h| movies_credits_shell::compute_wide_list_layout(page, w, h),
-        |w, h| movies_credits_shell::compute_list_layout(page, w, h),
-    )
+    use crate::ui::replays_shell::{compute_layout, compute_wide_layout};
+    pick_wide(gpu, wide, compute_wide_layout, compute_layout)
 }
 
 /// VERA's Mods page, behind the Mods button of Options, for painting and for

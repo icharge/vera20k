@@ -135,6 +135,11 @@ impl ReplayPage {
     }
 }
 
+/// The four column headings.
+pub fn heading_nodes() -> impl Iterator<Item = NodeSpec> {
+    HEADINGS.into_iter().map(node)
+}
+
 fn node(id: u16) -> NodeSpec {
     let new = |kind| NodeSpec::new(kind).id(id.into());
     if let Some(check) = ReplayCheck::ALL.into_iter().find(|check| check.id() == id) {
@@ -244,7 +249,12 @@ const COLUMNS: [i32; 6] = [0, 24, 38, 71, 82, 100];
 
 /// Column `index`'s start and width in a list row `w` wide.
 pub fn column(index: usize, w: i32) -> (i32, i32) {
-    let x = |index: usize| 6 + COLUMNS[index] * (w - 12) / 100;
+    column_of(&COLUMNS, index, w)
+}
+
+/// [`column`] in a table with its own `columns`.
+pub fn column_of(columns: &[i32], index: usize, w: i32) -> (i32, i32) {
+    let x = |index: usize| 6 + columns[index] * (w - 12) / 100;
     (x(index), x(index + 1) - x(index) - 4)
 }
 

@@ -256,6 +256,16 @@ impl ReplayBar {
         [self.panel, self.strip].into_iter().flatten()
     }
 
+    /// The top of the box over the line with the time under the pointer.
+    pub fn time_box_top(&self, font_height: i32) -> i32 {
+        let over = match self.panel {
+            Some(_) if self.strip.is_some() => self.line.y - 3 * self.scale,
+            Some(panel) => panel.y.min(self.line.y),
+            None => self.line.y,
+        };
+        over - font_height - 12
+    }
+
     pub fn contains(&self, x: i32, y: i32) -> bool {
         self.areas().any(|area| area.contains(x, y))
     }
@@ -361,6 +371,8 @@ mod tests {
         assert_eq!(order, BUTTONS);
         assert_eq!(compact.buttons[0].0, RectPx::new(28, 748, 44, 19));
         assert_eq!(compact.line.y, 741);
+        // The time over the line ends above it, and starts here.
+        assert_eq!(compact.time_box_top(16), 713);
 
         let large = ReplayBar::new(space(ReplayBarStyle::Large, 1024, 100)).unwrap();
         let order: Vec<_> = large.buttons.iter().map(|(_, button)| *button).collect();

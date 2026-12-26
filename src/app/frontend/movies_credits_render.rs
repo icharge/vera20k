@@ -15,8 +15,9 @@ use crate::app::frontend::shell_cursor::ShellCursorContext;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::frontend::shell_pass::{ShellComposition, TexturedDraw, encode_shell_pass};
 use crate::app::frontend::skirmish_shell_render::gui_paint::{
-    GuiStyle, paint_gui_ids_into, paint_gui_styled_into,
+    CellRow, GuiStyle, paint_gui_ids_into, paint_gui_styled_into,
 };
+use crate::app::frontend::skirmish_shell_render::SHELL_LABEL_TEXT_RGB;
 use crate::app::input::state::MatchInputState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::state::MatchPresentationState;
@@ -33,6 +34,7 @@ use crate::ui::movies_credits_shell::{
     find_family_list, movie_list_nodes,
 };
 use crate::ui::shell::controller::DialogController;
+use crate::ui::shell::geom::ShellAlign;
 use crate::ui::shell::menu_page;
 use crate::ui::shell::slide::ShellFrameWave;
 use vera20k_gui::ListView;
@@ -123,7 +125,10 @@ pub fn render_playback_list(
         replays_shell::WATCH,
         family_list_selected(dialogs, dialog).is_some(),
     )];
-    let rect_of = |id| layout.rect_of(id);
+    let rect_of = |id| match replays {
+        true => replays_shell::rect_of(&layout, id),
+        false => layout.rect_of(id),
+    };
     let tree = page_tree(
         dialogs,
         dialog,
@@ -173,43 +178,45 @@ pub fn render_playback_list(
             let top = gui.list_view(node).map_or(0, |view| view.top);
             let shown = top..top + geometry.visible_rows;
             let rows_of = |id: i32| {
-                (id == FAMILY_LIST_ID).then(|| {
-                    if replays {
-                        replays_page
-                            .entries()
-                            .iter()
-                            .enumerate()
-                            .map(|(row, replay)| {
-                                (
-                                    shown
-                                        .contains(&row)
-                                        .then(|| replay.label(strings))
-                                        .unwrap_or_default(),
-                                    u32::MAX,
-                                )
-                            })
-                            .collect()
-                    } else {
-                        movies
-                            .list()
-                            .into_iter()
-                            .flatten()
-                            .enumerate()
-                            .map(|(row, movie)| {
-                                (
-                                    shown
-                                        .contains(&row)
-                                        .then(|| strings.text(movie.label_key))
-                                        .unwrap_or_default(),
-                                    u32::MAX,
-                                )
-                            })
-                            .collect()
-                    }
+                (id == FAMILY_LIST_ID && !replays).then(|| {
+                    movies
+                        .list()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .map(|(row, movie)| {
+                            (
+                                shown
+                                    .contains(&row)
+                                    .then(|| strings.text(movie.label_key))
+                                    .unwrap_or_default(),
+                                u32::MAX,
+                            )
+                        })
+                        .collect()
+                })
+            };
+            // A replay's row is a table's.
+            let list_w = page.scale.base_rect(layout.list).w;
+            let cells_of = |id: i32| {
+                (id == FAMILY_LIST_ID && replays).then(|| {
+                    let rows = replays_page.entries().iter().enumerate();
+                    rows.map(|(row, replay)| {
+                        let mut cells = CellRow::default();
+                        if shown.contains(&row) {
+                            for (column, text) in replay.columns(strings).iter().enumerate() {
+                                let (x, w) = replays_shell::column(column, list_w);
+                                cells.text(x, w, text, ShellAlign::V_CENTER, SHELL_LABEL_TEXT_RGB);
+                            }
+                        }
+                        cells
+                    })
+                    .collect()
                 })
             };
             let style = GuiStyle {
                 rows_of: Some(&rows_of),
+                cells_of: Some(&cells_of),
                 ..Default::default()
             };
             let over = &mut frame.over;
@@ -234,10 +241,12 @@ pub fn render_playback_list(
         } else {
             frame.list_boxes.push((layout.list, bar));
         }
-        if let Some((gui, root)) = frame.buttons
-            && (!replays || replays_page.entries().is_empty())
-        {
-            let prompt = [MOVIE_LIST_PROMPT];
+        if let Some((gui, root)) = frame.buttons {
+            // The replays' table has headings, or says that it is empty.
+            let captions: &[u16] = match replays && !replays_page.entries().is_empty() {
+                true => &replays_shell::HEADINGS,
+                false => &[MOVIE_LIST_PROMPT],
+            };
             let style = GuiStyle::default();
             let over = &mut frame.over;
             paint_gui_ids_into(
@@ -250,7 +259,7 @@ pub fn render_playback_list(
                 strings,
                 gui,
                 root,
-                prompt,
+                captions.iter().copied(),
                 page.scale,
                 style,
             );

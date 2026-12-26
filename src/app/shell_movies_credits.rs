@@ -495,7 +495,7 @@ pub fn handle_replays_mouse(
         &mut sounds,
         REPLAYS_DIALOG,
         replays_shell::nodes,
-        |id| layout.rect_of(id),
+        |id| replays_shell::rect_of(&layout, id),
         &[(WATCH, has_selection)],
         down,
     );

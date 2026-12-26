@@ -65,10 +65,11 @@ pub struct RecentReplay {
 }
 
 impl RecentReplay {
-    pub fn label(&self, strings: &crate::app::strings::Strings) -> String {
-        let date = self.date();
-        let gap = if date.is_empty() { "" } else { "  " };
-        format!("{date}{gap}{}  {}", mode_label(self.mode, strings), self.map)
+    /// The table's columns: the date, the kind of match, the map and the
+    /// length.
+    pub fn columns(&self, strings: &crate::app::strings::Strings) -> [String; 4] {
+        let mode = mode_label(self.mode, strings);
+        [self.date(), mode, self.map.clone(), self.length()]
     }
 
     /// The day and time of the match, as this system writes them, to the

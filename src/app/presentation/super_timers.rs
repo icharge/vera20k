@@ -920,8 +920,9 @@ pub(crate) fn update_super_timers(
     let fallback_dock_inset = 0;
     let ([view_w, view_h], top_inset) =
         timer_view_box(field, [frame_w, frame_h], touch_rects, fallback_dock_inset);
-    // The lines stack above a replay bar that reaches under them.
-    let replay_panel = crate::app::presentation::replay_hud::on_screen(
+    // The lines stack above a replay bar that reaches under them, and above
+    // the time that shows over its line.
+    let replay_top = crate::app::presentation::replay_hud::on_screen(
         platform,
         renderer,
         screen,
@@ -929,13 +930,16 @@ pub(crate) fn update_super_timers(
         Some(rules),
         settings,
     )
-    .and_then(|replay| replay.bar.panel);
-    let view_h = match replay_panel {
-        Some(panel) if panel.x + panel.w > field[0] + view_w - WIDEST_LINE => {
-            view_h.min(panel.y - field[1] - 2)
-        }
-        _ => view_h,
-    };
+    .and_then(|replay| {
+        let bar = replay.bar;
+        let box_top = bar.time_box_top(renderer.bit_font.cell_height() as i32);
+        let [right, top] = match bar.panel {
+            Some(panel) => [panel.x + panel.w, panel.y.min(box_top)],
+            None => [bar.line.x + bar.line.w, box_top],
+        };
+        (right > field[0] + view_w - WIDEST_LINE).then_some(top)
+    });
+    let view_h = replay_top.map_or(view_h, |top| view_h.min(top - field[1] - 2));
     let panel = match_state.match_presentation.unit_panel().bounds();
     let font = &renderer.bit_font;
     let timer_lines: Vec<_> = lines.iter().map(|(line, _, _)| *line).collect();

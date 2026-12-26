@@ -13,7 +13,7 @@ use crate::app::input::state::MatchInputState;
 use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::state::MatchPresentationState;
-use crate::app::recent_replays::{RecentReplay, mode_label};
+use crate::app::recent_replays::RecentReplay;
 use crate::app::renderer_state::RendererState;
 use crate::app::state::PlatformState;
 use crate::app::strings::Strings;
@@ -37,24 +37,16 @@ fn replay_rows(menu: &ReplayMenu, layout: &PauseMenuLayout, strings: &Strings) -
     let width = layout.rect(replay_menu::LIST).map_or(0, |list| list.w);
     let row = |(index, replay): (usize, &RecentReplay)| {
         let watched = menu.watched() == Some(index);
-        let texts = [
-            replay.date(),
-            mode_label(replay.mode(), strings),
-            replay.map().to_owned(),
-            replay.length(),
-            match watched {
-                true => crate::i18n::tr("VERA:ReplayWatchingNow"),
-                false => String::new(),
-            },
-        ];
+        let mark = watched.then(|| crate::i18n::tr("VERA:ReplayWatchingNow"));
+        let texts = replay.columns(strings).into_iter().chain(mark);
         let mut cells = CellRow {
             window: true,
             ..Default::default()
         };
-        for (column, text) in texts.iter().enumerate() {
+        for (column, text) in texts.enumerate() {
             let (x, w) = replay_menu::column(column, width);
             let align = ShellAlign::V_CENTER;
-            cells.text(x, w, text, align, super::SHELL_LABEL_TEXT_RGB);
+            cells.text(x, w, &text, align, super::SHELL_LABEL_TEXT_RGB);
         }
         cells
     };

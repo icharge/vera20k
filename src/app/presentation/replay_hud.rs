@@ -488,13 +488,7 @@ pub(super) fn draw(
     if let Some(label) = label {
         let w = width(&label) + 12;
         let left = (middle - w / 2).clamp(line.x, (line.x + line.w - w).max(line.x));
-        let top = bar.panel.map_or(line.y, |area| area.y.min(line.y));
-        let over = if bar.strip.is_some() && bar.panel.is_some() {
-            line.y - 3 * bar.scale
-        } else {
-            top
-        };
-        let box_ = RectPx::new(left, over - cell - 12, w, cell + 6);
+        let box_ = RectPx::new(left, bar.time_box_top(cell), w, cell + 6);
         fill(box_, ACCENT, 0.0002142);
         fill(RectPx::new(left + 1, box_.y + 1, w - 2, box_.h - 2), [0; 3], 0.0002141);
         write(label, box_, None, ACCENT);
