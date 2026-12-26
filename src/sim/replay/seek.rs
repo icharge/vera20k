@@ -53,9 +53,22 @@ pub(super) struct ViewerCache {
     /// One try for each request: a rejected point is not taken again.
     start_here: bool,
     minutes: Option<Box<dyn super::ReplayMinutes>>,
+    /// Makes the jumps instead of this thread, while it works.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    ahead: Option<super::ahead::Ahead>,
 }
 
 impl ViewerCache {
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn works_ahead(&self) -> bool {
+        self.ahead.is_some()
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    fn works_ahead(&self) -> bool {
+        false
+    }
+
     fn nearest(&self, target: usize) -> usize {
         let hot = self
             .points
@@ -125,6 +138,9 @@ impl ViewerCache {
         index: usize,
         network: &ReplayNetworkBoundary,
     ) {
+        if self.works_ahead() {
+            return;
+        }
         let interval = self.stats.interval;
         let close = self
             .target
@@ -147,6 +163,25 @@ impl ViewerCache {
 }
 
 impl ReplayPlayback {
+    /// Another cursor in a recording, for a world of its own.
+    pub(super) fn cursor(
+        replay: &std::sync::Arc<super::ReplayLog>,
+        tick_ms: u32,
+        index: usize,
+        network: ReplayNetworkBoundary,
+    ) -> Self {
+        Self {
+            seek: None,
+            recorded_hashes_only: true,
+            index,
+            replay: std::sync::Arc::clone(replay),
+            tick_ms,
+            network,
+            initial_effects: Vec::new(),
+            failure: None,
+        }
+    }
+
     /// Call after prepare, before the first advance. Failure leaves all
     /// ordinary forward playback and its validation intact.
     pub fn enable_seeking(&mut self, runtime: &mut SimRuntime) -> Result<()> {
@@ -178,6 +213,8 @@ impl ReplayPlayback {
             chase: None,
             start_here: false,
             minutes,
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            ahead: None,
         });
         cache.insert(0, runtime.simulation.replay_point()?, &self.network);
         ensure!(
@@ -187,6 +224,35 @@ impl ReplayPlayback {
         self.seek = Some(cache);
         self.recorded_hashes_only = true;
         Ok(())
+    }
+
+    /// Let two threads of their own make the jumps of this viewer: one plays
+    /// the recording ahead at full speed and keeps a world every few seconds,
+    /// so that any time is a moment away. Call after [`Self::enable_seeking`].
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub fn seek_ahead(&mut self, runtime: &mut SimRuntime) -> Result<()> {
+        ensure!(self.index == 0, "replay has already advanced");
+        let minutes = self
+            .replay
+            .archive
+            .as_ref()
+            .and_then(|file| file.open_minutes().ok());
+        let ahead = super::ahead::Ahead::start(self, runtime, minutes)?;
+        self.seek.as_mut().context("no viewer cache")?.ahead = Some(ahead);
+        Ok(())
+    }
+
+    /// Whether a jump never holds up this thread, so that a viewer can ask
+    /// for one world after another while the timeline is still dragged.
+    pub fn seeks_ahead(&self) -> bool {
+        self.seek.as_ref().is_some_and(|cache| cache.works_ahead())
+    }
+
+    /// Records played ahead, worlds kept and the bytes they hold.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub fn ahead_size(&self) -> Option<(usize, usize, usize)> {
+        let ahead = self.seek.as_ref()?.ahead.as_ref()?;
+        Some(ahead.size())
     }
 
     pub fn cache_stats(&self) -> Option<ReplayCacheStats> {
@@ -208,6 +274,11 @@ impl ReplayPlayback {
     pub fn seek_progress(&self) -> Option<ReplaySeekProgress> {
         let cache = self.seek.as_ref()?;
         let target = cache.target?;
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if let Some(ahead) = &cache.ahead {
+            let current = ahead.progress().min(target);
+            return Some(ReplaySeekProgress { target, current });
+        }
         let current = cache
             .chase
             .as_ref()
@@ -223,8 +294,19 @@ impl ReplayPlayback {
         let cache = self.seek.as_mut().context("no viewer cache")?;
         cache.start_here = false;
         if target == self.index {
-            cache.target = None;
-            cache.chase = None;
+            self.cancel_seek();
+            return Ok(());
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if let Some(ahead) = &mut cache.ahead {
+            // A few frames are quicker to simulate than a world to restore.
+            cache.start_here = self.index < target
+                && target - self.index <= cache.stats.interval / 60 * CLOSE_SECONDS;
+            if !cache.start_here {
+                return self.look_at(target);
+            }
+            ahead.cancel();
+            cache.target = Some(target);
             return Ok(());
         }
         if let Some(chase) = &cache.chase {
@@ -239,11 +321,35 @@ impl ReplayPlayback {
         Ok(())
     }
 
+    /// Bring the world after `target` records here without holding up this
+    /// thread, however near it is ([`Self::seeks_ahead`]).
+    pub fn look_at(&mut self, target: usize) -> Result<()> {
+        ensure!(self.failure.is_none(), "cannot seek a failed replay");
+        let target = target.min(self.duration_frames());
+        if target == self.index {
+            self.cancel_seek();
+            return Ok(());
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if let Some(cache) = &mut self.seek
+            && let Some(ahead) = &mut cache.ahead
+        {
+            ahead.ask(target);
+            cache.target = Some(target);
+            cache.start_here = false;
+        }
+        Ok(())
+    }
+
     pub fn cancel_seek(&mut self) {
         if let Some(cache) = &mut self.seek {
             cache.target = None;
             cache.chase = None;
             cache.start_here = false;
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            if let Some(ahead) = &mut cache.ahead {
+                ahead.cancel();
+            }
         }
     }
 
@@ -309,6 +415,29 @@ impl ReplayPlayback {
         let Some(target) = cache.target else {
             return Ok(None);
         };
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if let Some(ahead) = &mut cache.ahead {
+            let Some(arrival) = ahead.arrived() else {
+                return Ok(None);
+            };
+            match arrival {
+                Ok(mut arrival) => {
+                    // A world from before the newest ask still shows the way.
+                    if arrival.index == target {
+                        cache.target = None;
+                    }
+                    self.index = arrival.index;
+                    self.network = arrival.network;
+                    self.initial_effects.clear();
+                    arrival.runtime.replace_displayed(current);
+                    return Ok(Some(arrival.runtime));
+                }
+                Err(error) => {
+                    log::warn!("Jumps are made on the game's own thread now: {error:#}");
+                    cache.ahead = None;
+                }
+            }
+        }
         if cache.chase.is_none() {
             let origin = cache.nearest(target);
             let disk = cache.indexed.contains(&origin);
@@ -352,16 +481,7 @@ impl ReplayPlayback {
             cache.chase = Some(Box::new(Chase {
                 origin,
                 runtime,
-                playback: Self {
-                    seek: None,
-                    recorded_hashes_only: true,
-                    index: origin,
-                    replay: self.replay.clone(),
-                    tick_ms: self.tick_ms,
-                    network,
-                    initial_effects: Vec::new(),
-                    failure: None,
-                },
+                playback: ReplayPlayback::cursor(&self.replay, self.tick_ms, origin, network),
             }));
         }
         let mut chase = cache.chase.take().context("missing replay seek")?;
@@ -409,10 +529,7 @@ impl ReplayPlayback {
         self.network = chase.playback.network;
         self.initial_effects.clear();
         // The viewer can change the view while the jump runs.
-        chase
-            .runtime
-            .simulation
-            .adopt_replay_view(current.simulation.session());
+        chase.runtime.replace_displayed(current);
         Ok(Some(chase.runtime))
     }
 }
@@ -547,5 +664,83 @@ mod tests {
         assert!(!playback.seek_starts_here() && !playback.seek_steps_here());
         let runtime = playback.pump_seek(&runtime, TICKS).unwrap().unwrap();
         assert_eq!(runtime.simulation.state_hash(), hashes[119]);
+    }
+
+    /// Ask for `target` and wait for the world, as a viewer's frames would.
+    fn far_jump(playback: &mut ReplayPlayback, runtime: &mut SimRuntime, target: usize) {
+        playback.request_seek(target).unwrap();
+        if playback.seek_steps_here() {
+            playback.step_here(runtime).unwrap();
+        }
+        let started = std::time::Instant::now();
+        while playback.seek_progress().is_some() {
+            assert!(started.elapsed().as_secs() < 60, "{target}");
+            if let Some(next) = playback.pump_seek(runtime, 1).unwrap() {
+                *runtime = next;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(playback.position(), target);
+    }
+
+    #[test]
+    fn a_restored_world_leaves_the_displayed_fallback_cell_alone() {
+        let (_, mut shown, _) = viewer();
+        let point = shown.simulation.replay_point().unwrap();
+        let live = shown.simulation.effective_shared_cell_dummy();
+        live.stamp_coord(3, 4);
+        let mut restored = shown.restore_replay_point(&point).unwrap();
+        let own = restored.simulation.effective_shared_cell_dummy();
+        assert!(!own.same_identity(&live));
+        own.stamp_coord(7, 8);
+        assert_eq!(live.snapshot().coord, (3, 4));
+        restored.replace_displayed(&shown);
+        let taken = restored.simulation.effective_shared_cell_dummy();
+        assert!(taken.same_identity(&live));
+        assert_eq!(live.snapshot().coord, (7, 8));
+    }
+
+    #[test]
+    fn worlds_played_ahead_are_the_recorded_ones() {
+        let (mut playback, mut runtime, hashes) = viewer();
+        playback.seek_ahead(&mut runtime).unwrap();
+        for target in [TICKS, 3, 199, 0, 61, 60, 126, 127, 140, 5, 100, TICKS] {
+            far_jump(&mut playback, &mut runtime, target);
+            assert_eq!(runtime.simulation.state_hash(), hashes[target], "{target}");
+            // The world that arrived plays on.
+            if target < TICKS {
+                let next = playback.advance(&mut runtime, &mut FrameEffects::empty());
+                assert_eq!(next.unwrap().unwrap().tick.tick as usize, target + 1);
+                assert_eq!(runtime.simulation.state_hash(), hashes[target + 1]);
+            }
+        }
+        // It never fell back to the jumps on this thread.
+        let stats = playback.cache_stats().unwrap();
+        assert!(playback.seeks_ahead());
+        assert_eq!((stats.restores, stats.rejected, stats.points), (0, 0, 1));
+        while playback.ahead_size().unwrap().0 < TICKS {
+            std::thread::yield_now();
+        }
+        assert!(playback.ahead_size().unwrap().1 >= TICKS / 30);
+    }
+
+    #[test]
+    fn the_newest_of_many_asks_arrives_and_a_cancelled_one_does_not() {
+        let (mut playback, mut runtime, hashes) = viewer();
+        playback.seek_ahead(&mut runtime).unwrap();
+        for target in (20..TICKS).rev() {
+            playback.request_seek(target).unwrap();
+            if let Some(next) = playback.pump_seek(&runtime, 1).unwrap() {
+                runtime = next;
+                assert_eq!(runtime.simulation.state_hash(), hashes[playback.position()]);
+            }
+        }
+        far_jump(&mut playback, &mut runtime, 20);
+        assert_eq!(runtime.simulation.state_hash(), hashes[20]);
+        playback.request_seek(150).unwrap();
+        playback.cancel_seek();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(playback.pump_seek(&runtime, 1).unwrap().is_none());
+        assert_eq!(playback.position(), 20);
     }
 }

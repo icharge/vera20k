@@ -213,6 +213,12 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
         "never looks a cell up: the filter reads each building's type in the rules",
     ),
     (
+        "sim/replay/ahead.rs",
+        3,
+        "each thread runs whole frames of a restored world of its own, with a \
+         Dummy that no other world shares",
+    ),
+    (
         "sim/replay/archive.rs",
         2,
         "never looks a cell up: the thread compresses a match's packed minutes, \
@@ -944,6 +950,12 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
         6,
         "the RA2 Mode ALL02S trace's written-once flag and its last line, so it logs a \
          change once; log output only, which no simulation state reads",
+    ),
+    (
+        "sim/replay/ahead.rs",
+        11,
+        "a replay viewer's stored points and the jump it waits for, handed \
+         between its threads; every world has one owner, and none is read here",
     ),
     (
         "sim/rng.rs",

@@ -213,6 +213,9 @@ fn checkpoint_rejects_invalid_size_encoding_and_digest() {
 
 #[path = "blueprint.rs"]
 mod blueprint;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[path = "ahead.rs"]
+mod ahead;
 #[path = "seek.rs"]
 mod seek;
 pub use blueprint::{MatchStartBlueprint, ReplayLaunch, ReplayLaunchInput};

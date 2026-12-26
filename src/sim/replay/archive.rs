@@ -89,16 +89,7 @@ impl Part {
             !raw.is_empty() && raw.len() <= cap,
             "invalid replay block size"
         );
-        let mut writer = zstd::bulk::Compressor::new(COMPRESSION)?;
-        writer.window_log(WINDOW_LOG)?;
-        // The ordinary match tables forget all but the last few million
-        // positions. The long-distance one covers a whole large world.
-        writer.long_distance_matching(true)?;
-        writer
-            .context_mut()
-            .ref_prefix(dictionary)
-            .map_err(|code| anyhow::anyhow!("zstd error {code:#x}"))?;
-        let data = writer.compress(raw)?;
+        let data = compress(raw, dictionary, COMPRESSION)?;
         ensure!(
             out.len().saturating_add(data.len()) <= MAX_FILE,
             "recording too large"
@@ -135,12 +126,31 @@ impl Part {
         let mut input = vec![0; self.size];
         file.read_exact(&mut input)?;
         ensure!(sha256_hex(&input) == self.sha256, "damaged replay block");
-        let mut decoder = zstd::bulk::Decompressor::with_dictionary(dictionary)?;
-        decoder.window_log_max(WINDOW_LOG)?;
-        let bytes = decoder.decompress(&input, self.raw)?;
-        ensure!(bytes.len() == self.raw, "bad replay block length");
-        Ok(bytes)
+        decompress(&input, self.raw, dictionary)
     }
+}
+
+/// A world is mostly the world before it: `dictionary` is an earlier one.
+pub(super) fn compress(raw: &[u8], dictionary: &[u8], level: i32) -> Result<Vec<u8>> {
+    let mut writer = zstd::bulk::Compressor::new(level)?;
+    writer.window_log(WINDOW_LOG)?;
+    // The ordinary match tables forget all but the last few million
+    // positions. The long-distance one covers a whole large world.
+    writer.long_distance_matching(true)?;
+    writer
+        .context_mut()
+        .ref_prefix(dictionary)
+        .map_err(|code| anyhow::anyhow!("zstd error {code:#x}"))?;
+    Ok(writer.compress(raw)?)
+}
+
+/// The `len` bytes that [`compress`] was given.
+pub(super) fn decompress(data: &[u8], len: usize, dictionary: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = zstd::bulk::Decompressor::with_dictionary(dictionary)?;
+    decoder.window_log_max(WINDOW_LOG)?;
+    let bytes = decoder.decompress(data, len)?;
+    ensure!(bytes.len() == len, "bad replay block length");
+    Ok(bytes)
 }
 
 #[derive(Debug, Serialize, Deserialize)]

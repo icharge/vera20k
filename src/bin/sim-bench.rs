@@ -1821,7 +1821,7 @@ fn verify_replay_seeks(args: &Args, input: &std::path::Path) -> anyhow::Result<(
         runtime.simulation.state_hash() == origin,
         "seek lost the opening"
     );
-    for (n, hash) in linear.into_iter().enumerate() {
+    for (n, &hash) in linear.iter().enumerate() {
         let boundary = ((n + 1) * interval).min(len);
         // The last ten seconds as a short jump, made on the shown world.
         let short = (interval / 6).min(boundary - 1);
@@ -1851,6 +1851,42 @@ fn verify_replay_seeks(args: &Args, input: &std::path::Path) -> anyhow::Result<(
         stats.rejected == 0 && stats.skipped == 0,
         "viewer cache needed fallback"
     );
+
+    // The same jumps as the client makes them, on threads of their own.
+    seek(&mut player, &mut runtime, 0)?;
+    let started = std::time::Instant::now();
+    player.seek_ahead(&mut runtime)?;
+    println!("ahead start {}", started.elapsed().as_micros());
+    // Before the first pass is there, then from its points in any order.
+    seek(&mut player, &mut runtime, len * 9 / 10)?;
+    let mut reached = player.ahead_size().unwrap();
+    while reached.0 < len {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let now = player.ahead_size().unwrap();
+        anyhow::ensure!(
+            now.0 > reached.0 || started.elapsed().as_secs() < 1200,
+            "the first pass stopped"
+        );
+        reached = now;
+    }
+    println!(
+        "ahead {} records {} points {} bytes {:?}",
+        reached.0,
+        reached.1,
+        reached.2,
+        started.elapsed()
+    );
+    for (n, hash) in linear.into_iter().enumerate().rev() {
+        let boundary = ((n + 1) * interval).min(len);
+        seek(&mut player, &mut runtime, boundary - 1)?;
+        player.advance(&mut runtime, &mut FrameEffects::empty())?;
+        anyhow::ensure!(
+            runtime.simulation.state_hash() == hash,
+            "a world played ahead diverged at record {boundary}"
+        );
+        seek(&mut player, &mut runtime, 0)?;
+    }
+    anyhow::ensure!(player.seeks_ahead(), "the jumps fell back to this thread");
     Ok(())
 }
 

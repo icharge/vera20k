@@ -239,6 +239,19 @@ impl SimRuntime {
         self.restore_checkpoint(world, tick, hash, Some(state))
     }
 
+    /// Put a world restored for a replay viewer in the place of the displayed
+    /// one: it takes over that one's fallback cell and what its viewer sees.
+    pub fn replace_displayed(&mut self, displayed: &Self) {
+        let live = displayed.simulation.effective_shared_cell_dummy();
+        let sim = &mut self.simulation;
+        {
+            let _canonical = live.attach_canonical();
+            live.adopt_prepared_load_state(&sim.effective_shared_cell_dummy());
+        }
+        sim.bind_shared_cell_dummy(live);
+        sim.adopt_replay_view(displayed.simulation.session());
+    }
+
     fn restore_checkpoint(
         &self,
         bytes: &[u8],
@@ -333,10 +346,16 @@ impl SimRuntime {
             }
         }
         managers.install_decoded(&mut sim);
-        let terrain = self
+        let mut terrain = self
             .presentation_terrain()
             .ok_or_else(|| anyhow::anyhow!("missing checkpoint terrain"))?
             .clone();
+        if viewer.is_some() {
+            // The displayed match keeps the process's fallback cell while
+            // this world runs beside it, perhaps on another thread. A clone
+            // of the grid would share it.
+            terrain.bind_shared_cell_dummy(crate::map::resolved_terrain::SharedCellDummy::fresh());
+        }
         let (mut restored, _) = sim.restore_world(
             managers,
             Some(continuation),

@@ -542,6 +542,8 @@ fn engine_platform_and_process_reads_have_pinned_files() {
                 "net/relay_probes.rs",
                 "net/udp.rs",
                 "net/web_socket.rs",
+                // The time the first pass of a replay viewer took, for the log.
+                "sim/replay/ahead.rs",
                 "util/logging.rs",
                 "util/logging_telemetry.rs",
                 // Only the local launcher's reconnect offer uses this file's
