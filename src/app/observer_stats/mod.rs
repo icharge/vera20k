@@ -2,7 +2,7 @@
 //! (`mods/ra/chrome/ingame-observer.yaml`, `ObserverStatsLogic`,
 //! `ObserverProductionIconsWidget`, `LineGraphWidget`, `PlayerStatistics`):
 //! while this game watches a match (`MatchState::is_watching`) or plays a
-//! replay, a list at the battlefield's top left and the keys F1 none, F2
+//! replay, a small button at the battlefield's top left, which opens a list, and the keys F1 none, F2
 //! basic, F3 economy, F4 production, F5 support powers, F6 combat, F7 army,
 //! F8/F9 the earnings and army graphs choose a table in OpenRA's row layout.
 //!
@@ -514,6 +514,7 @@ const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 const SHADE: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
 /// The list's colours are the replay bar's.
 const ACCENT: [f32; 3] = [0.957, 0.773, 0.29];
+const ACCENT_LIT: [f32; 4] = [ACCENT[0], ACCENT[1], ACCENT[2], 1.0];
 const LIT: [f32; 4] = [0.925, 0.918, 0.812, 1.0];
 const EDGE: [f32; 4] = [0.494, 0.557, 0.569, 1.0];
 const BACK: [f32; 4] = [0.047, 0.075, 0.09, 1.0];
@@ -791,7 +792,8 @@ const BETWEEN: f32 = 14.0;
 const NARROW_BETWEEN: f32 = 9.0;
 const GRAPH_W: f32 = 760.0;
 const GRAPH_H: f32 = 240.0;
-/// The button that opens the list, and the list.
+/// The button that opens the list, and the list. At rest the button is a
+/// square of its height.
 const LIST_W: f32 = 185.0;
 const LIST_H: f32 = 25.0;
 
@@ -868,23 +870,34 @@ impl ObserverStats {
             row: ROW,
         };
 
-        // The button that opens the list, named after the table shown.
+        // The button that opens the list: only its picture until it is pointed
+        // at or used, then with the name of the table shown.
         {
             let title = match sp.tab {
                 Tab::None => "VERA:Stats",
                 tab => tab.label(),
             };
-            let lit = p.hovered(0.0, 0.0, LIST_W, LIST_H) || sp.open;
-            p.quad(0.0, 0.0, LIST_W, LIST_H, EDGE);
-            p.quad(1.0, 1.0, LIST_W - 2.0, LIST_H - 2.0, if lit { BACK_LIT } else { BACK });
-            let title = p.fit(&tr(title), LIST_W - 35.0);
-            p.label(8.0, 0.0, LIST_W - 35.0, LIST_H, &title, Align::Left, ACCENT);
-            // An arrow down.
-            for row in 0..4 {
-                let row = row as f32;
-                p.quad(LIST_W - 18.0 + row, 11.0 + row, 7.0 - 2.0 * row, 1.0, LIT);
+            let small = sp.at_rest();
+            let lit = p.hovered(0.0, 0.0, if small { LIST_H } else { LIST_W }, LIST_H) || sp.open;
+            let width = if small && !lit { LIST_H } else { LIST_W };
+            p.quad(0.0, 0.0, width, LIST_H, EDGE);
+            p.quad(1.0, 1.0, width - 2.0, LIST_H - 2.0, if lit { BACK_LIT } else { BACK });
+            // A small bar chart.
+            for (bar, high) in [6.0, 12.0, 9.0].into_iter().enumerate() {
+                p.quad(6.0 + 5.0 * bar as f32, 18.0 - high, 3.0, high, ACCENT_LIT);
             }
-            p.hit(0.0, 0.0, LIST_W, LIST_H, Hit::List);
+            p.quad(5.0, 19.0, 15.0, 1.0, LIT);
+            if width == LIST_W {
+                let room = LIST_W - LIST_H - 24.0;
+                let title = p.fit(&tr(title), room);
+                p.label(LIST_H + 2.0, 0.0, room, LIST_H, &title, Align::Left, ACCENT);
+                // An arrow down.
+                for row in 0..4 {
+                    let row = row as f32;
+                    p.quad(LIST_W - 18.0 + row, 11.0 + row, 7.0 - 2.0 * row, 1.0, LIT);
+                }
+            }
+            p.hit(0.0, 0.0, width, LIST_H, Hit::List);
         }
 
         let top = 30.0;
