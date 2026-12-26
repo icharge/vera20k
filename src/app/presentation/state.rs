@@ -437,6 +437,11 @@ impl MatchPresentationState {
         self.effects.frame_cache_mut().show_replay_moment(host, moment)
     }
 
+    /// Whether a kept moment stands for the dragged time of a replay.
+    pub fn keeps_replay_target(&self) -> bool {
+        self.effects.frame_cache().keeps_replay_target()
+    }
+
     /// Capture the current home frame before a draw (and the debug world copy).
     pub(crate) fn ensure_frame(
         &mut self,

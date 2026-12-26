@@ -36,7 +36,10 @@ pub(super) struct ReplayHistory {
     /// when large armies would not fit the budget.
     spacing: usize,
     view: Option<View>,
-    shown: Option<Arc<PresentationFrame>>,
+    /// The kept moment drawn instead of the displayed world, and its time.
+    shown: Option<(usize, Arc<PresentationFrame>)>,
+    /// Whether a kept moment stands for the dragged time.
+    near: bool,
 }
 
 impl Default for ReplayHistory {
@@ -48,6 +51,7 @@ impl Default for ReplayHistory {
             spacing: SPACING,
             view: None,
             shown: None,
+            near: false,
         }
     }
 }
@@ -59,12 +63,19 @@ fn bytes(frame: &PresentationFrame) -> usize {
 impl ReplayHistory {
     /// The past or coming moment to draw instead of the displayed world.
     pub(super) fn shown(&self) -> Option<&Arc<PresentationFrame>> {
-        self.shown.as_ref()
+        self.shown.as_ref().map(|(_, frame)| frame)
+    }
+
+    /// Whether a kept moment stands for the dragged time. If none does, the
+    /// world itself has to come there.
+    pub(super) fn near(&self) -> bool {
+        self.near
     }
 
     /// Keep the displayed world's frame, and choose what the next draw shows.
     /// Without a `target` that is the displayed world; a target that no kept
-    /// moment is near leaves the picture as it stands.
+    /// moment is near leaves the picture as it stands, until the displayed
+    /// world is closer to it.
     pub(super) fn update(
         &mut self,
         moment: ReplayMoment,
@@ -80,16 +91,25 @@ impl ReplayHistory {
         let at = |index: usize| index * RATE / moment.rate.max(1);
         let Some(target) = moment.target.map(at) else {
             self.shown = None;
+            self.near = false;
             self.keep(at(moment.displayed), displayed);
             return;
         };
         let near = |(&index, frame): (&usize, &Arc<PresentationFrame>)| {
-            (index.abs_diff(target) <= GAP).then(|| (index.abs_diff(target), Arc::clone(frame)))
+            (index.abs_diff(target) <= GAP).then(|| (index, Arc::clone(frame)))
         };
         let before = self.moments.range(..=target).next_back().and_then(near);
         let after = self.moments.range(target..).next().and_then(near);
-        if let Some((_, frame)) = before.into_iter().chain(after).min_by_key(|(far, _)| *far) {
-            self.shown = Some(frame);
+        let nearest = before
+            .into_iter()
+            .chain(after)
+            .min_by_key(|(index, _)| index.abs_diff(target));
+        self.near = nearest.is_some();
+        let world = at(moment.displayed).abs_diff(target);
+        if nearest.is_some() {
+            self.shown = nearest;
+        } else if (self.shown.as_ref()).is_some_and(|(index, _)| world < index.abs_diff(target)) {
+            self.shown = None;
         }
     }
 
@@ -217,6 +237,25 @@ mod tests {
         let now = cache.frame(&host).unwrap();
         cache.show_replay_moment(&host, moment(3599, Some(100)));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &now));
+    }
+
+    #[test]
+    fn a_world_that_came_to_the_dragged_time_replaces_the_last_picture() {
+        let (mut cache, mut host, drawn) = played(3600);
+        cache.show_replay_moment(&host, moment(3599, Some(900)));
+        assert!(cache.keeps_replay_target());
+        cache.show_replay_moment(&host, moment(3599, Some(90)));
+        assert!(!cache.keeps_replay_target());
+        assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[900]));
+        // The world arrives at 2 seconds while the timeline is still held.
+        host.write_sim(SimWrite::Tick);
+        cache.show_replay_moment(&host, moment(90, Some(90)));
+        let frame = cache.frame(&host).unwrap();
+        assert!(!Arc::ptr_eq(&frame, &drawn[900]));
+        // Back among the kept moments, the pictures serve again.
+        cache.show_replay_moment(&host, moment(90, Some(3000)));
+        assert!(cache.keeps_replay_target());
+        assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[3000]));
     }
 
     #[test]

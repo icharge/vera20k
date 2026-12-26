@@ -360,8 +360,32 @@ impl MatchDiagnosticsState {
     }
 
     pub fn cancel_replay_drag(&mut self) {
-        self.controls.drag = None;
+        if self.controls.drag.take().is_some()
+            && let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback
+        {
+            playback.cancel_seek();
+        }
         self.controls.held = false;
+    }
+
+    /// Bring the world itself to a dragged time that no kept picture shows
+    /// (`kept`), so that the battlefield follows the timeline anywhere.
+    pub fn follow_replay_drag(&mut self, kept: bool) {
+        let Some(target) = self.controls.drag else { return };
+        let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback else {
+            return;
+        };
+        if !playback.seeks_ahead() {
+            return;
+        }
+        if kept {
+            // The drag came back before that world arrived: it stays away.
+            if playback.seek_progress().is_some() {
+                playback.cancel_seek();
+            }
+        } else if let Err(error) = playback.look_at(target) {
+            log::warn!("The replay cannot follow the timeline: {error:#}");
+        }
     }
 
     /// Give a jump forward the displayed world to start from.
@@ -395,13 +419,16 @@ impl MatchDiagnosticsState {
         let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback else {
             return None;
         };
-        if self.controls.drag.is_some() || playback.seek_progress().is_none() {
+        let ahead = playback.seeks_ahead();
+        if self.controls.drag.is_some() && !ahead || playback.seek_progress().is_none() {
             return None;
         }
         let start = crate::util::time::Instant::now();
         loop {
             match playback.pump_seek(now, 4) {
                 Ok(Some(runtime)) => return Some(runtime),
+                // Another thread makes the jump: ask again next time.
+                Ok(None) if ahead => break,
                 Ok(None) if start.elapsed() < SEEK_PASS => {}
                 Ok(None) => break,
                 Err(error) => {

@@ -457,10 +457,16 @@ impl MatchDiagnosticsState {
         match crate::sim::replay::ReplayPlayback::prepare(runtime, replay, source, map_hash) {
             Ok(mut playback) => {
                 let effects = playback.take_initial_effects();
-                if self.replay_capture_output.is_none()
-                    && let Err(error) = playback.enable_seeking(runtime)
-                {
-                    log::warn!("Replay seeking unavailable: {error:#}");
+                if self.replay_capture_output.is_none() {
+                    match playback.enable_seeking(runtime) {
+                        Ok(()) => {
+                            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                            if let Err(error) = playback.seek_ahead(runtime) {
+                                log::warn!("Far replay jumps stay slow: {error:#}");
+                            }
+                        }
+                        Err(error) => log::warn!("Replay seeking unavailable: {error:#}"),
+                    }
                 }
                 self.replay_playback = Some(ReplayPlaybackState::Playing(playback));
                 Ok(effects)

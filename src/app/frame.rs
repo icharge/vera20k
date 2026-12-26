@@ -3768,6 +3768,8 @@ impl App {
                     .match_state
                     .match_presentation
                     .show_replay_moment(&state.match_state.sim_runtime, replay_moment);
+                let kept = state.match_state.match_presentation.keeps_replay_target();
+                state.match_state.match_diagnostics.follow_replay_drag(kept);
                 // Sample after acquiring the surface: VSync may have waited
                 // nearly a refresh since the probe judged the picture.
                 state.match_state.match_presentation.effects_mut().unit_motion_mut().begin_draw(

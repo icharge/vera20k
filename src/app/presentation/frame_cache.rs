@@ -145,6 +145,11 @@ impl PresentationFrameCache {
         shown
     }
 
+    /// Whether a kept moment stands for the dragged time of a replay.
+    pub(crate) fn keeps_replay_target(&self) -> bool {
+        self.history.near()
+    }
+
     fn world_frame(&self, host: &SimHost) -> Option<Arc<PresentationFrame>> {
         let mut slot = self.slot.borrow_mut();
         if host.is_lent() || host.has_picture_scene() {
