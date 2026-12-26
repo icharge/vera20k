@@ -520,6 +520,8 @@ const EDGE: [f32; 4] = [0.494, 0.557, 0.569, 1.0];
 const BACK: [f32; 4] = [0.047, 0.075, 0.09, 1.0];
 const BACK_LIT: [f32; 4] = [0.184, 0.239, 0.259, 1.0];
 const ROW: f32 = 24.0;
+/// The faded right end of a row.
+const FADE: f32 = 40.0;
 /// Cameos at 11/12 of the sidebar's 60x48, in rows of their height (bigger
 /// than OpenRA's 32x24, so RA2's cameos stay readable).
 const ICON_W: f32 = 55.0;
@@ -545,6 +547,8 @@ struct Painter<'a> {
     cursor: (f32, f32),
     /// The player rows' height: [`ROW`], or [`ICON_ROW`] in the icon tabs.
     row: f32,
+    /// How much of a row's right end fades.
+    fade: f32,
 }
 
 impl Painter<'_> {
@@ -638,7 +642,7 @@ impl Painter<'_> {
     /// right end. It fades over less than OpenRA's 200, and a player's colour
     /// lies on a shade: white figures have to show on snow.
     fn row_background(&mut self, y: f32, width: f32, rgb: [f32; 3], alpha: f32) {
-        let solid = (width - 40.0).max(0.0);
+        let solid = (width - self.fade).max(0.0);
         let row = self.row;
         self.quad(0.0, y, solid, row, [rgb[0], rgb[1], rgb[2], alpha]);
         const STEPS: usize = 20;
@@ -868,6 +872,7 @@ impl ObserverStats {
             hits: Vec::new(),
             cursor: sp.cursor,
             row: ROW,
+            fade: FADE,
         };
 
         // The button that opens the list: only its picture until it is pointed
@@ -962,7 +967,10 @@ impl ObserverStats {
                         (heading, left, wide)
                     })
                     .collect();
-                let width = right;
+                // The last column stands before the fade.
+                let solid = right - between + 4.0;
+                let width = (solid + FADE).min((placement.max_width / s).max(solid));
+                p.fade = width - solid;
                 p.row_background(top, width, [0.0; 3], SHADE[3]);
                 p.label(40.0, top, 120.0, ROW, &tr("VERA:StatsPlayer"), Align::Left, WHITE);
                 for (heading, x, w) in &columns {
@@ -1071,6 +1079,14 @@ fn arrange(wide: &[f32], room: f32) -> (f32, f32, usize) {
     (names, between, fits.count())
 }
 
+/// A name and the number after it, with its space.
+fn split_number(label: &str) -> (&str, &str) {
+    match label.rfind(' ') {
+        Some(at) if label[at + 1..].parse::<u8>().is_ok() => label.split_at(at),
+        _ => (label, ""),
+    }
+}
+
 /// Flag and name over the player's colour (OpenRA's player row).
 fn player_cells(
     p: &mut Painter<'_>,
@@ -1091,7 +1107,9 @@ fn player_cells(
     {
         p.image(5.0, y + (row - 20.0) / 2.0, 35.0, 20.0, flag, 1.0);
     }
-    let name = p.fit(&house.label, names - 46.0);
+    // A shortened name keeps its number: it tells computer players apart.
+    let (name, number) = split_number(&house.label);
+    let name = p.fit(name, names - 46.0 - p.width_of(number)) + number;
     p.label(42.0, y, names - 46.0, row, &name, Align::Left, WHITE);
 }
 
@@ -1483,6 +1501,13 @@ mod tests {
         line.now = None;
         assert_eq!(line.points(40), [(0.0, 1), (1.0, 2), (2.0, 3)]);
         assert_eq!(line.last(), 3);
+    }
+
+    #[test]
+    fn a_shortened_name_keeps_its_number() {
+        assert_eq!(split_number("Original AI 3"), ("Original AI", " 3"));
+        assert_eq!(split_number("Original AI"), ("Original AI", ""));
+        assert_eq!(split_number("Yuri"), ("Yuri", ""));
     }
 
     #[test]
