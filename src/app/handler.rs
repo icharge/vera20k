@@ -314,6 +314,7 @@ impl App {
         crate::app::mobile_hud::cancel_aim_radar_touch();
         crate::app::input::chrome_input::cancel(&mut match_state.match_presentation);
         match_state.cheat_panel_mut().cancel_gesture();
+        match_state.observer_stats.release();
         match_state
             .match_presentation
             .dialog_ui_mut()

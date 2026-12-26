@@ -222,6 +222,9 @@ mod events;
 pub use events::{ReplayEvent, ReplayEventKind};
 #[path = "seek.rs"]
 mod seek;
+#[path = "tally.rs"]
+mod tally;
+pub use tally::{HouseTotals, MatchTally, MatchTotals};
 pub use blueprint::{MatchStartBlueprint, ReplayLaunch, ReplayLaunchInput};
 pub use seek::{ReplayCacheStats, ReplaySeekProgress};
 

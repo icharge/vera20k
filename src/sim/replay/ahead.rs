@@ -7,7 +7,9 @@
 
 use super::super::archive::{compress, decompress};
 use super::events::EventWatch;
-use super::{ReplayEvent, ReplayMinutes, ReplayNetworkBoundary, ReplayPlayback};
+use super::{
+    MatchTally, MatchTotals, ReplayEvent, ReplayMinutes, ReplayNetworkBoundary, ReplayPlayback,
+};
 use crate::sim::runtime::SimRuntime;
 use crate::sim::world::{FrameEffects, Simulation};
 use anyhow::{Context, Result, ensure};
@@ -26,6 +28,10 @@ const RESTORE_FRAMES: usize = 500;
 /// The points are for this process alone: quick to make, still small beside
 /// the first one.
 const COMPRESSION: i32 = 1;
+/// The players' figures are kept for every second, and brought up to date
+/// this many times in one. What they see of the map takes longer to count.
+const TALLIES: usize = 5;
+const VISION_SECONDS: usize = 5;
 
 /// A finished jump: the world after `index` records.
 pub(super) struct Arrival {
@@ -57,6 +63,8 @@ struct State {
     arrival: Option<Result<Arrival>>,
     /// What the first pass has seen happen.
     events: Arc<Vec<ReplayEvent>>,
+    /// The players' figures at each second that it has reached.
+    totals: Vec<Arc<MatchTotals>>,
 }
 
 impl State {
@@ -274,6 +282,21 @@ impl Ahead {
     pub(super) fn events(&self) -> Arc<Vec<ReplayEvent>> {
         Arc::clone(&self.shared.lock().events)
     }
+
+    /// The players' figures at the last second up to record `index`.
+    pub(super) fn totals(&self, index: usize) -> Option<Arc<MatchTotals>> {
+        let state = self.shared.lock();
+        let after = state.totals.partition_point(|totals| totals.at <= index);
+        state.totals.get(after.checked_sub(1)?).cloned()
+    }
+
+    /// Their figures at every `step`th record up to `index`.
+    pub(super) fn course(&self, step: usize, index: usize) -> Vec<Arc<MatchTotals>> {
+        let state = self.shared.lock();
+        let shown = state.totals.iter().take_while(|totals| totals.at <= index);
+        let shown = shown.filter(|totals| totals.at.is_multiple_of(step.max(1)));
+        shown.cloned().collect()
+    }
 }
 
 /// Play the recording once, on one thread of a pool of its own: the displayed
@@ -295,7 +318,11 @@ fn play_ahead(
         // The jumps work without this pass, only slower.
         let _ = lend.send(start);
         let mut runtime = world?;
-        let mut watch = EventWatch::new(playback.tick_hz() as usize, &runtime);
+        let hz = playback.tick_hz() as usize;
+        let mut watch = EventWatch::new(hz, &runtime);
+        let mut tally = MatchTally::new(hz);
+        let first = Arc::new(tally.observe(0, &runtime, true));
+        shared.lock().totals.push(first);
         while !playback.is_finished() && !shared.stopped() {
             let awaited = shared.awaited.load(Ordering::Relaxed);
             let hurry = awaited > playback.index;
@@ -308,12 +335,18 @@ fn play_ahead(
             let index = playback.index;
             let events = watch.observe(index, &runtime, &output.sound_events);
             let events = events.map(|events| Arc::new(events.to_vec()));
+            let second = index.is_multiple_of(hz) || playback.is_finished();
+            let totals = (second || index.is_multiple_of((hz / TALLIES).max(1))).then(|| {
+                let vision = index.is_multiple_of(hz * VISION_SECONDS);
+                Arc::new(tally.observe(index, &runtime, vision))
+            });
             let spacing = {
                 let mut state = shared.lock();
                 state.reached = index;
                 if let Some(events) = events {
                     state.events = events;
                 }
+                state.totals.extend(totals.filter(|_| second));
                 state.spacing * if hurry { HURRY } else { 1 }
             };
             if hurry {

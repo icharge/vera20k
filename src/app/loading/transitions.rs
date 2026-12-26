@@ -1712,6 +1712,7 @@ mod game_speed_tests {
             scenario_elapsed_clock: Default::default(),
             ui_modules: None,
             cheat_panel: Default::default(),
+            observer_stats: Default::default(),
         };
         let shell_rules = ShellRules::new(None);
         let mut sfx_player = None;

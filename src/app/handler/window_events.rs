@@ -113,6 +113,12 @@ impl App {
             }
             return;
         }
+        if let Some(state) = self.state.as_mut()
+            && Self::observer_stats_pointer(&state.frontend, &mut state.match_state, &event)
+        {
+            state.platform.window.request_redraw();
+            return;
+        }
         let shell_capture_active = self.shell_capture.is_some();
         let hidden_run_active = self.hidden_run.is_some();
         // Take the raw contact before either Android classic controls or the
@@ -720,6 +726,37 @@ impl App {
         false
     }
 
+    /// Offer the pointer to the match statistics of an observer; `true` when
+    /// they took it. After the held events, so that a click meets the pointer
+    /// where it was.
+    fn observer_stats_pointer(
+        frontend: &FrontendState,
+        match_state: &mut MatchState,
+        event: &WindowEvent,
+    ) -> bool {
+        let stats = &mut match_state.observer_stats;
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                stats.cursor(position.x as f32, position.y as f32);
+                return false;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: winit::event::MouseButton::Left,
+                ..
+            } => return stats.release(),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: winit::event::MouseButton::Left,
+                ..
+            } if stats.active() => {}
+            _ => return false,
+        }
+        *frontend.chrome.screen() == GameScreen::InGame
+            && !Self::modal_or_menu_open(match_state, frontend)
+            && match_state.observer_stats.click()
+    }
+
     fn window_event_replay_observer(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -866,6 +903,16 @@ impl App {
             // On the replay screen these keys operate the timeline
             // before observer hotkeys such as Page Up for HD art.
             let plain_key = !pressed || state.platform.modifiers.live().is_empty();
+            // The match statistics: F1 to F9, and Esc for their open list.
+            if in_game
+                && plain_key
+                && pressed
+                && !event.repeat
+                && state.match_state.observer_stats.key(code)
+            {
+                state.platform.window.request_redraw();
+                return;
+            }
             if replay && in_game && plain_key && pressed && !event.repeat {
                 use crate::app::match_runtime::watching::replay_key_view;
                 let view = state

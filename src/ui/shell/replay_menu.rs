@@ -61,7 +61,7 @@ const BAR_HELP: [&str; 2] = ["VERA:ReplayBarCompactHelp", "VERA:ReplayBarLargeHe
 pub const SPEEDS: [u16; 6] = [0x7FD8, 0x7FD9, 0x7FDA, 0x7FDB, 0x7FDC, 0x7FDD];
 
 /// A replay's keys and what they do.
-pub const KEYS: [(&str, &str); 13] = [
+pub const KEYS: [(&str, &str); 14] = [
     ("Space", "VERA:ReplayKeyPlay"),
     ("-  =", "VERA:ReplayKeySpeed"),
     (",  .", "VERA:ReplayKeyFrame"),
@@ -72,6 +72,7 @@ pub const KEYS: [(&str, &str); 13] = [
     ("0", "VERA:ReplayKeyWholeMap"),
     ("1 - 8", "VERA:ReplayKeyPlayer"),
     ("Tab", "VERA:ReplayKeyNextView"),
+    ("F1 - F9", "VERA:ReplayKeyStats"),
     ("Alt+T", "VERA:ReplayTeamColours"),
     ("Ctrl+Alt+T", "VERA:ReplaySuperweaponTimers"),
     ("Esc", "VERA:ReplayKeyMenu"),

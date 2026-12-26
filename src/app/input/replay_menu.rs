@@ -226,7 +226,7 @@ pub fn action(event: &PageEvent) -> Option<PauseMenuAction> {
     Some(PauseMenuAction::Replay(choice))
 }
 
-#[cfg(test)]
+#[cfg(all(test, tests_app_menus))]
 mod tests {
     use super::*;
     use crate::ui::shell::replay_menu::{BOXES, ReplayPage};

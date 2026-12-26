@@ -289,7 +289,8 @@ pub fn message_lane_view(
     let top = renderer
         .performance_overlay
         .message_top()
-        .max(renderer.loadout_overlay_reach.rows());
+        .max(renderer.loadout_overlay_reach.rows())
+        .max(renderer.observer_stats_message_top());
     #[cfg(target_os = "android")]
     let (x, mut y) = {
         let window = platform.window.inner_size();
@@ -302,7 +303,7 @@ pub fn message_lane_view(
     #[cfg(not(target_os = "android"))]
     let mut y = y.max(tactical_y as i32 + top);
     // Keep at least the chat input and recent rows inside the tactical area on
-    // small windows even when the performance overlay is tall.
+    // small windows even when a tall observer statistics tab is open.
     if top > 0 && tactical_h > 0 {
         let max_y = (tactical_y + tactical_h).saturating_sub(48).max(tactical_y) as i32;
         y = y.min(max_y);

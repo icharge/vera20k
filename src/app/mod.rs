@@ -77,6 +77,8 @@ pub(crate) mod dropship_screen;
 pub(crate) use vera20k_app_leaf::app::external_launch;
 mod frame;
 pub mod frontend;
+/// The observer's statistics panel (OpenRA's observer UI).
+pub(crate) mod observer_stats;
 use vera20k_app_leaf::app::game_data_check;
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
 mod graphics_lost;

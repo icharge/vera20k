@@ -4,7 +4,7 @@
 use super::replay_bar::ReplayBar;
 use super::{MatchDiagnosticsState, ReplayPlaybackState};
 use crate::app::match_runtime::frame_pacer::ReplaySpeed;
-use crate::sim::replay::ReplayEvent;
+use crate::sim::replay::{MatchTotals, ReplayEvent};
 use crate::sim::runtime::SimRuntime;
 
 /// How long one pass simulates for a jump. The picture stands still
@@ -338,6 +338,40 @@ impl MatchDiagnosticsState {
             Some(ReplayPlaybackState::Playing(playback)) => playback.events(),
             _ => Default::default(),
         }
+    }
+
+    /// Whether the players' figures come from the replay's timeline
+    /// ([`Self::replay_totals`]) and need not be followed frame by frame.
+    pub fn replay_has_totals(&self) -> bool {
+        matches!(&self.replay_playback, Some(ReplayPlaybackState::Playing(playback))
+            if playback.seeks_ahead())
+    }
+
+    /// The players' figures at the time that the timeline shows, which may be
+    /// one it is dragged to. None before they are known.
+    pub fn replay_totals(&self) -> Option<std::sync::Arc<MatchTotals>> {
+        let time = self.replay_time()?;
+        match &self.replay_playback {
+            Some(ReplayPlaybackState::Playing(playback)) => playback.totals(time.shown),
+            _ => None,
+        }
+    }
+
+    /// The figures at every `seconds` up to that time, and how many of them
+    /// the whole match has.
+    pub fn replay_course(
+        &self,
+        seconds: usize,
+    ) -> Option<(Vec<std::sync::Arc<MatchTotals>>, usize)> {
+        if !self.replay_has_totals() {
+            return None;
+        }
+        let time = self.replay_time()?;
+        let Some(ReplayPlaybackState::Playing(playback)) = &self.replay_playback else {
+            return None;
+        };
+        let step = time.rate.max(1) * seconds;
+        Some((playback.course(step, time.shown), time.total.div_ceil(step)))
     }
 
     pub fn cancel_replay_drag(&mut self) {

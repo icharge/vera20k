@@ -265,6 +265,27 @@ impl ReplayPlayback {
         Default::default()
     }
 
+    /// The players' figures up to a second before record `index`, as far as
+    /// the match is played ahead.
+    pub fn totals(&self, index: usize) -> Option<std::sync::Arc<super::MatchTotals>> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if let Some(ahead) = self.seek.as_ref().and_then(|cache| cache.ahead.as_ref()) {
+            return ahead.totals(index);
+        }
+        let _ = index;
+        None
+    }
+
+    /// Their figures at every `step`th record up to `index`.
+    pub fn course(&self, step: usize, index: usize) -> Vec<std::sync::Arc<super::MatchTotals>> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if let Some(ahead) = self.seek.as_ref().and_then(|cache| cache.ahead.as_ref()) {
+            return ahead.course(step, index);
+        }
+        let _ = (step, index);
+        Vec::new()
+    }
+
     pub fn cache_stats(&self) -> Option<ReplayCacheStats> {
         self.seek.as_ref().map(|s| s.stats)
     }
@@ -732,6 +753,23 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(playback.ahead_size().unwrap().1 >= TICKS / 30);
+    }
+
+    #[test]
+    fn the_players_figures_are_known_for_any_time_played_ahead() {
+        let (mut playback, mut runtime, _) = viewer();
+        assert_eq!(playback.totals(TICKS), None);
+        playback.seek_ahead(&mut runtime).unwrap();
+        while playback.ahead_size().unwrap().0 < TICKS {
+            std::thread::yield_now();
+        }
+        for index in [0, 1, 77, TICKS] {
+            let totals = playback.totals(index).unwrap();
+            assert_eq!(totals.at, index);
+            assert_eq!(totals.houses[0].1.cash, 1000);
+        }
+        let course = playback.course(30, 100);
+        assert_eq!(course.iter().map(|totals| totals.at).collect::<Vec<_>>(), [0, 30, 60, 90]);
     }
 
     #[test]

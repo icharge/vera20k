@@ -796,6 +796,8 @@ fn engine_per_client_reads_have_pinned_callers() {
                 // Accessor plus observer-view presentation helpers
                 // (`is_observer_view`, `active_player_view_house`).
                 ("sim/scenario_session.rs", 3),
+                // A replay viewer's statistics leave out the observers' rows.
+                ("sim/replay/tally.rs", 1),
                 ("sim/score.rs", 1),
                 // The same offline command refuses a local observer.
                 ("sim/skirmish_cheats.rs", 1),

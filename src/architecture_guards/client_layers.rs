@@ -246,6 +246,7 @@ const CLIENT_LAYERS: &[(&str, Layer)] = &[
     ("app/mod.rs", Layer::Entry),
     ("app/network_goodbye.rs", Layer::Entry),
     ("app/new_mod.rs", Layer::Pages),
+    ("app/observer_stats/", Layer::Presentation),
     ("app/online_driver/", Layer::Entry),
     ("app/online_layer/", Layer::Navigation),
     ("app/persistence/commands.rs", Layer::Entry),
