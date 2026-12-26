@@ -207,7 +207,7 @@ fn check_local_checkpoint() {
     let path = dir.join("checkpoint.json");
     log.write_json(&mut std::fs::File::create(&path).unwrap())
         .unwrap();
-    assert_eq!(ReplayLog::inspect(&path).unwrap().0, MAP);
+    assert_eq!(ReplayLog::inspect(&path).unwrap().map_name, MAP);
     let log = ReplayLog::load(&path).unwrap();
     let startup = log.standalone_startup().unwrap();
     let fresh = headless::load_replay_start(&retail, MAP, startup).unwrap();

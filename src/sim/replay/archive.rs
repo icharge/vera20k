@@ -236,9 +236,14 @@ impl Directory {
 
 /// Read the small directory only. Listing hundreds of recordings must not
 /// inflate hundreds of command streams or materialize temporary maps.
-pub(super) fn inspect(path: &Path) -> Result<(String, ScenarioGameMode)> {
+pub(super) fn inspect(path: &Path) -> Result<super::ReplaySummary> {
     let (d, _) = Directory::read(&mut file_system::regular_file(path)?)?;
-    Ok((d.map_name, d.mode))
+    Ok(super::ReplaySummary {
+        map_name: d.map_name,
+        mode: d.mode,
+        // `interval` records are one minute.
+        seconds: (d.interval > 0).then(|| (d.records * 60 / d.interval) as u64),
+    })
 }
 
 #[derive(Debug)]

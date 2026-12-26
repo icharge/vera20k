@@ -27,6 +27,7 @@ use crate::app::renderer_state::RendererState;
 use crate::app::saved_games_page::SavedGamesPage;
 use crate::app::shell_driver::ShellExitThen;
 use crate::app::shell_rules::{RulesSource, ShellRules, active_rules};
+use crate::app::input::replay_menu::{ReplayChoice, ReplayRequest};
 use crate::app::shell_saved_games::{
     self, ActiveBrowser, BrowserPlace, SavedGameEffect, SavedGameInput,
 };
@@ -701,7 +702,75 @@ pub(crate) fn apply_pause_menu_action(
             settings,
             InGameMenuState::GameControls,
         ),
+        PauseMenuAction::Replay(choice) => {
+            choose_replay_option(config, match_state, settings, choice);
+            platform.window.request_redraw();
+        }
+        PauseMenuAction::ReplayList(open) => {
+            use crate::ui::shell::pause_menu::PauseMenuTemplate;
+            if open {
+                let replays = crate::app::recent_replays::list(std::path::Path::new(
+                    crate::app::recent_replays::REPLAYS_DIR,
+                ));
+                if let Some(menu) = match_state.menus.replay_menu_mut() {
+                    menu.list(replays, frontend.replays.watched());
+                }
+            }
+            match_state.menus.set_pause_menu_template(match open {
+                true => PauseMenuTemplate::ReplayList,
+                false => PauseMenuTemplate::Replay,
+            });
+            platform.window.request_redraw();
+        }
+        PauseMenuAction::WatchReplay(row) => {
+            if let Some(menu) = match_state.menus.replay_menu_mut()
+                && let Some(path) = menu.replay(row).map(std::path::Path::to_path_buf)
+            {
+                menu.ask(ReplayRequest::Watch(path));
+            }
+        }
+        PauseMenuAction::LeaveReplay => {
+            if let Some(menu) = match_state.menus.replay_menu_mut() {
+                menu.ask(ReplayRequest::Leave);
+            }
+        }
     }
+}
+
+/// Take an option of a replay's menu over at once, and keep it.
+fn choose_replay_option(
+    config: &crate::app::config::Config,
+    match_state: &mut MatchState,
+    settings: &mut RetailOptionsProfile,
+    choice: ReplayChoice,
+) {
+    use crate::ui::shell::replay_menu::ReplayCheck;
+    let mut options = settings.replay();
+    match choice {
+        ReplayChoice::Check(ReplayCheck::HideControls, on) => options.hide_controls = on,
+        ReplayChoice::Bar(bar) => options.bar = bar,
+        ReplayChoice::Speed(speed) => options.speed = speed,
+        // The two that a match has too, as their keys change them.
+        ReplayChoice::Check(ReplayCheck::TeamColours, on) => {
+            if match_state.match_presentation.colors().team_colors_enabled() != on {
+                match_state
+                    .match_presentation
+                    .colors_mut()
+                    .toggle_team_colors();
+                match_state.refresh_relation_colors();
+            }
+            return;
+        }
+        ReplayChoice::Check(ReplayCheck::SuperweaponTimers, on) => {
+            let toggles = match_state.match_presentation.toggles_mut();
+            if toggles.superweapon_building_timers() != on {
+                toggles.toggle_superweapon_building_timers();
+                settings.show_superweapon_building_timers(on);
+            }
+        }
+    }
+    settings.choose_replay(options);
+    crate::app::persistence::options::persist_options_profile_mut(config, settings);
 }
 
 pub(crate) fn close_pause_menu(

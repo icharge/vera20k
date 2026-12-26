@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use crate::app::input::pause_menu::{InGameOptionsPage, InternetPauseControls};
+use crate::app::input::replay_menu::{ReplayMenu, ReplayRequest};
 use crate::ui::main_menu_dialogs::options::Category;
 use crate::ui::pause_menu::InGameMenuState;
 use crate::ui::shell::abort::AbortSecondary;
@@ -34,6 +35,8 @@ pub struct MatchMenusState {
     /// Pause-menu template selected when the in-game menu last opened; retained
     /// for that dialog's lifetime.
     pause_menu_template: PauseMenuTemplate,
+    /// VERA's menu over a watched replay, from its opening on.
+    replay_menu: Option<ReplayMenu>,
     /// Online in-game menu trackbar controls, recreated on each menu entry.
     internet_pause: InternetPauseControls,
     /// VERA's Options pages on the in-game menu, while it is open.
@@ -60,6 +63,7 @@ impl Default for MatchMenusState {
             center_pause_menu_background: false,
             connection_ui: DialogController::default(),
             pause_menu_template: PauseMenuTemplate::default(),
+            replay_menu: None,
             internet_pause: InternetPauseControls::default(),
             options_page: None,
             options_page_category: None,
@@ -130,6 +134,23 @@ impl MatchMenusState {
 
     pub fn set_pause_menu_template(&mut self, template: PauseMenuTemplate) {
         self.pause_menu_template = template;
+    }
+
+    pub fn replay_menu(&self) -> Option<&ReplayMenu> {
+        self.replay_menu.as_ref()
+    }
+
+    pub fn replay_menu_mut(&mut self) -> Option<&mut ReplayMenu> {
+        self.replay_menu.as_mut()
+    }
+
+    pub fn set_replay_menu(&mut self, menu: Option<ReplayMenu>) {
+        self.replay_menu = menu;
+    }
+
+    /// The leave or the other replay that the menu asked the shell for.
+    pub fn take_replay_request(&mut self) -> Option<ReplayRequest> {
+        self.replay_menu.as_mut()?.take_request()
     }
 
     pub fn internet_pause(&self) -> &InternetPauseControls {

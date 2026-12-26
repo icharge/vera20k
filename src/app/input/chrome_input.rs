@@ -1146,7 +1146,7 @@ pub fn route_mouse_button(
             Some(node)
                 if node == nodes.scroll_down
                     || node == nodes.scroll_up
-                    || replay && node == nodes.top[0] =>
+                    || replay && nodes.top.contains(&node) =>
             {
                 Some(node)
             }
@@ -1197,9 +1197,13 @@ pub fn route_mouse_button(
         }
         let nodes = chrome(&match_state.match_presentation).map(|(_, nodes)| nodes);
         if let Some(nodes) = nodes.filter(|_| fired.is_some_and(|(node, _)| node == held)) {
-            if held == nodes.top[0] {
+            if nodes.top.contains(&held) {
                 ChromeEffect::SidebarAction {
-                    action: SidebarAction::OpenDiplomacy,
+                    action: if held == nodes.top[0] {
+                        SidebarAction::OpenDiplomacy
+                    } else {
+                        SidebarAction::OpenPauseMenu
+                    },
                     post_sound: None,
                 }
             } else {

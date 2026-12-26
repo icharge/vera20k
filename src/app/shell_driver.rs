@@ -290,6 +290,8 @@ pub(crate) enum ReplaysStep {
     Load(crate::app::loading::pump::ReplayLaunch),
     /// A watched replay ended: the list comes back.
     Return,
+    /// From one replay's menu to another replay.
+    Switch(std::path::PathBuf),
 }
 
 /// The replay chosen on the replay list or a result page, ready to load; a
@@ -1894,6 +1896,7 @@ impl App {
             ReplaysStep::Load(launch) => {
                 let crate::app::loading::pump::ReplayLaunch {
                     from,
+                    path,
                     replay,
                     sha256,
                     loading,
@@ -1917,12 +1920,33 @@ impl App {
                     &mut state.dialogs,
                 );
                 state.frontend.chrome.set_shell_route(ShellRoute::Replays);
-                state.frontend.replays.begin_watch();
+                state.frontend.replays.begin_watch(path);
                 state
                     .match_state
                     .match_diagnostics
                     .begin_playback(replay, None, sha256);
+                state
+                    .match_state
+                    .match_diagnostics
+                    .open_replay_at(state.settings.replay().speed);
                 super::loading::pump::begin_loading(state, loading);
+            }
+            ReplaysStep::Switch(path) => {
+                let from = ShellSlideKind::Replays;
+                match crate::app::loading::pump::ReplayLaunch::load(&path, from) {
+                    Ok(launch) => {
+                        // The same way out and in as over the replay list.
+                        Self::replays(state, ReplaysStep::Return);
+                        Self::replays(state, ReplaysStep::Load(launch));
+                    }
+                    Err(error) => {
+                        log::warn!("The replay {} does not open: {error:#}", path.display());
+                        if let Some(menu) = state.match_state.menus.replay_menu_mut() {
+                            menu.refuse();
+                        }
+                        state.platform.window.request_redraw();
+                    }
+                }
             }
             ReplaysStep::Return => {
                 state.frontend.replays.end_watch();

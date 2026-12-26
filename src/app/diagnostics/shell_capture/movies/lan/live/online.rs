@@ -1372,7 +1372,7 @@ impl LiveRoundFlow {
                                 .map(std::path::Path::to_path_buf)
                                 .context("online score has no saved replay")?;
                             ensure!(
-                                ReplayLog::inspect(&path)?.1 == ScenarioGameMode::Wol,
+                                ReplayLog::inspect(&path)?.mode == ScenarioGameMode::Wol,
                                 "results replay does not record an online match"
                             );
                             self.replay_path = Some(path);

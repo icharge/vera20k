@@ -18,6 +18,7 @@ pub struct ReplayPage {
     recent: Vec<RecentReplay>,
     result: Option<PathBuf>,
     playing: bool,
+    watched: Option<PathBuf>,
 }
 impl ReplayPage {
     pub fn entries(&self) -> &[RecentReplay] {
@@ -38,11 +39,17 @@ impl ReplayPage {
     pub fn playing(&self) -> bool {
         self.playing
     }
-    pub fn begin_watch(&mut self) {
+    /// The replay that plays, by its file.
+    pub fn watched(&self) -> Option<&Path> {
+        self.watched.as_deref()
+    }
+    pub fn begin_watch(&mut self, replay: PathBuf) {
         self.playing = true;
+        self.watched = Some(replay);
     }
     pub fn end_watch(&mut self) {
         self.playing = false;
+        self.watched = None;
     }
 }
 
@@ -53,22 +60,47 @@ pub struct RecentReplay {
     map: String,
     mode: ScenarioGameMode,
     seconds: u64,
+    length: Option<u64>,
 }
 
 impl RecentReplay {
     pub fn label(&self, strings: &crate::app::strings::Strings) -> String {
-        let mode = match self.mode {
-            ScenarioGameMode::Skirmish => strings.label("GUI:Skirmish", "Skirmish"),
-            ScenarioGameMode::Lan => "LAN".to_owned(),
-            ScenarioGameMode::Wol => crate::i18n::tr("VERA:ReplayOnline"),
-            _ => String::new(),
-        };
-        let date = crate::util::time::UNIX_EPOCH
+        let date = self.date();
+        let gap = if date.is_empty() { "" } else { "  " };
+        format!("{date}{gap}{}  {}", mode_label(self.mode, strings), self.map)
+    }
+
+    /// The day and time of the match, as this system writes them.
+    pub fn date(&self) -> String {
+        crate::util::time::UNIX_EPOCH
             .checked_add(crate::util::time::Duration::from_secs(self.seconds))
             .map(crate::map::rmg::saved_seeds::system_time_to_file_time)
             .and_then(crate::util::native_file_time::format_file_time_parts)
-            .map_or_else(String::new, |(date, time)| format!("{date} {time}  "));
-        format!("{date}{mode}  {}", self.map)
+            .map_or_else(String::new, |(date, time)| format!("{date} {time}"))
+    }
+
+    pub fn mode(&self) -> ScenarioGameMode {
+        self.mode
+    }
+
+    pub fn map(&self) -> &str {
+        &self.map
+    }
+
+    /// The match's minutes and seconds, where the file says.
+    pub fn length(&self) -> String {
+        self.length
+            .map_or_else(String::new, |s| format!("{:02}:{:02}", s / 60, s % 60))
+    }
+}
+
+/// The word for the kind of match.
+pub fn mode_label(mode: ScenarioGameMode, strings: &crate::app::strings::Strings) -> String {
+    match mode {
+        ScenarioGameMode::Skirmish => strings.label("GUI:Skirmish", "Skirmish"),
+        ScenarioGameMode::Lan => "LAN".to_owned(),
+        ScenarioGameMode::Wol => crate::i18n::tr("VERA:ReplayOnline"),
+        _ => String::new(),
     }
 }
 
@@ -124,14 +156,15 @@ pub fn list(root: &Path) -> Vec<RecentReplay> {
             .map(|(key, directory)| (key, directory.join(RECORDING))),
     );
     let row = |((seconds, tick, n), path): (SortKey, PathBuf)| {
-        let (map, mode) = ReplayLog::inspect(&path).ok()?;
-        records_mode(mode).then_some((
+        let summary = ReplayLog::inspect(&path).ok()?;
+        records_mode(summary.mode).then_some((
             (seconds, tick, n),
             RecentReplay {
                 path,
-                map,
-                mode,
+                map: summary.map_name,
+                mode: summary.mode,
                 seconds,
+                length: summary.seconds,
             },
         ))
     };

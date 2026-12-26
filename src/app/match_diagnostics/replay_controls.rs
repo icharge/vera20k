@@ -15,6 +15,7 @@ const CONTROLS_STAY: std::time::Duration = std::time::Duration::from_secs(3);
 #[derive(Default)]
 pub(super) struct Controls {
     pub(super) controllers: Vec<(String, String)>,
+    pub(super) game_mode: Option<crate::sim::scenario_session::ScenarioGameMode>,
     pub(super) paused: bool,
     speed: ReplaySpeed,
     pub(super) drag: Option<usize>,
@@ -132,6 +133,11 @@ impl MatchDiagnosticsState {
             .iter()
             .find(|(name, _)| name == house)
             .map(|(_, label)| label.as_str())
+    }
+
+    /// The kind of match that is being watched.
+    pub fn replay_game_mode(&self) -> Option<crate::sim::scenario_session::ScenarioGameMode> {
+        self.controls.game_mode
     }
 
     pub fn controller_names(&self) -> &[(String, String)] {

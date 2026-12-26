@@ -526,6 +526,20 @@ impl App {
         use crate::ui::pause_menu::InGameMenuState;
 
         let current = match_state.menus.in_game_menu();
+        let mut next = current.on_escape();
+        if current == InGameMenuState::Menu {
+            use crate::ui::shell::pause_menu::PauseMenuTemplate as Template;
+            // Escape opened a replay's menu and closes it again.
+            match match_state.menus.pause_menu_template() {
+                Template::Replay => next = InGameMenuState::Closed,
+                Template::ReplayList => {
+                    match_state.menus.set_pause_menu_template(Template::Replay);
+                    platform.window.request_redraw();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if current == InGameMenuState::GameControls {
             if let Some(output) =
                 crate::app::input::pause_menu::close_options_list(&mut match_state.menus)
@@ -572,7 +586,7 @@ impl App {
             audio,
             persistence,
             settings,
-            current.on_escape(),
+            next,
         );
     }
 
@@ -725,11 +739,15 @@ impl App {
                 .menus
                 .set_pause_menu_has_saves(persistence.repository.has_browser_entry());
             if previous != InGameMenuState::GameControls {
+                let replay = match_state.match_diagnostics.is_replay_playback();
                 crate::app::input::pause_menu::on_open(
                     &match_state.session,
                     &match_state.sim_runtime,
+                    replay,
                     &mut match_state.menus,
                 );
+                let menu = replay.then(|| Self::replay_menu(match_state, strings));
+                match_state.menus.set_replay_menu(menu);
             }
         }
         if next == InGameMenuState::GameControls {
@@ -769,6 +787,32 @@ impl App {
             platform.frame_pacer.reset_for_immediate_frame();
         }
         platform.window.request_redraw();
+    }
+
+    /// The menu over the replay as it stands now.
+    fn replay_menu(
+        match_state: &MatchState,
+        strings: &Strings,
+    ) -> crate::app::input::replay_menu::ReplayMenu {
+        use crate::app::recent_replays::mode_label;
+        let time = match_state.match_diagnostics.replay_time();
+        let clock = |index: fn(&crate::app::match_diagnostics::ReplayTime) -> usize| {
+            time.map_or_else(String::new, |time| time.clock(index(&time)))
+        };
+        let mode = match_state
+            .match_diagnostics
+            .replay_game_mode()
+            .map_or_else(String::new, |mode| mode_label(mode, strings));
+        let players = crate::app::presentation::replay_hud::player_names(
+            match_state.presentation_view(),
+            match_state.sim_runtime.rules(),
+        );
+        let game = [mode, players.join(", "), clock(|time| time.total)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("  -  ");
+        crate::app::input::replay_menu::ReplayMenu::new(&clock(|time| time.position), game)
     }
 
     /// The loadout screen is over: its opening theme (`DropshipTheme` music

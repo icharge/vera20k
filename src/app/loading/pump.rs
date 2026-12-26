@@ -190,6 +190,7 @@ impl<'a> LoadingPhaseProgress<'a> {
 
 pub(crate) struct ReplayLaunch {
     pub(crate) from: crate::app::frontend::shell_transition::ShellSlideKind,
+    pub(crate) path: std::path::PathBuf,
     pub(crate) replay: std::sync::Arc<crate::sim::replay::ReplayLog>,
     pub(crate) sha256: String,
     pub(crate) loading: crate::app::loading::pump::LoadingRequest,
@@ -206,6 +207,7 @@ impl ReplayLaunch {
         let loading = LoadingRequest::replay(startup, map.as_deref())?;
         Ok(Self {
             from,
+            path: path.to_owned(),
             replay: std::sync::Arc::new(replay),
             sha256: digest,
             loading,

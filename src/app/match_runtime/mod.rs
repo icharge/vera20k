@@ -12,7 +12,7 @@ mod frame_effects;
 pub(crate) mod narrative_driver;
 pub(crate) use vera20k_app_menus::app::match_runtime::network_failure;
 pub(crate) mod network_match_driver;
-pub(crate) use vera20k_app_leaf::app::match_runtime::{frame_pacer, redraw_gate, replay_options};
+pub(crate) use vera20k_app_leaf::app::match_runtime::{frame_pacer, redraw_gate};
 pub(crate) mod sim_tick_driver;
 pub(crate) mod state;
 pub(crate) use vera20k_app_input::app::match_runtime::{super_selection, watching};

@@ -1322,8 +1322,27 @@ impl App {
     /// left over when the match ends is dropped (`input::android_back`).
     #[cfg(any(target_os = "android", target_os = "macos"))]
     fn escape_press_in_game(state: &mut AppState) {
-        if state.frontend.replays.playing() {
-            Self::replays(state, crate::app::shell_driver::ReplaysStep::Return);
+        if state.match_state.match_diagnostics.is_replay_playback()
+            && !Self::in_game_menu_owns_escape(&state.match_state.menus)
+        {
+            let rules_source = state.frontend.chrome.rules_source();
+            crate::app::in_game_dispatch::open_pause_menu(
+                &mut state.platform,
+                &state.config,
+                &state.renderer,
+                &mut state.shell_art,
+                &mut state.frontend,
+                &mut state.dialogs,
+                &state.shell_layout,
+                &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
+                &state.process_assets,
+                &state.strings,
+                &mut state.audio,
+                &state.persistence,
+                &mut state.settings,
+            );
             return;
         }
         if Self::in_game_menu_owns_escape(&state.match_state.menus) {
@@ -1524,6 +1543,7 @@ impl App {
                             request.map_beside.as_deref(),
                         )
                     });
+                    let capture = request.capture_output.is_some();
                     match loading {
                         Ok(loading) => {
                             state.match_state.match_diagnostics.begin_playback(
@@ -1531,6 +1551,12 @@ impl App {
                                 request.capture_output,
                                 request.replay_sha256,
                             );
+                            if !capture {
+                                state
+                                    .match_state
+                                    .match_diagnostics
+                                    .open_replay_at(state.settings.replay().speed);
+                            }
                             crate::app::loading::pump::begin_loading(&mut state, loading);
                         }
                         Err(error) => log::error!("The diagnostic replay cannot start: {error:#}"),

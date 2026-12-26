@@ -42,7 +42,7 @@ impl ReplayLog {
     /// Read the list entry without allocating the recorded frame journal.
     pub fn inspect(
         path: &Path,
-    ) -> Result<(String, crate::sim::scenario_session::ScenarioGameMode)> {
+    ) -> Result<ReplaySummary> {
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         if archive::matches(path) {
             return archive::inspect(path);
@@ -63,8 +63,20 @@ impl ReplayLog {
         startup.validate_header(&file.header)?;
         file.ending
             .context("diagnostic replay has no completed endpoint")?;
-        Ok((file.header.map_name, startup.recorded_game_mode()))
+        Ok(ReplaySummary {
+            map_name: file.header.map_name,
+            mode: startup.recorded_game_mode(),
+            seconds: None,
+        })
     }
+}
+
+/// What a list of recordings says of one ([`ReplayLog::inspect`]).
+pub struct ReplaySummary {
+    pub map_name: String,
+    pub mode: crate::sim::scenario_session::ScenarioGameMode,
+    /// How long the match lasted. The older plain logs do not say.
+    pub seconds: Option<u64>,
 }
 
 fn replay_reader(path: &Path) -> Result<Box<dyn std::io::Read>> {

@@ -51,6 +51,12 @@ pub struct ReplayScreen {
     side: i32,
 }
 
+/// The players that the replay can follow, by name.
+pub fn player_names(match_state: PresentationMatch<'_>, rules: Option<&RuleSet>) -> Vec<String> {
+    let (views, ..) = views(match_state, rules);
+    views.into_iter().skip(1).map(|view| view.name).collect()
+}
+
 /// The whole map, then each player that the recording can follow; the number
 /// of the view shown and of the one after it.
 fn views(

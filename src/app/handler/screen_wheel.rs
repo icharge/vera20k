@@ -99,6 +99,14 @@ impl App {
             {
                 Self::screen_wheel_in_game_options(state, lines);
             }
+            // Load Replay's list.
+            ScreenPage::InGameShell(InGameMenuState::Menu)
+                if state.match_state.menus.replay_menu().is_some() =>
+            {
+                let ui = state.match_state.match_presentation.dialog_ui_mut();
+                let now = ui.now();
+                crate::ui::shell::page::wheel_hovered_list(ui.gui_mut(), lines, now);
+            }
             ScreenPage::InGameShell(InGameMenuState::DropshipLoadout) => {
                 // PR 2270: the wheel scrolls the unit list.
                 let size = [

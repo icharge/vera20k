@@ -1566,7 +1566,7 @@ impl MatchDisplayToggles {
         self.convenience_help = convenience_help;
     }
 
-    pub(crate) fn superweapon_building_timers(&self) -> bool {
+    pub fn superweapon_building_timers(&self) -> bool {
         self.superweapon_building_timers
     }
 

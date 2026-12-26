@@ -171,6 +171,22 @@ impl App {
             return;
         }
         self.window_event_final(event_loop, event, from_touch);
+        // What a replay's pause menu asked the shell for.
+        if let Some(state) = self.state.as_mut() {
+            use crate::app::input::replay_menu::ReplayRequest;
+            use crate::app::shell_driver::ReplaysStep;
+            match state.match_state.menus.take_replay_request() {
+                Some(ReplayRequest::Watch(path)) => {
+                    Self::replays(state, ReplaysStep::Switch(path));
+                }
+                Some(ReplayRequest::Leave) if state.frontend.replays.playing() => {
+                    Self::replays(state, ReplaysStep::Return);
+                }
+                // A replay started from the command line has no list behind it.
+                Some(ReplayRequest::Leave) => event_loop.exit(),
+                None => {}
+            }
+        }
     }
 
     #[cfg(target_os = "android")]
@@ -946,6 +962,27 @@ impl App {
             {
                 // Esc dismissed a client module's node before
                 // the viewer's own Esc (RFC 0001 section 10).
+            } else if replay && in_game && code == KeyCode::Escape && plain_key {
+                if pressed && !event.repeat {
+                    let rules_source = state.frontend.chrome.rules_source();
+                    crate::app::in_game_dispatch::open_pause_menu(
+                        &mut state.platform,
+                        &state.config,
+                        &state.renderer,
+                        &mut state.shell_art,
+                        &mut state.frontend,
+                        &mut state.dialogs,
+                        &state.shell_layout,
+                        &mut state.match_state,
+                        rules_source,
+                        &state.shell_rules,
+                        &state.process_assets,
+                        &state.strings,
+                        &mut state.audio,
+                        &state.persistence,
+                        &mut state.settings,
+                    );
+                }
             } else if replay && code == KeyCode::Escape && plain_key {
                 if pressed && !event.repeat && state.frontend.replays.playing() {
                     Self::replays(state, crate::app::shell_driver::ReplaysStep::Return);
@@ -1008,7 +1045,14 @@ impl App {
             position.x as f32,
             position.y as f32,
         );
-        let (on_bar, _) = Self::replay_bar_pointer(state, None);
+        let (on_bar, _) = Self::replay_bar_pointer(
+            &state.platform,
+            &state.renderer,
+            state.frontend.chrome.screen(),
+            &mut state.match_state,
+            &state.settings,
+            None,
+        );
         if !crate::app::ui_modules::holds_pointer(&state.match_state.ui_modules) {
             let rules_source = state.frontend.chrome.rules_source();
             let frontend_view = state
@@ -1046,21 +1090,24 @@ impl App {
     /// the view that it asks for. `press` is the left button's edge, or
     /// `None` for a move.
     fn replay_bar_pointer(
-        state: &mut AppState,
+        platform: &crate::app::PlatformState,
+        renderer: &crate::app::renderer_state::RendererState,
+        screen: &GameScreen,
+        game: &mut crate::app::match_runtime::state::MatchState,
+        settings: &crate::app::persistence::options_profile::RetailOptionsProfile,
         press: Option<bool>,
     ) -> (bool, Option<crate::app::match_runtime::watching::WatchView>) {
-        let game = &mut state.match_state;
         if !game.match_diagnostics.is_replay_playback() {
             return (false, None);
         }
         game.match_diagnostics.ask_for_replay_bar();
         let Some(replay) = crate::app::presentation::replay_hud::on_screen(
-            &state.platform,
-            &state.renderer,
-            state.frontend.chrome.screen(),
+            platform,
+            renderer,
+            screen,
             game.presentation_view(),
             game.sim_runtime.rules(),
-            &state.settings,
+            settings,
         ) else {
             return (false, None);
         };
@@ -1069,7 +1116,7 @@ impl App {
             .match_diagnostics
             .replay_pointer(&replay.bar, position, press);
         // A move can light a button up or put it out.
-        state.platform.window.request_redraw();
+        platform.window.request_redraw();
         (taken, button.and_then(|button| replay.asked_view(button)))
     }
 
@@ -1170,7 +1217,14 @@ impl App {
             &mut state.match_state.presentation_mut(),
         );
         if button == MouseButton::Left {
-            let (taken, view) = Self::replay_bar_pointer(state, Some(pressed));
+            let (taken, view) = Self::replay_bar_pointer(
+                &state.platform,
+                &state.renderer,
+                state.frontend.chrome.screen(),
+                &mut state.match_state,
+                &state.settings,
+                Some(pressed),
+            );
             if let Some(view) = view {
                 Self::show_replay_view(
                     &state.platform,

@@ -2312,7 +2312,9 @@ pub(crate) fn open_pause_menu(
     // already published and waiting for the losing commander's clip (no frame
     // follows a published result). Both open the same dialog directly, so the
     // button and the Options hotkey keep working there.
-    if match_state.multiplayer_paused()
+    // A replay takes no command: its menu opens the same way.
+    if match_state.match_diagnostics.is_replay_playback()
+        || match_state.multiplayer_paused()
         || crate::app::commander_feedback::verdict_is_waiting_for_clip(
             &match_state.match_presentation,
         )

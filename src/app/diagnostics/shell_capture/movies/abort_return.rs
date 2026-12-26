@@ -13,6 +13,9 @@ fn menu_dialog(menus: &crate::app::input::menus_state::MatchMenusState) -> u32 {
         PauseMenuTemplate::Offline => 0xb5,
         PauseMenuTemplate::Network => 0xbba,
         PauseMenuTemplate::Internet => 0xff,
+        PauseMenuTemplate::Replay | PauseMenuTemplate::ReplayList => {
+            unreachable!("a match opens no replay menu")
+        }
     }
 }
 

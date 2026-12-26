@@ -140,6 +140,13 @@ pub enum PauseMenuAction {
     OpenSurrender,
     OpenSavedGame(SavedSeedMode),
     OpenControls,
+    /// An option of a replay's menu.
+    Replay(crate::app::input::replay_menu::ReplayChoice),
+    /// Load Replay's list, and back from it.
+    ReplayList(bool),
+    /// Watch the replay in this row of the list.
+    WatchReplay(usize),
+    LeaveReplay,
 }
 
 /// Host effects emitted by one pointer message on the in-game pause menu.
@@ -184,7 +191,14 @@ pub fn current_template(menus: &MatchMenusState) -> PauseMenuTemplate {
     menus.pause_menu_template()
 }
 
-fn select_template(session: &MatchSession, sim_runtime: &SimHost) -> PauseMenuTemplate {
+fn select_template(
+    session: &MatchSession,
+    sim_runtime: &SimHost,
+    replay: bool,
+) -> PauseMenuTemplate {
+    if replay {
+        return PauseMenuTemplate::Replay;
+    }
     let mode = held_session_mode(session, sim_runtime.runtime().map(|rt| rt.simulation.session()));
     let local_defeated = sim_runtime
         .runtime()
@@ -280,7 +294,7 @@ pub fn options_page_layout(
             (shell.width, shell.height),
             menu.page_column(),
             page.dialog.category(),
-            menu.template,
+            menu.template.options(),
             menu.internet.is_some() || has_internet_controls,
             page.game_speed_shown,
             (renderer.gpu.config().width, renderer.gpu.config().height),
@@ -614,8 +628,13 @@ pub fn refresh_in_game_options_labels(
 
 /// The root menu needs no display or audio device enumeration. The online
 /// sliders remain staged across visits to Game Controls until Resume.
-pub fn on_open(session: &MatchSession, sim_runtime: &SimHost, menus: &mut MatchMenusState) {
-    menus.set_pause_menu_template(select_template(session, sim_runtime));
+pub fn on_open(
+    session: &MatchSession,
+    sim_runtime: &SimHost,
+    replay: bool,
+    menus: &mut MatchMenusState,
+) {
+    menus.set_pause_menu_template(select_template(session, sim_runtime, replay));
     menus.set_internet_pause(InternetPauseControls::open(
         session.latency_fudge(),
         current_game_speed(sim_runtime),
@@ -666,7 +685,9 @@ pub fn open_controls(
         relay_speed,
     );
     let options = presentation.in_game_options();
-    let game_speed_shown = !options.game_speed_hidden;
+    // A replay keeps the match's own speed; its bar changes how fast it plays.
+    let game_speed_shown =
+        !options.game_speed_hidden && current_template(menus).replay_page().is_none();
     let speed_position = u8::try_from(options.game_speed_position()).unwrap_or(0);
     let (speed_caption, speed_names) = in_game_options_labels(options, strings);
     let mut dialog = launcher_options_from_state(
@@ -798,10 +819,15 @@ pub fn button_states(
     PauseMenuButton::ALL.map(|button| PauseMenuButtonState {
         pressed: super::dialog_page::pressed(ui, template.id(button)),
         highlighted: false,
-        enabled: if button == PauseMenuButton::SharedPause {
-            multiplayer_control(sim_runtime, live_network).is_some_and(|control| control.enabled)
-        } else {
-            has_saves || !matches!(button, PauseMenuButton::Load | PauseMenuButton::Delete)
+        enabled: match (template, button) {
+            (_, PauseMenuButton::SharedPause) => multiplayer_control(sim_runtime, live_network)
+                .is_some_and(|control| control.enabled),
+            (PauseMenuTemplate::Replay, _) => true,
+            (PauseMenuTemplate::ReplayList, PauseMenuButton::Load) => {
+                super::replay_menu::selected(ui, menus).is_some()
+            }
+            (_, PauseMenuButton::Load | PauseMenuButton::Delete) => has_saves,
+            _ => true,
         },
     })
 }
@@ -826,7 +852,9 @@ fn sync_values(
     template: PauseMenuTemplate,
     states: &PauseMenuButtonStates,
     positions: [i32; 2],
+    replay: ([bool; 3], usize),
 ) {
+    super::replay_menu::sync(gui, root, template, replay.0, replay.1);
     use crate::ui::shell::page::set;
     use vera20k_gui::{Prop, Value};
     for button in PauseMenuButton::ALL
@@ -883,12 +911,13 @@ pub fn sync(
     }
     let template = layout.template;
     let positions = menus.internet_pause().positions;
+    let replay = replay_values(presentation, menus, settings);
     super::dialog_page::sync_dialog(
         presentation.dialog_ui_mut(),
         template.dialog(),
         || pause_menu::spec(template, positions),
         |id| layout.rect(id),
-        |gui, root| sync_values(gui, root, template, states, positions),
+        |gui, root| sync_values(gui, root, template, states, positions, replay),
     );
     Some((layout, page_layout))
 }
@@ -945,6 +974,7 @@ pub fn pointer(
     let states = button_states(sim_runtime, presentation, live_network.as_ref(), menus);
     let template = layout.template;
     let positions = menus.internet_pause().positions;
+    let replay = replay_values(presentation, menus, settings);
     let event = super::dialog_page::shell_event(
         platform,
         renderer,
@@ -966,13 +996,25 @@ pub fn pointer(
         template.dialog(),
         || pause_menu::spec(template, positions),
         rect,
-        |gui, root| sync_values(gui, root, template, &states, positions),
+        |gui, root| sync_values(gui, root, template, &states, positions, replay),
         event,
     );
     let mut sounds = UiSounds::default();
     let events = super::dialog_page::take_cues(&mut sounds, events);
     play_ui_sounds(rules, process_assets.audio_catalog(), &mut audio.sfx_player, sounds);
     for event in events {
+        if template.replay_page().is_some() {
+            let button = match event {
+                PageEvent::Activated(id) => template.button(id),
+                _ => None,
+            };
+            let action = match button {
+                Some(button) => replay_button(presentation, menus, template, button),
+                None => super::replay_menu::action(&event),
+            };
+            effects.menu_action = action.or(effects.menu_action);
+            continue;
+        }
         match event {
             PageEvent::Activated(id) => {
                 if let Some(button) = template.button(id)
@@ -1007,6 +1049,36 @@ pub fn pointer(
         }
     }
     effects
+}
+
+/// The options that are on, and the length of Load Replay's list.
+fn replay_values(
+    presentation: &MatchPresentationState,
+    menus: &MatchMenusState,
+    settings: &RetailOptionsProfile,
+) -> ([bool; 3], usize) {
+    let rows = menus.replay_menu().map_or(0, |menu| menu.replays().len());
+    (super::replay_menu::checks(presentation, settings), rows)
+}
+
+fn replay_button(
+    presentation: &MatchPresentationState,
+    menus: &MatchMenusState,
+    template: PauseMenuTemplate,
+    button: PauseMenuButton,
+) -> Option<PauseMenuAction> {
+    match (template, button) {
+        (PauseMenuTemplate::ReplayList, PauseMenuButton::Load) => {
+            super::replay_menu::selected(presentation.dialog_ui(), menus)
+                .map(PauseMenuAction::WatchReplay)
+        }
+        (PauseMenuTemplate::ReplayList, _) => Some(PauseMenuAction::ReplayList(false)),
+        (_, PauseMenuButton::GameControls) => Some(PauseMenuAction::OpenControls),
+        (_, PauseMenuButton::Load) => Some(PauseMenuAction::ReplayList(true)),
+        (_, PauseMenuButton::Abort) => Some(PauseMenuAction::LeaveReplay),
+        (_, PauseMenuButton::Resume) => Some(PauseMenuAction::Resume),
+        _ => None,
+    }
 }
 
 fn activate(

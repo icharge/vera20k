@@ -1,17 +1,19 @@
 //! Native in-game menu B5/BBA/FF, sharing72F540 composition with Game
 //! Controls.
 
-use super::gui_paint::{ButtonArt, FrameArt, GuiStyle};
+use super::gui_paint::{ButtonArt, CellRow, FrameArt, GuiStyle};
 use super::in_game_shell::{self, InGamePaint};
 use super::launcher_options;
 use crate::app::frontend::shell_art::ShellArt;
 use crate::app::frontend::shell_cursor::ShellCursorContext;
 use crate::app::frontend::shell_layout::ShellLayout;
 use crate::app::input::menus_state::MatchMenusState;
+use crate::app::input::replay_menu::ReplayMenu;
 use crate::app::input::state::MatchInputState;
 use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::state::MatchPresentationState;
+use crate::app::recent_replays::{RecentReplay, mode_label};
 use crate::app::renderer_state::RendererState;
 use crate::app::state::PlatformState;
 use crate::app::strings::Strings;
@@ -21,9 +23,43 @@ use crate::ui::game_screen::GameScreen;
 use crate::ui::shell::controller::DialogController;
 use crate::ui::shell::pause_menu::{
     FOOTER, INTERNET_CAPTIONS, INTERNET_GROUP, INTERNET_GROUP_LABEL, INTERNET_VALUES,
-    InternetSlider, PAUSE_MENU_FOOTER, PauseMenuButton, PauseMenuButtonStates, PauseMenuTemplate,
-    TITLE,
+    InternetSlider, PAUSE_MENU_FOOTER, PauseMenuButton, PauseMenuButtonStates, PauseMenuLayout,
+    PauseMenuTemplate, TITLE,
 };
+use crate::ui::shell::geom::ShellAlign;
+use crate::ui::shell::replay_menu;
+
+/// The dark blue under a replay menu's texts, on any side's picture.
+const REPLAY_BOX_RGB: [f32; 3] = [0.008, 0.024, 0.07];
+
+/// Load Replay's rows: date, type, map, length, and which one plays now.
+fn replay_rows(menu: &ReplayMenu, layout: &PauseMenuLayout, strings: &Strings) -> Vec<CellRow> {
+    let width = layout.rect(replay_menu::LIST).map_or(0, |list| list.w);
+    let row = |(index, replay): (usize, &RecentReplay)| {
+        let watched = menu.watched() == Some(index);
+        let texts = [
+            replay.date(),
+            mode_label(replay.mode(), strings),
+            replay.map().to_owned(),
+            replay.length(),
+            match watched {
+                true => crate::i18n::tr("VERA:ReplayWatchingNow"),
+                false => String::new(),
+            },
+        ];
+        let mut cells = CellRow {
+            window: true,
+            ..Default::default()
+        };
+        for (column, text) in texts.iter().enumerate() {
+            let (x, w) = replay_menu::column(column, width);
+            let align = ShellAlign::V_CENTER;
+            cells.text(x, w, text, align, super::SHELL_LABEL_TEXT_RGB);
+        }
+        cells
+    };
+    menu.replays().iter().enumerate().map(row).collect()
+}
 
 /// The app supplies every button state, including Load/Delete eligibility.
 /// This renderer owns no button actions and cannot silently substitute a
@@ -72,6 +108,8 @@ pub fn render_pause_menu_shell(
         PauseMenuTemplate::Offline => "Active Pause Menu B5",
         PauseMenuTemplate::Network => "Active Pause Menu BBA",
         PauseMenuTemplate::Internet => "Active Pause Menu FF",
+        PauseMenuTemplate::Replay => "Replay Menu",
+        PauseMenuTemplate::ReplayList => "Load Replay",
     };
     let frame = {
         let mut paint = InGamePaint::new(
@@ -166,6 +204,46 @@ pub fn render_pause_menu_shell(
             &[TITLE, FOOTER],
             style,
         );
+        if let Some(page) = template.replay_page().filter(|_| layout.replay_field.is_some())
+            && let Some(menu) = menus.replay_menu()
+        {
+            let text_of = |id: i32| menu.text(u16::try_from(id).ok()?);
+            let frame_of = |id: i32| {
+                replay_menu::BOXES
+                    .contains(&u16::try_from(id).ok()?)
+                    .then_some(FrameArt::Fill {
+                        rgb: REPLAY_BOX_RGB,
+                        depth: super::SHELL_CONTROL_DEPTH,
+                    })
+            };
+            let pressed_of = |id: i32| {
+                crate::app::input::replay_menu::chosen(settings, u16::try_from(id).ok()?)
+            };
+            let cells_of =
+                |id: i32| (id == i32::from(replay_menu::LIST)).then(|| replay_rows(menu, &layout, strings));
+            let empty_of = |id: i32| {
+                (id == i32::from(replay_menu::LIST)).then(|| crate::i18n::tr("VERA:NoRecentReplays"))
+            };
+            paint.nodes(
+                ime,
+                bit_font,
+                shell_art,
+                dialogs,
+                rules,
+                strings,
+                ui,
+                &page.ids(),
+                GuiStyle {
+                    buttons: ButtonArt::ModalSliced,
+                    text_of: Some(&text_of),
+                    frame_of: Some(&frame_of),
+                    pressed_of: Some(&pressed_of),
+                    cells_of: Some(&cells_of),
+                    empty_of: Some(&empty_of),
+                    ..Default::default()
+                },
+            );
+        }
         let page = menus.options_page();
         if let (Some(page_layout), Some(page)) = (&page_layout, page) {
             // The settings column uses the match sidebar art, with a popup

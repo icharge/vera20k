@@ -27,6 +27,7 @@ pub mod native_fixtures;
 pub mod page;
 pub mod paging;
 pub mod pause_menu;
+pub mod replay_menu;
 pub mod restate;
 pub mod saved_file_input;
 pub mod saved_games;

@@ -16,6 +16,7 @@ use super::descriptor::DialogResourceId;
 use super::geom::RectPx;
 use super::in_game_shell::{self, InGameShellLayout};
 use super::layout_data;
+use super::replay_menu::ReplayPage;
 use crate::ui::shell::geom::ShellAlign;
 use vera20k_gui::shell::trackbar::TrackbarRange;
 
@@ -62,6 +63,10 @@ pub enum PauseMenuTemplate {
     Network,
     /// FF: WOL with the Internet Game Controls sliders.
     Internet,
+    /// VERA's menu over a watched replay, B5 without Save and Delete.
+    Replay,
+    /// Its Load Replay page.
+    ReplayList,
 }
 
 impl PauseMenuTemplate {
@@ -82,6 +87,8 @@ impl PauseMenuTemplate {
             Self::Offline => DialogResourceId(0xB5),
             Self::Network => DialogResourceId(0xBBA),
             Self::Internet => DialogResourceId(0xFF),
+            Self::Replay => DialogResourceId(0x7FA4),
+            Self::ReplayList => DialogResourceId(0x7FA5),
         }
     }
 
@@ -111,6 +118,30 @@ impl PauseMenuTemplate {
                 PauseMenuButton::Abort,
                 PauseMenuButton::Resume,
             ],
+            Self::Replay => &[
+                PauseMenuButton::GameControls,
+                PauseMenuButton::Load,
+                PauseMenuButton::Abort,
+                PauseMenuButton::Resume,
+            ],
+            Self::ReplayList => &[PauseMenuButton::Load, PauseMenuButton::Resume],
+        }
+    }
+
+    /// What the menu of a replay shows beside its buttons.
+    pub const fn replay_page(self) -> Option<ReplayPage> {
+        match self {
+            Self::Replay => Some(ReplayPage::Menu),
+            Self::ReplayList => Some(ReplayPage::List),
+            _ => None,
+        }
+    }
+
+    /// The template whose Game Controls pages this one opens.
+    pub const fn options(self) -> Self {
+        match self {
+            Self::Replay | Self::ReplayList => Self::Offline,
+            other => other,
         }
     }
 
@@ -120,6 +151,8 @@ impl PauseMenuTemplate {
             Self::Offline => "0xB5",
             Self::Network => "0xBBA",
             Self::Internet => "0xFF",
+            Self::Replay => "0x7FA4",
+            Self::ReplayList => "0x7FA5",
         }
     }
 
@@ -128,6 +161,8 @@ impl PauseMenuTemplate {
             Self::Offline => &B5_BUTTONS,
             Self::Network => &BBA_BUTTONS,
             Self::Internet => &FF_BUTTONS,
+            Self::Replay => &REPLAY_BUTTONS,
+            Self::ReplayList => &REPLAY_LIST_BUTTONS,
         };
         let index = self.buttons().iter().position(|b| *b == button)?;
         Some(&table[index])
@@ -145,6 +180,18 @@ impl PauseMenuTemplate {
                 id: TITLE,
                 csf_key: "GUI:OptionsInternet",
                 fallback: "Internet Options",
+                help: None,
+            },
+            Self::Replay => PauseMenuControl {
+                id: TITLE,
+                csf_key: "VERA:ReplayMenu",
+                fallback: "",
+                help: None,
+            },
+            Self::ReplayList => PauseMenuControl {
+                id: TITLE,
+                csf_key: "VERA:LoadReplay",
+                fallback: "",
                 help: None,
             },
         }
@@ -225,6 +272,20 @@ const FF_BUTTONS: [PauseMenuControl; 3] = [
     button(0x521, GAME_CONTROLS, "STT:OptionInternetGameControls"),
     button(0x522, ABORT, "STT:OptionInternetAbortMission"),
     button(0x675, RESUME, "STT:IGMultiOptButtonResume"),
+];
+
+/// VERA: a replay's menu.
+const REPLAY_BUTTONS: [PauseMenuControl; 4] = [
+    button(0x521, GAME_CONTROLS, "STT:IGSingleOptButtonControls"),
+    button(0x51e, ("VERA:LoadReplay", ""), "VERA:LoadReplayHelp"),
+    button(0x522, ("VERA:LeaveReplay", ""), "VERA:LeaveReplayHelp"),
+    button(0x686, ("VERA:ResumeReplay", ""), "VERA:ResumeReplayHelp"),
+];
+
+/// Its Load Replay page.
+const REPLAY_LIST_BUTTONS: [PauseMenuControl; 2] = [
+    button(0x51e, ("VERA:WatchReplay", ""), "VERA:WatchReplayHelp"),
+    button(0x686, ("GUI:Back", "Back"), "VERA:ReplayMenuBackHelp"),
 ];
 
 /// The right-panel title static and the status line: every template has
@@ -332,6 +393,9 @@ pub struct PauseMenuLayout {
     pub title: RectPx,
     pub footer: RectPx,
     pub internet: Option<InternetControlsLayout>,
+    /// Where a replay's menu has its page: left of the buttons, above the
+    /// status line. None on the Game Controls pages, which lie there.
+    pub replay_field: Option<RectPx>,
 }
 
 impl PauseMenuLayout {
@@ -358,6 +422,9 @@ impl PauseMenuLayout {
             TITLE => return Some(self.title),
             FOOTER => return Some(self.footer),
             _ => {}
+        }
+        if let Some((page, field)) = self.template.replay_page().zip(self.replay_field) {
+            return super::replay_menu::rect(page, field, id);
         }
         let internet = self.internet?;
         let slot = |ids: [u16; 2]| ids.iter().position(|of| *of == id);
@@ -394,6 +461,7 @@ impl PauseMenuLayout {
             }
         }));
         self.buttons.fill(None);
+        self.replay_field = None;
     }
 
     /// FF's group heads the Game Options page, which VERA shows on the left of
@@ -411,7 +479,7 @@ impl PauseMenuLayout {
     /// Add one relay control in the row under Abort Mission, the last button
     /// of BBA and FF above Resume. No other button moves for it.
     pub fn enable_shared_pause(&mut self) {
-        if self.template == PauseMenuTemplate::Offline {
+        if self.template == PauseMenuTemplate::Offline || self.template.replay_page().is_some() {
             return;
         }
         // None once the Options column has the sidebar.
@@ -473,6 +541,7 @@ pub fn spec(template: PauseMenuTemplate, positions: [i32; 2]) -> NodeSpec {
         .children(sliders)
         .children(statics)
         .children(internet)
+        .children(template.replay_page().into_iter().flat_map(ReplayPage::nodes))
 }
 
 /// FF's group box and the sliders' left captions (template statics `0xFFFF`).
@@ -516,6 +585,9 @@ pub fn pause_menu_layout(
         title: in_game_shell::right_panel_title_rect(width),
         footer: in_game_shell::status_line_rect(height),
         internet,
+        replay_field: template
+            .replay_page()
+            .map(|_| RectPx::new(0, 0, shell.credits.x, shell.bottom_spacer.y)),
     }
 }
 

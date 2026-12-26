@@ -434,11 +434,10 @@ impl MatchDiagnosticsState {
             self.start_actor_probe(actor, Some(crate::util::time::Instant::now()));
         }
         self.controls = Default::default();
-        self.controls.controllers = replay
-            .startup
-            .as_deref()
-            .map(|startup| startup.controller_names())
-            .unwrap_or_default();
+        if let Some(startup) = replay.startup.as_deref() {
+            self.controls.controllers = startup.controller_names();
+            self.controls.game_mode = Some(startup.recorded_game_mode());
+        }
         self.replay_playback = Some(ReplayPlaybackState::Loading(replay));
         self.replay_capture_output = capture_output;
         self.replay_artifact_sha256 = Some(replay_sha256);

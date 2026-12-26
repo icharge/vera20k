@@ -50,7 +50,7 @@ pub mod app {
     // Lower client layers re-exported at their exact `crate::app::...` paths.
     pub use vera20k_app_leaf::app::{
         PlatformState, audio_runtime, config, diagnostics, frontend, maps, mods, persistence,
-        process_assets, renderer_state, saved_games_page, shell_route, shell_rules, state, strings,
+        process_assets, recent_replays, renderer_state, saved_games_page, shell_route, shell_rules, state, strings,
         types, ui_sound, web_link,
     };
     #[cfg(any(
@@ -85,6 +85,7 @@ pub mod app {
         pub mod keyboard;
         pub mod menus_state;
         pub mod pause_menu;
+        pub mod replay_menu;
         pub mod restate;
         pub mod sound;
         pub mod surrender;
