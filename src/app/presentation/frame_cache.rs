@@ -139,10 +139,10 @@ impl PresentationFrameCache {
         let dragged = self.history.shown().is_some();
         // Every draw of a replay reads its frame, kept or not.
         let frame = moment.target.is_none().then(|| self.world_frame(host));
-        self.history.update(moment, view, || {
+        self.history.update(moment, view, |last| {
             Some(Moment {
                 frame: frame.flatten()?,
-                effects: Arc::new(runtime.simulation.moment_effects()),
+                effects: Arc::new(runtime.simulation.moment_effects(last)),
                 screen: Arc::new(screen()),
             })
         });

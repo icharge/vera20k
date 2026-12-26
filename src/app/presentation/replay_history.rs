@@ -58,6 +58,8 @@ pub(super) struct Moment {
 
 pub(super) struct ReplayHistory {
     moments: BTreeMap<usize, Moment>,
+    /// The effects of the moment kept last.
+    last: Option<Arc<MomentEffects>>,
     bytes: usize,
     budget: usize,
     /// One moment in this many is kept outside the close seconds. It grows
@@ -74,6 +76,7 @@ impl Default for ReplayHistory {
     fn default() -> Self {
         Self {
             moments: BTreeMap::new(),
+            last: None,
             bytes: 0,
             budget: MAX_BYTES,
             spacing: SPACING,
@@ -120,7 +123,7 @@ impl ReplayHistory {
         &mut self,
         moment: ReplayMoment,
         view: View,
-        displayed: impl FnOnce() -> Option<Moment>,
+        displayed: impl FnOnce(Option<&MomentEffects>) -> Option<Moment>,
     ) {
         if self.view != Some(view) {
             *self = Self {
@@ -153,11 +156,16 @@ impl ReplayHistory {
         }
     }
 
-    fn keep(&mut self, now: usize, displayed: impl FnOnce() -> Option<Moment>) {
+    fn keep(
+        &mut self,
+        now: usize,
+        displayed: impl FnOnce(Option<&MomentEffects>) -> Option<Moment>,
+    ) {
         if !self.moments.contains_key(&now)
-            && let Some(moment) = displayed()
+            && let Some(moment) = displayed(self.last.as_deref())
         {
             self.bytes += bytes(&moment);
+            self.last = Some(Arc::clone(&moment.effects));
             self.moments.insert(now, moment);
         }
         self.thin(now);
@@ -346,9 +354,24 @@ mod tests {
         assert!(!effects.show_replay_moment(&mut host, moment(30, None)));
         assert_eq!(drawn(&host, &effects), (true, 1, 30));
 
-        // Released on another world, the old world's flash does not return.
-        assert!(effects.show_replay_moment(&mut host, moment(30, Some(9))));
+        // Taken back to before the fire's name was met, a drag forward to the
+        // fire still reads it.
         host.install(Some(SimRuntime::from_simulation(Simulation::with_seed(3))));
+        assert!(!effects.show_replay_moment(&mut host, moment(3, None)));
+        assert!(effects.show_replay_moment(&mut host, moment(3, Some(30))));
+        let sim = &host.presentation().unwrap().simulation;
+        assert_eq!(
+            sim.interner().resolve(sim.anim(fire).unwrap().type_id()),
+            "FIRE"
+        );
+        assert!(!effects.show_replay_moment(&mut host, moment(3, None)));
+        let sim = &host.presentation().unwrap().simulation;
+        assert!(sim.interner().get("FIRE").is_none());
+
+        // Released on another world, the old world's flash does not return.
+        assert!(effects.show_replay_moment(&mut host, moment(3, Some(30))));
+        host.install(Some(SimRuntime::from_simulation(Simulation::with_seed(3))));
+        effects.reset_for_load();
         assert!(!effects.show_replay_moment(&mut host, moment(9, None)));
         assert_eq!(drawn(&host, &effects), (false, 0, 0));
     }
@@ -395,7 +418,7 @@ mod tests {
         let frame = PresentationFrameCache::default().frame(&host).unwrap();
         let kept = Moment {
             frame,
-            effects: Arc::new(host.home_runtime().unwrap().simulation.moment_effects()),
+            effects: Arc::new(host.home_runtime().unwrap().simulation.moment_effects(None)),
             screen: Default::default(),
         };
         let mut history = ReplayHistory {
@@ -403,7 +426,7 @@ mod tests {
             ..Default::default()
         };
         for now in 0..2000 {
-            history.keep(now, || Some(kept.clone()));
+            history.keep(now, |_| Some(kept.clone()));
         }
         assert!(history.bytes <= history.budget);
         assert_eq!(history.bytes, history.moments.len() * bytes(&kept));
@@ -414,7 +437,7 @@ mod tests {
 
         // Too little even for that: the farthest go, the newest stay.
         history.budget = 50 * bytes(&kept);
-        history.keep(2000, || Some(kept.clone()));
+        history.keep(2000, |_| Some(kept.clone()));
         assert_eq!(
             history.moments.keys().copied().collect::<Vec<_>>(),
             Vec::from_iter(1951..=2000)

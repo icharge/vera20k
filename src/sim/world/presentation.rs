@@ -15,6 +15,9 @@ use std::mem::take;
 /// The shots, anims, smoke and other effects drawing reads beside the objects,
 /// at one moment of a replay ([`Simulation::show_moment`]).
 pub struct MomentEffects {
+    /// The names of its ids. A replay taken back to before the moment has not
+    /// met the last of them again. Moments share them until one is added.
+    interner: std::sync::Arc<crate::sim::intern::StringInterner>,
     tick: u64,
     binary_frame: u32,
     anims: crate::sim::anim_class::AnimStore,
@@ -47,8 +50,13 @@ impl MomentEffects {
 
 impl Simulation {
     /// The effects of the displayed moment, for a replay to draw again.
-    pub fn moment_effects(&self) -> MomentEffects {
+    /// `last` is the moment kept before.
+    pub fn moment_effects(&self, last: Option<&MomentEffects>) -> MomentEffects {
+        let names = last.map(|last| &last.interner);
         MomentEffects {
+            interner: names
+                .filter(|names| names.len() == self.interner.len())
+                .map_or_else(|| self.interner.clone().into(), std::sync::Arc::clone),
             tick: self.session.tick(),
             binary_frame: self.session.binary_frame(),
             anims: self.substrate.anims.clone(),
@@ -65,6 +73,10 @@ impl Simulation {
     /// another moment. A copy never ticks, and the next one takes the live
     /// world's effects again.
     pub fn show_moment(&mut self, moment: &MomentEffects) {
+        // One recording gives its names out in one order.
+        if self.interner.len() < moment.interner.len() {
+            self.interner = (*moment.interner).clone();
+        }
         self.session.show_moment(moment.tick, moment.binary_frame);
         self.substrate.anims = moment.anims.clone();
         self.substrate.voxel_anims = moment.voxel_anims.clone();
