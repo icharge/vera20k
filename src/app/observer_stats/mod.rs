@@ -112,6 +112,9 @@ pub(crate) struct ObserverStats {
     tab: Tab,
     /// Whether the list is open.
     open: bool,
+    /// Whether the button was last drawn wide: it stays so while the cursor
+    /// is on any part of it.
+    wide: bool,
     cursor: (f32, f32),
     hits: Vec<([f32; 4], Hit)>,
     captured_press: bool,
@@ -154,6 +157,7 @@ impl ObserverStats {
     /// hidden behind a modal or UI-hidden export.
     pub(crate) fn clear_hits(&mut self) {
         self.open = false;
+        self.wide = false;
         self.hits.clear();
         self.captured_press = false;
         self.window_bottom = 0.0;
@@ -201,6 +205,7 @@ impl ObserverStats {
     fn stop(&mut self) {
         self.active = false;
         self.open = false;
+        self.wide = false;
         self.hits.clear();
         self.captured_press = false;
         self.window_bottom = 0.0;
@@ -882,9 +887,11 @@ impl ObserverStats {
                 Tab::None => "VERA:Stats",
                 tab => tab.label(),
             };
-            let small = sp.at_rest();
-            let lit = p.hovered(0.0, 0.0, if small { LIST_H } else { LIST_W }, LIST_H) || sp.open;
-            let width = if small && !lit { LIST_H } else { LIST_W };
+            let used = !sp.at_rest();
+            let reach = if used || sp.wide { LIST_W } else { LIST_H };
+            let lit = p.hovered(0.0, 0.0, reach, LIST_H) || sp.open;
+            sp.wide = used || lit;
+            let width = if sp.wide { LIST_W } else { LIST_H };
             p.quad(0.0, 0.0, width, LIST_H, EDGE);
             p.quad(1.0, 1.0, width - 2.0, LIST_H - 2.0, if lit { BACK_LIT } else { BACK });
             // A small bar chart.
@@ -892,7 +899,7 @@ impl ObserverStats {
                 p.quad(6.0 + 5.0 * bar as f32, 18.0 - high, 3.0, high, ACCENT_LIT);
             }
             p.quad(5.0, 19.0, 15.0, 1.0, LIT);
-            if width == LIST_W {
+            if sp.wide {
                 let room = LIST_W - LIST_H - 24.0;
                 let title = p.fit(&tr(title), room);
                 p.label(LIST_H + 2.0, 0.0, room, LIST_H, &title, Align::Left, ACCENT);
