@@ -1099,6 +1099,13 @@ impl ParticleSystemStore {
         }
     }
 
+    /// How many systems and particles are stored, the presentation's too.
+    pub fn stored(&self) -> (usize, usize) {
+        let systems = || self.systems.values().chain(self.presented.systems.values());
+        let particles = systems().map(|system| system.particles.len()).sum::<usize>();
+        (systems().count(), particles + self.detached_particles.len())
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&u64, &ParticleSystem)> + '_ {
         self.systems.iter()
     }

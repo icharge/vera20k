@@ -2,15 +2,23 @@
 //! that dragging the timeline shows them at once, forwards and backwards. The
 //! simulation only runs forwards; the released timeline jumps it as before.
 //!
-//! A frame holds the objects. What a draw reads beside it (terrain, overlays,
-//! shots in flight) stays the displayed world's.
+//! A moment holds the objects, the effects the simulation keeps (anims, smoke,
+//! shots) and the ones only the screen has (lasers, bolts, trails, flashes).
+//! What a draw reads beside them (terrain, overlays, fog) stays the displayed
+//! world's.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::app::match_diagnostics::ReplayMoment;
+use crate::app::presentation::combat_lights::CombatLightRuntime;
+use crate::app::presentation::electric_bolts::ElectricBolts;
 use crate::app::presentation::frame::{ObjectRecord, PresentationFrame};
+use crate::app::presentation::lasers::Lasers;
+use crate::app::presentation::line_trails::LineTrails;
+use crate::app::presentation::radiation_beams::RadiationBeams;
 use crate::sim::intern::InternedId;
+use crate::sim::world::MomentEffects;
 
 /// Moments kept for each second of the recorded match.
 const RATE: usize = 15;
@@ -28,8 +36,28 @@ const MAX_BYTES: usize = 128 << 20;
 /// Whose eyes the frames were captured through.
 type View = (Option<InternedId>, bool);
 
+/// The effects only the screen has: they step with each composite, not with
+/// the simulation.
+#[derive(Clone, Default)]
+pub(super) struct ScreenEffects {
+    pub(super) lasers: Lasers,
+    pub(super) electric_bolts: ElectricBolts,
+    pub(super) radiation_beams: RadiationBeams,
+    pub(super) line_trails: LineTrails,
+    pub(super) combat_lights: CombatLightRuntime,
+    pub(super) anim_intensities: BTreeMap<u64, i32>,
+}
+
+/// What a draw reads of one moment.
+#[derive(Clone)]
+pub(super) struct Moment {
+    pub(super) frame: Arc<PresentationFrame>,
+    pub(super) effects: Arc<MomentEffects>,
+    pub(super) screen: Arc<ScreenEffects>,
+}
+
 pub(super) struct ReplayHistory {
-    moments: BTreeMap<usize, Arc<PresentationFrame>>,
+    moments: BTreeMap<usize, Moment>,
     bytes: usize,
     budget: usize,
     /// One moment in this many is kept outside the close seconds. It grows
@@ -37,7 +65,7 @@ pub(super) struct ReplayHistory {
     spacing: usize,
     view: Option<View>,
     /// The kept moment drawn instead of the displayed world, and its time.
-    shown: Option<(usize, Arc<PresentationFrame>)>,
+    shown: Option<(usize, Moment)>,
     /// Whether a kept moment stands for the dragged time.
     near: bool,
 }
@@ -56,14 +84,17 @@ impl Default for ReplayHistory {
     }
 }
 
-fn bytes(frame: &PresentationFrame) -> usize {
-    std::mem::size_of_val(frame) + frame.objects().len() * std::mem::size_of::<ObjectRecord>()
+fn bytes(moment: &Moment) -> usize {
+    let frame: &PresentationFrame = &moment.frame;
+    std::mem::size_of_val(frame)
+        + frame.objects().len() * std::mem::size_of::<ObjectRecord>()
+        + moment.effects.bytes()
 }
 
 impl ReplayHistory {
     /// The past or coming moment to draw instead of the displayed world.
-    pub(super) fn shown(&self) -> Option<&Arc<PresentationFrame>> {
-        self.shown.as_ref().map(|(_, frame)| frame)
+    pub(super) fn shown(&self) -> Option<&Moment> {
+        self.shown.as_ref().map(|(_, moment)| moment)
     }
 
     /// The first and last kept moments, in frames of a replay played at
@@ -81,7 +112,7 @@ impl ReplayHistory {
         self.near
     }
 
-    /// Keep the displayed world's frame, and choose what the next draw shows.
+    /// Keep the `displayed` world's moment, and choose what the next draw shows.
     /// Without a `target` that is the displayed world; a target that no kept
     /// moment is near leaves the picture as it stands, until the displayed
     /// world is closer to it.
@@ -89,7 +120,7 @@ impl ReplayHistory {
         &mut self,
         moment: ReplayMoment,
         view: View,
-        displayed: Option<Arc<PresentationFrame>>,
+        displayed: impl FnOnce() -> Option<Moment>,
     ) {
         if self.view != Some(view) {
             *self = Self {
@@ -104,8 +135,8 @@ impl ReplayHistory {
             self.keep(at(moment.displayed), displayed);
             return;
         };
-        let near = |(&index, frame): (&usize, &Arc<PresentationFrame>)| {
-            (index.abs_diff(target) <= GAP).then(|| (index, Arc::clone(frame)))
+        let near = |(&index, kept): (&usize, &Moment)| {
+            (index.abs_diff(target) <= GAP).then(|| (index, kept.clone()))
         };
         let before = self.moments.range(..=target).next_back().and_then(near);
         let after = self.moments.range(target..).next().and_then(near);
@@ -122,12 +153,12 @@ impl ReplayHistory {
         }
     }
 
-    fn keep(&mut self, now: usize, displayed: Option<Arc<PresentationFrame>>) {
-        if let Some(frame) = displayed
-            && !self.moments.contains_key(&now)
+    fn keep(&mut self, now: usize, displayed: impl FnOnce() -> Option<Moment>) {
+        if !self.moments.contains_key(&now)
+            && let Some(moment) = displayed()
         {
-            self.bytes += bytes(&frame);
-            self.moments.insert(now, frame);
+            self.bytes += bytes(&moment);
+            self.moments.insert(now, moment);
         }
         self.thin(now);
         while self.bytes > self.budget && self.spacing < GAP {
@@ -135,8 +166,10 @@ impl ReplayHistory {
             self.thin(now);
         }
         while self.bytes > self.budget
-            && let (Some((&first, _)), Some((&last, _))) =
-                (self.moments.first_key_value(), self.moments.last_key_value())
+            && let (Some((&first, _)), Some((&last, _))) = (
+                self.moments.first_key_value(),
+                self.moments.last_key_value(),
+            )
         {
             let far = if now.abs_diff(first) >= now.abs_diff(last) {
                 first
@@ -146,8 +179,8 @@ impl ReplayHistory {
             if far == now {
                 break;
             }
-            if let Some(frame) = self.moments.remove(&far) {
-                self.bytes -= bytes(&frame);
+            if let Some(moment) = self.moments.remove(&far) {
+                self.bytes -= bytes(&moment);
             }
         }
     }
@@ -162,15 +195,14 @@ impl ReplayHistory {
             ..
         } = self;
         let mut last = None;
-        moments.retain(|&index, frame| {
+        moments.retain(|&index, moment| {
             let far = now.abs_diff(index);
             let group = Some(index / *spacing);
-            let keep =
-                far <= RATE * CLOSE_SECONDS || far <= RATE * SECONDS && last != group;
+            let keep = far <= RATE * CLOSE_SECONDS || far <= RATE * SECONDS && last != group;
             if keep {
                 last = group;
             } else {
-                *total -= bytes(frame);
+                *total -= bytes(moment);
             }
             keep
         });
@@ -198,6 +230,10 @@ mod tests {
         })
     }
 
+    fn show(cache: &mut PresentationFrameCache, host: &SimHost, moment: Option<ReplayMoment>) {
+        cache.show_replay_moment(host, moment, ScreenEffects::default);
+    }
+
     /// Play `frames` at 45 a second, drawing each, and return their pictures.
     fn play(
         cache: &mut PresentationFrameCache,
@@ -207,7 +243,7 @@ mod tests {
         frames
             .map(|index| {
                 host.write_sim(SimWrite::Tick);
-                cache.show_replay_moment(host, moment(index, None));
+                show(cache, host, moment(index, None));
                 cache.frame(host).unwrap()
             })
             .collect()
@@ -229,40 +265,117 @@ mod tests {
         let close = [(3300, 3300), (3302, 3300), (3303, 3303), (3570, 3570)];
         let far = [(1200, 1200), (1203, 1200), (1206, 1206), (900, 900)];
         for (target, shown) in close.into_iter().chain(far) {
-            cache.show_replay_moment(&host, moment(3599, Some(target)));
+            show(&mut cache, &host, moment(3599, Some(target)));
             let frame = cache.frame(&host).unwrap();
             assert!(Arc::ptr_eq(&frame, &drawn[shown]), "{target}");
         }
         // Past the kept seconds the last picture stands.
-        cache.show_replay_moment(&host, moment(3599, Some(20)));
+        show(&mut cache, &host, moment(3599, Some(20)));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[900]));
-        cache.show_replay_moment(&host, moment(3599, None));
+        show(&mut cache, &host, moment(3599, None));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &now));
+    }
+
+    #[test]
+    fn a_dragged_moment_brings_its_effects_and_release_the_displayed_ones() {
+        use crate::app::presentation::combat_lights::CombatLight;
+        use crate::app::presentation::state_owners::MatchEffectsPresentation;
+        use crate::render::locomotor_visual::HighTerrainLift;
+        use crate::rules::{art_data::ArtRegistry, ini_parser::IniFile, ruleset::RuleSet};
+        use crate::sim::{anim_class::AnimWorldCoord, components::AnimClassSpawnDescriptor};
+
+        let rules_ini = IniFile::from_str("[Animations]\n0=FIRE\n");
+        let art_ini = IniFile::from_str("[FIRE]\nEnd=20\n");
+        let mut rules = RuleSet::from_ini_with_fixed_art_for_test(&rules_ini, &art_ini).unwrap();
+        rules.install_art_data(ArtRegistry::from_ini(&art_ini));
+        rules.bind_anim_frame_count_for_test("FIRE", 20);
+        let mut host = SimHost::without_drivers_for_test();
+        host.install(Some(SimRuntime::from_simulation(Simulation::with_seed(3))));
+        let mut effects =
+            MatchEffectsPresentation::new(HighTerrainLift::Native, Default::default());
+        let tick = |host: &mut SimHost| {
+            let live = host.write_sim(SimWrite::Tick).unwrap();
+            live.advance_frame_for_tooling(&[], 67).unwrap();
+        };
+        for index in 0..30 {
+            tick(&mut host);
+            effects.show_replay_moment(&mut host, moment(index, None));
+        }
+        let live = &mut host.write_sim(SimWrite::Tick).unwrap().simulation;
+        let coord = AnimWorldCoord {
+            x: 16512,
+            y: 16512,
+            z: 0,
+        };
+        let (rx, ry, sub_x, sub_y, z) = coord.to_cell_sub_z();
+        let fire = live.intern("FIRE");
+        let fire = AnimClassSpawnDescriptor::new(fire, rx, ry, sub_x, sub_y, z);
+        let fire = live.spawn_anim_at_world(&rules, fire, coord).unwrap();
+        let flash = CombatLight {
+            coord: crate::sim::projectile::ProjectileCoord::new(0, 0, 0),
+            stage: 0,
+            base_size: 1,
+            flags: 0,
+        };
+        effects.combat_lights_mut().commit_frame([flash]);
+        assert!(!effects.show_replay_moment(&mut host, moment(30, None)));
+
+        // What a draw reads: the fire, the flash and the frame.
+        let drawn = |host: &SimHost, effects: &MatchEffectsPresentation| {
+            let sim = &host.presentation().unwrap().simulation;
+            let fire = sim.anim(fire).is_some();
+            (
+                fire,
+                effects.combat_lights().len(),
+                sim.session().binary_frame(),
+            )
+        };
+        assert_eq!(drawn(&host, &effects), (true, 1, 30));
+        for (target, seen) in [
+            (9, (false, 0, 10)),
+            (30, (true, 1, 30)),
+            (15, (false, 0, 16)),
+        ] {
+            assert!(effects.show_replay_moment(&mut host, moment(30, Some(target))));
+            assert_eq!(drawn(&host, &effects), seen, "{target}");
+            // The live world is not touched.
+            let live = &host.home_runtime().unwrap().simulation;
+            assert!(live.anim(fire).is_some());
+            assert_eq!(live.session().binary_frame(), 30);
+        }
+        assert!(!effects.show_replay_moment(&mut host, moment(30, None)));
+        assert_eq!(drawn(&host, &effects), (true, 1, 30));
+
+        // Released on another world, the old world's flash does not return.
+        assert!(effects.show_replay_moment(&mut host, moment(30, Some(9))));
+        host.install(Some(SimRuntime::from_simulation(Simulation::with_seed(3))));
+        assert!(!effects.show_replay_moment(&mut host, moment(9, None)));
+        assert_eq!(drawn(&host, &effects), (false, 0, 0));
     }
 
     #[test]
     fn a_far_jump_keeps_the_displayed_world_until_it_is_reached() {
         let (mut cache, host, _) = played(3600);
         let now = cache.frame(&host).unwrap();
-        cache.show_replay_moment(&host, moment(3599, Some(100)));
+        show(&mut cache, &host, moment(3599, Some(100)));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &now));
     }
 
     #[test]
     fn a_world_that_came_to_the_dragged_time_replaces_the_last_picture() {
         let (mut cache, mut host, drawn) = played(3600);
-        cache.show_replay_moment(&host, moment(3599, Some(900)));
+        show(&mut cache, &host, moment(3599, Some(900)));
         assert!(cache.keeps_replay_target());
-        cache.show_replay_moment(&host, moment(3599, Some(90)));
+        show(&mut cache, &host, moment(3599, Some(90)));
         assert!(!cache.keeps_replay_target());
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[900]));
         // The world arrives at 2 seconds while the timeline is still held.
         host.write_sim(SimWrite::Tick);
-        cache.show_replay_moment(&host, moment(90, Some(90)));
+        show(&mut cache, &host, moment(90, Some(90)));
         let frame = cache.frame(&host).unwrap();
         assert!(!Arc::ptr_eq(&frame, &drawn[900]));
         // Back among the kept moments, the pictures serve again.
-        cache.show_replay_moment(&host, moment(90, Some(3000)));
+        show(&mut cache, &host, moment(90, Some(3000)));
         assert!(cache.keeps_replay_target());
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[3000]));
     }
@@ -271,7 +384,7 @@ mod tests {
     fn a_jump_back_leaves_the_moments_after_it() {
         let (mut cache, mut host, drawn) = played(900);
         play(&mut cache, &mut host, 600..601);
-        cache.show_replay_moment(&host, moment(600, Some(840)));
+        show(&mut cache, &host, moment(600, Some(840)));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[840]));
     }
 
@@ -280,24 +393,32 @@ mod tests {
         let mut host = SimHost::without_drivers_for_test();
         host.install(Some(SimRuntime::from_simulation(Simulation::with_seed(3))));
         let frame = PresentationFrameCache::default().frame(&host).unwrap();
+        let kept = Moment {
+            frame,
+            effects: Arc::new(host.home_runtime().unwrap().simulation.moment_effects()),
+            screen: Default::default(),
+        };
         let mut history = ReplayHistory {
-            budget: 300 * bytes(&frame),
+            budget: 300 * bytes(&kept),
             ..Default::default()
         };
         for now in 0..2000 {
-            history.keep(now, Some(Arc::clone(&frame)));
+            history.keep(now, || Some(kept.clone()));
         }
         assert!(history.bytes <= history.budget);
-        assert_eq!(history.bytes, history.moments.len() * bytes(&frame));
-        let kept: Vec<_> = history.moments.keys().copied().collect();
-        assert!(kept[0] <= 1999 - RATE * SECONDS + GAP);
-        assert!(kept.windows(2).all(|pair| pair[1] - pair[0] <= GAP));
-        assert!(kept.contains(&1999) && kept.contains(&1850));
+        assert_eq!(history.bytes, history.moments.len() * bytes(&kept));
+        let indexes: Vec<_> = history.moments.keys().copied().collect();
+        assert!(indexes[0] <= 1999 - RATE * SECONDS + GAP);
+        assert!(indexes.windows(2).all(|pair| pair[1] - pair[0] <= GAP));
+        assert!(indexes.contains(&1999) && indexes.contains(&1850));
 
         // Too little even for that: the farthest go, the newest stay.
-        history.budget = 50 * bytes(&frame);
-        history.keep(2000, Some(frame));
-        assert_eq!(history.moments.keys().copied().collect::<Vec<_>>(), Vec::from_iter(1951..=2000));
+        history.budget = 50 * bytes(&kept);
+        history.keep(2000, || Some(kept.clone()));
+        assert_eq!(
+            history.moments.keys().copied().collect::<Vec<_>>(),
+            Vec::from_iter(1951..=2000)
+        );
     }
 
     #[test]
@@ -308,13 +429,13 @@ mod tests {
             sim.set_replay_observer(on);
         };
         observer(&mut host, true);
-        cache.show_replay_moment(&host, moment(299, None));
-        cache.show_replay_moment(&host, moment(299, Some(200)));
+        show(&mut cache, &host, moment(299, None));
+        show(&mut cache, &host, moment(299, Some(200)));
         assert!(!Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[198]));
 
         let (mut cache, host, drawn) = played(300);
-        cache.show_replay_moment(&host, None);
-        cache.show_replay_moment(&host, moment(0, Some(200)));
+        show(&mut cache, &host, None);
+        show(&mut cache, &host, moment(0, Some(200)));
         assert!(!Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[198]));
     }
 }

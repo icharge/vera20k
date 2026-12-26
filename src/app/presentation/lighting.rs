@@ -1703,6 +1703,11 @@ impl MatchLighting {
         &self.anim_intensities
     }
 
+    /// Swap in the brightness of another replay moment's anims.
+    pub(crate) fn swap_anim_intensities(&mut self, other: &mut BTreeMap<u64, i32>) {
+        std::mem::swap(&mut self.anim_intensities, other);
+    }
+
     pub fn restore_anim_intensities(&mut self, saved: Vec<(u64, i32)>) {
         self.anim_intensities = saved.into_iter().collect();
     }

@@ -12,6 +12,7 @@ use crate::sim::combat::electric_bolt::{ElectricBoltBirth, owner_source};
 use crate::sim::projectile::ProjectileCoord;
 use crate::sim::rng::MainRngDraws;
 
+#[derive(Clone)]
 struct Bolt {
     birth: ElectricBoltBirth,
     owner_source: Option<ProjectileCoord>,
@@ -30,7 +31,7 @@ pub struct ElectricBoltObservation {
     decay: i32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ElectricBolts {
     live: Vec<Bolt>,
     lines: Vec<SurfaceLine>,

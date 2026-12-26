@@ -25,6 +25,7 @@ impl Default for Sample {
     }
 }
 
+#[derive(Clone)]
 struct Trail {
     owner: Option<u64>,
     color: [u8; 3],
@@ -36,7 +37,7 @@ struct Trail {
 
 /// Presentation owns the allocation order and all history. Stable runtime
 /// handles identify attached projectiles; native signed Abstract IDs do not.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LineTrails {
     trails: Vec<Trail>,
     attached: HashMap<u64, usize>,

@@ -106,6 +106,9 @@ pub struct SimHost {
     /// runtime is lent; debug builds take one with every frame, so every
     /// draw reads the frame as a lent tick's draw does.
     presentation: Option<Box<SimRuntime>>,
+    /// The kept moment of a replay whose effects the world copy draws
+    /// ([`Self::show_moment`]).
+    moment: Option<Arc<crate::sim::world::MomentEffects>>,
     /// The last world copy's world, which the next copy brings up to date
     /// instead of copying the world whole.
     spare: Option<crate::sim::world::Simulation>,
@@ -178,6 +181,7 @@ impl SimHost {
             ended: None,
             simulation_thread_cpu: Duration::default(),
             presentation: None,
+            moment: None,
             spare: None,
             snapshot_costs: Default::default(),
             lend_cost: None,
@@ -618,8 +622,37 @@ impl SimHost {
     /// (`Simulation::presentation_copy`).
     fn forget_frame(&mut self) {
         self.world_generation = self.world_generation.wrapping_add(1);
+        self.retire_presentation_copy();
+    }
+
+    fn retire_presentation_copy(&mut self) {
+        self.moment = None;
         if let Some(copy) = self.presentation.take() {
             self.spare = Some(copy.simulation);
+        }
+    }
+
+    /// Have drawing read a kept moment's effects from the world copy, or the
+    /// displayed world's again. A lent tick's copy stands.
+    pub fn show_moment(&mut self, moment: Option<&Arc<crate::sim::world::MomentEffects>>) {
+        if self.lent {
+            return;
+        }
+        let Some(moment) = moment else {
+            if self.moment.is_some() {
+                self.retire_presentation_copy();
+            }
+            return;
+        };
+        if self.presentation.is_some()
+            && (self.moment.as_ref()).is_some_and(|shown| Arc::ptr_eq(shown, moment))
+        {
+            return;
+        }
+        self.ensure_presentation_copy();
+        if let Some(copy) = self.presentation.as_mut() {
+            copy.simulation.show_moment(moment);
+            self.moment = Some(Arc::clone(moment));
         }
     }
 
@@ -632,6 +665,7 @@ impl SimHost {
             let viewer = runtime.simulation.session().current_house();
             let reuse = self.spare.take();
             let started = Instant::now();
+            self.moment = None;
             self.presentation = Some(Box::new(runtime.presentation_copy(viewer, reuse)));
             self.snapshot_costs.copy += started.elapsed();
             self.snapshot_costs.copies += 1;

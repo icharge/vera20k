@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::app::match_runtime::sim_host::{LendPreparation, SimHost};
 use crate::app::presentation::frame::{FrameStorage, LocalLooks, PresentationFrame};
+use crate::app::presentation::replay_history::{Moment, ScreenEffects};
 use crate::app::sidebar_projection::SidebarTypes;
 use crate::render::locomotor_visual::HighTerrainLift;
 use crate::util::time::{Duration, Instant};
@@ -115,34 +116,41 @@ impl PresentationFrameCache {
     /// ([`Self::show_replay_moment`]).
     pub fn frame(&self, host: &SimHost) -> Option<Arc<PresentationFrame>> {
         if let Some(moment) = self.history.shown() {
-            return Some(Arc::clone(moment));
+            return Some(Arc::clone(&moment.frame));
         }
         self.world_frame(host)
     }
 
-    /// Keep the displayed moment of a replay, and draw the one its timeline
-    /// is dragged to if it was kept. `None` outside a replay. Returns whether
-    /// a kept moment is drawn.
-    pub(crate) fn show_replay_moment(
+    /// Keep the displayed moment of a replay with its `screen` effects, and
+    /// choose the one its timeline is dragged to if it was kept. `None`
+    /// outside a replay. Returns the kept moment to draw.
+    pub(super) fn show_replay_moment(
         &mut self,
         host: &SimHost,
         moment: Option<crate::app::match_diagnostics::ReplayMoment>,
-    ) -> bool {
+        screen: impl FnOnce() -> ScreenEffects,
+    ) -> Option<&Moment> {
         let (Some(moment), Some(runtime)) = (moment, host.home_runtime()) else {
             self.history = Default::default();
-            return false;
+            return None;
         };
         let session = runtime.simulation.session();
         let view = (session.current_house(), session.replay_observer());
         let dragged = self.history.shown().is_some();
-        let displayed = moment.target.is_none().then(|| self.world_frame(host));
-        self.history.update(moment, view, displayed.flatten());
-        let shown = self.history.shown().is_some();
-        if shown && !dragged {
+        // Every draw of a replay reads its frame, kept or not.
+        let frame = moment.target.is_none().then(|| self.world_frame(host));
+        self.history.update(moment, view, || {
+            Some(Moment {
+                frame: frame.flatten()?,
+                effects: Arc::new(runtime.simulation.moment_effects()),
+                screen: Arc::new(screen()),
+            })
+        });
+        if self.history.shown().is_some() && !dragged {
             let (moments, bytes) = self.history.size();
             log::info!("Replay moments kept: {moments}, {} KiB", bytes >> 10);
         }
-        shown
+        self.history.shown()
     }
 
     /// The first and last kept moments of a replay played at `rate`.
@@ -221,6 +229,7 @@ impl PresentationFrameCache {
     /// already-derived per-factory slots for [`SimHost::lend_prepared`].
     pub fn prepare_lend(&mut self, host: &mut SimHost) -> LendPreparation {
         host.reclaim_for_lend();
+        host.show_moment(None);
         let started = Instant::now();
         let Some(frame) = self.frame(host) else {
             return LendPreparation::default();

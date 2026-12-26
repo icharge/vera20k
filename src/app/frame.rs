@@ -3769,7 +3769,7 @@ impl App {
                 let dragged = state
                     .match_state
                     .match_presentation
-                    .show_replay_moment(&state.match_state.sim_runtime, replay_moment);
+                    .show_replay_moment(&mut state.match_state.sim_runtime, replay_moment);
                 let kept = state.match_state.match_presentation.keeps_replay_target();
                 state.match_state.match_diagnostics.follow_replay_drag(kept);
                 // Sample after acquiring the surface: VSync may have waited

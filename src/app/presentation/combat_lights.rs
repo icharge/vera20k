@@ -126,7 +126,7 @@ pub struct CombatLightObservation {
 
 pub(crate) use crate::render::combat_light::CombatLightDrawRecord;
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CombatLightRuntime {
     entries: Vec<CombatLight>,
 }

@@ -428,13 +428,15 @@ impl MatchPresentationState {
         self.effects.frame_cache().frame(host)
     }
 
-    /// See [`super::frame_cache::PresentationFrameCache::show_replay_moment`].
+    /// Keep the displayed moment of a replay, and draw the one its timeline
+    /// is dragged to if it was kept. `None` outside a replay. Returns whether
+    /// a kept moment is drawn.
     pub fn show_replay_moment(
         &mut self,
-        host: &crate::app::match_runtime::sim_host::SimHost,
+        host: &mut crate::app::match_runtime::sim_host::SimHost,
         moment: Option<crate::app::match_diagnostics::ReplayMoment>,
     ) -> bool {
-        self.effects.frame_cache_mut().show_replay_moment(host, moment)
+        self.effects.show_replay_moment(host, moment)
     }
 
     /// The first and last kept moments of a replay played at `rate`.

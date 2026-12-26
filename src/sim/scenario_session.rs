@@ -1264,6 +1264,13 @@ impl ScenarioSession {
             / u64::from(crate::util::fixed_math::RA2_LOGIC_FRAMES_PER_SECOND);
     }
 
+    /// A world copy draws the moment of another tick and native frame
+    /// (`Simulation::show_moment`). The live world's only advance.
+    pub(crate) fn show_moment(&mut self, tick: u64, binary_frame: u32) {
+        self.tick = tick;
+        self.binary_frame = binary_frame;
+    }
+
     /// The Rust tick ordinal reaches the executed tick after the drain.
     pub(crate) fn complete_tick(&mut self, execute_tick: u64) {
         self.tick = execute_tick;

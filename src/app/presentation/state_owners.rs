@@ -11,6 +11,7 @@ use crate::app::presentation::outcome_banner::{
     BannerHuds, EndGameBanner, OutcomeBannerPresentation,
 };
 use crate::app::presentation::render::draw_plan_lowering::PlannedObjects;
+use crate::app::presentation::replay_history::ScreenEffects;
 use crate::app::presentation::sidebar_build::{
     AresStatusTexts, CameoStatusLabels, ChromePaint, SidebarHuds,
 };
@@ -1227,6 +1228,11 @@ pub struct MatchEffectsPresentation {
     scenario_pause: crate::app::match_runtime::scenario_pause::ScenarioPauseClock,
     narrative_sync: crate::app::match_runtime::narrative_sync::NarrativeSync,
     outcome_banner_presentation: OutcomeBannerPresentation,
+    /// The displayed world's screen effects while a kept replay moment's
+    /// stand in their place, with the scenario they belong to.
+    held_screen: Option<(u64, ScreenEffects)>,
+    /// The kept moment whose screen effects stand there.
+    shown_screen: Option<std::sync::Arc<ScreenEffects>>,
 }
 
 impl MatchEffectsPresentation {
@@ -1258,7 +1264,75 @@ impl MatchEffectsPresentation {
             scenario_pause: Default::default(),
             narrative_sync: Default::default(),
             outcome_banner_presentation: Default::default(),
+            held_screen: None,
+            shown_screen: None,
         }
+    }
+
+    fn screen_effects(&self) -> ScreenEffects {
+        ScreenEffects {
+            lasers: self.lasers.clone(),
+            electric_bolts: self.electric_bolts.clone(),
+            radiation_beams: self.radiation_beams.clone(),
+            line_trails: self.line_trails.clone(),
+            combat_lights: self.combat_lights.clone(),
+            anim_intensities: self.lighting.anim_intensities().clone(),
+        }
+    }
+
+    fn put_screen_effects(&mut self, mut effects: ScreenEffects) {
+        self.lighting
+            .swap_anim_intensities(&mut effects.anim_intensities);
+        self.lasers = effects.lasers;
+        self.electric_bolts = effects.electric_bolts;
+        self.radiation_beams = effects.radiation_beams;
+        self.line_trails = effects.line_trails;
+        self.combat_lights = effects.combat_lights;
+    }
+
+    /// Give the displayed world its own screen effects again. A jump that
+    /// installed another world meanwhile has set up that world's.
+    fn release_screen_effects(&mut self, scenario: u64) {
+        self.shown_screen = None;
+        if let Some((held, effects)) = self.held_screen.take()
+            && held == scenario
+        {
+            self.put_screen_effects(effects);
+        }
+    }
+
+    /// See [`super::state::MatchPresentationState::show_replay_moment`].
+    pub(crate) fn show_replay_moment(
+        &mut self,
+        host: &mut crate::app::match_runtime::sim_host::SimHost,
+        moment: Option<crate::app::match_diagnostics::ReplayMoment>,
+    ) -> bool {
+        let scenario = host.scenario_generation();
+        if moment.is_none_or(|moment| moment.target.is_none()) {
+            self.release_screen_effects(scenario);
+        }
+        // Only an undragged replay keeps its moment, with the effects of the
+        // displayed world in place.
+        let mut cache = std::mem::take(&mut self.frame_cache);
+        let shown = cache
+            .show_replay_moment(host, moment, || self.screen_effects())
+            .cloned();
+        self.frame_cache = cache;
+        host.show_moment(shown.as_ref().map(|moment| &moment.effects));
+        let Some(kept) = shown else {
+            self.release_screen_effects(scenario);
+            return false;
+        };
+        let same = (self.shown_screen.as_ref())
+            .is_some_and(|screen| std::sync::Arc::ptr_eq(screen, &kept.screen));
+        if !same {
+            if (self.held_screen.as_ref()).is_none_or(|(held, _)| *held != scenario) {
+                self.held_screen = Some((scenario, self.screen_effects()));
+            }
+            self.put_screen_effects(ScreenEffects::clone(&kept.screen));
+            self.shown_screen = Some(kept.screen);
+        }
+        true
     }
 
     pub(crate) fn reset_for_load(&mut self) {

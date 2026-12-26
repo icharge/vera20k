@@ -7,6 +7,7 @@ use crate::sim::combat::laser::{LaserBirth, LaserColor, LaserFollow, LaserTracki
 use crate::sim::rng::MainRngDraws;
 use crate::sim::timer::CdTimer;
 
+#[derive(Clone)]
 struct Laser {
     birth: LaserBirth,
     /// Derived draw colors. Birth owns base outer/spread; each composite
@@ -37,7 +38,7 @@ pub struct LaserObservation {
     timer_duration: i32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Lasers {
     live: Vec<Laser>,
 }

@@ -12,7 +12,69 @@ use crate::sim::parallel::{alongside, drop_on_pool};
 use crate::sim::trigger_runtime::TriggerRuntime;
 use std::mem::take;
 
+/// The shots, anims, smoke and other effects drawing reads beside the objects,
+/// at one moment of a replay ([`Simulation::show_moment`]).
+pub struct MomentEffects {
+    tick: u64,
+    binary_frame: u32,
+    anims: crate::sim::anim_class::AnimStore,
+    voxel_anims: crate::sim::voxel_anim::VoxelAnimStore,
+    particle_systems: crate::sim::particles::ParticleSystemStore,
+    projectiles: crate::sim::projectile::ProjectileStore,
+    waves: crate::sim::wave::WaveStore,
+    ion_blasts: super::ion_blast::IonBlasts,
+    super_weapons: crate::sim::superweapon::SuperWeapons,
+}
+
+impl MomentEffects {
+    /// About how many bytes they hold.
+    pub fn bytes(&self) -> usize {
+        use std::mem::size_of;
+        let anims = self.anims.presentation_iter().count();
+        let particles = |systems: &crate::sim::particles::ParticleSystemStore| {
+            let (systems, particles) = systems.stored();
+            systems * size_of::<crate::sim::particles::ParticleSystem>()
+                + particles * size_of::<crate::sim::particles::Particle>()
+        };
+        size_of::<Self>()
+            + anims * size_of::<crate::sim::anim_class::AnimObject>()
+            + self.voxel_anims.iter().count() * size_of::<crate::sim::voxel_anim::VoxelAnimObject>()
+            + particles(&self.particle_systems)
+            + self.projectiles.iter().count() * size_of::<crate::sim::projectile::Projectile>()
+            + self.waves.iter().count() * size_of::<crate::sim::wave::Wave>()
+    }
+}
+
 impl Simulation {
+    /// The effects of the displayed moment, for a replay to draw again.
+    pub fn moment_effects(&self) -> MomentEffects {
+        MomentEffects {
+            tick: self.session.tick(),
+            binary_frame: self.session.binary_frame(),
+            anims: self.substrate.anims.clone(),
+            voxel_anims: self.substrate.voxel_anims.clone(),
+            particle_systems: self.substrate.particle_systems.clone(),
+            projectiles: self.projectiles.clone(),
+            waves: self.waves.clone(),
+            ion_blasts: self.ion_blasts.clone(),
+            super_weapons: self.super_weapons.clone(),
+        }
+    }
+
+    /// Have this world copy ([`Self::presentation_copy`]) draw the effects of
+    /// another moment. A copy never ticks, and the next one takes the live
+    /// world's effects again.
+    pub fn show_moment(&mut self, moment: &MomentEffects) {
+        self.session.show_moment(moment.tick, moment.binary_frame);
+        self.substrate.anims = moment.anims.clone();
+        self.substrate.voxel_anims = moment.voxel_anims.clone();
+        self.substrate.particle_systems = moment.particle_systems.clone();
+        self.projectiles = moment.projectiles.clone();
+        self.waves = moment.waves.clone();
+        self.ion_blasts = moment.ion_blasts.clone();
+        self.super_weapons = moment.super_weapons.clone();
+    }
+
     /// A map picture never advances a tick. Keep the final visual result
     /// of startup, including live overlays, cell occupation and shroud.
     pub fn freeze_picture_terrain(&mut self) {

@@ -9,6 +9,7 @@ use crate::render::surface_line::{SurfaceDraw, SurfaceLineViewport};
 use crate::sim::combat::radiation_beam::{BeamHouseColor, RadiationBeamBirth};
 use crate::sim::rng::MainRngDraws;
 
+#[derive(Clone)]
 struct Beam {
     birth: RadiationBeamBirth,
     progress: i32,
@@ -37,7 +38,7 @@ pub struct BeamObservation {
     length_bits: Option<u64>,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct BeamCompositeObservation {
     birth_frame: i32,
     progress_before: i32,
@@ -46,7 +47,7 @@ pub struct BeamCompositeObservation {
     segments: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RadiationBeams {
     live: Vec<Beam>,
     /// Derived last-composite work, rebuilt exactly once per composite.

@@ -595,6 +595,7 @@ pub(crate) enum HouseAiActivationOrderTestEvent {
 }
 
 mod presentation;
+pub use presentation::MomentEffects;
 pub mod sim_combat_commit;
 pub mod sim_construction;
 mod sim_events;
