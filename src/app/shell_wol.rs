@@ -435,6 +435,9 @@ pub struct WolVisit {
     /// VERA: the lobby takes the selected mod's files code in a ready
     /// report, as its sign-in answered (docs/en/lobby-protocol.md "Mod code").
     lobby_mod_code: bool,
+    /// YuriNET: the lobby takes the rules of the host's mod, as its sign-in
+    /// answered (docs/en/lobby-protocol.md "Host mod rules").
+    lobby_mod_ruleset: bool,
     /// `![0xB77DC0]`: connected to a server. A WOLAPI creation
     /// (`0x00786485`) and a failed login clear it, a connect sets it, and a
     /// lost connection outside a match clears it.
@@ -554,6 +557,7 @@ impl WolVisit {
             lobby_chat_box: false,
             lobby_start_prompt: false,
             lobby_mod_code: false,
+            lobby_mod_ruleset: false,
             connected: false,
             disconnected: false,
             relogin: None,
@@ -971,6 +975,12 @@ pub fn lobby_start_prompt(wol: Option<&WolVisit>) -> bool {
 /// player's ready report (`mod_code`).
 pub fn lobby_mod_code(wol: Option<&WolVisit>) -> bool {
     wol.is_some_and(|visit| visit.lobby_mod_code)
+}
+
+/// YuriNET: whether the online lobby takes the rules of the host's mod for its
+/// room (`mod_ruleset`).
+pub fn lobby_mod_ruleset(wol: Option<&WolVisit>) -> bool {
+    wol.is_some_and(|visit| visit.lobby_mod_ruleset)
 }
 
 /// VERA: whether the online lobby takes Multiplayer Campaign rooms.

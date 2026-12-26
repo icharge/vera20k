@@ -1136,7 +1136,7 @@ mod tests {
             .unwrap();
         let mut other = options.clone();
         other.launch.mode = ffa;
-        service.publish_room_options(other);
+        service.publish_room_options(other, None);
         let refused = publication();
         service.note_room_options_failure(refused, http::CommandFailure::Retryable, Instant::now());
 
@@ -1148,7 +1148,7 @@ mod tests {
             .unwrap();
         let mut returned = options.clone();
         returned.launch.mode = local_battle;
-        service.publish_room_options(returned);
+        service.publish_room_options(returned, None);
         let acknowledged = publication();
         assert!(
             service
@@ -1176,7 +1176,7 @@ mod tests {
         assert_eq!(service.maps.next_resource, Some(TransferResource::Rules));
         assert!(!service.maps.complete);
         session.accept_room_inis(pack).unwrap();
-        service.publish_room_options(options);
+        service.publish_room_options(options, None);
         assert!(
             service
                 .complete_room_publication(publication(), &session)

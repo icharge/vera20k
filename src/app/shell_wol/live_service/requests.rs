@@ -132,6 +132,20 @@ pub fn local_agreement(
     Ok(report)
 }
 
+/// The `options` command's payload. A host with a mod names its rules beside
+/// the options (docs/en/lobby-protocol.md "Host mod rules"); without one the
+/// payload stays as an older client sends it.
+pub fn options_payload(
+    options: Value,
+    mod_ruleset: Option<&crate::rules::room_inis::OfficialRuleset>,
+) -> Value {
+    let mut payload = json!({ "options": options });
+    if let Some(pin) = mod_ruleset {
+        payload["mod_ruleset"] = json!(pin);
+    }
+    payload
+}
+
 /// Names the selected mod's files code in an agreement report
 /// (docs/en/lobby-protocol.md "Mod code"). Without a mod, or when the lobby
 /// did not offer `mod_code`, the report stays as an older client sends it.
@@ -308,6 +322,22 @@ mod tests {
         let watched_open = watch_payload("match-1", "");
         assert_eq!(watched_open["match_id"], "match-1");
         assert!(watched_open.get("key").is_none());
+    }
+
+    #[test]
+    fn the_options_name_the_hosts_mod_rules_only_when_there_are_some() {
+        let options = json!({"seed": 7});
+        assert_eq!(
+            options_payload(options.clone(), None),
+            json!({"options": options})
+        );
+        let pin: crate::rules::room_inis::OfficialRuleset = serde_json::from_value(json!({
+            "version": "host-mod-bbbbbbbbbbbbbbbb", "source_sha256": "b".repeat(64),
+            "byte_length": 9, "files": [null, null, null, null, null],
+        }))
+        .unwrap();
+        let sent = options_payload(options, Some(&pin));
+        assert_eq!(sent["mod_ruleset"], json!(pin));
     }
 
     #[test]

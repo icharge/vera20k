@@ -59,7 +59,45 @@ impl ProcessAssets {
         pin: &crate::rules::room_inis::OfficialRuleset,
         mode: &str,
     ) -> Result<Option<RoomIniPack>> {
-        pin.local_pack(self.check_official_roots(pin)?, mode)
+        let assets = self.check_official_roots(pin)?;
+        if !pin.is_host_mod() {
+            return pin.local_pack(assets, mode);
+        }
+        // The host's AI INI depends on whether its room seats computers, which
+        // this game may not have heard yet: the pin says which pack it is.
+        for computers in [true, false] {
+            let pack = self.host_ini_pack(mode, computers)?;
+            if pack.manifest == pin.manifest() {
+                return Ok(Some((*pack).clone()));
+            }
+        }
+        anyhow::bail!("the host's mod has other rules than this copy of the mod")
+    }
+
+    /// YuriNET: the pin of the selected mod's own rules for a room this game
+    /// hosts (docs/en/lobby-protocol.md "Host mod rules"). `None` when the
+    /// mod changes none of them or they cannot be shared: the lobby then
+    /// picks the room's rules, as without a mod.
+    pub fn host_mod_ruleset(
+        &self,
+        mode: &str,
+        computers: bool,
+    ) -> Option<crate::rules::room_inis::OfficialRuleset> {
+        self.online_mod_code()?;
+        let assets = self.manager()?;
+        let roots = assets.installed_ini_roots();
+        if ![roots.rules(), roots.art(), roots.ai(), mode, "langrule.ini"]
+            .iter()
+            .any(|name| !name.is_empty() && assets.mod_supplies(name))
+        {
+            return None;
+        }
+        self.host_ini_pack(mode, computers)
+            .and_then(|pack| {
+                crate::rules::room_inis::OfficialRuleset::for_host_mod(assets, &pack, mode)
+            })
+            .inspect_err(|error| log::warn!("The mod's rules cannot be offered online: {error:#}"))
+            .ok()
     }
 
     pub fn host_ini_pack(&self, mode: &str, computers: bool) -> Result<Arc<RoomIniPack>> {

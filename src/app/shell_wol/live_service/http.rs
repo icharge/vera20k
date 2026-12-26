@@ -388,6 +388,8 @@ pub enum Response {
         room_member_fields: bool,
         /// The lobby offers `mod_code`.
         mod_code: bool,
+        /// The lobby offers `mod_ruleset`.
+        mod_ruleset: bool,
     },
     LoginFailed {
         attempt: u64,
@@ -1560,6 +1562,7 @@ macro_rules! serial_driver {
                                 auto_ready_option: session.features.iter().any(|feature| feature == "auto_ready_option"),
                                 start_prompt: session.features.iter().any(|feature| feature == "start_prompt"),
                                 mod_code: session.features.iter().any(|feature| feature == "mod_code"),
+                                mod_ruleset: session.features.iter().any(|feature| feature == "mod_ruleset"),
                                 campaign_rooms: session.features.iter().any(|feature| feature == "campaign_rooms"),
                                 room_policy: crate::app::match_protocol::room_policy::RoomPolicyLimits::from_sign_in(
                                     &session.features,

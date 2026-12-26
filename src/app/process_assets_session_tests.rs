@@ -546,6 +546,94 @@ fn host_inis_two_installations_play_one_room_then_restore_their_own_rules() {
     );
 }
 
+/// YuriNET: an online room plays the host's mod by the mod's own rules. A
+/// player with the same mod builds them from their own copy, includes and all;
+/// one whose mod differs is refused, and a game without a mod offers none.
+#[test]
+fn host_mod_rules_come_from_each_players_own_copy_of_the_mod() {
+    use crate::assets::asset_manager::test_support::audio_test_install;
+    let build = |label: &str, value: Option<i32>, other: &str| {
+        let installation = audio_test_install(label);
+        for (file, contents) in [
+            ("rulesmd.ini", "[General]\nPlayableCountries=27\n"),
+            ("artmd.ini", "[UNIT]\nFrames=1\n"),
+            ("aimd.ini", "[AI]\nValue=1\n"),
+            ("battle.ini", "[General]\nMaximumCheerRate=1\n"),
+        ] {
+            std::fs::write(installation.path().join(file), contents).unwrap();
+        }
+        let folder = installation.path().join("Mods").join("New");
+        if let Some(value) = value {
+            std::fs::create_dir_all(&folder).unwrap();
+            for (file, contents) in [
+                (
+                    "rulesmd.ini",
+                    format!("[General]\nPlayableCountries={value}\n"),
+                ),
+                (
+                    "battle.ini",
+                    format!("[General]\nMaximumCheerRate={value}\n"),
+                ),
+                ("tank.vxl", other.to_owned()),
+            ] {
+                std::fs::write(folder.join(file), contents).unwrap();
+            }
+        }
+        let folder = value.map(|_| folder);
+        let assets = AssetManager::with_mod(
+            installation.path(),
+            folder.as_deref(),
+            MediaArchiveMode::STOCK_DIGITAL,
+        )
+        .unwrap();
+        let mut process = ProcessAssets::new(MediaArchiveMode::STOCK_DIGITAL, false)
+            .with_resources(crate::assets::mod_definition::ResourceConfig {
+                mod_folder: folder.map(crate::util::mod_package::ModFolder::loose),
+                ..Default::default()
+            });
+        process.initialize_sources_if_needed(&assets).unwrap();
+        process.return_from_loading(assets);
+        (installation, process)
+    };
+    let (_a, host) = build("host-mod-host", Some(13), "model");
+    let (_b, guest) = build("host-mod-guest", Some(13), "model");
+    let (_c, other) = build("host-mod-other", Some(14), "model");
+    let (_d, plain) = build("host-mod-plain", None, "");
+    let assets = host.manager().unwrap();
+    for computers in [true, false] {
+        let pack = host.host_ini_pack("battle.ini", computers).unwrap();
+        let pin =
+            crate::rules::room_inis::OfficialRuleset::for_host_mod(assets, &pack, "battle.ini")
+                .unwrap();
+        assert!(pin.is_host_mod());
+        assert_eq!(
+            host.host_mod_ruleset("battle.ini", computers).as_ref(),
+            Some(&pin)
+        );
+        let built = guest
+            .local_official_pack(&pin, "battle.ini")
+            .unwrap()
+            .unwrap();
+        assert_eq!(built, *pack);
+        assert!(other.local_official_pack(&pin, "battle.ini").is_err());
+        assert!(plain.local_official_pack(&pin, "battle.ini").is_err());
+        let recorded =
+            crate::rules::room_inis::RecordedRoomRules::capture(&built, "battle.ini", Some(&pin))
+                .unwrap();
+        let bound = recorded.bind(guest.manager().unwrap()).unwrap();
+        assert!(bound.mod_rules);
+        let rules = bound.get("rulesmd.ini").unwrap().as_ref().unwrap();
+        assert_eq!(
+            rules
+                .ini
+                .section("General")
+                .unwrap()
+                .get_for_test("PlayableCountries"),
+            Some("13")
+        );
+    }
+    assert!(plain.host_mod_ruleset("battle.ini", true).is_none());
+}
 
 /// RA2 Mode's network rooms seat their computers on no team, as its
 /// skirmish shell does (game.exe's lobbies have no Team lists), where

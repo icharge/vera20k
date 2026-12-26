@@ -15,7 +15,8 @@ use crate::app::shell_network_setup::{NetworkSetupEvent, NetworkSetupRequest};
 use crate::app::shell_rules::ShellRules;
 use crate::app::shell_wol::live_service::requests::{
     accepted_choices_match, canonical_options, check_map_capacity, cooperative_campaign,
-    create_payload, join_payload, local_agreement, local_map_status, request_match, watch_payload,
+    create_payload, join_payload, local_agreement, local_map_status, options_payload,
+    request_match, watch_payload,
 };
 use crate::app::shell_wol::live_service::responses::decode;
 use crate::app::shell_wol::live_service::sign_in::{
@@ -604,6 +605,21 @@ fn prepare_start(
     Ok(Vec::new())
 }
 
+/// The rules of the mod this game hosts with, for a lobby that takes them.
+fn host_mod_ruleset(
+    frontend: &FrontendState,
+    session: &MatchSession,
+    process_assets: &ProcessAssets,
+    mode: &str,
+) -> Option<crate::rules::room_inis::OfficialRuleset> {
+    if !crate::app::shell_wol::lobby_mod_ruleset(frontend.wol.as_ref())
+        || session.campaign_room().is_some()
+    {
+        return None;
+    }
+    process_assets.host_mod_ruleset(mode, session.network_seats_computers())
+}
+
 pub(super) fn request_setup(
     frontend: &mut FrontendState,
     game_config: Option<&GameConfig>,
@@ -646,7 +662,13 @@ pub(super) fn request_setup(
                 service.command("advertise", json!({"channel":wire::Channel::from(channel)}));
             }
             if let Some(publication) = publication {
-                service.publish_room_options(publication);
+                let mod_ruleset = host_mod_ruleset(
+                    frontend,
+                    session,
+                    process_assets,
+                    &publication.launch.mode.override_file,
+                );
+                service.publish_room_options(publication, mod_ruleset.as_ref());
             }
         }
         NetworkSetupRequest::PlayerChoices {
@@ -780,7 +802,15 @@ pub(super) fn request_setup(
                 let revision = (service.room().accepted_options() == Some(&snapshot))
                     .then_some(service.revision());
                 let publication_request = if revision.is_none() {
-                    Some(service.command_with_id("options", json!({"options":snapshot})))
+                    let mod_ruleset = snapshot["launch"]["mode"]["override_file"]
+                        .as_str()
+                        .and_then(|mode| {
+                            host_mod_ruleset(frontend, &match_state.session, process_assets, mode)
+                        });
+                    Some(service.command_with_id(
+                        "options",
+                        options_payload(json!(snapshot), mod_ruleset.as_ref()),
+                    ))
                 } else {
                     None
                 };

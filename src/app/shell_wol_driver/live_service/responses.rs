@@ -273,6 +273,7 @@ fn sign_in(
             start_prompt,
             room_member_fields,
             mod_code,
+            mod_ruleset,
         } if attempt == service.auth_attempt()
             && frontend
                 .wol
@@ -310,6 +311,7 @@ fn sign_in(
                 chat_box,
                 start_prompt,
                 mod_code,
+                mod_ruleset,
             })))]
         }
         http::Response::LoginFailed { attempt, code } if attempt == service.auth_attempt() => {

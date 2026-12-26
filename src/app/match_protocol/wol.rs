@@ -84,6 +84,9 @@ pub struct WolLoginAccepted {
     /// VERA: the lobby takes the selected mod's files code in a player's
     /// ready report (`mod_code`, docs/en/lobby-protocol.md "Mod code").
     pub mod_code: bool,
+    /// YuriNET: the lobby takes the rules of the host's mod in a room's options
+    /// (`mod_ruleset`, docs/en/lobby-protocol.md "Host mod rules").
+    pub mod_ruleset: bool,
 }
 
 /// One ladder record (`0x6C` bytes) of the ladder sink

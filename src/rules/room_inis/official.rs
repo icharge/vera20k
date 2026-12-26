@@ -32,6 +32,41 @@ pub struct OfficialRuleset {
 impl OfficialRuleset {
     const YR_ROOTS: [&str; 3] = ["rulesmd.ini", "artmd.ini", "aimd.ini"];
     const RA2_ROOTS: [&str; 3] = ["rules.ini", "art.ini", "ai.ini"];
+    const HOST_MOD: &str = "host-mod-";
+
+    /// YuriNET: names `pack`, the room rules the host's mod gives `mode`, for
+    /// the lobby to pin (docs/en/lobby-protocol.md "Host mod rules"). Every
+    /// player builds the pack from their own copy of the mod; no INI travels.
+    pub fn for_host_mod(assets: &AssetManager, pack: &RoomIniPack, mode: &str) -> Result<Self> {
+        let sources: Sources = serde_json::from_slice(&pack.bytes)?;
+        let stock = ShippedInis::new(assets);
+        let mut remaining = MAX_INPUT_BYTES;
+        let mut files = [None, None, None, None, None];
+        for ((file, name), root) in files.iter_mut().zip(&sources.names).zip(&sources.roots) {
+            if let Some(root) = root {
+                let bytes = root.read(name, &stock, &mut remaining)?;
+                *file = Some(OfficialFile {
+                    name: name.clone(),
+                    byte_length: bytes.len(),
+                    source_sha256: sha256_hex(&bytes),
+                });
+            }
+        }
+        let digest = &pack.manifest.source_sha256;
+        let pin = Self {
+            version: format!("{}{}", Self::HOST_MOD, &digest[..16]),
+            source_sha256: digest.clone(),
+            byte_length: pack.manifest.byte_length,
+            files,
+        };
+        pin.validate(mode)?;
+        Ok(pin)
+    }
+
+    /// Whether this pins the host's mod rules, which no lobby can send.
+    pub fn is_host_mod(&self) -> bool {
+        self.version.starts_with(Self::HOST_MOD)
+    }
 
     pub fn manifest(&self) -> RoomIniManifest {
         RoomIniManifest {
@@ -154,6 +189,18 @@ impl OfficialRuleset {
         let manifest = self.manifest();
         manifest.verify(bytes)?;
         let sources: Sources = serde_json::from_slice(bytes)?;
+        if self.is_host_mod() {
+            // Host packs may carry includes and edits of the original INIs;
+            // binding them verifies each one.
+            ensure!(
+                sources.version == 1 && sources.names == names,
+                "unexpected host mod rules sources"
+            );
+            return Ok(RoomIniPack {
+                manifest,
+                bytes: bytes.into(),
+            });
+        }
         ensure!(
             sources.version == 1
                 && sources.names == names

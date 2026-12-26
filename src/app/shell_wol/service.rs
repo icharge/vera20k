@@ -273,6 +273,7 @@ impl WolVisit {
                 self.lobby_chat_box = accepted.chat_box;
                 self.lobby_start_prompt = accepted.start_prompt;
                 self.lobby_mod_code = accepted.mod_code;
+                self.lobby_mod_ruleset = accepted.mod_ruleset;
                 self.authenticated = true;
                 // The connect clears [0xB77DC0] (0x007867E6) and the login
                 // sink [0xB77DC2] (0x007A559D).
@@ -1679,6 +1680,7 @@ mod tests {
                 chat_box: true,
                 start_prompt: false,
                 mod_code: true,
+                mod_ruleset: true,
             }))),
             WolStep::Accepted
         );
@@ -1690,6 +1692,7 @@ mod tests {
         assert!(visit.chat_box_in_match());
         visit.in_game = false;
         assert!(crate::app::shell_wol::lobby_mod_code(Some(&visit)));
+        assert!(crate::app::shell_wol::lobby_mod_ruleset(Some(&visit)));
         assert_eq!(visit.motd(), Some("Welcome"));
         // Nothing waits any more.
         assert_eq!(

@@ -947,6 +947,22 @@ can set a tank's price to 650 even if the official INI sets it to 900. All
 players verify that map's effective digest. A claim of unchanged official
 balance therefore requires a map whose overrides have also been reviewed.
 
+### Host mod rules
+
+YuriNET. A lobby that lists `mod_ruleset` in the sign-in's `features` lets a mod room play
+its host's mod by the mod's own rules. A host whose mod supplies a gameplay INI of the
+selected mode sends `mod_ruleset` beside `options` in the `options` command: a pin of the
+shape above, whose version is `host-mod-` and the first 16 digits of `source_sha256`. It
+names the pack the game builds for a LAN room (Rules, Art, AI, mode INI, LANGRULE and
+their includes). No INI travels.
+
+The lobby may pin the room to it, and sends it back as `official_ruleset`. Every player
+builds the pack from their own copy of the mod and refuses the room's rules when it
+differs. The lobby holds no such package, so nobody downloads one. Reports and Start
+compare the pin as they do any other. Without a mod, with a mod that changes none of these
+INIs, whose INIs are encrypted or whose gameplay INI roots have other names, and in
+Multiplayer Campaign rooms, the field is left out and the lobby picks the rules.
+
 ## Room list summaries
 
 The public game-room list (`kind=41`) and each listed watchable match can

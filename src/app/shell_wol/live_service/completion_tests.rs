@@ -248,7 +248,7 @@ fn temporary_room_publication_failures_retry_the_same_seats_until_acknowledged()
         (id, payload)
     };
     let now = Instant::now();
-    service.publish_room_options(options.clone());
+    service.publish_room_options(options.clone(), None);
     let original = receive();
     assert!(service.note_room_options_failure(original.0, http::CommandFailure::Retryable, now));
     service.poll_room_options(now + Duration::from_secs(1));
@@ -272,12 +272,12 @@ fn temporary_room_publication_failures_retry_the_same_seats_until_acknowledged()
     service.poll_room_options(now + Duration::from_secs(90));
     assert!(input.try_recv().is_err());
 
-    service.publish_room_options(options.clone());
+    service.publish_room_options(options.clone(), None);
     let superseded = receive();
     assert!(service.note_room_options_failure(superseded.0, http::CommandFailure::Retryable, now));
     let mut changed = options.clone();
     changed.launch.options.short_game = !changed.launch.options.short_game;
-    service.publish_room_options(changed);
+    service.publish_room_options(changed, None);
     let latest = receive();
     assert_ne!(superseded, latest);
     assert!(
@@ -296,7 +296,7 @@ fn temporary_room_publication_failures_retry_the_same_seats_until_acknowledged()
     ));
     service.poll_room_options(now + Duration::from_secs(90));
     assert!(input.try_recv().is_err());
-    service.publish_room_options(options);
+    service.publish_room_options(options, None);
     let leaving = receive();
     assert!(service.note_room_options_failure(leaving.0, http::CommandFailure::Retryable, now));
     service.room.stop_waiting();
@@ -313,7 +313,7 @@ fn a_legacy_reply_can_only_retry_its_unchanged_publication_once() {
     )
     .unwrap();
     let publish = |service: &mut LiveService| {
-        service.publish_room_options(options.clone());
+        service.publish_room_options(options.clone(), None);
         let http::Request::Command { id, payload, .. } = input.try_recv().unwrap() else {
             panic!("expected the room options");
         };

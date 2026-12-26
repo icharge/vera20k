@@ -14,6 +14,7 @@ use super::{
 };
 use crate::app::match_runtime::session::MatchSession;
 use crate::app::services_protocol::TranslatedLine;
+use crate::rules::room_inis::OfficialRuleset;
 use crate::ui::chat_translation::{ChatLanguage, ChatReply};
 use crate::util::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -599,9 +600,15 @@ impl LiveService {
         })
     }
 
-    pub fn publish_room_options(&mut self, options: wire::Options) {
+    /// `mod_ruleset`: the rules of the host's mod ([`options_payload`]).
+    pub fn publish_room_options(
+        &mut self,
+        options: wire::Options,
+        mod_ruleset: Option<&OfficialRuleset>,
+    ) {
+        let payload = super::requests::options_payload(json!(options), mod_ruleset);
         self.room.published_options =
-            Some(self.retrying_command("options", json!({"options": options}), Instant::now()));
+            Some(self.retrying_command("options", payload, Instant::now()));
     }
 
     pub fn is_room_publication(&self, id: u64) -> bool {
