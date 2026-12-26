@@ -175,9 +175,12 @@ fn clock(time: &ReplayTime) -> String {
     }
 }
 
-/// `text`, then the key that does the same.
-fn with_key(text: String, key: &str) -> String {
-    format!("{text} ({key})")
+/// Between a replay tip's text and its key, which may be empty.
+pub(crate) const TIP_KEY: char = '\t';
+
+/// `text`, then the key that does the same; the tip draws it in a box.
+pub(crate) fn with_key(text: String, key: &str) -> String {
+    format!("{text}{TIP_KEY}{key}")
 }
 
 impl ReplayScreen {
@@ -208,9 +211,12 @@ impl ReplayScreen {
             B::PlayPause => with_key(tr("VERA:ReplayPause"), "Space"),
             B::Slower => with_key(tr("VERA:ReplayTipSlower"), "-"),
             B::Faster => with_key(tr("VERA:ReplayTipFaster"), "="),
-            B::NextSpeed | B::Speed(_) => tr_fill(
-                "VERA:ReplayTipSpeed",
-                &[("speed", &self.time.speed.label())],
+            B::NextSpeed | B::Speed(_) => with_key(
+                tr_fill(
+                    "VERA:ReplayTipSpeed",
+                    &[("speed", &self.time.speed.label())],
+                ),
+                "",
             ),
             B::NextView => with_key(
                 tr_fill(

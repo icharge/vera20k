@@ -14,6 +14,7 @@ use crate::app::input::chrome_input::{
 };
 use crate::app::input::cursor::CursorVisibility;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
+use crate::app::presentation::replay_hud::{TIP_KEY, with_key};
 use crate::app::presentation::sidebar_render::{current_sidebar_side, current_sidebar_view};
 use crate::app::presentation::state::MatchPresentationState;
 use crate::app::presentation::text_hud::{self, TextHud};
@@ -1032,7 +1033,7 @@ fn in_game_regions(
     if let Some(replay) = &replay {
         for (index, (rect, button)) in replay.bar.places().enumerate() {
             let rect = TipRect::new(rect.x, rect.y, rect.w, rect.h);
-            regions.push(region(REPLAY_TIP_ID_BASE + index as u32, rect, &|| {
+            regions.push(cameo_region(REPLAY_TIP_ID_BASE + index as u32, rect, &|| {
                 dynamic_tip_text(cursor, || replay.tip(button))
             }));
         }
@@ -1049,7 +1050,7 @@ fn in_game_regions(
             let shown = replay.views.iter().position(|view| view.key == card + 1);
             if let Some(index) = shown {
                 let id = REPLAY_CARD_TIP_ID_BASE + card as u32;
-                regions.push(region(id, tip_rect(frame, rect), &|| {
+                regions.push(cameo_region(id, tip_rect(frame, rect), &|| {
                     dynamic_tip_text(cursor, || {
                         replay.tip(crate::app::match_diagnostics::ReplayButton::View(index))
                     })
@@ -1062,13 +1063,19 @@ fn in_game_regions(
         .into_iter()
         .zip(&view.top_buttons)
     {
-        regions.push(region(u32::from(id), tip_rect(frame, button.rect), &|| {
+        let rect = tip_rect(frame, button.rect);
+        let text = || {
             dynamic_tip_text(cursor, || match (&replay, id) {
-                (Some(_), ID_DIPLOMACY) => crate::i18n::tr("VERA:ReplayTipDiplomacy"),
-                (Some(_), ID_OPTIONS) => crate::i18n::tr("VERA:ReplayTipMenu"),
+                (Some(_), ID_DIPLOMACY) => with_key(crate::i18n::tr("VERA:ReplayTipDiplomacy"), ""),
+                (Some(_), ID_OPTIONS) => with_key(crate::i18n::tr("VERA:ReplayTipMenu"), "Esc"),
                 _ => strings.text(label),
             })
-        }));
+        };
+        regions.push(if replay.is_some() {
+            cameo_region(u32::from(id), rect, &text)
+        } else {
+            region(u32::from(id), rect, &text)
+        });
     }
     for (slot, item) in view.items.iter().enumerate() {
         let text = || {
@@ -1189,6 +1196,12 @@ pub(crate) fn build_tooltip_instances(
     let sw = renderer.render_width(screen) as f32;
     let sh = renderer.render_height(screen) as f32;
     let tips = match_state.match_presentation.tooltips();
+    let camera = [match_state.input.camera_x(), match_state.input.camera_y()];
+    if let (Some((text, key)), Some(owner)) = (tip.text.split_once(TIP_KEY), tip.anchor_rect) {
+        let (fill, border, text) =
+            draw_replay_tip(&renderer.bit_font, text, key, owner, [sw, sh], camera, hud);
+        return (fill, border, text, None);
+    }
     let region = tooltip_surface_region(
         [tip.x, tip.y],
         sw,
@@ -1223,6 +1236,82 @@ pub(crate) fn build_tooltip_instances(
         hud,
     );
     (fill, border, text, Some(sticky))
+}
+
+/// Where a replay tip of `size` stands: over the middle of its `owner` and
+/// clear of the timeline above the buttons, below an owner at the top of the
+/// screen, and always inside the `screen`.
+fn replay_tip_place(owner: TipRect, size: [i32; 2], screen: [f32; 2]) -> [i32; 2] {
+    let gap = (owner.h * 3 / 4).min(24);
+    let above = owner.y - gap - size[1];
+    let y = if above < 0 { owner.y + owner.h + 4 } else { above };
+    let inside = |at: i32, size: i32, screen: f32| at.min(screen as i32 - size).max(0);
+    [
+        inside(owner.x + (owner.w - size[0]) / 2, size[0], screen[0]),
+        inside(y, size[1], screen[1]),
+    ]
+}
+
+/// A tip of the replay's controls: `text`, and `key` in a small blue box.
+fn draw_replay_tip(
+    font: &crate::render::bit_font::BitFont,
+    text: &str,
+    key: &str,
+    owner: TipRect,
+    screen: [f32; 2],
+    camera: [f32; 2],
+    hud: &mut TextHud,
+) -> (
+    Vec<SpriteInstance>,
+    Vec<SpriteInstance>,
+    Vec<SpriteInstance>,
+) {
+    const YELLOW: [u8; 3] = [0xFF, 0xE8, 0x4A];
+    const KEY_EDGE: [u8; 3] = [0x8F, 0xB6, 0xE0];
+    const KEY_FILL: [u8; 3] = [0x17, 0x30, 0x5E];
+    let width = |text: &str| font.text_width(text) as i32;
+    let cell = font.cell_height().ceil() as i32;
+    let key_w = match width(key) {
+        0 => 0,
+        width => (width + 8).max(18),
+    };
+    let text_w = width(text);
+    let gap = if key_w > 0 { 8 } else { 0 };
+    let size = [text_w + gap + key_w + 16, cell + 8];
+    let [x, y] = replay_tip_place(owner, size, screen);
+
+    hud.begin();
+    let at = |x: i32, y: i32| [x as f32 + camera[0], y as f32 + camera[1]];
+    let mut fill = |x: i32, y: i32, w: i32, h: i32, color, depth| {
+        let rect = vera20k_gui::Rect::new(x, y, w, h);
+        hud.fill(rect, at(x, y), [w as f32, h as f32], text_hud::rgb(color), depth);
+    };
+    let mut boxed = |x: i32, y: i32, w: i32, h: i32, inner, edge, depth: f32| {
+        fill(x, y, w, h, inner, depth);
+        for (x, y, w, h) in [
+            (x, y, w, 1),
+            (x, y + h - 1, w, 1),
+            (x, y, 1, h),
+            (x + w - 1, y, 1, h),
+        ] {
+            fill(x, y, w, h, edge, depth - 0.000001);
+        }
+    };
+    boxed(x, y, size[0], size[1], [0; 3], YELLOW, 0.00021);
+    let key_x = x + 8 + text_w + gap;
+    if key_w > 0 {
+        boxed(key_x, y + 2, key_w, cell + 4, KEY_FILL, KEY_EDGE, 0.000207);
+    }
+    let mut write = |text: &str, x: i32, color| {
+        let rect = vera20k_gui::Rect::new(x, y + 4, width(text), cell);
+        hud.text(rect, text, at(x, y + 4), text_hud::rgb(color), Some((0.0002, 0)));
+    };
+    write(text, x + 8, YELLOW);
+    write(key, key_x + (key_w - width(key)) / 2, [0xFF; 3]);
+    hud.finish(font);
+    let mut boxes = hud.boxes().copied();
+    let back = boxes.next().into_iter().collect();
+    (back, boxes.collect(), hud.glyphs().copied().collect())
 }
 
 /// Choose the wrapping and clamping pane for a tooltip: tactical viewport when
@@ -1982,6 +2071,19 @@ mod tests {
         let active = tips.active().expect("battlefield tooltip outside bar");
         assert_eq!(active.id, ID_TACTICAL_TIP);
         assert_eq!(active.text, "Battlefield Tank");
+    }
+
+    #[test]
+    fn a_replay_tip_stands_over_its_button_and_inside_the_screen() {
+        let screen = [1024.0, 768.0];
+        // Over the middle of a button, above the timeline at y 741.
+        let button = TipRect::new(204, 748, 44, 18);
+        assert_eq!(replay_tip_place(button, [100, 22], screen), [176, 713]);
+        // The first button and the menu's button, at the edges.
+        let first = TipRect::new(28, 748, 44, 18);
+        assert_eq!(replay_tip_place(first, [120, 22], screen)[0], 0);
+        let menu = TipRect::new(942, 19, 70, 18);
+        assert_eq!(replay_tip_place(menu, [140, 22], screen), [884, 41]);
     }
 
     #[test]

@@ -157,6 +157,10 @@ pub fn sync(
             for check in ReplayCheck::ALL {
                 let on = Value::Bool(checks[check as usize]);
                 page::set(gui, root, check.id(), Prop::Checked, on);
+                // Its text takes the press too, not only the box.
+                if let Some(rect) = page::get(gui, root, check.id(), Prop::Rect).cloned() {
+                    page::set(gui, root, check.id(), Prop::HitRect, rect);
+                }
             }
         }
         PauseMenuTemplate::ReplayList => {

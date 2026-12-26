@@ -110,6 +110,9 @@ pub(crate) fn timer_lines(
         .collect()
 }
 
+/// The width that a timer line may take, for what must stay clear of one.
+const WIDEST_LINE: i32 = 260;
+
 /// The safe area's right edge in frame pixels, or the timer box's own.
 fn safe_right(safe: Option<[f32; 4]>, frame_w: f32, field_x: i32, field_w: i32) -> i32 {
     let field_right = field_x.saturating_add(field_w);
@@ -917,6 +920,22 @@ pub(crate) fn update_super_timers(
     let fallback_dock_inset = 0;
     let ([view_w, view_h], top_inset) =
         timer_view_box(field, [frame_w, frame_h], touch_rects, fallback_dock_inset);
+    // The lines stack above a replay bar that reaches under them.
+    let replay_panel = crate::app::presentation::replay_hud::on_screen(
+        platform,
+        renderer,
+        screen,
+        match_state.as_view(),
+        Some(rules),
+        settings,
+    )
+    .and_then(|replay| replay.bar.panel);
+    let view_h = match replay_panel {
+        Some(panel) if panel.x + panel.w > field[0] + view_w - WIDEST_LINE => {
+            view_h.min(panel.y - field[1] - 2)
+        }
+        _ => view_h,
+    };
     let panel = match_state.match_presentation.unit_panel().bounds();
     let font = &renderer.bit_font;
     let timer_lines: Vec<_> = lines.iter().map(|(line, _, _)| *line).collect();
