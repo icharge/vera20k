@@ -14,8 +14,12 @@ use crate::sim::intern::InternedId;
 
 /// Moments kept for each second of the recorded match.
 const RATE: usize = 15;
-/// Seconds kept on either side of the displayed world.
-const SECONDS: usize = 10;
+/// Seconds kept on either side of the displayed world, and how many of them
+/// next to it keep every moment. Farther ones start with every second moment,
+/// about one pixel of a short match's timeline.
+const SECONDS: usize = 60;
+const CLOSE_SECONDS: usize = 10;
+const SPACING: usize = 2;
 /// A picture stands for a dragged time at most this many moments away: a fast
 /// replay draws fewer of them.
 const GAP: usize = RATE;
@@ -24,16 +28,32 @@ const MAX_BYTES: usize = 128 << 20;
 /// Whose eyes the frames were captured through.
 type View = (Option<InternedId>, bool);
 
-#[derive(Default)]
 pub(super) struct ReplayHistory {
     moments: BTreeMap<usize, Arc<PresentationFrame>>,
     bytes: usize,
+    budget: usize,
+    /// One moment in this many is kept outside the close seconds. It grows
+    /// when large armies would not fit the budget.
+    spacing: usize,
     view: Option<View>,
     shown: Option<Arc<PresentationFrame>>,
 }
 
+impl Default for ReplayHistory {
+    fn default() -> Self {
+        Self {
+            moments: BTreeMap::new(),
+            bytes: 0,
+            budget: MAX_BYTES,
+            spacing: SPACING,
+            view: None,
+            shown: None,
+        }
+    }
+}
+
 fn bytes(frame: &PresentationFrame) -> usize {
-    frame.objects().len() * std::mem::size_of::<ObjectRecord>()
+    std::mem::size_of_val(frame) + frame.objects().len() * std::mem::size_of::<ObjectRecord>()
 }
 
 impl ReplayHistory {
@@ -80,21 +100,51 @@ impl ReplayHistory {
             self.bytes += bytes(&frame);
             self.moments.insert(now, frame);
         }
-        while let (Some((&first, _)), Some((&last, _))) =
-            (self.moments.first_key_value(), self.moments.last_key_value())
+        self.thin(now);
+        while self.bytes > self.budget && self.spacing < GAP {
+            self.spacing = (self.spacing * 2).min(GAP);
+            self.thin(now);
+        }
+        while self.bytes > self.budget
+            && let (Some((&first, _)), Some((&last, _))) =
+                (self.moments.first_key_value(), self.moments.last_key_value())
         {
             let far = if now.abs_diff(first) >= now.abs_diff(last) {
                 first
             } else {
                 last
             };
-            if far == now || self.bytes <= MAX_BYTES && now.abs_diff(far) <= RATE * SECONDS {
+            if far == now {
                 break;
             }
             if let Some(frame) = self.moments.remove(&far) {
                 self.bytes -= bytes(&frame);
             }
         }
+    }
+
+    /// Drop what is too far from `now`, and what stands too close together
+    /// outside the close seconds.
+    fn thin(&mut self, now: usize) {
+        let Self {
+            moments,
+            bytes: total,
+            spacing,
+            ..
+        } = self;
+        let mut last = None;
+        moments.retain(|&index, frame| {
+            let far = now.abs_diff(index);
+            let group = Some(index / *spacing);
+            let keep =
+                far <= RATE * CLOSE_SECONDS || far <= RATE * SECONDS && last != group;
+            if keep {
+                last = group;
+            } else {
+                *total -= bytes(frame);
+            }
+            keep
+        });
     }
 
     /// Moments kept, and about how many bytes they hold.
@@ -144,25 +194,28 @@ mod tests {
 
     #[test]
     fn dragging_shows_the_kept_moments_both_ways_and_release_the_world() {
-        let (mut cache, host, drawn) = played(900);
+        let (mut cache, host, drawn) = played(3600);
         let now = cache.frame(&host).unwrap();
-        for (target, shown) in [(600, 600), (602, 600), (603, 603), (870, 870), (450, 450)] {
-            cache.show_replay_moment(&host, moment(899, Some(target)));
+        // The last 10 seconds keep every moment, the minute every second one.
+        let close = [(3300, 3300), (3302, 3300), (3303, 3303), (3570, 3570)];
+        let far = [(1200, 1200), (1203, 1200), (1206, 1206), (900, 900)];
+        for (target, shown) in close.into_iter().chain(far) {
+            cache.show_replay_moment(&host, moment(3599, Some(target)));
             let frame = cache.frame(&host).unwrap();
             assert!(Arc::ptr_eq(&frame, &drawn[shown]), "{target}");
         }
         // Past the kept seconds the last picture stands.
-        cache.show_replay_moment(&host, moment(899, Some(20)));
-        assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[450]));
-        cache.show_replay_moment(&host, moment(899, None));
+        cache.show_replay_moment(&host, moment(3599, Some(20)));
+        assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[900]));
+        cache.show_replay_moment(&host, moment(3599, None));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &now));
     }
 
     #[test]
     fn a_far_jump_keeps_the_displayed_world_until_it_is_reached() {
-        let (mut cache, host, _) = played(900);
+        let (mut cache, host, _) = played(3600);
         let now = cache.frame(&host).unwrap();
-        cache.show_replay_moment(&host, moment(899, Some(100)));
+        cache.show_replay_moment(&host, moment(3599, Some(100)));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &now));
     }
 
@@ -172,6 +225,31 @@ mod tests {
         play(&mut cache, &mut host, 600..601);
         cache.show_replay_moment(&host, moment(600, Some(840)));
         assert!(Arc::ptr_eq(&cache.frame(&host).unwrap(), &drawn[840]));
+    }
+
+    #[test]
+    fn large_armies_keep_the_whole_minute_in_fewer_moments() {
+        let mut host = SimHost::without_drivers_for_test();
+        host.install(Some(SimRuntime::from_simulation(Simulation::with_seed(3))));
+        let frame = PresentationFrameCache::default().frame(&host).unwrap();
+        let mut history = ReplayHistory {
+            budget: 300 * bytes(&frame),
+            ..Default::default()
+        };
+        for now in 0..2000 {
+            history.keep(now, Some(Arc::clone(&frame)));
+        }
+        assert!(history.bytes <= history.budget);
+        assert_eq!(history.bytes, history.moments.len() * bytes(&frame));
+        let kept: Vec<_> = history.moments.keys().copied().collect();
+        assert!(kept[0] <= 1999 - RATE * SECONDS + GAP);
+        assert!(kept.windows(2).all(|pair| pair[1] - pair[0] <= GAP));
+        assert!(kept.contains(&1999) && kept.contains(&1850));
+
+        // Too little even for that: the farthest go, the newest stay.
+        history.budget = 50 * bytes(&frame);
+        history.keep(2000, Some(frame));
+        assert_eq!(history.moments.keys().copied().collect::<Vec<_>>(), Vec::from_iter(1951..=2000));
     }
 
     #[test]
