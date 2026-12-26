@@ -4,6 +4,7 @@
 use super::replay_bar::ReplayBar;
 use super::{MatchDiagnosticsState, ReplayPlaybackState};
 use crate::app::match_runtime::frame_pacer::ReplaySpeed;
+use crate::sim::replay::ReplayEvent;
 use crate::sim::runtime::SimRuntime;
 
 /// How long one pass simulates for a jump. The picture stands still
@@ -11,6 +12,9 @@ use crate::sim::runtime::SimRuntime;
 const SEEK_PASS: std::time::Duration = std::time::Duration::from_millis(250);
 /// How long hidden controls stay after the pointer moved.
 const CONTROLS_STAY: std::time::Duration = std::time::Duration::from_secs(3);
+/// A click on an event's mark goes this many seconds before it, to see it
+/// happen.
+const EVENT_LEAD_SECONDS: usize = 3;
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -21,6 +25,9 @@ pub(super) struct Controls {
     pub(super) drag: Option<usize>,
     /// The bar took the left button's press, so its release belongs here too.
     pub(super) held: bool,
+    /// The mark under that press: its place and the time that it asks for,
+    /// until the pointer is dragged away.
+    pressed_mark: Option<(i32, usize)>,
     pub(super) error: Option<String>,
     /// When the pointer or a button last asked for the controls.
     asked_at: Option<crate::util::time::Instant>,
@@ -290,7 +297,20 @@ impl MatchDiagnosticsState {
             return (false, None);
         };
         let (x, y) = (pos.0 as i32, pos.1 as i32);
-        let index = bar.pointer_index(x, time);
+        let events = self.replay_events();
+        if press == Some(true) {
+            self.controls.pressed_mark = bar.event_at(x, events.iter(), time.total).map(|at| {
+                let lead = time.rate * EVENT_LEAD_SECONDS;
+                (x, events[at].first.saturating_sub(lead))
+            });
+        }
+        let index = match self.controls.pressed_mark {
+            Some((from, index)) if (x - from).abs() <= bar.mark_reach() => index,
+            _ => {
+                self.controls.pressed_mark = None;
+                bar.pointer_index(x, time)
+            }
+        };
         let taken = match self.controls.route(bar.contains(x, y), index, press) {
             BarInput::Pass => false,
             BarInput::Take => true,
@@ -310,6 +330,14 @@ impl MatchDiagnosticsState {
             }
         };
         (taken, None)
+    }
+
+    /// What happens in the match, for the marks on the timeline.
+    pub fn replay_events(&self) -> std::sync::Arc<Vec<ReplayEvent>> {
+        match &self.replay_playback {
+            Some(ReplayPlaybackState::Playing(playback)) => playback.events(),
+            _ => Default::default(),
+        }
     }
 
     pub fn cancel_replay_drag(&mut self) {

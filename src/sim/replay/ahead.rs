@@ -6,7 +6,8 @@
 //! the match's immutable resources with the displayed one, and nothing else.
 
 use super::super::archive::{compress, decompress};
-use super::{ReplayMinutes, ReplayNetworkBoundary, ReplayPlayback};
+use super::events::EventWatch;
+use super::{ReplayEvent, ReplayMinutes, ReplayNetworkBoundary, ReplayPlayback};
 use crate::sim::runtime::SimRuntime;
 use crate::sim::world::{FrameEffects, Simulation};
 use anyhow::{Context, Result, ensure};
@@ -54,6 +55,8 @@ struct State {
     ended: bool,
     want: Option<usize>,
     arrival: Option<Result<Arrival>>,
+    /// What the first pass has seen happen.
+    events: Arc<Vec<ReplayEvent>>,
 }
 
 impl State {
@@ -267,6 +270,10 @@ impl Ahead {
         let state = self.shared.lock();
         (state.reached, state.points.len(), state.bytes)
     }
+
+    pub(super) fn events(&self) -> Arc<Vec<ReplayEvent>> {
+        Arc::clone(&self.shared.lock().events)
+    }
 }
 
 /// Play the recording once, on one thread of a pool of its own: the displayed
@@ -288,6 +295,7 @@ fn play_ahead(
         // The jumps work without this pass, only slower.
         let _ = lend.send(start);
         let mut runtime = world?;
+        let mut watch = EventWatch::new(playback.tick_hz() as usize, &runtime);
         while !playback.is_finished() && !shared.stopped() {
             let awaited = shared.awaited.load(Ordering::Relaxed);
             let hurry = awaited > playback.index;
@@ -296,15 +304,16 @@ fn play_ahead(
                     .advance(&mut runtime, &mut FrameEffects::empty())?
                     .context("the replay stopped")
             };
-            if hurry {
-                step()?;
-            } else {
-                pool.install(step)?;
-            }
+            let output = if hurry { step()? } else { pool.install(step)? };
             let index = playback.index;
+            let events = watch.observe(index, &runtime, &output.sound_events);
+            let events = events.map(|events| Arc::new(events.to_vec()));
             let spacing = {
                 let mut state = shared.lock();
                 state.reached = index;
+                if let Some(events) = events {
+                    state.events = events;
+                }
                 state.spacing * if hurry { HURRY } else { 1 }
             };
             if hurry {

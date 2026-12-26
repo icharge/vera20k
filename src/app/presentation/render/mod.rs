@@ -1665,7 +1665,7 @@ fn upload_to_gpu(
         .match_presentation
         .huds_mut()
         .return_message_hud(message_hud);
-    if let Some(bar) = crate::app::presentation::replay_hud::on_screen(
+    if let Some(mut bar) = crate::app::presentation::replay_hud::on_screen(
         state.platform,
         state.renderer,
         state.frontend.screen,
@@ -1678,6 +1678,12 @@ fn upload_to_gpu(
         .replay_bar_hidden(state.settings.replay().hide_controls)
     {
         let input = &state.match_state.input;
+        bar.point_at(
+            input.cursor_px(),
+            state.match_state.as_view(),
+            state.match_state.sim_runtime.rules(),
+            state.strings,
+        );
         crate::app::presentation::replay_hud::draw(
             &bar,
             &state.renderer.bit_font,

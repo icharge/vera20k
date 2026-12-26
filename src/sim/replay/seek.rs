@@ -255,6 +255,16 @@ impl ReplayPlayback {
         Some(ahead.size())
     }
 
+    /// What happened in the match, as far as it is played ahead; a player that
+    /// makes its own jumps knows nothing of it.
+    pub fn events(&self) -> std::sync::Arc<Vec<super::ReplayEvent>> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        if let Some(ahead) = self.seek.as_ref().and_then(|cache| cache.ahead.as_ref()) {
+            return ahead.events();
+        }
+        Default::default()
+    }
+
     pub fn cache_stats(&self) -> Option<ReplayCacheStats> {
         self.seek.as_ref().map(|s| s.stats)
     }

@@ -216,6 +216,10 @@ mod blueprint;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[path = "ahead.rs"]
 mod ahead;
+#[path = "events.rs"]
+#[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), allow(dead_code))]
+mod events;
+pub use events::{ReplayEvent, ReplayEventKind};
 #[path = "seek.rs"]
 mod seek;
 pub use blueprint::{MatchStartBlueprint, ReplayLaunch, ReplayLaunchInput};

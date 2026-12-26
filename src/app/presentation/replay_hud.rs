@@ -6,16 +6,20 @@ use crate::app::PlatformState;
 use crate::app::match_diagnostics::{
     CommandStrip, ReplayBar, ReplayBarSpace, ReplayButton, ReplayTime,
 };
-use crate::app::match_protocol::house_ui::HouseUiSources;
+use crate::app::match_protocol::house_ui::{HouseUiSources, house_ui_name};
 use crate::app::match_runtime::watching::{self, WatchView};
 use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::text_hud::{TextHud, rgb};
 use crate::app::presentation::world::PresentationMatch;
 use crate::app::renderer_state::RendererState;
+use crate::app::strings::Strings;
+use crate::assets::csf_file::type_ui_name;
 use crate::i18n::{tr, tr_fill};
 use crate::render::batch::SpriteInstance;
 use crate::render::bit_font::BitFont;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::intern::InternedId;
+use crate::sim::replay::{ReplayEvent, ReplayEventKind};
 use crate::ui::game_screen::GameScreen;
 use crate::ui::shell::geom::RectPx;
 use vera20k_gui::Rect;
@@ -28,6 +32,8 @@ const PLATE: Rgb = [47, 61, 66];
 const EMPTY_LINE: Rgb = [84, 95, 99];
 /// The part of the line that a drag shows without waiting.
 const KEPT_LINE: Rgb = [58, 142, 158];
+/// The stretch of a big battle over the line.
+const BATTLE: Rgb = [222, 84, 52];
 /// The buttons' own colour on the Allied, the Soviet and Yuri's bar.
 const SIDES: [Rgb; 3] = [[125, 185, 255], [240, 192, 80], [206, 160, 255]];
 
@@ -49,12 +55,24 @@ pub struct ReplayScreen {
     pub view: usize,
     next: usize,
     side: i32,
+    /// What the timeline marks, each with its colour: its player's.
+    events: Vec<(ReplayEvent, Rgb)>,
+    /// The event under the pointer: its place on the line and its words.
+    pointed: Option<(i32, Vec<(String, Rgb)>)>,
 }
 
 /// The players that the replay can follow, by name.
 pub fn player_names(match_state: PresentationMatch<'_>, rules: Option<&RuleSet>) -> Vec<String> {
     let (views, ..) = views(match_state, rules);
     views.into_iter().skip(1).map(|view| view.name).collect()
+}
+
+fn colours<'a>(
+    match_state: PresentationMatch<'a>,
+    rules: Option<&'a RuleSet>,
+) -> HouseUiSources<'a> {
+    let colors = match_state.match_presentation.house_color_map();
+    HouseUiSources::new(colors, rules, None, "Computer")
 }
 
 /// The whole map, then each player that the recording can follow; the number
@@ -74,12 +92,7 @@ fn views(
         return (views, 0, 0);
     };
     let sim = &runtime.simulation;
-    let sources = HouseUiSources::new(
-        match_state.match_presentation.house_color_map(),
-        rules,
-        None,
-        "Computer",
-    );
+    let sources = colours(match_state, rules);
     for card in 0..8 {
         if let Some(view @ WatchView::Player(owner)) = watching::replay_card_view(sim, card) {
             let house = sim.interner().resolve(owner);
@@ -157,14 +170,34 @@ pub fn on_screen(
     })?;
     let side =
         crate::app::presentation::sidebar_render::current_sidebar_side(match_state.sim_runtime, rules);
+    let events = match_state.sim_runtime.presentation().map(|runtime| {
+        let sources = colours(match_state, rules);
+        let events = match_state.match_diagnostics.replay_events();
+        let colour = |event: &ReplayEvent| {
+            let house = player_of(event);
+            house.map_or(BATTLE, |house| sources.text_rgb(&runtime.simulation, house))
+        };
+        events.iter().map(|event| (event.clone(), colour(event))).collect()
+    });
     Some(ReplayScreen {
         bar,
+        events: events.unwrap_or_default(),
+        pointed: None,
         time,
         views,
         view,
         next,
         side,
     })
+}
+
+fn player_of(event: &ReplayEvent) -> Option<InternedId> {
+    match event.kind {
+        ReplayEventKind::Battle { .. } => None,
+        ReplayEventKind::BuildingsLost { house, .. }
+        | ReplayEventKind::SuperWeapon { house, .. }
+        | ReplayEventKind::Defeated { house } => Some(house),
+    }
 }
 
 fn clock(time: &ReplayTime) -> String {
@@ -192,6 +225,54 @@ impl ReplayScreen {
             _ => return None,
         };
         self.views.get(index).map(|view| view.view)
+    }
+
+    /// Put the event under the pointer into words.
+    pub fn point_at(
+        &mut self,
+        cursor: (i32, i32),
+        match_state: PresentationMatch<'_>,
+        rules: Option<&RuleSet>,
+        strings: &Strings,
+    ) {
+        let Self { bar, time, events, .. } = self;
+        if !time.can_seek || time.dragging || !bar.on_timeline(cursor.0, cursor.1) {
+            return;
+        }
+        let at = bar.event_at(cursor.0, events.iter().map(|(event, _)| event), time.total);
+        let Some((event, colour)) = at.map(|at| &events[at]) else {
+            return;
+        };
+        let count = |key, count: u32| tr_fill(key, &[("count", &count)]);
+        let what = match &event.kind {
+            ReplayEventKind::Battle { units } => count("VERA:ReplayEventBattle", *units),
+            ReplayEventKind::BuildingsLost { count: lost, .. } => {
+                count("VERA:ReplayEventBuildings", *lost)
+            }
+            ReplayEventKind::SuperWeapon { name, .. } => {
+                let weapon = rules.and_then(|rules| rules.super_weapon(name));
+                let shown = type_ui_name(
+                    weapon.and_then(|weapon| weapon.ui_name.as_deref()),
+                    strings.table(),
+                );
+                if shown.is_empty() { name.clone() } else { shown }
+            }
+            ReplayEventKind::Defeated { .. } => tr("VERA:ReplayEventDefeated"),
+        };
+        let mut words = vec![(time.clock(event.first), ACCENT)];
+        if let Some(house) = player_of(event)
+            && let Some(runtime) = match_state.sim_runtime.presentation()
+        {
+            let section = runtime.simulation.interner().resolve(house);
+            let name = match_state
+                .match_diagnostics
+                .controller_label(section)
+                .map(str::to_owned)
+                .or_else(|| house_ui_name(match_state.sim_runtime, rules, strings, house));
+            words.push((name.unwrap_or_else(|| section.to_owned()), *colour));
+        }
+        words.push((what, LIGHT));
+        self.pointed = Some((bar.x_at(event.first, time.total), words));
     }
 
     /// What a button does, and its key.
@@ -307,6 +388,31 @@ const EYE: Icon = [
 ];
 const ICON: [i32; 2] = [22, 13];
 
+/// A mark on the timeline: seven by five pixels, over the line.
+const MARK_ROWS: i32 = 5;
+type Mark = [&'static str; MARK_ROWS as usize];
+const SUPER_WEAPON: Mark = [
+    "...#...",
+    "..###..",
+    "#######",
+    "..###..",
+    "...#...",
+];
+const BUILDINGS: Mark = [
+    "...#...",
+    "..###..",
+    ".#####.",
+    ".#####.",
+    ".#####.",
+];
+const DEFEATED: Mark = [
+    "##...##",
+    ".##.##.",
+    "..###..",
+    ".##.##.",
+    "##...##",
+];
+
 /// The runs of a picture's row, as start and length.
 fn runs(row: &str) -> impl Iterator<Item = (i32, i32)> + '_ {
     let mut at = 0;
@@ -395,6 +501,29 @@ pub(super) fn draw(
         for index in (stride..time.total).step_by(stride) {
             fill(part(x(index), x(index) + 1, bar.scale), [183, 187, 174], 0.000216);
         }
+        let size = bar.scale;
+        let over = |x: i32, row: i32, w: i32, rows: i32| {
+            RectPx::new(x, line.y - (MARK_ROWS - row) * size, w, rows * size)
+        };
+        for (event, colour) in &screen.events {
+            let first = x(event.first);
+            let picture = match event.kind {
+                ReplayEventKind::Battle { .. } => {
+                    let wide = (x(event.last) - first).max(bar.mark_reach());
+                    fill(over(first, MARK_ROWS - 2, wide, 2), *colour, 0.0002158);
+                    continue;
+                }
+                ReplayEventKind::BuildingsLost { .. } => &BUILDINGS,
+                ReplayEventKind::SuperWeapon { .. } => &SUPER_WEAPON,
+                ReplayEventKind::Defeated { .. } => &DEFEATED,
+            };
+            for (row, line) in (0..).zip(picture) {
+                for (start, length) in runs(line) {
+                    let left = first - bar.mark_reach() + start * size;
+                    fill(over(left, row, length * size, 1), *colour, 0.0002155);
+                }
+            }
+        }
         let middle = x(time.shown);
         let half = 3 * bar.scale;
         fill(part(middle - half, middle + half + 1, 3 * bar.scale), LIGHT, 0.000215);
@@ -477,21 +606,33 @@ pub(super) fn draw(
 
     // The time under the pointer, or that a jump failed, over the line.
     let pointed = time.can_seek && (time.dragging || bar.on_timeline(cursor.0, cursor.1));
-    let (label, middle) = if pointed {
-        let index = bar.pointer_index(cursor.0, *time);
+    let (label, middle) = if let Some((x, words)) = &screen.pointed {
+        (words.clone(), *x)
+    } else if pointed {
+        let index = if time.dragging {
+            time.shown
+        } else {
+            bar.pointer_index(cursor.0, *time)
+        };
         let x = cursor.0.clamp(line.x, line.x + line.w);
-        (Some(time.clock(index)), x)
+        (vec![(time.clock(index), ACCENT)], x)
     } else {
-        let failed = time.failed.then(|| tr("VERA:ReplaySeekFailed"));
-        (failed, bar.x_at(time.shown, time.total))
+        let failed = time.failed.then(|| (tr("VERA:ReplaySeekFailed"), ACCENT));
+        (Vec::from_iter(failed), bar.x_at(time.shown, time.total))
     };
-    if let Some(label) = label {
-        let w = width(&label) + 12;
+    if !label.is_empty() {
+        const APART: i32 = 8;
+        let w = label.iter().map(|(word, _)| width(word) + APART).sum::<i32>() - APART + 12;
         let left = (middle - w / 2).clamp(line.x, (line.x + line.w - w).max(line.x));
         let box_ = RectPx::new(left, bar.time_box_top(cell), w, cell + 6);
         fill(box_, ACCENT, 0.0002142);
         fill(RectPx::new(left + 1, box_.y + 1, w - 2, box_.h - 2), [0; 3], 0.0002141);
-        write(label, box_, None, ACCENT);
+        let mut inset = 6;
+        for (word, colour) in label {
+            let next = inset + width(&word) + APART;
+            write(word, box_, Some(inset), colour);
+            inset = next;
+        }
     }
 
     for (text, x, y, color) in texts {
@@ -521,6 +662,9 @@ mod tests {
                 let filled: i32 = runs(row).map(|(_, length)| length).sum();
                 assert_eq!(filled as usize, row.matches('#').count());
             }
+        }
+        for mark in [SUPER_WEAPON, BUILDINGS, DEFEATED] {
+            assert!(mark.iter().all(|row| row.len() == 7), "three to each side");
         }
         assert_eq!(runs(EYE[4]).collect::<Vec<_>>(), [(3, 6), (13, 6)]);
     }

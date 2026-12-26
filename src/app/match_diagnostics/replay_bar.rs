@@ -8,6 +8,7 @@
 
 use super::replay_controls::{ReplayButton, ReplayTime};
 use crate::app::match_runtime::replay_options::ReplayBarStyle;
+use crate::sim::replay::{ReplayEvent, ReplayEventKind};
 use crate::ui::shell::geom::RectPx;
 
 /// The open command bar's place: from its first tile to its right cap.
@@ -251,6 +252,42 @@ impl ReplayBar {
         }
     }
 
+    /// How far an event's mark reaches to each side of its place on the line.
+    pub fn mark_reach(&self) -> i32 {
+        3 * self.scale
+    }
+
+    /// The number of the event whose mark is under a point of the timeline:
+    /// the nearest one, the later where two share a place, and a battle only
+    /// where no other is.
+    pub fn event_at<'a>(
+        &self,
+        x: i32,
+        events: impl Iterator<Item = &'a ReplayEvent>,
+        total: usize,
+    ) -> Option<usize> {
+        let reach = self.mark_reach();
+        let away = |event: &ReplayEvent| {
+            let first = self.x_at(event.first, total);
+            if matches!(event.kind, ReplayEventKind::Battle { .. }) {
+                let last = self.x_at(event.last, total).max(first + reach);
+                // Behind every mark.
+                (x - x.clamp(first, last)).abs() + reach + 1
+            } else {
+                match (x - first).abs() {
+                    away if away > reach => i32::MAX,
+                    away => away,
+                }
+            }
+        };
+        events
+            .map(away)
+            .enumerate()
+            .filter(|&(_, away)| away <= 2 * reach)
+            .min_by_key(|&(index, away)| (away, std::cmp::Reverse(index)))
+            .map(|(index, _)| index)
+    }
+
     /// The parts of the screen that the bar covers.
     pub fn areas(&self) -> impl Iterator<Item = RectPx> {
         [self.panel, self.strip].into_iter().flatten()
@@ -355,6 +392,28 @@ mod tests {
             let end = bar.x_at(time.total, time.total);
             assert_eq!(bar.pointer_index(end, time), time.total);
         }
+    }
+
+    #[test]
+    fn the_pointer_finds_the_nearest_mark_and_a_battle_behind_them() {
+        let bar = ReplayBar::new(space(ReplayBarStyle::Compact, 1024, 100)).unwrap();
+        let house = crate::sim::intern::test_intern("Ann");
+        let event = |first, last, kind| ReplayEvent { first, last, kind };
+        let defeat = ReplayEventKind::Defeated { house };
+        let events = [
+            event(200, 400, ReplayEventKind::Battle { units: 30 }),
+            event(300, 300, ReplayEventKind::BuildingsLost { house, count: 2 }),
+            event(300, 300, defeat.clone()),
+            event(305, 305, defeat),
+        ];
+        // One record to a pixel.
+        let total = bar.line.w as usize;
+        let at = |index: i32| bar.event_at(bar.line.x + index, events.iter(), total);
+        assert_eq!(at(297), Some(2), "the later of two in one place");
+        assert_eq!([at(302), at(303)], [Some(2), Some(3)]);
+        assert_eq!([at(296), at(309)], [Some(0), Some(0)]);
+        assert_eq!([at(190), at(410)], [None, None]);
+        assert_eq!(bar.event_at(bar.line.x, [].iter(), total), None);
     }
 
     /// The board's two layouts at 1024x768.
