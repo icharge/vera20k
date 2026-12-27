@@ -989,7 +989,7 @@ mod tests {
             .accept_network_setup(options.launch.clone(), true, None, true)
             .unwrap();
         let publish = |service: &mut LiveService| {
-            service.publish_room_options(options.clone());
+            service.publish_room_options(options.clone(), None);
             let http::Request::Command { id, .. } = input.try_recv().unwrap() else {
                 panic!("missing publication");
             };
