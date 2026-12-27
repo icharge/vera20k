@@ -2,7 +2,6 @@
 
 use crate::app::audio_runtime::AppAudioRuntime;
 use crate::app::diagnostics::state::DiagnosticsState;
-use crate::app::match_runtime::sim_host::SimWrite;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
@@ -370,7 +369,8 @@ fn prepare_save<'a>(
             .as_ref()
             .map(crate::audio::sfx::SfxPlayer::saved_static_sounds)
             .unwrap_or_default(),
-    );
+    )
+    .with_replay_start(match_state.match_diagnostics.replay_start_for_save());
     let resources = crate::sim::snapshot::scenario_resources::SavedScenarioResourcesRef::capture(
         &runtime.resources,
         processed,
@@ -732,7 +732,7 @@ fn restore_save_file(
             .native_rules()
             .ok_or(PreparedLoadError::MissingRules)?;
         let load_clock = crate::app::match_runtime::frame_pacer::wall_clock_ms;
-        PreparedSavedGame::from_repository(
+        let prepared = PreparedSavedGame::from_repository(
             SavedGamePreparationView {
                 repository: &state.persistence.repository,
                 current_simulation: state
@@ -755,30 +755,38 @@ fn restore_save_file(
                 .match_presentation
                 .in_game_options()
                 .detail_level,
-        )
+        )?;
+        #[cfg(target_os = "horizon")]
+        let prepared = {
+            // Sprites and sidebar art can reject a save. Keep the current
+            // match intact until those checks pass, then free its textures
+            // before uploading the incoming map's terrain.
+            crate::app::match_runtime::sim_tick_driver::finish_threaded_frame(state);
+            state.match_state.match_presentation.drop_outgoing_match_gpu();
+            state.renderer.unit_frame.reset_world_art();
+            state.renderer.terrain_picture.clear();
+            state.shell_art.release_chrome();
+            let gpu = &state.renderer.gpu;
+            let submission = gpu.queue().submit(std::iter::empty());
+            let _ = gpu.device().poll(wgpu::PollType::Wait {
+                submission_index: submission,
+                timeout: Some(std::time::Duration::from_secs(10)),
+            });
+            prepared.with_terrain_atlas(&assets, gpu, &state.renderer.batch_renderer)?
+        };
+        Ok::<_, PreparedLoadError>(prepared)
     })();
     // Every recoverable outcome returns this exact process manager. Its save
     // preparation guard has already restored outgoing lookup order on error.
     state.process_assets.return_from_loading(assets);
     let prepared = prepared?;
     crate::app::match_runtime::restore::commit_prepared_load(state, path, prepared, from_menu);
-    if from_menu {
-        let runtime = state
-            .match_state
-            .sim_runtime
-            .write_sim(SimWrite::Lifecycle)
-            .expect("saved world committed");
-        resume_menu_saved_game_rng(
-            &mut runtime.simulation,
-            &mut crate::app::match_bootstrap::OrdinaryMatchSeedClock,
-        );
-    }
     Ok(())
 }
 
 /// Main52E619 initializes the stock Scenario/Main streams after loading
 /// from the menu. The custom snapshot path retains its saved continuation.
-pub(super) fn resume_menu_saved_game_rng(
+pub(crate) fn resume_menu_saved_game_rng(
     simulation: &mut crate::sim::world::Simulation,
     clock: &mut impl crate::app::match_bootstrap::MatchSeedClock,
 ) {
