@@ -202,7 +202,7 @@ impl ClientInstall {
 
         let mut modes = Vec::new();
         let mut mode_names = BTreeSet::new();
-        for (_, name) in catalog.entries("GameModes") {
+        for name in catalog.mode_names() {
             if name.is_empty()
                 || unsupported(&catalog, name, true)
                 || !mode_names.insert(name.to_ascii_lowercase())
@@ -225,17 +225,9 @@ impl ClientInstall {
             }
             let map_path = resolve_file(root, &format!("{name}.{extension}"))?;
             let Some(map_path) = map_path else { continue };
-            let memberships = catalog.value(name, "GameModes").unwrap_or("Default");
-            let game_modes: Vec<String> = memberships
-                .split(',')
-                .map(str::trim)
-                .flat_map(|name| {
-                    catalog
-                        .value("GameModeAliases", name)
-                        .unwrap_or(name)
-                        .split(',')
-                })
-                .filter_map(|name| mode_names.get(&name.trim().to_ascii_lowercase()))
+            let game_modes: Vec<String> = catalog
+                .map_modes(name)
+                .filter_map(|name| mode_names.get(&name.to_ascii_lowercase()))
                 .map(|name| (*name).to_owned())
                 .collect();
             if game_modes.is_empty() {
@@ -692,6 +684,36 @@ impl ClientIni {
             .unwrap_or_default()
     }
 
+    /// The modes a `[MultiMaps]` map says it plays, through the aliases.
+    fn map_modes<'a>(&'a self, map: &'a str) -> impl Iterator<Item = &'a str> {
+        self.value(map, "GameModes")
+            .unwrap_or("Default")
+            .split(',')
+            .map(str::trim)
+            .flat_map(|name| {
+                self.value("GameModeAliases", name)
+                    .unwrap_or(name)
+                    .split(',')
+            })
+            .map(str::trim)
+    }
+
+    /// The launcher's modes, repeats included: the `[GameModes]` rows, or
+    /// without that section the modes the maps name, in map order.
+    fn mode_names(&self) -> Vec<&str> {
+        if self.section("GameModes").is_some() {
+            return self
+                .entries("GameModes")
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect();
+        }
+        self.entries("MultiMaps")
+            .iter()
+            .flat_map(|(_, map)| self.map_modes(map))
+            .collect()
+    }
+
     fn value(&self, section: &str, key: &str) -> Option<&str> {
         let section = self.section(section)?;
         let position = *section.positions.get(&key.to_ascii_lowercase())?;
@@ -941,6 +963,47 @@ mod tests {
         );
     }
 
+    /// A catalog without `[GameModes]` lists its modes only on its maps.
+    #[test]
+    fn a_catalog_without_a_mode_list_takes_the_modes_its_maps_name() {
+        let dir = TestDirectory::new("client-map-modes");
+        for name in ["Resources", "INI/Map Code", "Maps"] {
+            std::fs::create_dir_all(dir.path().join(name)).unwrap();
+        }
+        std::fs::write(
+            dir.path().join("Resources/ClientDefinitions.ini"),
+            "[Settings]\nMPMapsPath=INI/Maps.ini\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("INI/Maps.ini"),
+            "[Plain]\nCustomIniPath=INI\\Plain.ini\n[Locked]\nForcedOptions=Locks\n\
+             [GameModeAliases]\nBoth=Plain,Locked\n\
+             [MultiMaps]\n0=Maps\\Alpha\n1=Maps\\Beta\n2=Maps\\Gamma\n\
+             [Maps\\Alpha]\nGameModes=Locked,Plain\n\
+             [Maps\\Beta]\nGameModes=Both,PLAIN\n\
+             [Maps\\Gamma]\nGameModes=Locked\n",
+        )
+        .unwrap();
+        for name in ["INI/Map Code/Plain.ini", "Maps/Alpha.map", "Maps/Beta.map", "Maps/Gamma.map"] {
+            std::fs::write(dir.path().join(name), "[General]\n").unwrap();
+        }
+        let install = ClientInstall::read(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            install.modes,
+            [ClientMode {
+                name: "Plain".into(),
+                map_code: Some(canonical(&dir.path().join("INI/Map Code/Plain.ini")).unwrap()),
+            }]
+        );
+        let maps: Vec<_> = install.maps.iter().map(|map| map.file_name.as_str()).collect();
+        assert_eq!(maps, ["Maps/Alpha.map", "Maps/Beta.map"]);
+        assert_eq!(
+            ClientInstall::unsupported_mode_names(dir.path()).unwrap(),
+            ["Locked"]
+        );
+    }
+
     #[test]
     fn unavailable_and_escaping_client_files_are_not_imported() {
         let dir = TestDirectory::new("client-invalid");
@@ -1052,13 +1115,13 @@ impl ClientInstall {
         let mut seen = BTreeSet::new();
         let mut modes: Vec<String> = Vec::new();
         // game modes rows are (row key, mode name); the value is the mode name
-        for (_row_key, name) in catalog.entries("GameModes") {
+        for name in catalog.mode_names() {
             if name.trim().is_empty() {
                 continue;
             }
             // reuse the existing predicate on the catalog with mode=true
             if unsupported(&catalog, name, true) && seen.insert(name.to_ascii_lowercase()) {
-                modes.push(name.clone());
+                modes.push(name.to_owned());
             }
         }
         Ok(modes)

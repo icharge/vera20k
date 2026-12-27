@@ -361,8 +361,15 @@ const SKIRMISH_SWATCH_RGB: [[u8; 3]; 8] = [
 /// YR's eight read the fixed table whatever `rules` hold. gamemd has no
 /// swatch for VERA's extra colours, so theirs is the colour gamemd prints
 /// their House's text in: the scheme's own H,S,V (`house_text_rgb`). Anything
-/// else has no player swatch.
+/// else has no player swatch. A mod's Ares colour slot shows its own
+/// `DisplayColor=` before any of these.
 fn lobby_swatch_rgb(rules: Option<&RuleSet>, index: usize) -> Option<[u8; 3]> {
+    let slot = rules
+        .zip(i32::try_from(index).ok())
+        .and_then(|(rules, priority)| rules.skirmish_colors().slot_swatch(priority));
+    if slot.is_some() {
+        return slot;
+    }
     SKIRMISH_SWATCH_RGB.get(index).copied().or_else(|| {
         let rules = rules?;
         let priority = i32::try_from(index).ok()?;
@@ -826,6 +833,19 @@ mod tests {
             ];
             assert_eq!(house_color_tint(None, slot), expected, "slot {slot}");
         }
+    }
+
+    /// The swatch a player picks is the slot's own, not the native table's.
+    #[test]
+    fn a_colour_slots_display_colour_is_its_swatch() {
+        let rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
+            "[AresColorSlots]\nCount=9\nSlot1.DisplayColor=51,0,255\n",
+        ))
+        .unwrap();
+        assert_eq!(house_color_tint(Some(&rules), 0), [0.2, 0.0, 1.0]);
+        assert_eq!(house_color_tint(Some(&rules), 1), house_color_tint(None, 1));
+        // Ares' own default for a ninth slot.
+        assert_eq!(lobby_swatch_rgb(Some(&rules), 9), Some([0x94, 0x5D, 0xEF]));
     }
 
     #[test]

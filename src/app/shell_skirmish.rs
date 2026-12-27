@@ -2129,7 +2129,9 @@ pub fn update_skirmish_shell_status_help(
     x: i32,
     y: i32,
 ) {
-    use crate::ui::skirmish_shell::{SkirmishHoverTarget, page};
+    use crate::ui::skirmish_shell::{
+        SkirmishComboId, SkirmishComboItem, SkirmishHoverTarget, page,
+    };
     let gui = dialogs.gui();
     if page::pointer_held(gui) {
         return;
@@ -2139,6 +2141,16 @@ pub fn update_skirmish_shell_status_help(
     let target = page::hover_target(gui, root, skirmish_shell, entries, x, y);
     let text = profile_choice_hover_help(target, skirmish_shell).unwrap_or_else(|| {
         let key = target.and_then(|target| {
+            // gamemd's names for its eight colours don't describe a mod's.
+            let target = match target {
+                SkirmishHoverTarget::ComboItem {
+                    id: id @ SkirmishComboId::Color(_),
+                    item: SkirmishComboItem::Color(_),
+                } if skirmish_shell.lobby_colors().has_ares_slots() => {
+                    SkirmishHoverTarget::ComboFace(id)
+                }
+                target => target,
+            };
             crate::ui::skirmish_shell::status_help_key_for_hover_with_catalog(
                 target,
                 Some(&skirmish_shell.country_catalog()),

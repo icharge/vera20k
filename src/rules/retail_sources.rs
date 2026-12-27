@@ -287,7 +287,18 @@ impl RetailRulesSources {
     /// archives `assets` mounted: a fixture that reads a stock install as an
     /// Ares game says so here.
     pub(crate) fn select_for_game(assets: &AssetManager, ships_ares: bool) -> Result<Self, String> {
-        let rulesmd = select_game_ini(assets, assets.ini_roots().rules(), ships_ares)?;
+        let mut rulesmd = select_game_ini(assets, assets.ini_roots().rules(), ships_ares)?;
+        // Ares reads the lobby's colour slots from uimd.ini. They travel with
+        // the rules, so the shell, the match and a saved game read one answer.
+        // A room on its host's INIs takes them from a mod only with its rules.
+        if ships_ares
+            && assets.room_inis.as_ref().is_none_or(|room| room.mod_rules)
+            && let Some(slots) = read_uimd(assets, ships_ares)
+                .as_ref()
+                .and_then(crate::rules::skirmish_colors::ares_color_slots)
+        {
+            rulesmd.ini.merge_source_sections(&slots, true);
+        }
         // VERA's Original mode deliberately omits the optional LANGRULE pass
         // of Load_Game_Rules (0x0052CD70) and Reset (0x00668B05). A selected
         // mod keeps it, including its native Digest validation and layering.

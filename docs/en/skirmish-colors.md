@@ -96,6 +96,21 @@ A game room writes each team's name in its players' colour: the colour family mo
 them share or, when none has a majority (as after Team Colors), the mix of all their
 colours. A team with no chosen colour keeps the plain text colour.
 
+## A mod's own colours (Ares)
+
+In a game that plays Ares (the mod ships `ares.mix`, or Ares is set to On), the mod's
+`uimd.ini [Colors]` chooses the lobby's colours, as it does under Ares:
+
+- `SlotN.ColorScheme=` is the rules `[Colors]` entry slot N plays, and
+  `SlotN.DisplayColor=R,G,B` its swatch. A slot the file leaves out keeps Ares' default.
+- `Observer.ColorScheme=` is the observer's.
+- `Count=`, 8 to 16, is how many slots the lobby lists. With it, only the mod's slots and
+  the names in its own `[SkirmishColors]` are listed. Without it, VERA20K's extra colours
+  follow the eight.
+
+Slots 1 to 8 are colours 0 to 7 and slot 9 is colour 9, because 8 stays the observer's.
+A Random colour is still drawn from the first eight while one is free.
+
 ## Older versions and online play
 
 - Nothing new is sent: a room already carries each colour as a number from 0 to 255,
@@ -140,5 +155,5 @@ colours. A team with no chosen colour keeps the plain text colour.
   game, into Random. It draws as a grey or other house colour, as before this list.
 - A map whose own rules change `[SkirmishColors]` changes what a picked colour is in
   that match; the lobby shows the list from the rules loaded before the map.
-- Ares' `uimd.ini` colour slots are still not read
-  ([R2](ares-sidebar-ui-hooks.md)).
+- A mod's `uimd.ini` colour slots show no `SlotN.Tooltip=`: the status line keeps the
+  colour box's own help ([R2](ares-sidebar-ui-hooks.md)).
