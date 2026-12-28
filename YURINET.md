@@ -83,7 +83,8 @@ compares it with the official VERA20k (`upstream/main`, checked 2026-11-30 at 69
 
 ### In YuriNET builds (`yurinet/main`)
 
-As of 2026-12-28 the release line is `yurinet/release-0.4.0` (VERA20K 0.5.4-yurinet-0.4.0): upstream
+As of 2026-12-28 the release line is `yurinet/release-0.4.0` (VERA20K 0.5.4-yurinet-0.4.0, built from
+f27f48a5f6 and live that day on Windows, Linux, macOS and the web): upstream
 `main` with everything 0.5.3-yurinet-0.3.8 had, the host's mod rules and the mod client modes and
 colours below. The dropship loadout, its **Dropships** box in Game Options (upstream PR #7079) and
 the in-match chat box are upstream's own code now. Options › Mods › **Get Mods** (PR #7094) stays: it
