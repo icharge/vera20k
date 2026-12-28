@@ -553,6 +553,9 @@ pub(super) fn decide(
                 visit.set_room_policy(policy);
             }
             let joined: wire::Joined = decode(payload)?;
+            if kind == "room_reopened" {
+                service.room_came_back();
+            }
             service.set_revision(0);
             service.reset_room();
             service.set_start_preparation(None);
