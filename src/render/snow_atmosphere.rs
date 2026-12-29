@@ -42,16 +42,16 @@ impl Default for SnowAtmosphere {
             contrast: 118.0,
             saturation: 80.0,
             shadow_tint: 100.0,
-            shadow_length: 60.0,
-            shadow_strength: 60.0,
+            shadow_length: 75.0,
+            shadow_strength: 80.0,
             cloud_strength: 48.0,
             cloud_scale: 75.0,
             cloud_speed: 200.0,
             sun_strength: 75.0,
             sun_x: 19.0,
             sun_width: 7.0,
-            bloom: 95.0,
-            bloom_threshold: 48.0,
+            bloom: 70.0,
+            bloom_threshold: 60.0,
             fog: 40.0,
             snow: 100.0,
             snow_speed: 100.0,
@@ -311,6 +311,18 @@ impl SnowAtmospherePass {
         );
     }
 
+    /// Runs after trees and building bodies, before units, animations, fire
+    /// and beams. Whatever still shows from this snapshot never glows.
+    pub fn capture_structures(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
+        if let Some(r) = &self.resources {
+            encoder.copy_texture_to_texture(
+                target.as_image_copy(),
+                r.structures.as_image_copy(),
+                target.size(),
+            );
+        }
+    }
+
     /// Finish before labels, retaining all colour outside the tactical clip.
     /// Return the number of closed passes for the renderer's submission budget.
     pub fn finish(
@@ -395,6 +407,7 @@ struct Resources {
     uniform: wgpu::Buffer,
     pipelines: [wgpu::RenderPipeline; PASSES.len()],
     ground: wgpu::Texture,
+    structures: wgpu::Texture,
     scene: wgpu::Texture,
     stages: [Stage; PASSES.len()],
 }
@@ -464,19 +477,21 @@ impl Resources {
                 cache: None,
             })
         });
-        let (ground, scene, stages) = Self::targets(device, target, &layout, &uniform);
+        let ([ground, structures, scene], stages) =
+            Self::targets(device, target, &layout, &uniform);
         Self {
             layout,
             uniform,
             pipelines,
             ground,
+            structures,
             scene,
             stages,
         }
     }
 
     fn resize(&mut self, device: &wgpu::Device, target: &wgpu::Texture) {
-        (self.ground, self.scene, self.stages) =
+        ([self.ground, self.structures, self.scene], self.stages) =
             Self::targets(device, target, &self.layout, &self.uniform);
     }
 
@@ -485,7 +500,7 @@ impl Resources {
         target: &wgpu::Texture,
         layout: &wgpu::BindGroupLayout,
         uniform: &wgpu::Buffer,
-    ) -> (wgpu::Texture, wgpu::Texture, [Stage; PASSES.len()]) {
+    ) -> ([wgpu::Texture; 3], [Stage; PASSES.len()]) {
         let texture = |label, divisor| {
             let full = divisor == 1;
             let size = wgpu::Extent3d {
@@ -511,8 +526,10 @@ impl Resources {
             })
         };
         let ground = texture("Snow ground", 1);
+        let structures = texture("Snow structures", 1);
         let scene = texture("Snow scene", 1);
         let g = ground.create_view(&Default::default());
+        let b = structures.create_view(&Default::default());
         let s = scene.create_view(&Default::default());
         let mask = texture("Snow mask / softened shadow", 2).create_view(&Default::default());
         let march = texture("Snow projected shadow", 2).create_view(&Default::default());
@@ -530,7 +547,7 @@ impl Resources {
             (&g, &s, Some(&mask)),
             (&mask, &s, Some(&march)),
             (&march, &s, Some(&mask)),
-            (&g, &s, Some(&bloom)),
+            (&b, &s, Some(&bloom)),
             (&bloom, &s, Some(&blur)),
             (&blur, &s, Some(&bloom)),
             (&mask, &bloom, None),
@@ -574,7 +591,7 @@ impl Resources {
                 output: output.cloned(),
             }
         });
-        (ground, scene, stages)
+        ([ground, structures, scene], stages)
     }
 }
 

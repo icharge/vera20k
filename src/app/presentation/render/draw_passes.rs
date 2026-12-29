@@ -835,6 +835,10 @@ pub(super) fn dispatch_draw_passes<S>(
         );
     }
 
+    renderer
+        .snow_atmosphere
+        .capture_structures(encoder, view.texture());
+
     // First rally pass before the Display object loop.
     if pool
         .get("factory_rally_first")

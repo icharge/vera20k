@@ -56,12 +56,20 @@ fn balanced(c: vec3f, object: bool) -> vec3f {
     let like = blue / max(tint_cast, 0.05);
     let tinted = smoothstep(0.2, 0.85, like) * (1.0 - smoothstep(1.5, 2.4, like));
     let light = select(settings.light.rgb, mix(own, settings.light.rgb, tinted), object);
-    let level_free = shown / light;
+    // What is already bright, a snowy roof or a wall under a street lamp,
+    // was lit by something else than the map. Lift it less, by one factor for
+    // all of its channels, so its detail never runs into flat white.
+    let lift = select(1.0, mix(1.0, 0.5 + 0.5 * level, smoothstep(0.25, 0.8, peak(shown))), object);
+    let level_free = shown / light * lift;
     // Ground beside a lamp is brighter than the map's light. Bend it over
     // gently so the snow there keeps its texture.
     let over = max(level_free - 0.8, vec3f(0.0));
     return srgb_decode(min(level_free, vec3f(0.8)) + over / (1.0 + 2.2 * over));
 }
+
+// Where the game's own building shadows point on screen: right and slightly
+// up, so the sun stands low on the left. Measured on the Soviet statue.
+const SHADOW_WAY = vec2f(0.975, -0.223);
 
 fn inside(p: vec2f) -> bool {
     return all(p >= settings.rect.xy) && all(p < settings.rect.xy + settings.rect.zw);
@@ -131,40 +139,49 @@ fn fs_mask(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     return vec4f(coverage * 0.25, f32(bits) / 255.0);
 }
 
-// No sprite foot or height is known here. Search toward the light at
-// fixed distances, without temporal jitter or a simulation random draw.
+// No sprite foot or height is known here, so never guess a shadow from a
+// sprite's outline. Draw out the native shadows along their own direction as
+// a lower sun would: search toward the light at fixed distances, without
+// temporal jitter or a simulation random draw.
 @fragment
 fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let here = textureLoad(first, vec2i(pos.xy), 0);
     var projected = 0.0;
     if here.b > here.r && settings.shadow.x > 0.0 && settings.shadow.y > 0.0 {
         let size = vec2f(textureDimensions(first)) * 2.0;
-        let span = vec2f(1.35, 0.86) * (settings.shadow.x * camera.zoom);
-        for (var i = 0; i < 16; i++) {
-            let t = f32(i) / 15.0;
+        let span = SHADOW_WAY * (settings.shadow.x * camera.zoom);
+        for (var i = 0; i < 36; i++) {
+            let t = f32(i) / 35.0;
             let q = pos.xy * 2.0 - span * t;
             if !inside(q) { break; }
             let source = textureSampleLevel(first, linear_filter, q / size, 0.0);
             if source.b == 0.0 { break; }
-            projected = max(projected, source.r * (1.0 - smoothstep(0.0, 1.0, t)));
+            projected = max(projected, source.g * (1.0 - smoothstep(0.0, 1.0, t)));
         }
     }
-    return vec4f(projected, here.gba);
+    // The sprite shadow is used up here: hand the object coverage on instead.
+    return vec4f(projected, here.r, here.ba);
 }
 
+// The far end of a shadow is weaker and more blurred than its start. Ground
+// just below a sprite's edge also darkens a little, which seats it.
 @fragment
 fn fs_soften(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let here = textureLoad(first, vec2i(pos.xy), 0);
     let inv = 1.0 / vec2f(textureDimensions(first));
+    let reach = mix(3.2, 1.1, smoothstep(0.3, 1.0, here.r)) * camera.zoom;
     var shade = 0.0;
+    var contact = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let weight = f32((2 - abs(x)) * (2 - abs(y))) / 16.0;
-            let q = pos.xy + vec2f(f32(x), f32(y)) * (1.7 * camera.zoom);
-            shade += textureSampleLevel(first, linear_filter, q * inv, 0.0).r * weight;
+            let at = vec2f(f32(x), f32(y));
+            shade += textureSampleLevel(first, linear_filter, (pos.xy + at * reach) * inv, 0.0).r * weight;
+            let above = pos.xy + (at * 1.6 - vec2f(0.0, 2.2)) * camera.zoom;
+            contact += textureSampleLevel(first, linear_filter, above * inv, 0.0).g * weight;
         }
     }
-    return vec4f(shade, here.gba);
+    return vec4f(1.0 - (1.0 - shade) * (1.0 - 0.8 * contact), here.gba);
 }
 
 // Threshold before downsampling so a one-pixel laser survives. Include a
@@ -180,12 +197,13 @@ fn fs_bright(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         if !inside(p) { continue; }
         let base = textureLoad(ground, pixel, 0).rgb;
         let shown = textureLoad(scene, pixel, 0).rgb;
-        // Plain ground, snow above all, never glows by itself.
-        if all(shown == base) { continue; }
+        // Ground, trees and buildings never glow by themselves: only what is
+        // drawn after them can, such as fire, lamps, beams and explosions.
+        if all(shown == base) || all(shown == textureLoad(first, pixel, 0).rgb) { continue; }
         let c = shown;
         let intensity = smoothstep(settings.weather.x - 0.1, settings.weather.x + 0.1, peak(c));
         let colour = smoothstep(0.16, 0.42, chroma(c));
-        let extra = smoothstep(0.08, 0.32, luma(c) - luma(base));
+        let extra = smoothstep(0.7, 0.9, luma(c)) * smoothstep(0.08, 0.32, luma(c) - luma(base));
         let energy = intensity * max(colour, extra);
         if energy > 0.0 {
             let light = c * (energy * visibility(p, base));
@@ -250,14 +268,14 @@ fn clouds(at: vec2f) -> f32 {
     return smoothstep(0.44, 0.76, 0.5 + 0.36 * broad + 0.2 * fine + 0.07 * wisps);
 }
 
-fn glare(world: vec2f, u: f32, base: vec3f) -> vec3f {
+fn glare(world: vec2f, across: f32, base: vec3f) -> vec3f {
     let snow = smoothstep(0.35, 0.75, luma(base)) * (1.0 - smoothstep(0.12, 0.3, chroma(base)));
-    let dx = (u - settings.sun.y) / settings.sun.z;
+    let dx = (across - settings.sun.y) / settings.sun.z;
     if snow == 0.0 || abs(dx) > 4.0 { return vec3f(0.0); }
     // The sun stays at one screen azimuth. Broad patches and short ripples
     // on the reflecting surface move with the map, even at fractional zoom.
     let patches = fog_noise(world / vec2f(64.0, 40.0));
-    let ripple = fog_noise(vec2f(world.x + world.y, world.y - 0.3 * world.x) / vec2f(19.0, 3.0));
+    let ripple = fog_noise(vec2f(dot(world, SHADOW_WAY), world.x * -SHADOW_WAY.y + world.y * SHADOW_WAY.x) / vec2f(13.0, 3.0));
     let reflection = clamp(0.74 + 0.38 * patches + 0.33 * ripple, 0.1, 1.25);
     return vec3f(1.0, 0.982, 0.891) * (settings.sun.x * snow * exp(-0.5 * dx * dx) * reflection);
 }
@@ -306,25 +324,26 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let lane = u32(pixel.x % 2 + 2 * (pixel.y % 2));
     let kind = (packed >> (lane * 2u)) & 3u;
     let object = kind == 1u;
-    let native = select(0.0, 1.0, kind == 2u);
+    // The sprite shadow is taken off: its pixels start again from the bare
+    // ground, and one softened shadow of the same shape and angle is laid on.
+    let sprite_shadow = kind == 2u;
     let at_half = pos.xy / (2.0 * vec2f(textureDimensions(first)));
     let projected = textureSampleLevel(first, linear_filter, at_half, 0.0).r;
-    let shadow = select(max(native, projected), 0.0, object);
+    let shadow = select(projected, 0.0, object);
     let tint = settings.grade.w;
-    // The scene already contains the native darkening. Charge only the
-    // excess of max(native, projected), never a second destination multiply.
     let absorption = mix(vec3f(1.0), vec3f(1.0, 0.74, 0.42), tint);
-    var c = balanced(original.rgb, object) * settings.light.w;
-    c *= (1.0 - absorption * ((shadow - native) * settings.shadow.y));
-    c *= mix(vec3f(1.0), vec3f(0.70, 0.92, 1.25), native * tint);
+    var c = balanced(select(original.rgb, base, sprite_shadow), object) * settings.light.w;
+    c *= (1.0 - absorption * (shadow * settings.shadow.y));
     let cover = clouds(world);
     let cloud = cover * settings.shadow.z;
     // Shade is lit by the sky, so it loses red before it loses blue.
-    c *= 1.0 - vec3f(1.18, 1.0, 0.72) * (cloud * select(1.0, 0.6, object));
+    c *= 1.0 - vec3f(1.18, 1.0, 0.72) * (cloud * select(1.0, 0.45, object));
     c = cold_grade(c);
     if !object {
         let direct = (1.0 - shadow) * (1.0 - 0.85 * cover * smoothstep(0.0, 0.3, settings.shadow.z));
-        c += glare(world, uv.x, balanced(base, false)) * direct;
+        // The streak stands square to the light, like the shadows' own edge.
+        let lean = SHADOW_WAY.y / SHADOW_WAY.x * (uv.y - 0.5) * settings.rect.w / settings.rect.z;
+        c += glare(world, uv.x + lean, balanced(base, false)) * direct;
     }
     let at_quarter = pos.xy / (4.0 * vec2f(textureDimensions(second)));
     c += textureSampleLevel(second, linear_filter, at_quarter, 0.0).rgb * settings.sun.w;
