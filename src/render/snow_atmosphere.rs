@@ -29,6 +29,9 @@ pub struct SnowAtmosphere {
     pub fog: f32,
     pub snow: f32,
     pub snow_speed: f32,
+    /// How much of the map's own light is taken out before grading.
+    pub balance: f32,
+    pub exposure: f32,
 }
 
 impl Default for SnowAtmosphere {
@@ -36,22 +39,24 @@ impl Default for SnowAtmosphere {
         Self {
             enabled: false,
             grade: 100.0,
-            contrast: 105.0,
-            saturation: 78.0,
+            contrast: 118.0,
+            saturation: 80.0,
             shadow_tint: 100.0,
-            shadow_length: 40.0,
-            shadow_strength: 43.0,
-            cloud_strength: 24.0,
-            cloud_scale: 100.0,
-            cloud_speed: 100.0,
-            sun_strength: 55.0,
+            shadow_length: 60.0,
+            shadow_strength: 60.0,
+            cloud_strength: 48.0,
+            cloud_scale: 75.0,
+            cloud_speed: 200.0,
+            sun_strength: 75.0,
             sun_x: 19.0,
-            sun_width: 5.0,
-            bloom: 25.0,
-            bloom_threshold: 65.0,
-            fog: 16.0,
+            sun_width: 7.0,
+            bloom: 95.0,
+            bloom_threshold: 48.0,
+            fog: 40.0,
             snow: 100.0,
             snow_speed: 100.0,
+            balance: 100.0,
+            exposure: 40.0,
         }
     }
 }
@@ -110,9 +115,11 @@ impl SnowAtmosphere {
         number("SunWidth", &mut s.sun_width, 0.5, 50.0);
         number("Bloom", &mut s.bloom, 0.0, 150.0);
         number("BloomThreshold", &mut s.bloom_threshold, 0.0, 100.0);
-        number("Fog", &mut s.fog, 0.0, 40.0);
+        number("Fog", &mut s.fog, 0.0, 80.0);
         number("Snow", &mut s.snow, 0.0, 200.0);
         number("SnowSpeed", &mut s.snow_speed, 0.0, 500.0);
+        number("Balance", &mut s.balance, 0.0, 100.0);
+        number("Exposure", &mut s.exposure, 10.0, 200.0);
         s
     }
 }
@@ -183,10 +190,11 @@ struct Params {
     sun: [f32; 4],
     weather: [f32; 4],
     flakes: [f32; 4],
+    light: [f32; 4],
 }
 
 impl Params {
-    fn new(s: SnowAtmosphere, rect: [u32; 4], clock_ms: u64) -> Self {
+    fn new(s: SnowAtmosphere, map_light: [f32; 3], rect: [u32; 4], clock_ms: u64) -> Self {
         // Keep sub-pixel motion even when the clock is machine uptime. Snow
         // repeats every 256 lattice cells, independently along each axis.
         let seconds = clock_ms as f64 * 0.001;
@@ -215,6 +223,18 @@ impl Params {
                 snow(17.0, 113.0),
                 snow(44.0, 113.0),
             ],
+            light: {
+                // A map may set any light, even none: never divide by it raw.
+                let [r, g, b] = map_light.map(|light| {
+                    let light = if light.is_finite() {
+                        light.clamp(0.2, 2.0)
+                    } else {
+                        1.0
+                    };
+                    1.0 + (light - 1.0) * s.balance * 0.01
+                });
+                [r, g, b, s.exposure * 0.01]
+            },
         }
     }
 }
@@ -223,6 +243,8 @@ impl Params {
 #[derive(Default)]
 pub struct SnowAtmospherePass {
     settings: SnowAtmosphere,
+    /// The scenario's light outside storms and flashes, `None` before a match.
+    map_light: Option<[f32; 3]>,
     #[cfg(not(target_arch = "wasm32"))]
     file: Option<SettingsFile>,
     resources: Option<Box<Resources>>,
@@ -249,6 +271,14 @@ impl SnowAtmospherePass {
             }
         }
         self.settings.enabled
+    }
+
+    /// Keep the map's light. A Lightning Storm or a nuclear flash is left out
+    /// (`overridden`), so it still darkens or whitens the picture.
+    pub fn set_map_light(&mut self, light: [f32; 3], overridden: bool) {
+        if !overridden || self.map_light.is_none() {
+            self.map_light = Some(light);
+        }
     }
 
     /// Runs at the common exit of terrain draw, shift and restore. Never
@@ -297,7 +327,12 @@ impl SnowAtmospherePass {
         if width == 0 || height == 0 {
             return 0;
         }
-        let params = Params::new(self.settings, rect, clock_ms);
+        let params = Params::new(
+            self.settings,
+            self.map_light.unwrap_or([1.0; 3]),
+            rect,
+            clock_ms,
+        );
         queue.write_buffer(&r.uniform, 0, bytemuck::bytes_of(&params));
         encoder.copy_texture_to_texture(
             view.texture().as_image_copy(),
@@ -575,7 +610,7 @@ mod tests {
     #[test]
     fn weather_follows_only_the_supplied_clock() {
         let settings = SnowAtmosphere::default();
-        let at = |ms| Params::new(settings, [7, 11, 1279, 719], ms);
+        let at = |ms| Params::new(settings, [1.0; 3], [7, 11, 1279, 719], ms);
         let held = at(3_000_000_000);
         let repeated = at(3_000_000_000);
         let next = at(3_000_000_016);

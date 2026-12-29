@@ -25,6 +25,7 @@ struct Params {
     sun: vec4f,     // strength, centre, width, bloom gain
     weather: vec4f, // bloom threshold, fog, snow, cloud time
     flakes: vec4f,  // two independently wrapped drift offsets
+    light: vec4f,   // the map's own light to take out, exposure
 };
 @group(1) @binding(0) var<uniform> settings: Params;
 @group(1) @binding(1) var ground: texture_2d<f32>;
@@ -37,6 +38,29 @@ struct Params {
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
     return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// Maps light their snow anywhere from violet dusk to over-bright blue. The
+// palette blitters multiply encoded colours by that light, so divide it out
+// in the same space: every map then starts from the art's own white snow.
+// Units and buildings carry extra light of their own and are lit closer to
+// white, so they lose the map's darkness but only part of its hue. Trees and
+// smoke do take the map's full tint: a pixel about as blue as the light is
+// treated like the ground, one bluer than that wears a blue house colour.
+fn balanced(c: vec3f, object: bool) -> vec3f {
+    let level = dot(settings.light.rgb, vec3f(0.3, 0.55, 0.15));
+    let own = mix(vec3f(max(level, 0.8 * level + 0.2)), settings.light.rgb, 0.35);
+    let shown = srgb_encode(c);
+    let tint_cast = 2.0 * settings.light.b / (settings.light.r + settings.light.g) - 1.0;
+    let blue = 2.0 * shown.b / max(shown.r + shown.g, 0.02) - 1.0;
+    let like = blue / max(tint_cast, 0.05);
+    let tinted = smoothstep(0.2, 0.85, like) * (1.0 - smoothstep(1.5, 2.4, like));
+    let light = select(settings.light.rgb, mix(own, settings.light.rgb, tinted), object);
+    let level_free = shown / light;
+    // Ground beside a lamp is brighter than the map's light. Bend it over
+    // gently so the snow there keeps its texture.
+    let over = max(level_free - 0.8, vec3f(0.0));
+    return srgb_decode(min(level_free, vec3f(0.8)) + over / (1.0 + 2.2 * over));
 }
 
 fn inside(p: vec2f) -> bool {
@@ -115,7 +139,7 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     var projected = 0.0;
     if here.b > here.r && settings.shadow.x > 0.0 && settings.shadow.y > 0.0 {
         let size = vec2f(textureDimensions(first)) * 2.0;
-        let span = vec2f(0.845, 1.99) * (settings.shadow.x * camera.zoom);
+        let span = vec2f(1.35, 0.86) * (settings.shadow.x * camera.zoom);
         for (var i = 0; i < 16; i++) {
             let t = f32(i) / 15.0;
             let q = pos.xy * 2.0 - span * t;
@@ -155,7 +179,10 @@ fn fs_bright(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let p = vec2f(pixel) + 0.5;
         if !inside(p) { continue; }
         let base = textureLoad(ground, pixel, 0).rgb;
-        let c = textureLoad(scene, pixel, 0).rgb;
+        let shown = textureLoad(scene, pixel, 0).rgb;
+        // Plain ground, snow above all, never glows by itself.
+        if all(shown == base) { continue; }
+        let c = shown;
         let intensity = smoothstep(settings.weather.x - 0.1, settings.weather.x + 0.1, peak(c));
         let colour = smoothstep(0.16, 0.42, chroma(c));
         let extra = smoothstep(0.08, 0.32, luma(c) - luma(base));
@@ -212,16 +239,19 @@ fn flake(p: vec2f, spacing: f32, radius: f32) -> f32 {
     return exp(-distance_sq / (width * width)) * (size / width);
 }
 
-fn clouds(world: vec2f) -> f32 {
+// Lie the pattern down on the isometric ground: half as tall as it is wide.
+fn clouds(at: vec2f) -> f32 {
+    let world = vec2f(at.x, at.y * 1.7);
     let t = settings.weather.w;
     let scale = settings.shadow.w;
     let broad = fog_noise((world - vec2f(9.0, 2.0) * t) / (700.0 * scale));
     let fine = fog_noise((world - vec2f(4.0, 1.5) * t) / (260.0 * scale) + vec2f(31.0));
-    return smoothstep(0.35, 0.75, 0.5 + 0.34 * broad + 0.16 * fine);
+    let wisps = fog_noise((world - vec2f(6.0, 2.5) * t) / (95.0 * scale) + vec2f(broad, fine) * 0.7);
+    return smoothstep(0.44, 0.76, 0.5 + 0.36 * broad + 0.2 * fine + 0.07 * wisps);
 }
 
 fn glare(world: vec2f, u: f32, base: vec3f) -> vec3f {
-    let snow = smoothstep(0.35, 0.8, luma(base)) * (1.0 - smoothstep(0.07, 0.26, chroma(base)));
+    let snow = smoothstep(0.35, 0.75, luma(base)) * (1.0 - smoothstep(0.12, 0.3, chroma(base)));
     let dx = (u - settings.sun.y) / settings.sun.z;
     if snow == 0.0 || abs(dx) > 4.0 { return vec3f(0.0); }
     // The sun stays at one screen azimuth. Broad patches and short ripples
@@ -232,15 +262,19 @@ fn glare(world: vec2f, u: f32, base: vec3f) -> vec3f {
     return vec3f(1.0, 0.982, 0.891) * (settings.sun.x * snow * exp(-0.5 * dx * dx) * reflection);
 }
 
+// Dark tones fall to deep blue, lit snow stays a pale cold white. Reds and
+// yellows (fire, lamps, ore, warm house colours) keep their own colour.
 fn cold_grade(c: vec3f) -> vec3f {
     let y = luma(c);
-    let accent = smoothstep(0.22, 0.72, chroma(c) / max(peak(c), 0.12));
-    let tint = mix(vec3f(0.55, 0.70, 0.94), vec3f(0.83, 0.91, 1.03), smoothstep(0.05, 0.8, y));
+    let colourful = chroma(c) / max(peak(c), 0.05);
+    let warm = smoothstep(0.0, 0.25, (c.r - c.b) / max(peak(c), 0.05));
+    let accent = smoothstep(0.35, 0.85, colourful) * mix(0.45, 0.9, warm);
+    let tint = mix(vec3f(0.60, 0.80, 1.12), vec3f(0.88, 1.0, 1.17), smoothstep(0.02, 0.7, y));
     let muted = mix(vec3f(y), c, settings.grade.z);
     // A power curve around middle grey preserves black and dark sprite detail.
     let contrast = pow(max(y, 0.001) / 0.18, settings.grade.y - 1.0);
     let graded = max(muted, vec3f(0.0)) * tint * contrast;
-    return mix(c, graded, settings.grade.x * (1.0 - 0.88 * accent));
+    return mix(c, graded, settings.grade.x * (1.0 - accent));
 }
 
 fn corner_fog(uv: vec2f, p: vec2f) -> f32 {
@@ -280,14 +314,17 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // The scene already contains the native darkening. Charge only the
     // excess of max(native, projected), never a second destination multiply.
     let absorption = mix(vec3f(1.0), vec3f(1.0, 0.74, 0.42), tint);
-    var c = original.rgb * (1.0 - absorption * ((shadow - native) * settings.shadow.y));
-    c *= mix(vec3f(1.0), vec3f(0.84, 0.96, 1.12), native * tint);
-    let cloud = clouds(world) * settings.shadow.z;
-    c *= 1.0 - cloud * select(1.0, 0.6, object);
+    var c = balanced(original.rgb, object) * settings.light.w;
+    c *= (1.0 - absorption * ((shadow - native) * settings.shadow.y));
+    c *= mix(vec3f(1.0), vec3f(0.70, 0.92, 1.25), native * tint);
+    let cover = clouds(world);
+    let cloud = cover * settings.shadow.z;
+    // Shade is lit by the sky, so it loses red before it loses blue.
+    c *= 1.0 - vec3f(1.18, 1.0, 0.72) * (cloud * select(1.0, 0.6, object));
     c = cold_grade(c);
     if !object {
-        let direct = (1.0 - shadow) * max(1.0 - 4.0 * cloud, 0.0);
-        c += glare(world, uv.x, base) * direct;
+        let direct = (1.0 - shadow) * (1.0 - 0.85 * cover * smoothstep(0.0, 0.3, settings.shadow.z));
+        c += glare(world, uv.x, balanced(base, false)) * direct;
     }
     let at_quarter = pos.xy / (4.0 * vec2f(textureDimensions(second)));
     c += textureSampleLevel(second, linear_filter, at_quarter, 0.0).rgb * settings.sun.w;

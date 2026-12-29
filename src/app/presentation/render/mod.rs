@@ -465,6 +465,10 @@ pub fn render_game<S>(
             lighting.source_revision(),
             || lighting.active_point_lights(),
         );
+        state.renderer.snow_atmosphere.set_map_light(
+            lighting.ground_rgb_f32(),
+            lighting.smooth_override_active(),
+        );
     }
     let mut world = build_instances::build_world_instances(
         state.platform,

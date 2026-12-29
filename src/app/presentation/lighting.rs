@@ -1683,6 +1683,13 @@ impl MatchLighting {
         ]
     }
 
+    /// The scenario's ambient level times its colour, `1.0` being the art's
+    /// own colours: what level open ground is multiplied by.
+    pub fn ground_rgb_f32(&self) -> [f32; 3] {
+        let ambient = self.profile.units.ambient_percent as f32 / 100.0;
+        self.scenario_rgb_f32().map(|colour| colour * ambient)
+    }
+
     /// Active ColorScheme RGB in `1.0 == 1000` scale.
     pub fn scheme_rgb_f32(&self) -> [f32; 3] {
         let rgb = self.grid.color_scheme_rgb();
