@@ -108,6 +108,7 @@ pub mod skirmish_shell_chrome;
 pub mod smooth_lightmap;
 pub mod smudge;
 pub mod snapshot;
+pub mod snow_atmosphere;
 pub mod sprite_atlas;
 // Browser build only: what the sprite atlas renders up front; host tests
 // compile it for its own tests.

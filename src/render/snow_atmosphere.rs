@@ -1,0 +1,633 @@
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
+
+//! Optional snow-map demo. The two snapshots and all weather belong to the
+//! renderer. Neither the terrain cache nor the simulation sees the result.
+
+use super::batch::BatchRenderer;
+
+/// File units are percentages except for shadow length (world pixels).
+/// No profile, replay, map or gameplay owner needs to know these controls.
+#[derive(Clone, Copy, Debug)]
+pub struct SnowAtmosphere {
+    pub enabled: bool,
+    pub grade: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub shadow_tint: f32,
+    pub shadow_length: f32,
+    pub shadow_strength: f32,
+    pub cloud_strength: f32,
+    pub cloud_scale: f32,
+    pub cloud_speed: f32,
+    pub sun_strength: f32,
+    pub sun_x: f32,
+    pub sun_width: f32,
+    pub bloom: f32,
+    pub bloom_threshold: f32,
+    pub fog: f32,
+    pub snow: f32,
+    pub snow_speed: f32,
+}
+
+impl Default for SnowAtmosphere {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            grade: 100.0,
+            contrast: 105.0,
+            saturation: 78.0,
+            shadow_tint: 100.0,
+            shadow_length: 40.0,
+            shadow_strength: 43.0,
+            cloud_strength: 24.0,
+            cloud_scale: 100.0,
+            cloud_speed: 100.0,
+            sun_strength: 55.0,
+            sun_x: 19.0,
+            sun_width: 5.0,
+            bloom: 25.0,
+            bloom_threshold: 65.0,
+            fog: 16.0,
+            snow: 100.0,
+            snow_speed: 100.0,
+        }
+    }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+impl SnowAtmosphere {
+    fn parse(text: &str, warned: &mut u32) -> Self {
+        // A small demo file. Each key has a stable warning bit across reloads.
+        let mut bit = 1u32;
+        let mut read = |key: &str, valid: &mut dyn FnMut(&str) -> bool| {
+            let value = text
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .rev()
+                .find_map(|line| {
+                    let (name, value) = line.split_once('=')?;
+                    name.trim().eq_ignore_ascii_case(key).then(|| value.trim())
+                });
+            if !value.is_some_and(valid) && *warned & bit == 0 {
+                log::warn!("Snow atmosphere: missing or invalid {key}, using its default");
+                *warned |= bit;
+            }
+            bit <<= 1;
+        };
+        let mut s = Self::default();
+        read("Enabled", &mut |value| {
+            s.enabled = match value {
+                "1" => true,
+                "0" => false,
+                v if v.eq_ignore_ascii_case("true") => true,
+                v if v.eq_ignore_ascii_case("false") => false,
+                _ => return false,
+            };
+            true
+        });
+        let mut number = |key, field: &mut f32, min, max| {
+            read(key, &mut |value| {
+                let Some(n) = value.parse::<f32>().ok().filter(|n| n.is_finite()) else {
+                    return false;
+                };
+                *field = n.clamp(min, max);
+                true
+            });
+        };
+        number("Grade", &mut s.grade, 0.0, 100.0);
+        number("Contrast", &mut s.contrast, 50.0, 150.0);
+        number("Saturation", &mut s.saturation, 0.0, 150.0);
+        number("ShadowTint", &mut s.shadow_tint, 0.0, 100.0);
+        number("ShadowLength", &mut s.shadow_length, 0.0, 128.0);
+        number("ShadowStrength", &mut s.shadow_strength, 0.0, 80.0);
+        number("CloudStrength", &mut s.cloud_strength, 0.0, 65.0);
+        number("CloudScale", &mut s.cloud_scale, 10.0, 500.0);
+        number("CloudSpeed", &mut s.cloud_speed, 0.0, 500.0);
+        number("SunStrength", &mut s.sun_strength, 0.0, 200.0);
+        number("SunX", &mut s.sun_x, 0.0, 100.0);
+        number("SunWidth", &mut s.sun_width, 0.5, 50.0);
+        number("Bloom", &mut s.bloom, 0.0, 150.0);
+        number("BloomThreshold", &mut s.bloom_threshold, 0.0, 100.0);
+        number("Fog", &mut s.fog, 0.0, 40.0);
+        number("Snow", &mut s.snow, 0.0, 200.0);
+        number("SnowSpeed", &mut s.snow_speed, 0.0, 500.0);
+        s
+    }
+}
+
+/// Wall time throttles filesystem access only, even during accelerated captures.
+/// All shader motion comes from the tactical composite's supplied clock.
+#[cfg(not(target_arch = "wasm32"))]
+struct SettingsFile {
+    path: std::path::PathBuf,
+    checked: Option<std::time::Instant>,
+    modified: Option<std::time::SystemTime>,
+    warned: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SettingsFile {
+    fn from_env() -> Option<Self> {
+        let path = std::env::var_os("VERA20K_SNOW_ATMOSPHERE").filter(|s| !s.is_empty())?;
+        Some(Self {
+            path: path.into(),
+            checked: None,
+            modified: None,
+            warned: 0,
+        })
+    }
+
+    fn poll(&mut self) -> Option<SnowAtmosphere> {
+        if self.checked.is_some_and(|t| t.elapsed().as_millis() < 500) {
+            return None;
+        }
+        self.checked = Some(std::time::Instant::now());
+        let result = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .and_then(|mtime| {
+                if self.modified == Some(mtime) {
+                    return Ok(None);
+                }
+                let text = std::fs::read_to_string(&self.path)?;
+                self.modified = Some(mtime);
+                Ok(Some(SnowAtmosphere::parse(&text, &mut self.warned)))
+            });
+        result.unwrap_or_else(|error| {
+            self.modified = None;
+            const IO_WARNING: u32 = 1 << 31;
+            if self.warned & IO_WARNING == 0 {
+                log::warn!(
+                    "Snow atmosphere: {}: {error}, disabling",
+                    self.path.display()
+                );
+                self.warned |= IO_WARNING;
+            }
+            Some(SnowAtmosphere::default())
+        })
+    }
+}
+
+fn shader_source() -> String {
+    super::tactical_shader::world_source(include_str!("snow_atmosphere.wgsl"))
+}
+
+// vec4 rows keep the same uniform layout on WebGL2 and native devices.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    rect: [f32; 4],
+    grade: [f32; 4],
+    shadow: [f32; 4],
+    sun: [f32; 4],
+    weather: [f32; 4],
+    flakes: [f32; 4],
+}
+
+impl Params {
+    fn new(s: SnowAtmosphere, rect: [u32; 4], clock_ms: u64) -> Self {
+        // Keep sub-pixel motion even when the clock is machine uptime. Snow
+        // repeats every 256 lattice cells, independently along each axis.
+        let seconds = clock_ms as f64 * 0.001;
+        let snow = |speed: f64, spacing: f64| {
+            (seconds * f64::from(s.snow_speed) * 0.01 * speed).rem_euclid(spacing * 256.0) as f32
+        };
+        Self {
+            rect: rect.map(|n| n as f32),
+            grade: [s.grade, s.contrast, s.saturation, s.shadow_tint].map(|n| n * 0.01),
+            shadow: [
+                s.shadow_length,
+                s.shadow_strength * 0.01,
+                s.cloud_strength * 0.01,
+                s.cloud_scale * 0.01,
+            ],
+            sun: [s.sun_strength, s.sun_x, s.sun_width, s.bloom].map(|n| n * 0.01),
+            weather: [
+                s.bloom_threshold * 0.01,
+                s.fog * 0.01,
+                s.snow * 0.01,
+                (seconds % 86400.0) as f32 * s.cloud_speed * 0.01,
+            ],
+            flakes: [
+                snow(8.0, 53.0),
+                snow(23.0, 53.0),
+                snow(17.0, 113.0),
+                snow(44.0, 113.0),
+            ],
+        }
+    }
+}
+
+/// The file is optional. With no opt-in even the shader and layouts stay uncreated.
+#[derive(Default)]
+pub struct SnowAtmospherePass {
+    settings: SnowAtmosphere,
+    #[cfg(not(target_arch = "wasm32"))]
+    file: Option<SettingsFile>,
+    resources: Option<Box<Resources>>,
+}
+
+impl SnowAtmospherePass {
+    pub fn new() -> Self {
+        let mut pass = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            file: SettingsFile::from_env(),
+            ..Self::default()
+        };
+        pass.poll_settings();
+        pass
+    }
+
+    /// Called before deciding whether another tactical composite is animated.
+    pub fn poll_settings(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(settings) = self.file.as_mut().and_then(SettingsFile::poll) {
+            self.settings = settings;
+            if !settings.enabled {
+                self.resources = None;
+            }
+        }
+        self.settings.enabled
+    }
+
+    /// Runs at the common exit of terrain draw, shift and restore. Never
+    /// modify either retained picture or the composition at this point.
+    pub fn capture_ground(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        batch: &BatchRenderer,
+        target: &wgpu::Texture,
+    ) {
+        if !self.settings.enabled {
+            return;
+        }
+        if self
+            .resources
+            .as_ref()
+            .is_none_or(|r| r.ground.format() != target.format())
+        {
+            self.resources = Some(Box::new(Resources::new(device, batch, target)));
+        }
+        let r = self.resources.as_mut().expect("created above");
+        if r.ground.size() != target.size() {
+            r.resize(device, target);
+        }
+        encoder.copy_texture_to_texture(
+            target.as_image_copy(),
+            r.ground.as_image_copy(),
+            target.size(),
+        );
+    }
+
+    /// Finish before labels, retaining all colour outside the tactical clip.
+    /// Return the number of closed passes for the renderer's submission budget.
+    pub fn finish(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        batch: &BatchRenderer,
+        view: &wgpu::TextureView,
+        rect: [u32; 4],
+        clock_ms: u64,
+    ) -> usize {
+        let Some(r) = &self.resources else { return 0 };
+        let [x, y, width, height] = rect;
+        if width == 0 || height == 0 {
+            return 0;
+        }
+        let params = Params::new(self.settings, rect, clock_ms);
+        queue.write_buffer(&r.uniform, 0, bytemuck::bytes_of(&params));
+        encoder.copy_texture_to_texture(
+            view.texture().as_image_copy(),
+            r.scene.as_image_copy(),
+            r.scene.size(),
+        );
+        for (pipeline, stage) in r.pipelines.iter().zip(&r.stages) {
+            let load = if stage.output.is_some() {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                wgpu::LoadOp::Load
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(stage.name),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: stage.output.as_ref().unwrap_or(view),
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if stage.output.is_none() {
+                pass.set_scissor_rect(x, y, width, height);
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, batch.camera_bind_group(), &[]);
+            pass.set_bind_group(1, &stage.inputs, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        PASSES.len()
+    }
+}
+
+const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const PASSES: [&str; 7] = [
+    "fs_mask",
+    "fs_march",
+    "fs_soften",
+    "fs_bright",
+    "fs_horizontal",
+    "fs_vertical",
+    "fs_finish",
+];
+
+struct Stage {
+    name: &'static str,
+    inputs: wgpu::BindGroup,
+    output: Option<wgpu::TextureView>,
+}
+
+struct Resources {
+    layout: wgpu::BindGroupLayout,
+    uniform: wgpu::Buffer,
+    pipelines: [wgpu::RenderPipeline; PASSES.len()],
+    ground: wgpu::Texture,
+    scene: wgpu::Texture,
+    stages: [Stage; PASSES.len()],
+}
+
+impl Resources {
+    fn new(device: &wgpu::Device, batch: &BatchRenderer, target: &wgpu::Texture) -> Self {
+        use super::shroud_buffer::{layout_entry, texture_entry, uniform_entry};
+        let sample = wgpu::TextureSampleType::Float { filterable: true };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Snow atmosphere"),
+            entries: &[
+                uniform_entry(0),
+                texture_entry(1, sample),
+                texture_entry(2, sample),
+                texture_entry(3, sample),
+                texture_entry(4, sample),
+                layout_entry(
+                    5,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Snow atmosphere"),
+            size: std::mem::size_of::<Params>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Snow atmosphere"),
+            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Snow atmosphere"),
+            bind_group_layouts: &[Some(batch.camera_bind_group_layout()), Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipelines = PASSES.map(|name| {
+            let format = if name == "fs_finish" {
+                target.format()
+            } else {
+                INTERMEDIATE
+            };
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(name),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let (ground, scene, stages) = Self::targets(device, target, &layout, &uniform);
+        Self {
+            layout,
+            uniform,
+            pipelines,
+            ground,
+            scene,
+            stages,
+        }
+    }
+
+    fn resize(&mut self, device: &wgpu::Device, target: &wgpu::Texture) {
+        (self.ground, self.scene, self.stages) =
+            Self::targets(device, target, &self.layout, &self.uniform);
+    }
+
+    fn targets(
+        device: &wgpu::Device,
+        target: &wgpu::Texture,
+        layout: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+    ) -> (wgpu::Texture, wgpu::Texture, [Stage; PASSES.len()]) {
+        let texture = |label, divisor| {
+            let full = divisor == 1;
+            let size = wgpu::Extent3d {
+                width: target.width().div_ceil(divisor),
+                height: target.height().div_ceil(divisor),
+                depth_or_array_layers: 1,
+            };
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if full { target.format() } else { INTERMEDIATE },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | if full {
+                        wgpu::TextureUsages::COPY_DST
+                    } else {
+                        wgpu::TextureUsages::RENDER_ATTACHMENT
+                    },
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let ground = texture("Snow ground", 1);
+        let scene = texture("Snow scene", 1);
+        let g = ground.create_view(&Default::default());
+        let s = scene.create_view(&Default::default());
+        let mask = texture("Snow mask / softened shadow", 2).create_view(&Default::default());
+        let march = texture("Snow projected shadow", 2).create_view(&Default::default());
+        let bloom = texture("Snow bloom", 4).create_view(&Default::default());
+        let blur = texture("Snow bloom horizontal", 4).create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Snow bilinear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        // Reuse the mask after marching and the bright pass after horizontal
+        // filtering. Unused slots point to a snapshot, never the attachment.
+        let stages = [
+            (&g, &s, Some(&mask)),
+            (&mask, &s, Some(&march)),
+            (&march, &s, Some(&mask)),
+            (&g, &s, Some(&bloom)),
+            (&bloom, &s, Some(&blur)),
+            (&blur, &s, Some(&bloom)),
+            (&mask, &bloom, None),
+        ];
+        let stages = std::array::from_fn(|i| {
+            let (first, second, output) = stages[i];
+            let name = PASSES[i];
+            let inputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(name),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&g),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&s),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(first),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(second),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            });
+            Stage {
+                name,
+                inputs,
+                output: output.cloned(),
+            }
+        });
+        (ground, scene, stages)
+    }
+}
+
+#[cfg(all(test, tests_render_s_z))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_are_opt_in_and_finite() {
+        let mut warned = 0;
+        let defaults = SnowAtmosphere::default();
+        assert!(!defaults.enabled);
+        let settings = SnowAtmosphere::parse(
+            "# demo\n Enabled = true\nGrade=NaN\nContrast=inf\nSnow=-12\nSunX=145\n\
+             CloudScale=0\nBloomThreshold=68.5\nFog=\nShadowLength=9999",
+            &mut warned,
+        );
+        assert!(settings.enabled);
+        assert_eq!(settings.grade, defaults.grade);
+        assert_eq!(settings.contrast, defaults.contrast);
+        assert_eq!(settings.fog, defaults.fog);
+        assert_eq!(settings.saturation, defaults.saturation);
+        assert_eq!(settings.snow, 0.0);
+        assert_eq!(settings.sun_x, 100.0);
+        assert_eq!(settings.cloud_scale, 10.0);
+        assert_eq!(settings.bloom_threshold, 68.5);
+        assert_eq!(settings.shadow_length, 128.0);
+        assert_ne!(warned, 0);
+        assert!(!SnowAtmosphere::parse("Enabled=maybe", &mut warned).enabled);
+        assert!(SnowAtmosphere::parse("Enabled=1", &mut warned).enabled);
+    }
+
+    #[test]
+    fn weather_follows_only_the_supplied_clock() {
+        let settings = SnowAtmosphere::default();
+        let at = |ms| Params::new(settings, [7, 11, 1279, 719], ms);
+        let held = at(3_000_000_000);
+        let repeated = at(3_000_000_000);
+        let next = at(3_000_000_016);
+        assert_eq!(bytemuck::bytes_of(&held), bytemuck::bytes_of(&repeated));
+        assert_ne!(held.weather[3], next.weather[3]);
+        assert_ne!(held.flakes, next.flakes);
+    }
+
+    #[test]
+    fn shader_validates_and_translates_to_webgl2() {
+        let source = shader_source();
+        let module = naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("snow atmosphere validates");
+        let options = naga::back::glsl::Options {
+            version: naga::back::glsl::Version::Embedded {
+                version: 300,
+                is_webgl: true,
+            },
+            ..Default::default()
+        };
+        assert_eq!(module.entry_points.len(), PASSES.len() + 1);
+        for name in PASSES {
+            assert!(
+                module.entry_points.iter().any(|entry| {
+                    entry.name == name && entry.stage == naga::ShaderStage::Fragment
+                }),
+                "missing fragment {name}"
+            );
+        }
+        for entry in &module.entry_points {
+            let pipeline = naga::back::glsl::PipelineOptions {
+                shader_stage: entry.stage,
+                entry_point: entry.name.clone(),
+                multiview: None,
+            };
+            let mut glsl = String::new();
+            naga::back::glsl::Writer::new(
+                &mut glsl,
+                &module,
+                &info,
+                &options,
+                &pipeline,
+                naga::proc::BoundsCheckPolicies::default(),
+            )
+            .and_then(|mut writer| writer.write().map(drop))
+            .unwrap_or_else(|error| panic!("{}: {error}", entry.name));
+        }
+    }
+}

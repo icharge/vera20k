@@ -55,6 +55,7 @@ fn draw_placement_ghost_pass(
 /// because they're computed fresh each frame and (for the merge passes) need CPU-side
 /// depth values that match the uploaded GPU buffers.
 pub(super) struct DrawPassData<'a> {
+    pub clock_ms: u64,
     pub cell_body_draws: &'a [CellBodyDraw],
     /// The ground's instances, as uploaded to the `terrain` and `smudge`
     /// streams.
@@ -701,6 +702,15 @@ pub(super) fn dispatch_draw_passes<S>(
         }
     }
 
+    // Draw, shift and restore all have the finished terrain here. Keep the
+    // demo snapshot separate from both retained pictures.
+    renderer.snow_atmosphere.capture_ground(
+        renderer.gpu.device(),
+        encoder,
+        &renderer.batch_renderer,
+        renderer.combat_light_renderer.composition_texture(),
+    );
+
     // Sample the finished terrain before drawing any remembered buildings
     // or command marks. The radar edge must stay underneath both.
     if renderer.radar_coverage.has_ground_sheet() {
@@ -1078,6 +1088,19 @@ pub(super) fn dispatch_draw_passes<S>(
     renderer
         .terrain_draw_renderer
         .draw_surface_lines(encoder, view, &[data.surface_effects]);
+    let snow_passes = renderer.snow_atmosphere.finish(
+        renderer.gpu.queue(),
+        encoder,
+        &renderer.batch_renderer,
+        view,
+        [tac_x, tac_y, tac_w, tac_h],
+        data.clock_ms,
+    );
+    if snow_passes != 0 {
+        renderer
+            .terrain_draw_renderer
+            .note_external_passes(encoder, snow_passes);
+    }
     let mut pass = begin_main_load_pass(encoder, view, &world_depth);
     pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
 

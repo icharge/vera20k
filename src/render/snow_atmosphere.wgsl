@@ -1,0 +1,305 @@
+// Copyright (c) 2026 Halvor Nikolai Rusten and VERA20K contributors.
+// SPDX-License-Identifier: GPL-3.0-only
+// Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
+
+// VERA-only snow demo. Ordinary sRGB snapshots decode on load. Only the
+// RGB565 shadow test goes back to encoded bytes. Intermediates are linear.
+// tactical_shader::world_source supplies block_world, tactical A and fog_noise.
+struct Camera {
+    screen_size: vec2f,
+    camera_pos: vec2f,
+    zoom: f32,
+    world_origin_y: f32,
+    world_height: f32,
+    pad0: f32,
+    native_z_origin_y: f32,
+    native_z_pan: f32,
+    subpixel_offset: vec2f,
+};
+@group(0) @binding(0) var<uniform> camera: Camera;
+
+struct Params {
+    rect: vec4f,    // tactical origin and extent in composition pixels
+    grade: vec4f,   // grade, contrast, saturation, shadow tint
+    shadow: vec4f,  // length, strength, cloud strength, cloud scale
+    sun: vec4f,     // strength, centre, width, bloom gain
+    weather: vec4f, // bloom threshold, fog, snow, cloud time
+    flakes: vec4f,  // two independently wrapped drift offsets
+};
+@group(1) @binding(0) var<uniform> settings: Params;
+@group(1) @binding(1) var ground: texture_2d<f32>;
+@group(1) @binding(2) var scene: texture_2d<f32>;
+@group(1) @binding(3) var first: texture_2d<f32>;
+@group(1) @binding(4) var second: texture_2d<f32>;
+@group(1) @binding(5) var linear_filter: sampler;
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn inside(p: vec2f) -> bool {
+    return all(p >= settings.rect.xy) && all(p < settings.rect.xy + settings.rect.zw);
+}
+
+fn peak(c: vec3f) -> f32 {
+    return max(c.r, max(c.g, c.b));
+}
+
+fn chroma(c: vec3f) -> f32 {
+    return peak(c) - min(c.r, min(c.g, c.b));
+}
+
+fn luma(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+// Test raw A before the optional fog lift (stock SHROUD frame 15 is A=2).
+// The ground check also protects black where an alpha shape has raised A.
+// Never filter visibility across an edge or use a source outside the clip.
+fn shroud_visibility(p: vec2f) -> f32 {
+    if tactical_a_source.scale == 0.0 { return 1.0; }
+    let a_pixel = tactical_a_pixel(p);
+    if any(a_pixel < vec2i(0)) || any(a_pixel >= vec2i(textureDimensions(tactical_a))) {
+        return 0.0;
+    }
+    let a = round(textureLoad(tactical_a, a_pixel, 0).r * 255.0);
+    return smoothstep(2.0, 112.0, a);
+}
+
+fn visibility(p: vec2f, base: vec3f) -> f32 {
+    if peak(base) == 0.0 { return 0.0; }
+    return shroud_visibility(p);
+}
+
+// 0 = ground, 1 = object, 2 = a native destination shadow. Fit one scale
+// to all channels, with one RGB565 step of tolerance including truncation.
+fn classify(base: vec3f, shown: vec3f) -> u32 {
+    if all(base == shown) { return 0u; }
+    let g = srgb_encode(base) * 255.0;
+    let s = srgb_encode(shown) * 255.0;
+    let ratio = dot(g, s) / max(dot(g, g), 1.0);
+    if ratio >= 0.4 && ratio <= 0.65 && all(abs(s - ratio * g) <= vec3f(9.0, 5.0, 9.0)) {
+        return 2u;
+    }
+    return 1u;
+}
+
+// RGB holds area coverage. Preserve the four exact classifications in A
+// through both half-size passes: no blurred glare over a one-pixel infantry edge.
+@fragment
+fn fs_mask(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let origin = vec2i(pos.xy) * 2;
+    var coverage = vec3f(0.0);
+    var bits = 0u;
+    for (var i = 0u; i < 4u; i++) {
+        let pixel = origin + vec2i(i32(i & 1u), i32(i >> 1u));
+        let p = vec2f(pixel) + 0.5;
+        if !inside(p) { continue; }
+        let base = textureLoad(ground, pixel, 0).rgb;
+        let vis = visibility(p, base);
+        if vis == 0.0 { continue; }
+        let kind = classify(base, textureLoad(scene, pixel, 0).rgb);
+        bits |= kind << (i * 2u);
+        coverage += vec3f(select(0.0, vis, kind == 1u), select(0.0, vis, kind == 2u), vis);
+    }
+    return vec4f(coverage * 0.25, f32(bits) / 255.0);
+}
+
+// No sprite foot or height is known here. Search toward the light at
+// fixed distances, without temporal jitter or a simulation random draw.
+@fragment
+fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let here = textureLoad(first, vec2i(pos.xy), 0);
+    var projected = 0.0;
+    if here.b > here.r && settings.shadow.x > 0.0 && settings.shadow.y > 0.0 {
+        let size = vec2f(textureDimensions(first)) * 2.0;
+        let span = vec2f(0.845, 1.99) * (settings.shadow.x * camera.zoom);
+        for (var i = 0; i < 16; i++) {
+            let t = f32(i) / 15.0;
+            let q = pos.xy * 2.0 - span * t;
+            if !inside(q) { break; }
+            let source = textureSampleLevel(first, linear_filter, q / size, 0.0);
+            if source.b == 0.0 { break; }
+            projected = max(projected, source.r * (1.0 - smoothstep(0.0, 1.0, t)));
+        }
+    }
+    return vec4f(projected, here.gba);
+}
+
+@fragment
+fn fs_soften(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let here = textureLoad(first, vec2i(pos.xy), 0);
+    let inv = 1.0 / vec2f(textureDimensions(first));
+    var shade = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let weight = f32((2 - abs(x)) * (2 - abs(y))) / 16.0;
+            let q = pos.xy + vec2f(f32(x), f32(y)) * (1.7 * camera.zoom);
+            shade += textureSampleLevel(first, linear_filter, q * inv, 0.0).r * weight;
+        }
+    }
+    return vec4f(shade, here.gba);
+}
+
+// Threshold before downsampling so a one-pixel laser survives. Include a
+// fraction of the strongest texel as well as the 4x4 energy average.
+@fragment
+fn fs_bright(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let origin = vec2i(pos.xy) * 4;
+    var sum = vec3f(0.0);
+    var hottest = vec3f(0.0);
+    for (var i = 0; i < 16; i++) {
+        let pixel = origin + vec2i(i % 4, i / 4);
+        let p = vec2f(pixel) + 0.5;
+        if !inside(p) { continue; }
+        let base = textureLoad(ground, pixel, 0).rgb;
+        let c = textureLoad(scene, pixel, 0).rgb;
+        let intensity = smoothstep(settings.weather.x - 0.1, settings.weather.x + 0.1, peak(c));
+        let colour = smoothstep(0.16, 0.42, chroma(c));
+        let extra = smoothstep(0.08, 0.32, luma(c) - luma(base));
+        let energy = intensity * max(colour, extra);
+        if energy > 0.0 {
+            let light = c * (energy * visibility(p, base));
+            sum += light;
+            hottest = max(hottest, light);
+        }
+    }
+    return vec4f(mix(sum / 16.0, hottest, 0.35), 1.0);
+}
+
+// Gaussian sigma three quarter-resolution pixels at native zoom. Pair
+// neighbouring taps using the linear sampler.
+fn blur(pos: vec2f, axis: vec2f) -> vec4f {
+    let inv = 1.0 / vec2f(textureDimensions(first));
+    let uv = pos * inv;
+    let step_uv = axis * camera.zoom * inv;
+    var c = textureSampleLevel(first, linear_filter, uv, 0.0).rgb * 0.13357;
+    for (var i = 0; i < 4; i++) {
+        let offset = array<f32, 4>(1.4584, 3.404, 5.352, 7.303);
+        let weight = array<f32, 4>(0.2333, 0.1359, 0.0514, 0.0126);
+        let d = step_uv * offset[i];
+        c += (textureSampleLevel(first, linear_filter, uv - d, 0.0).rgb
+            + textureSampleLevel(first, linear_filter, uv + d, 0.0).rgb) * weight[i];
+    }
+    return vec4f(c, 1.0);
+}
+
+@fragment
+fn fs_horizontal(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return blur(pos.xy, vec2f(1.0, 0.0));
+}
+
+@fragment
+fn fs_vertical(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return blur(pos.xy, vec2f(0.0, 1.0));
+}
+
+// A seeded point in each cell. Keep the centre away from its boundaries
+// so a soft flake never needs samples from the neighbouring eight cells.
+fn flake(p: vec2f, spacing: f32, radius: f32) -> f32 {
+    let cell = p / spacing;
+    let ij = bitcast<vec2u>(vec2i(floor(cell))) & vec2u(255u);
+    var seed = ij.x * 1597334677u + ij.y * 3812015801u;
+    seed = (seed ^ (seed >> 16u)) * 2246822519u;
+    seed = (seed ^ (seed >> 13u)) * 3266489917u;
+    let centre = 0.12 + 0.76 * vec2f(vec2u(seed, seed >> 10u) & vec2u(1023u)) / 1023.0;
+    let d = (fract(cell) - centre) * spacing;
+    let size = radius * (0.6 + f32(seed >> 20u) / 4096.0);
+    let width = max(size, 0.65 / camera.zoom);
+    let distance_sq = dot(d, d * vec2f(1.0, 0.63));
+    return exp(-distance_sq / (width * width)) * (size / width);
+}
+
+fn clouds(world: vec2f) -> f32 {
+    let t = settings.weather.w;
+    let scale = settings.shadow.w;
+    let broad = fog_noise((world - vec2f(9.0, 2.0) * t) / (700.0 * scale));
+    let fine = fog_noise((world - vec2f(4.0, 1.5) * t) / (260.0 * scale) + vec2f(31.0));
+    return smoothstep(0.35, 0.75, 0.5 + 0.34 * broad + 0.16 * fine);
+}
+
+fn glare(world: vec2f, u: f32, base: vec3f) -> vec3f {
+    let snow = smoothstep(0.35, 0.8, luma(base)) * (1.0 - smoothstep(0.07, 0.26, chroma(base)));
+    let dx = (u - settings.sun.y) / settings.sun.z;
+    if snow == 0.0 || abs(dx) > 4.0 { return vec3f(0.0); }
+    // The sun stays at one screen azimuth. Broad patches and short ripples
+    // on the reflecting surface move with the map, even at fractional zoom.
+    let patches = fog_noise(world / vec2f(64.0, 40.0));
+    let ripple = fog_noise(vec2f(world.x + world.y, world.y - 0.3 * world.x) / vec2f(19.0, 3.0));
+    let reflection = clamp(0.74 + 0.38 * patches + 0.33 * ripple, 0.1, 1.25);
+    return vec3f(1.0, 0.982, 0.891) * (settings.sun.x * snow * exp(-0.5 * dx * dx) * reflection);
+}
+
+fn cold_grade(c: vec3f) -> vec3f {
+    let y = luma(c);
+    let accent = smoothstep(0.22, 0.72, chroma(c) / max(peak(c), 0.12));
+    let tint = mix(vec3f(0.55, 0.70, 0.94), vec3f(0.83, 0.91, 1.03), smoothstep(0.05, 0.8, y));
+    let muted = mix(vec3f(y), c, settings.grade.z);
+    // A power curve around middle grey preserves black and dark sprite detail.
+    let contrast = pow(max(y, 0.001) / 0.18, settings.grade.y - 1.0);
+    let graded = max(muted, vec3f(0.0)) * tint * contrast;
+    return mix(c, graded, settings.grade.x * (1.0 - 0.88 * accent));
+}
+
+fn corner_fog(uv: vec2f, p: vec2f) -> f32 {
+    let edge = abs(uv * 2.0 - 1.0);
+    let envelope = smoothstep(0.62, 1.36, length(edge));
+    if envelope == 0.0 { return 0.0; }
+    let drift = p - settings.weather.w * vec2f(12.0, 3.5);
+    let bank = fog_noise(drift / vec2f(230.0, 165.0));
+    let curl = fog_noise(drift / 68.0 + vec2f(bank * 0.8));
+    return envelope * smoothstep(-0.65, 0.48, bank + 0.42 * curl) * settings.weather.y;
+}
+
+@fragment
+fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let pixel = vec2i(pos.xy);
+    let base = textureLoad(ground, pixel, 0).rgb;
+    let original = textureLoad(scene, pixel, 0);
+    let vis = shroud_visibility(pos.xy);
+    if vis == 0.0 { return vec4f(0.0, 0.0, 0.0, original.a); }
+    // A visible unit can cross a genuinely black texel of ground art. Keep
+    // that pixel untouched in full visibility, never add weather to black.
+    if peak(base) == 0.0 {
+        if vis == 1.0 { return original; }
+        return vec4f(0.0, 0.0, 0.0, original.a);
+    }
+    let world = block_world(pos.xy) + camera.camera_pos;
+    let uv = (pos.xy - settings.rect.xy) / settings.rect.zw;
+    let packed = u32(round(textureLoad(first, pixel / 2, 0).a * 255.0));
+    let lane = u32(pixel.x % 2 + 2 * (pixel.y % 2));
+    let kind = (packed >> (lane * 2u)) & 3u;
+    let object = kind == 1u;
+    let native = select(0.0, 1.0, kind == 2u);
+    let at_half = pos.xy / (2.0 * vec2f(textureDimensions(first)));
+    let projected = textureSampleLevel(first, linear_filter, at_half, 0.0).r;
+    let shadow = select(max(native, projected), 0.0, object);
+    let tint = settings.grade.w;
+    // The scene already contains the native darkening. Charge only the
+    // excess of max(native, projected), never a second destination multiply.
+    let absorption = mix(vec3f(1.0), vec3f(1.0, 0.74, 0.42), tint);
+    var c = original.rgb * (1.0 - absorption * ((shadow - native) * settings.shadow.y));
+    c *= mix(vec3f(1.0), vec3f(0.84, 0.96, 1.12), native * tint);
+    let cloud = clouds(world) * settings.shadow.z;
+    c *= 1.0 - cloud * select(1.0, 0.6, object);
+    c = cold_grade(c);
+    if !object {
+        let direct = (1.0 - shadow) * max(1.0 - 4.0 * cloud, 0.0);
+        c += glare(world, uv.x, base) * direct;
+    }
+    let at_quarter = pos.xy / (4.0 * vec2f(textureDimensions(second)));
+    c += textureSampleLevel(second, linear_filter, at_quarter, 0.0).rgb * settings.sun.w;
+    let air = (pos.xy - settings.rect.xy) / camera.zoom;
+    let veil = corner_fog(uv, air) * select(1.0, 0.28, object);
+    c = mix(c, vec3f(0.48, 0.62, 0.78), veil);
+    let far = flake(air - settings.flakes.xy, 53.0, 0.86);
+    let near = flake(air - settings.flakes.zw, 113.0, 1.85);
+    let flakes = (0.38 * far + 0.51 * near) * settings.weather.z * select(1.0, 0.24, object);
+    c = mix(c, vec3f(0.9, 0.96, 1.0), min(flakes, 0.72));
+    // Compress overbright glints without a hard white plateau.
+    let excess = max(c - 0.82, vec3f(0.0));
+    c = min(c, vec3f(0.82)) + excess / (1.0 + excess / 0.18);
+    return vec4f(mix(original.rgb, c, vis), original.a);
+}

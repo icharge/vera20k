@@ -46,6 +46,7 @@ pub struct RendererState {
     /// new or growing, for a player's log of a GPU that cannot keep up.
     pub pass_log: FramePassLog,
     pub combat_light_renderer: crate::render::combat_light::CombatLightRenderer,
+    pub snow_atmosphere: crate::render::snow_atmosphere::SnowAtmospherePass,
     /// VERA's radar coverage sheet and contacts.
     pub radar_coverage: crate::render::radar_coverage::RadarCoverageRenderer,
     /// Process GPU resources for the native final client-pixel shake copy.
@@ -462,6 +463,7 @@ impl RendererState {
             performance_overlay,
             loadout_overlay_reach: OverlayReach::default(),
             combat_light_renderer,
+            snow_atmosphere: crate::render::snow_atmosphere::SnowAtmospherePass::new(),
             screen_presentation: crate::render::screen_presentation::ScreenPresentationPass::new(),
             terrain_draw_renderer,
             smooth_lightmap,

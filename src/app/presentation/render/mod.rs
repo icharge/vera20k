@@ -1018,7 +1018,8 @@ pub fn render_game<S>(
         || !radials.draws.is_empty();
     // Empty unless the sim emitted Ares bounty text, so this runs in every game.
     let animated = animated || !flying_credits.is_empty();
-    tactical_composite.record_contents(animated);
+    let snow_enabled = state.renderer.snow_atmosphere.poll_settings();
+    tactical_composite.record_contents(animated || snow_enabled);
     let bolt_lines = electric_bolts.shown(viewport.camera);
     // Uploads consume these resolved commands and cannot take further random draws.
     let tactical_draws = crate::app::presentation::airstrike_lines::composite(
@@ -1150,6 +1151,7 @@ pub fn render_game<S>(
         encoder,
         &composition_view,
         &draw_passes::DrawPassData {
+            clock_ms,
             cell_body_draws: &world.cell_body_draws,
             terrain: &world.terrain.normal,
             smudge: &world.smudge,
