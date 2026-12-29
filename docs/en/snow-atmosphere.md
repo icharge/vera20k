@@ -19,7 +19,7 @@ Finite values are clamped. Browser builds skip file loading and start disabled.
 | Contrast | 118 | 50–150 | Contrast around middle grey, 100 unchanged |
 | Saturation | 80 | 0–150 | Colour intensity, 100 unchanged |
 | ShadowTint | 100 | 0–100 | Blue tint on the shadows |
-| ShadowLength | 75 | 0–128 | How far a shadow is drawn out past the sprite shadow, in world pixels. 0 leaves only the sprite shape and contact shade |
+| ShadowLength | 75 | 0–128 | How far a shadow is drawn out past the sprite shadow, in world pixels. Cliff shadows grow with it. 0 leaves only the contact shade |
 | ShadowStrength | 80 | 0–80 | Shadow darkness |
 | CloudStrength | 48 | 0–65 | Maximum cloud dimming on ground |
 | CloudScale | 75 | 10–500 | Cloud size relative to 100 |
@@ -27,7 +27,7 @@ Finite values are clamped. Browser builds skip file loading and start disabled.
 | SunStrength | 75 | 0–200 | Reflected light intensity |
 | SunX | 19 | 0–100 | Streak centre as a percentage from the battlefield's left edge |
 | SunWidth | 7 | 0.5–50 | Gaussian width as a percentage of battlefield width |
-| Bloom | 70 | 0–150 | Glow gain |
+| Bloom | 50 | 0–150 | Glow gain |
 | BloomThreshold | 60 | 0–100 | Peak linear channel threshold with a soft transition |
 | Fog | 40 | 0–80 | Maximum corner mist opacity |
 | Snow | 100 | 0–200 | Flake intensity relative to 100 |
@@ -44,9 +44,11 @@ shadow of the same shape is drawn out along the sprite shadows' own direction,
 right and slightly up. The sun streak follows the same direction.
 
 Trees and building bodies never glow. Whatever is drawn after them can, such as
-fire, beams, explosions and bright house-coloured flags.
+fire, beams, explosions and yellow house-coloured flags.
 
-There is no height information. Cliffs cast no shadow, shadows that fall on
+Cliffs shade the ground behind them from the map's cell levels, and lightly what
+stands there. A step of one level is a ramp and casts nothing. Bridge decks count
+at their own height. Objects have no height information: shadows that fall on
 another building stay as the game draws them, and remembered buildings and cell
 overlays can already be in the ground picture. Bright neutral ground stands in
 for snow and ice.

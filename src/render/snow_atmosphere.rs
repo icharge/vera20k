@@ -50,7 +50,7 @@ impl Default for SnowAtmosphere {
             sun_strength: 75.0,
             sun_x: 19.0,
             sun_width: 7.0,
-            bloom: 70.0,
+            bloom: 50.0,
             bloom_threshold: 60.0,
             fog: 40.0,
             snow: 100.0,
@@ -245,6 +245,11 @@ pub struct SnowAtmospherePass {
     settings: SnowAtmosphere,
     /// The scenario's light outside storms and flashes, `None` before a match.
     map_light: Option<[f32; 3]>,
+    /// The level of every cell's ground and of its bridge deck, or its ground
+    /// again without one, row by row, with the map's width.
+    levels: (u32, Vec<[u8; 2]>),
+    /// Frames until the levels are read again.
+    levels_due: u32,
     #[cfg(not(target_arch = "wasm32"))]
     file: Option<SettingsFile>,
     resources: Option<Box<Resources>>,
@@ -281,11 +286,46 @@ impl SnowAtmospherePass {
         }
     }
 
+    /// Read the ground levels cliffs cast their shadows from. They hardly ever
+    /// change, so look once in half a second, which also catches a new match.
+    pub fn sync_levels(
+        &mut self,
+        terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    ) {
+        if !self.settings.enabled {
+            return;
+        }
+        if self.levels_due > 0 {
+            self.levels_due -= 1;
+            return;
+        }
+        let Some(terrain) = terrain else { return };
+        self.levels_due = 30;
+        let width = usize::from(terrain.width());
+        let mut levels = vec![[0; 2]; width * usize::from(terrain.height())];
+        for cell in terrain.iter() {
+            let (x, y) = (usize::from(cell.rx), usize::from(cell.ry));
+            if x < width
+                && let Some(slot) = levels.get_mut(y * width + x)
+            {
+                let deck = cell.bridge_deck_level_if_any().unwrap_or(cell.level);
+                *slot = [cell.level, deck.max(cell.level)].map(|level| level.min(MAX_LEVEL));
+            }
+        }
+        let levels = (width as u32, levels);
+        if self.levels != levels {
+            self.levels = levels;
+            // The next ground capture uploads them with everything else.
+            self.resources = None;
+        }
+    }
+
     /// Runs at the common exit of terrain draw, shift and restore. Never
     /// modify either retained picture or the composition at this point.
     pub fn capture_ground(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         batch: &BatchRenderer,
         target: &wgpu::Texture,
@@ -298,7 +338,13 @@ impl SnowAtmospherePass {
             .as_ref()
             .is_none_or(|r| r.ground.format() != target.format())
         {
-            self.resources = Some(Box::new(Resources::new(device, batch, target)));
+            self.resources = Some(Box::new(Resources::new(
+                device,
+                queue,
+                batch,
+                target,
+                &self.levels,
+            )));
         }
         let r = self.resources.as_mut().expect("created above");
         if r.ground.size() != target.size() {
@@ -385,6 +431,8 @@ impl SnowAtmospherePass {
     }
 }
 
+/// The highest ground level (0 to 14) with a bridge deck four levels above.
+const MAX_LEVEL: u8 = 18;
 const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const PASSES: [&str; 7] = [
     "fs_mask",
@@ -405,6 +453,7 @@ struct Stage {
 struct Resources {
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
+    levels: wgpu::TextureView,
     pipelines: [wgpu::RenderPipeline; PASSES.len()],
     ground: wgpu::Texture,
     structures: wgpu::Texture,
@@ -413,7 +462,13 @@ struct Resources {
 }
 
 impl Resources {
-    fn new(device: &wgpu::Device, batch: &BatchRenderer, target: &wgpu::Texture) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        batch: &BatchRenderer,
+        target: &wgpu::Texture,
+        (width, levels): &(u32, Vec<[u8; 2]>),
+    ) -> Self {
         use super::shroud_buffer::{layout_entry, texture_entry, uniform_entry};
         let sample = wgpu::TextureSampleType::Float { filterable: true };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -428,6 +483,7 @@ impl Resources {
                     5,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                texture_entry(6, sample),
             ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -436,6 +492,35 @@ impl Resources {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // One flat cell stands in until the first map is read.
+        let flat = levels.is_empty();
+        let size = wgpu::Extent3d {
+            width: if flat { 1 } else { *width },
+            height: if flat { 1 } else { levels.len() as u32 / width },
+            depth_or_array_layers: 1,
+        };
+        let levels = wgpu::util::DeviceExt::create_texture_with_data(
+            device,
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("Snow ground levels"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            if flat {
+                &[0, 0]
+            } else {
+                bytemuck::cast_slice(levels)
+            },
+        )
+        .create_view(&Default::default());
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Snow atmosphere"),
             source: wgpu::ShaderSource::Wgsl(shader_source().into()),
@@ -478,10 +563,11 @@ impl Resources {
             })
         });
         let ([ground, structures, scene], stages) =
-            Self::targets(device, target, &layout, &uniform);
+            Self::targets(device, target, &layout, &uniform, &levels);
         Self {
             layout,
             uniform,
+            levels,
             pipelines,
             ground,
             structures,
@@ -492,7 +578,7 @@ impl Resources {
 
     fn resize(&mut self, device: &wgpu::Device, target: &wgpu::Texture) {
         ([self.ground, self.structures, self.scene], self.stages) =
-            Self::targets(device, target, &self.layout, &self.uniform);
+            Self::targets(device, target, &self.layout, &self.uniform, &self.levels);
     }
 
     fn targets(
@@ -500,6 +586,7 @@ impl Resources {
         target: &wgpu::Texture,
         layout: &wgpu::BindGroupLayout,
         uniform: &wgpu::Buffer,
+        levels: &wgpu::TextureView,
     ) -> ([wgpu::Texture; 3], [Stage; PASSES.len()]) {
         let texture = |label, divisor| {
             let full = divisor == 1;
@@ -582,6 +669,10 @@ impl Resources {
                     wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(levels),
                     },
                 ],
             });

@@ -706,6 +706,7 @@ pub(super) fn dispatch_draw_passes<S>(
     // demo snapshot separate from both retained pictures.
     renderer.snow_atmosphere.capture_ground(
         renderer.gpu.device(),
+        renderer.gpu.queue(),
         encoder,
         &renderer.batch_renderer,
         renderer.combat_light_renderer.composition_texture(),

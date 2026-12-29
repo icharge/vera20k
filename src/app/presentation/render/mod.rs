@@ -470,6 +470,13 @@ pub fn render_game<S>(
             lighting.smooth_override_active(),
         );
     }
+    state.renderer.snow_atmosphere.sync_levels(
+        state
+            .match_state
+            .sim_runtime
+            .presentation()
+            .and_then(|runtime| runtime.simulation.resolved_terrain()),
+    );
     let mut world = build_instances::build_world_instances(
         state.platform,
         state.config,

@@ -33,6 +33,7 @@ struct Params {
 @group(1) @binding(3) var first: texture_2d<f32>;
 @group(1) @binding(4) var second: texture_2d<f32>;
 @group(1) @binding(5) var linear_filter: sampler;
+@group(1) @binding(6) var levels: texture_2d<f32>; // ground and bridge deck level of each map cell
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -139,6 +140,53 @@ fn fs_mask(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     return vec4f(coverage * 0.25, f32(bits) / 255.0);
 }
 
+// The map cell under `flat_at`, a world pixel on the level 0 plane, whole in a
+// cell's middle: `iso_to_screen` puts that at ((x - y) * 30, (x + y) * 15 + 30).
+fn cell_at(flat_at: vec2f) -> vec2f {
+    let across = flat_at.x / 30.0;
+    let down = (flat_at.y - 30.0) / 15.0;
+    return vec2f(down + across, down - across) * 0.5;
+}
+
+// The level of the drawn surface there, a bridge deck where one is.
+fn surface_level(flat_at: vec2f) -> f32 {
+    let cell = vec2i(floor(cell_at(flat_at) + 0.5));
+    if any(cell < vec2i(0)) || any(cell >= vec2i(textureDimensions(levels))) { return 0.0; }
+    return round(textureLoad(levels, cell, 0).g * 255.0);
+}
+
+// The ground's level blended between cells, so a cliff's zigzag of whole cells
+// casts one even edge. Bridges have a sprite shadow of their own.
+fn ground_level(flat_at: vec2f) -> f32 {
+    let uv = (cell_at(flat_at) + 0.5) / vec2f(textureDimensions(levels));
+    return textureSampleLevel(levels, linear_filter, uv, 0.0).r * 255.0;
+}
+
+// How much higher ground hides the sun from the ground drawn at `world`. Each
+// level lifts the picture 15 pixels, and the sun sinks one level in 14 pixels
+// of shadow like the game's own shadows, or in more for a longer `length`.
+fn cliff_shadow(world: vec2f, length: f32) -> f32 {
+    // The drawn surface is the highest one that reaches this pixel.
+    var height = 18.0;
+    var top = 0.0;
+    for (; height > 0.0; height -= 1.0) {
+        top = surface_level(world + vec2f(0.0, height * 15.0));
+        if top >= height { break; }
+    }
+    // On a rock face the art has its own light and dark sides.
+    let face = height > 0.0 && top > height + 0.5;
+    let foot = world + vec2f(0.0, height * 15.0);
+    let sink = 1.0 / (14.0 + 0.3 * length);
+    var hidden = 0.0;
+    for (var i = 2; i <= 29; i++) {
+        let far = f32(i) * 7.0;
+        let excess = ground_level(foot - SHADOW_WAY * far) - height - far * sink;
+        // One level is a walkable ramp. Only a real step casts a shadow.
+        hidden = max(hidden, smoothstep(0.7, 2.0, excess));
+    }
+    return hidden * select(1.0, 0.0, face);
+}
+
 // No sprite foot or height is known here, so never guess a shadow from a
 // sprite's outline. Draw out the native shadows along their own direction as
 // a lower sun would: search toward the light at fixed distances, without
@@ -160,7 +208,13 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         }
     }
     // The sprite shadow is used up here: hand the object coverage on instead.
-    return vec4f(projected, here.r, here.ba);
+    // Visibility has done its work too: its channel carries the cliffs' shade.
+    var cliff = 0.0;
+    if here.b > 0.0 && settings.shadow.x > 0.0 && settings.shadow.y > 0.0 {
+        let world = block_world(pos.xy * 2.0) + camera.camera_pos;
+        cliff = cliff_shadow(world, settings.shadow.x);
+    }
+    return vec4f(projected, here.r, cliff, here.a);
 }
 
 // The far end of a shadow is weaker and more blurred than its start. Ground
@@ -172,16 +226,18 @@ fn fs_soften(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let reach = mix(3.2, 1.1, smoothstep(0.3, 1.0, here.r)) * camera.zoom;
     var shade = 0.0;
     var contact = 0.0;
+    var cliff = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let weight = f32((2 - abs(x)) * (2 - abs(y))) / 16.0;
             let at = vec2f(f32(x), f32(y));
             shade += textureSampleLevel(first, linear_filter, (pos.xy + at * reach) * inv, 0.0).r * weight;
+            cliff += textureSampleLevel(first, linear_filter, (pos.xy + at * (3.5 * camera.zoom)) * inv, 0.0).b * weight;
             let above = pos.xy + (at * 1.6 - vec2f(0.0, 2.2)) * camera.zoom;
             contact += textureSampleLevel(first, linear_filter, above * inv, 0.0).g * weight;
         }
     }
-    return vec4f(1.0 - (1.0 - shade) * (1.0 - 0.8 * contact), here.gba);
+    return vec4f(1.0 - (1.0 - shade) * (1.0 - 0.8 * contact), here.g, cliff, here.a);
 }
 
 // Threshold before downsampling so a one-pixel laser survives. Include a
@@ -204,7 +260,10 @@ fn fs_bright(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let intensity = smoothstep(settings.weather.x - 0.1, settings.weather.x + 0.1, peak(c));
         let colour = smoothstep(0.16, 0.42, chroma(c));
         let extra = smoothstep(0.7, 0.9, luma(c)) * smoothstep(0.08, 0.32, luma(c) - luma(base));
-        let energy = intensity * max(colour, extra);
+        // Fire and beams are bright to the eye. Red and blue house colours are
+        // as strong in one channel, yet dark, and must not light up a tank.
+        let hot = smoothstep(0.28, 0.6, luma(c));
+        let energy = intensity * hot * max(colour, extra);
         if energy > 0.0 {
             let light = c * (energy * visibility(p, base));
             sum += light;
@@ -328,8 +387,9 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // ground, and one softened shadow of the same shape and angle is laid on.
     let sprite_shadow = kind == 2u;
     let at_half = pos.xy / (2.0 * vec2f(textureDimensions(first)));
-    let projected = textureSampleLevel(first, linear_filter, at_half, 0.0).r;
-    let shadow = select(projected, 0.0, object);
+    let shade = textureSampleLevel(first, linear_filter, at_half, 0.0);
+    // A cliff shades what stands behind it as well, only less.
+    let shadow = select(max(shade.r, shade.b), 0.55 * shade.b, object);
     let tint = settings.grade.w;
     let absorption = mix(vec3f(1.0), vec3f(1.0, 0.74, 0.42), tint);
     var c = balanced(select(original.rgb, base, sprite_shadow), object) * settings.light.w;
