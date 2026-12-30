@@ -440,17 +440,21 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         c *= 1.0 - settings.cloud_absorption.rgb * (cloud * select(1.0, 0.45, object));
     }
     c = cold_grade(c);
-    if settings.sun.x > 0.0 && !object {
+    let glints = settings.sun_colour.w > 0.0;
+    if settings.sun.x > 0.0 && !(object && glints) {
         let direct = (1.0 - shadow) * (1.0 - 0.85 * cover * smoothstep(0.0, 0.3, settings.shadow.z));
         // The streak stands square to the light, like the shadows' own edge.
         let lean = SHADOW_WAY.y / SHADOW_WAY.x * (uv.y - 0.5) * settings.rect.w / settings.rect.z;
-        if settings.sun_colour.w > 0.0 {
-            let world = block_world(pos.xy) + camera.camera_pos;
+        let world = block_world(pos.xy) + camera.camera_pos;
+        if glints {
             c += glare(world, uv.x + lean, base) * direct;
         } else {
-            // Broad sunlight leaves black alone and tapers off on pale ground.
+            // Earth and grass do not glint: the same streak lights up their own
+            // colour, leaves black alone and tapers off on pale ground.
             let dx = (uv.x + lean - settings.sun.y) / settings.sun.z;
-            let gain = settings.sun.x * exp(-0.5 * dx * dx) * direct;
+            let patches = fog_noise(world / vec2f(150.0, 95.0));
+            let gain = settings.sun.x * exp(-0.5 * dx * dx) * direct
+                * clamp(0.9 + 0.35 * patches, 0.4, 1.2) * select(1.0, 0.6, object);
             c += c * settings.sun_colour.rgb * (gain * (1.0 - min(peak(c), 1.0)));
         }
     }

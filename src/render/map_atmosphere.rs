@@ -57,6 +57,9 @@ pub struct MapAtmosphere {
     /// How much of the map's own light is taken out before grading.
     pub balance: f32,
     pub exposure: f32,
+    /// The map light that counts as full day, `0` for any. Darker maps are dimmed
+    /// less and get less sun: a night map stays as dark as it is.
+    full_day: f32,
     // Linear colours and the fraction of the grade spared on warm accents.
     dark_tint: [f32; 3],
     lit_tint: [f32; 3],
@@ -97,6 +100,7 @@ impl Default for MapAtmosphere {
             snow_speed: 100.0,
             balance: 100.0,
             exposure: 40.0,
+            full_day: 0.0,
             dark_tint: [0.60, 0.80, 1.12],
             lit_tint: [0.88, 1.0, 1.17],
             warm_accent: 0.9,
@@ -123,23 +127,24 @@ impl MapAtmosphere {
         // Keep the map's dusk, night and local lights outside the snow theater.
         let temperate = Self {
             balance: 0.0,
-            exposure: 92.0,
-            contrast: 108.0,
+            exposure: 50.0,
+            full_day: 1.0,
+            contrast: 112.0,
             saturation: 91.0,
-            dark_tint: [0.98, 0.985, 1.02],
-            lit_tint: [1.045, 0.99, 0.91],
+            dark_tint: [0.72, 0.91, 1.18],
+            lit_tint: [0.97, 0.99, 1.0],
             warm_accent: 0.4,
             shadow_length: 80.0,
-            shadow_strength: 82.0,
+            shadow_strength: 88.0,
             shadow_absorption: [1.0, 0.92, 0.80],
-            cloud_strength: 42.0,
-            cloud_scale: 95.0,
+            cloud_strength: 55.0,
+            cloud_scale: 80.0,
             cloud_speed: 75.0,
             cloud_absorption: [1.1, 1.0, 0.82],
-            sun_strength: 45.0,
-            sun_x: 28.0,
-            sun_width: 26.0,
-            sun_colour: [1.0, 0.71, 0.33],
+            sun_strength: 200.0,
+            sun_x: 30.0,
+            sun_width: 13.0,
+            sun_colour: [1.0, 0.8, 0.45],
             snow_glint: false,
             // By day only paint would glow: yellow buses, white cars.
             bloom: 0.0,
@@ -153,48 +158,51 @@ impl MapAtmosphere {
             Theater::Snow => Self::default(),
             Theater::Temperate => temperate,
             Theater::Urban => Self {
-                exposure: 94.0,
-                contrast: 106.0,
+                exposure: 52.0,
+                contrast: 110.0,
                 saturation: 98.0,
-                dark_tint: [0.99, 1.0, 1.0],
-                lit_tint: [1.018, 1.0, 0.975],
+                dark_tint: [0.76, 0.91, 1.14],
+                lit_tint: [0.93, 0.98, 1.04],
                 warm_accent: 0.9,
                 shadow_length: 65.0,
-                shadow_strength: 78.0,
+                shadow_strength: 86.0,
                 shadow_absorption: [1.0, 0.98, 0.95],
-                cloud_strength: 36.0,
+                cloud_strength: 52.0,
                 cloud_absorption: [1.03, 1.0, 0.96],
-                sun_strength: 30.0,
-                sun_colour: [1.0, 0.85, 0.65],
+                sun_strength: 200.0,
+                sun_colour: [1.0, 0.87, 0.64],
                 fog: 12.0,
                 fog_colour: [0.6, 0.59, 0.56],
-                cloud_scale: 110.0,
+                cloud_scale: 85.0,
                 ..temperate
             },
             Theater::Desert => Self {
                 saturation: 98.0,
-                dark_tint: [1.015, 0.975, 0.98],
-                lit_tint: [1.055, 1.0, 0.88],
+                dark_tint: [0.80, 0.91, 1.10],
+                lit_tint: [0.99, 0.98, 0.97],
                 warm_accent: 0.65,
                 shadow_length: 95.0,
-                shadow_strength: 85.0,
+                shadow_strength: 88.0,
                 shadow_absorption: [0.94, 1.0, 0.88],
-                cloud_strength: 30.0,
+                cloud_strength: 50.0,
                 cloud_edge: 0.5,
                 cloud_absorption: [0.98, 1.0, 0.95],
-                sun_strength: 48.0,
-                sun_width: 30.0,
-                sun_colour: [1.0, 0.66, 0.23],
+                sun_strength: 200.0,
+                sun_width: 14.0,
+                sun_colour: [1.0, 0.82, 0.48],
                 fog: 24.0,
                 fog_colour: [0.84, 0.59, 0.31],
                 snow: 70.0,
                 flake_colour: [0.85, 0.62, 0.34],
                 flake_shape: [0.22, 1.0, 0.42, 0.68],
                 drift: [43.0, 3.0, 79.0, 7.0],
+                exposure: 52.0,
+                contrast: 112.0,
+                cloud_scale: 85.0,
                 ..temperate
             },
             Theater::Lunar => Self {
-                exposure: 93.0,
+                exposure: 60.0,
                 contrast: 114.0,
                 saturation: 100.0,
                 dark_tint: [0.94, 0.975, 1.02],
@@ -203,8 +211,11 @@ impl MapAtmosphere {
                 shadow_strength: 90.0,
                 shadow_absorption: [1.0, 0.99, 0.98],
                 cloud_strength: 0.0,
-                sun_strength: 0.0,
+                sun_strength: 200.0,
                 fog: 0.0,
+                full_day: 0.65,
+                sun_colour: [0.95, 0.97, 1.0],
+                sun_width: 10.0,
                 ..temperate
             },
         }
@@ -257,7 +268,7 @@ impl MapAtmosphere {
         number("Saturation", &mut s.saturation, 0.0, 150.0);
         number("ShadowTint", &mut s.shadow_tint, 0.0, 100.0);
         number("ShadowLength", &mut s.shadow_length, 0.0, 128.0);
-        number("ShadowStrength", &mut s.shadow_strength, 0.0, 80.0);
+        number("ShadowStrength", &mut s.shadow_strength, 0.0, 95.0);
         number("CloudStrength", &mut s.cloud_strength, 0.0, 65.0);
         number("CloudScale", &mut s.cloud_scale, 10.0, 500.0);
         number("CloudSpeed", &mut s.cloud_speed, 0.0, 500.0);
@@ -362,6 +373,19 @@ impl Params {
             (seconds * f64::from(s.snow_speed) * 0.01 * speed).rem_euclid(spacing * 256.0) as f32
         };
         let row = |[r, g, b]: [f32; 3], w| [r, g, b, w];
+        let [r, g, b] = map_light;
+        let day = if s.full_day > 0.0 {
+            ((0.3 * r + 0.55 * g + 0.15 * b) / s.full_day - 0.6) / 0.35
+        } else {
+            1.0
+        };
+        let day = if day.is_finite() {
+            day.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let sun = s.sun_strength * (0.3 + 0.7 * day);
+        let exposure = 100.0 + (s.exposure - 100.0) * day;
         Self {
             rect: rect.map(|n| n as f32),
             grade: [s.grade, s.contrast, s.saturation, s.shadow_tint].map(|n| n * 0.01),
@@ -371,7 +395,7 @@ impl Params {
                 s.cloud_strength * 0.01,
                 s.cloud_scale * 0.01,
             ],
-            sun: [s.sun_strength, s.sun_x, s.sun_width, s.bloom].map(|n| n * 0.01),
+            sun: [sun, s.sun_x, s.sun_width, s.bloom].map(|n| n * 0.01),
             weather: [
                 s.bloom_threshold * 0.01,
                 s.fog * 0.01,
@@ -399,7 +423,7 @@ impl Params {
                     };
                     1.0 + (light - 1.0) * s.balance * 0.01
                 });
-                [r, g, b, s.exposure * 0.01]
+                [r, g, b, exposure * 0.01]
             },
             dark_tint: row(s.dark_tint, s.warm_accent),
             lit_tint: row(s.lit_tint, 0.0),
@@ -1022,7 +1046,9 @@ mod tests {
             let s = MapAtmosphere::for_theater(name);
             let p = Params::new(s, [0.6, 0.5, 0.7], [0; 4], 1000);
             assert_eq!(p.light[..3], [1.0; 3], "{name}");
-            assert!((0.9..=1.0).contains(&p.light[3]), "{name}");
+            let day = Params::new(s, [1.0; 3], [0; 4], 1000);
+            assert!(day.light[3] < 0.85 && p.light[3] > day.light[3], "{name}");
+            assert!(day.sun[0] > p.sun[0], "{name}");
             if name == "DESERT" {
                 assert!(p.weather[2] > 0.0);
                 assert!(p.flakes[0] > p.flakes[1] && p.flakes[2] > p.flakes[3]);

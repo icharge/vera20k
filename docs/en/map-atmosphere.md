@@ -15,7 +15,9 @@ can choose differently.
 | Desert | Golden sun and wind-blown dust |
 | Lunar | Hard cold light, no clouds or cloud shadows |
 
-Soft shadows appear on every theater. Moving cloud shadows appear everywhere
+Each look dims the map a little and lights part of the view with a streak of sun.
+Outside the snow theater a dark map is dimmed less and gets less sun, so a night
+map stays as dark as it is. Soft shadows appear on every theater. Moving cloud shadows appear everywhere
 except lunar.
 
 ## Tuning file
@@ -42,11 +44,11 @@ Browser builds skip the file.
 | Saturation | 80 | 0–150 | Colour intensity, 100 unchanged |
 | ShadowTint | 100 | 0–100 | Tint on the shadows |
 | ShadowLength | 75 | 0–128 | How far a shadow is drawn out past the sprite shadow, in world pixels. Cliff shadows grow with it. 0 leaves only the contact shade |
-| ShadowStrength | 80 | 0–80 | Shadow darkness |
+| ShadowStrength | 80 | 0–95 | Shadow darkness |
 | CloudStrength | 48 | 0–65 | Maximum cloud dimming on ground |
 | CloudScale | 75 | 10–500 | Cloud size relative to 100 |
 | CloudSpeed | 200 | 0–500 | Cloud and fog drift relative to 100 |
-| SunStrength | 75 | 0–200 | Reflected light intensity |
+| SunStrength | 75 | 0–200 | How bright the sun streak is: a glint on snow, stronger ground colour elsewhere |
 | SunX | 19 | 0–100 | Streak centre as a percentage from the battlefield's left edge |
 | SunWidth | 7 | 0.5–50 | Gaussian width as a percentage of battlefield width |
 | Bloom | 50 | 0–150 | Glow gain |
@@ -65,7 +67,7 @@ RGB565 colours count as sprite shadows. Those are taken off, and one softened
 shadow of the same shape is drawn out along the sprite shadows' own direction,
 right and slightly up. The sun streak follows the same direction.
 
-Trees and building bodies never glow. Whatever is drawn after them can, such as
+Only the snow theater has a glow. Trees and building bodies never glow. Whatever is drawn after them can, such as
 fire, beams, explosions and yellow house-coloured flags.
 
 Cliffs shade the ground behind them from the map's cell levels, and lightly what
