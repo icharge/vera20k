@@ -703,7 +703,7 @@ GUI:Ok=OK
         }
         let found = |folder: &str| checked(&root.join(folder)).found;
         assert_eq!(found("One").digest(), found("Two").digest());
-        assert_eq!(found("Two").len(), 2);
+        assert_eq!(found("Two").entries.len(), 2);
 
         write(&format!("Two/{deep}/frozen.yrm"), b"mop");
         assert_ne!(found("One").digest(), found("Two").digest());
@@ -726,11 +726,11 @@ GUI:Ok=OK
 
         let too_deep = vec!["x"; FOLDERS_LIMIT + 1].join("/");
         write(&format!("Two/{too_deep}/tank.vxl"), b"model");
-        assert!(check(&root.join("Two"), &AtomicBool::new(false)).is_err());
+        assert!(read_for_match(&root.join("Two")).is_err());
         let deepest = vec!["x"; FOLDERS_LIMIT].join("/");
         std::fs::remove_dir_all(root.join("Two").join(&deepest).join("x")).unwrap();
         write(&format!("Two/{deepest}/tank.vxl"), b"model");
-        assert_eq!(found("Two").len(), 3);
+        assert_eq!(found("Two").entries.len(), 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 
