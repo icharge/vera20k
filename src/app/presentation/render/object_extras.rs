@@ -12,12 +12,16 @@ use crate::render::terrain_draw::{
     PackedCompositePiece, PackedSpriteKind, StageTileGrid, TerrainDrawRenderer,
 };
 
-/// Draw zoomed bars above the battlefield. Align one origin per strip
+/// Draw bars above the battlefield. Align one origin per strip
 /// to the physical pixel grid and keep all offsets and extents in world
 /// pixels. The frame shader samples the art at the exact camera scale.
-pub(super) fn defer_health_to_frame(layer: &mut ObjectLayerPass, world: CameraUniform, wheel: f32) {
-    // Native wheel zoom keeps the original interleaved draw order.
-    if wheel == 1.0 || !world.zoom.is_finite() || world.zoom <= 0.0 {
+pub(super) fn defer_health_to_frame(
+    layer: &mut ObjectLayerPass,
+    world: CameraUniform,
+    wheel: f32,
+    atmosphere: bool,
+) {
+    if (wheel == 1.0 && !atmosphere) || !world.zoom.is_finite() || world.zoom <= 0.0 {
         return;
     }
     for run in &mut layer.extras_runs {
@@ -25,6 +29,7 @@ pub(super) fn defer_health_to_frame(layer: &mut ObjectLayerPass, world: CameraUn
             background,
             shield_background,
             fills,
+            scale,
             ..
         } = run
         else {
@@ -34,6 +39,8 @@ pub(super) fn defer_health_to_frame(layer: &mut ObjectLayerPass, world: CameraUn
             fills.start
         } else if let Some(border) = background.or(*shield_background) {
             border
+        } else if atmosphere && !scale.is_empty() {
+            scale.start
         } else {
             continue;
         };
@@ -41,6 +48,11 @@ pub(super) fn defer_health_to_frame(layer: &mut ObjectLayerPass, world: CameraUn
             background: background.take(),
             shield_background: shield_background.take(),
             fills: std::mem::replace(fills, fills.start..fills.start),
+            scale: if atmosphere {
+                std::mem::take(scale)
+            } else {
+                0..0
+            },
         };
         // Align the first pip so that a two-pixel row at half zoom
         // covers a single row of pixels, even with a large UI scale.
@@ -54,6 +66,7 @@ pub(super) fn defer_health_to_frame(layer: &mut ObjectLayerPass, world: CameraUn
             .into_iter()
             .chain(health.shield_background)
             .chain(health.fills.clone())
+            .chain(health.scale.clone())
         {
             let instance = &mut layer.extras_instances[index as usize];
             instance.position[0] += shift[0];
@@ -248,7 +261,7 @@ pub(super) fn prepare_status_batches(
         }
     }
 
-    // Compact deferred zoomed frame health bars into pairwise-disjoint waves.
+    // Each wave contains disjoint strips.
     if !layer.frame_health.is_empty() {
         let (cols, rows, _) = tile_grid.prepare(screen, STATUS_TILE);
         let mut waves: Vec<Vec<usize>> = Vec::new();
@@ -279,21 +292,18 @@ pub(super) fn prepare_status_batches(
             let bg_end = compacted.len() as u32;
             let fills_start = compacted.len() as u32;
             for &idx in &members {
-                let health = &mut layer.frame_health[idx];
-                if !health.fills.is_empty() {
-                    let new_start = compacted.len() as u32;
-                    compacted.extend_from_slice(
-                        &old[health.fills.start as usize..health.fills.end as usize],
-                    );
-                    let new_end = compacted.len() as u32;
-                    health.fills = new_start..new_end;
-                }
+                remap_range(&mut layer.frame_health[idx].fills, &old, &mut compacted);
             }
             let fills_end = compacted.len() as u32;
-            if bg_start != bg_end || fills_start != fills_end {
+            for &idx in &members {
+                remap_range(&mut layer.frame_health[idx].scale, &old, &mut compacted);
+            }
+            let scale_end = compacted.len() as u32;
+            if bg_start != scale_end {
                 layer.frame_health_batches.push(FrameHealthBatch {
                     backgrounds: bg_start..bg_end,
                     fills: fills_start..fills_end,
+                    scale: fills_end..scale_end,
                 });
             }
         }
@@ -508,6 +518,7 @@ fn frame_health_screen_rect(
         .into_iter()
         .flatten()
         .chain(health.fills.clone())
+        .chain(health.scale.clone())
         .filter_map(|idx| sprite_padded_screen_rect(&instances[idx as usize], camera, screen, 1.0))
         .reduce(union_rect)
 }
@@ -566,6 +577,13 @@ pub(super) fn draw_frame_health<'a>(
     let (Some(overlay), Some(buffer)) = (overlay, buffer) else {
         return;
     };
+    let draw_scale = |pass: &mut wgpu::RenderPass<'a>, range: std::ops::Range<u32>| {
+        if !range.is_empty()
+            && let Some(shape) = overlay.scale_pips()
+        {
+            batch.draw_frame_passthrough_range(pass, shape.texture(), buffer, cameras[1], range);
+        }
+    };
     if !layer.frame_health_batches.is_empty() {
         for wave in &layer.frame_health_batches {
             if !wave.backgrounds.is_empty()
@@ -590,6 +608,7 @@ pub(super) fn draw_frame_health<'a>(
                     wave.fills.clone(),
                 );
             }
+            draw_scale(pass, wave.scale.clone());
         }
         return;
     }
@@ -604,6 +623,7 @@ pub(super) fn draw_frame_health<'a>(
             cameras,
             true,
         );
+        draw_scale(pass, health.scale.clone());
     }
 }
 

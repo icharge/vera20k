@@ -26,8 +26,8 @@ struct Params {
     flakes: vec4f,  // two independently wrapped drift offsets
     light: vec4f,   // the map's own light to take out, exposure
     dark_tint: vec4f, // RGB, warm accent protection
-    lit_tint: vec4f,
-    shadow_absorption: vec4f,
+    lit_tint: vec4f, // RGB, bend the sun streak
+    shadow_absorption: vec4f, // RGB, minimum terrain level
     cloud_absorption: vec4f, // RGB, lower edge of cloud cover
     sun_colour: vec4f, // RGB, snow glint
     fog_colour: vec4f, // RGB, follow scene light
@@ -40,7 +40,7 @@ struct Params {
 @group(1) @binding(3) var first: texture_2d<f32>;
 @group(1) @binding(4) var second: texture_2d<f32>;
 @group(1) @binding(5) var linear_filter: sampler;
-@group(1) @binding(6) var levels: texture_2d<f32>; // see `level_texels` in map_atmosphere.rs
+@group(2) @binding(0) var levels: texture_2d<f32>; // see `level_texels` in map_atmosphere.rs
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -161,31 +161,34 @@ fn cell_at(flat_at: vec2f) -> vec2f {
 fn cell_levels(flat_at: vec2f, outside: vec4f) -> vec4f {
     let cell = vec2i(floor(cell_at(flat_at) + 0.5));
     if any(cell < vec2i(0)) || any(cell >= vec2i(textureDimensions(levels))) { return outside; }
-    return round(textureLoad(levels, cell, 0) * 255.0);
+    let encoded = round(textureLoad(levels, cell, 0) * 255.0);
+    return encoded + vec4f(1.0, 1.0, 0.0, 1.0) * settings.shadow_absorption.w;
 }
 
 // The ground's level blended between cells, so a cliff's zigzag of whole cells
 // casts one even edge. Bridges have a sprite shadow of their own.
 fn ground_level(flat_at: vec2f) -> f32 {
     let uv = (cell_at(flat_at) + 0.5) / vec2f(textureDimensions(levels));
-    return textureSampleLevel(levels, linear_filter, uv, 0.0).r * 255.0;
+    return textureSampleLevel(levels, linear_filter, uv, 0.0).r * 255.0 + settings.shadow_absorption.w;
 }
 
 // How much higher ground hides the sun from the ground drawn at `world`. Each
 // level lifts the picture 15 pixels, and the sun sinks one level in 14 pixels
 // of shadow like the game's own shadows, or in more for a longer `length`.
-fn cliff_shadow(world: vec2f, length: f32) -> f32 {
+fn cliff_shadow(p: vec2f, length: f32) -> f32 {
+    let world = block_world(p) + camera.camera_pos;
     // The drawn surface is the highest one that reaches this pixel.
     let highest = vec4f(0.0, 0.0, 18.0, 18.0);
     var height = cell_levels(world, highest).b;
     var here = highest;
-    for (; height >= 0.0; height -= 1.0) {
+    let lowest = settings.shadow_absorption.w;
+    for (; height >= lowest; height -= 1.0) {
         here = cell_levels(world + vec2f(0.0, height * 15.0), highest);
         if here.g >= height { break; }
     }
-    height = max(height, 0.0);
+    height = max(height, lowest);
     // On a rock face the art has its own light and dark sides.
-    if height > 0.0 && here.g > height + 0.5 { return 0.0; }
+    if height > lowest && here.g > height + 0.5 { return 0.0; }
     let sink = 1.0 / (14.0 + 0.3 * length);
     // Nothing toward the sun stands high enough: most of any map.
     if here.a - height - 14.0 * sink <= 0.7 { return 0.0; }
@@ -193,9 +196,16 @@ fn cliff_shadow(world: vec2f, length: f32) -> f32 {
     var hidden = 0.0;
     for (var i = 2; i <= 29; i++) {
         let far = f32(i) * 7.0;
-        let excess = ground_level(foot - SHADOW_WAY * far) - height - far * sink;
+        let rise = ground_level(foot - SHADOW_WAY * far) - height;
         // One level is a walkable ramp. Only a real step casts a shadow.
-        hidden = max(hidden, smoothstep(0.7, 2.0, excess));
+        let shade = smoothstep(0.7, 2.0, rise - far * sink);
+        if shade > hidden {
+            let caster = p - (SHADOW_WAY * far + vec2f(0.0, rise * 15.0)) * camera.zoom;
+            if !inside(caster) || shroud_visibility(caster) > 0.0 {
+                hidden = shade;
+                if hidden == 1.0 { break; }
+            }
+        }
     }
     return hidden;
 }
@@ -228,7 +238,7 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             let source = textureSampleLevel(first, linear_filter, q / size, 0.0);
             if source.b == 0.0 { break; }
             var reached = source.g * most;
-            if i > 0 && reached > projected {
+            if settings.sun_colour.w == 0.0 && i > 0 && reached > projected {
                 // Toward the light a real shadow leads on into more shadow or
                 // into its owner. Behind the tiny shadows of ore and pebbles
                 // lies bare ground: drawn out, a field of them would merge
@@ -242,8 +252,7 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // Visibility has done its work too: its channel carries the cliffs' shade.
     var cliff = 0.0;
     if here.b > 0.0 && settings.shadow.x > 0.0 && settings.shadow.y > 0.0 {
-        let world = block_world(pos.xy * 2.0) + camera.camera_pos;
-        cliff = cliff_shadow(world, settings.shadow.x);
+        cliff = cliff_shadow(pos.xy * 2.0, settings.shadow.x);
     }
     return vec4f(projected, here.r, cliff, here.a);
 }
@@ -439,6 +448,10 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let cloud = cover * settings.shadow.z;
         c *= 1.0 - settings.cloud_absorption.rgb * (cloud * select(1.0, 0.45, object));
     }
+    if object && settings.sun_colour.w == 0.0 {
+        let dark = 1.0 - smoothstep(0.025, 0.16, luma(original.rgb));
+        c *= 1.0 + 0.22 * dark;
+    }
     c = cold_grade(c);
     let glints = settings.sun_colour.w > 0.0;
     if settings.sun.x > 0.0 && !(object && glints) {
@@ -451,7 +464,11 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         } else {
             // Earth and grass do not glint: the same streak lights up their own
             // colour, leaves black alone and tapers off on pale ground.
-            let dx = (uv.x + lean - settings.sun.y) / settings.sun.z;
+            var bend = 0.0;
+            if settings.lit_tint.w > 0.0 {
+                bend = 0.028 * fog_noise(world / vec2f(340.0, 210.0));
+            }
+            let dx = (uv.x + lean + bend - settings.sun.y) / settings.sun.z;
             let patches = fog_noise(world / vec2f(150.0, 95.0));
             let gain = settings.sun.x * exp(-0.5 * dx * dx) * direct
                 * clamp(0.9 + 0.35 * patches, 0.4, 1.2) * select(1.0, 0.6, object);

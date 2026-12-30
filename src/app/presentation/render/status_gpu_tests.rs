@@ -2500,14 +2500,15 @@ fn batched_status_and_frame_health_match_unbatched_pixels() {
 
     // 2. Check subpixel pips and both sides of the old whole-step jumps.
     for zoom in [
-        0.125, 0.25, 0.5, 0.73, 0.99, 1.01, 1.25, 1.5, 1.98, 1.99, 2.0, 2.01, 2.98, 3.0, 3.01, 4.0,
+        0.125, 0.25, 0.5, 0.73, 0.99, 1.0, 1.01, 1.25, 1.5, 1.98, 1.99, 2.0, 2.01, 2.98, 3.0, 3.01,
+        4.0,
     ] {
         let zoom_cam = crate::render::batch::CameraUniform { zoom, ..cam };
         batch.write_camera(&gpu.queue, zoom_cam);
         let mut single = build_layer();
         let mut waves = build_layer();
-        super::object_extras::defer_health_to_frame(&mut single, zoom_cam, zoom);
-        super::object_extras::defer_health_to_frame(&mut waves, zoom_cam, zoom);
+        super::object_extras::defer_health_to_frame(&mut single, zoom_cam, zoom, zoom == 1.0);
+        super::object_extras::defer_health_to_frame(&mut waves, zoom_cam, zoom, zoom == 1.0);
         // The common origin can move to the nearest target pixel. No
         // piece may pick its own integer zoom, size or spacing.
         for bar in &single.frame_health {

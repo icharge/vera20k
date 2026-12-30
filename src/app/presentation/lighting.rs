@@ -1683,13 +1683,6 @@ impl MatchLighting {
         ]
     }
 
-    /// The scenario's ambient level times its colour, `1.0` being the art's
-    /// own colours: what level open ground is multiplied by.
-    pub fn ground_rgb_f32(&self) -> [f32; 3] {
-        let ambient = self.profile.units.ambient_percent as f32 / 100.0;
-        self.scenario_rgb_f32().map(|colour| colour * ambient)
-    }
-
     /// Active ColorScheme RGB in `1.0 == 1000` scale.
     pub fn scheme_rgb_f32(&self) -> [f32; 3] {
         let rgb = self.grid.color_scheme_rgb();
@@ -2124,6 +2117,27 @@ fn source_maps(sim: &Simulation) -> (BTreeMap<u64, PointLight>, BTreeMap<RadSite
     )
 }
 
+/// Normal fades follow the current ambient. Temporary effects keep their own tint.
+pub(super) fn atmosphere_light(state: &ScenarioLightingState, snow: bool) -> [f32; 3] {
+    use crate::sim::scenario_session::ScenarioLightingProfile;
+    let normal = state.normal();
+    let ambient = if state.selected_profile() == ScenarioLightingProfile::Normal
+        && !state.nuke_flash_running()
+    {
+        state.current_ambient()
+    } else {
+        normal.ambient_percent
+    };
+    let ground = if snow { 0 } else { normal.ground_units };
+    let light = ambient as f32 / 100.0 - ground as f32 / 1000.0;
+    [
+        normal.red_percent,
+        normal.green_percent,
+        normal.blue_percent,
+    ]
+    .map(|channel| channel as f32 / 100.0 * light)
+}
+
 /// The cells' sampling profile: the current ambient, the ordinary RGB, the
 /// Ground/Level of `cell_profile`, and the Level a full relight's top scalar
 /// reads ([`ScenarioLightingState::relight_top_level`]).
@@ -2263,6 +2277,30 @@ mod palette_producer_tests {
     use super::*;
     use crate::rules::ini_parser::IniFile;
     use crate::sim::scenario_session::ScenarioLightingState;
+
+    #[test]
+    fn atmosphere_loaded_during_a_storm_uses_normal_light() {
+        use crate::sim::scenario_session::ScenarioLightingProfile;
+        let mut state = ScenarioLightingState::default();
+        state.normal_mut_for_test().red_percent = 50;
+        for profile in [ScenarioLightingProfile::Ion, ScenarioLightingProfile::Nuke] {
+            state.select(profile);
+            state.set_current_ambient_for_test(state.target_ambient());
+            assert_eq!(atmosphere_light(&state, true), [0.5, 1.0, 1.0]);
+        }
+        state.select(ScenarioLightingProfile::Normal);
+        state.normal_mut_for_test().blue_percent = 50;
+        state.set_current_ambient_for_test(50);
+        assert_eq!(atmosphere_light(&state, true), [0.25, 0.5, 0.25]);
+    }
+
+    #[test]
+    fn atmosphere_subtracts_ground_outside_snow() {
+        let mut state = ScenarioLightingState::default();
+        state.normal_mut_for_test().ground_units = 400;
+        assert_eq!(atmosphere_light(&state, false), [0.6; 3]);
+        assert_eq!(atmosphere_light(&state, true), [1.0; 3]);
+    }
 
     #[test]
     fn lightmap_covers_the_field_from_the_first_source_until_the_last_is_gone() {

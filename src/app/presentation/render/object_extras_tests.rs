@@ -93,7 +93,7 @@ fn health_and_shield_share_one_alignment_at_every_display_and_wheel_scale() {
             let mut layer = ObjectLayerPass::default();
             layer.extras_instances.extend(pieces);
             layer.extras_runs.push(run);
-            defer_health_to_frame(&mut layer, camera, wheel);
+            defer_health_to_frame(&mut layer, camera, wheel, false);
             assert_eq!(layer.frame_health.is_empty(), wheel == 1.0);
             assert_eq!(layer.extras_instances[5].position, pieces[5].position);
             for (piece, original) in layer.extras_instances[..5].iter().zip(&pieces) {
@@ -107,6 +107,29 @@ fn health_and_shield_share_one_alignment_at_every_display_and_wheel_scale() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn atmosphere_defers_health_and_scale_pips_at_every_zoom() {
+    for wheel in [0.5, 1.0, 2.0] {
+        let mut camera = crate::render::terrain_draw_gpu_tests::camera([1024, 768]);
+        camera.zoom = wheel;
+        let mut layer = ObjectLayerPass::default();
+        layer.extras_instances.resize(4, SpriteInstance::default());
+        let mut run = rank_only(1, 0, None);
+        if let ObjectExtrasRun::Status { fills, scale, .. } = &mut run {
+            *fills = 1..2;
+            *scale = 2..4;
+        }
+        layer.extras_runs.push(run);
+        defer_health_to_frame(&mut layer, camera, wheel, true);
+        assert_eq!(layer.frame_health[0].fills, 1..2);
+        assert_eq!(layer.frame_health[0].scale, 2..4);
+        assert!(
+            matches!(&layer.extras_runs[0], ObjectExtrasRun::Status { fills, scale, .. }
+            if fills.is_empty() && scale.is_empty())
+        );
     }
 }
 
@@ -128,6 +151,7 @@ fn health_tiles_stop_at_shield_rows_gaps_and_changes_of_art() {
         pip(12.0, 1.0, 0.5),
     ]);
     layer.frame_health.push(FrameHealthBar {
+        scale: 0..0,
         background: None,
         shield_background: None,
         fills: 0..6,
@@ -208,6 +232,10 @@ fn status_batches_group_disjoint_bars_and_split_overlaps_and_fences() {
     layer.extras_instances.push(sprite(40.0, 140.0, 24.0, 4.0, 10.0));
     let f0_fill = layer.extras_instances.len() as u32;
     layer.extras_instances.push(sprite(41.0, 141.0, 12.0, 2.0, 10.1));
+    let scale = layer.extras_instances.len() as u32;
+    layer
+        .extras_instances
+        .push(sprite(41.0, 146.0, 12.0, 2.0, 10.2));
     let f1_bg = layer.extras_instances.len() as u32;
     layer.extras_instances.push(sprite(180.0, 140.0, 24.0, 4.0, 11.0));
     let f1_fill = layer.extras_instances.len() as u32;
@@ -218,16 +246,19 @@ fn status_batches_group_disjoint_bars_and_split_overlaps_and_fences() {
     layer.extras_instances.push(sprite(43.0, 142.0, 12.0, 2.0, 12.1));
     layer.frame_health = vec![
         FrameHealthBar {
+            scale: scale..scale + 1,
             background: Some(f0_bg),
             shield_background: None,
             fills: f0_fill..f0_fill + 1,
         },
         FrameHealthBar {
+            scale: 0..0,
             background: Some(f1_bg),
             shield_background: None,
             fills: f1_fill..f1_fill + 1,
         },
         FrameHealthBar {
+            scale: 0..0,
             background: Some(f2_bg),
             shield_background: None,
             fills: f2_fill..f2_fill + 1,
@@ -289,6 +320,9 @@ fn status_batches_group_disjoint_bars_and_split_overlaps_and_fences() {
     assert_eq!(layer.frame_health_batches.len(), 2);
     assert_eq!(layer.frame_health_batches[0].backgrounds.len(), 2);
     assert_eq!(layer.frame_health_batches[0].fills.len(), 2);
+    let scale = layer.frame_health_batches[0].scale.clone();
+    assert_eq!(scale.len(), 1);
+    assert_eq!(layer.extras_instances[scale.start as usize].depth, 10.2);
     assert_eq!(layer.frame_health_batches[1].backgrounds.len(), 1);
     assert_eq!(layer.frame_health_batches[1].fills.len(), 1);
 }

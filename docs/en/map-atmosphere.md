@@ -11,14 +11,15 @@ can choose differently.
 |---|---|
 | Snow | Winter light and drifting snow |
 | Temperate | Warm afternoon sun |
-| Urban, New Urban | Clear daylight |
+| Urban | Clear daylight |
+| New Urban | Lighter shade on dark streets |
 | Desert | Golden sun and wind-blown dust |
 | Lunar | Hard cold light, no clouds or cloud shadows |
 
-Each look dims the map a little and lights part of the view with a streak of sun.
-Outside the snow theater a dark map is dimmed less and gets less sun, so a night
-map stays as dark as it is. Soft shadows appear on every theater. Moving cloud shadows appear everywhere
-except lunar.
+Outside Snow, the map's level-zero light sets the amount of dimming and sunlight.
+This includes the Ground offset. At night the sun streak disappears and exposure
+returns to 100. Soft shadows appear in every theater. Only Lunar has no moving
+cloud shadows by default.
 
 ## Tuning file
 
@@ -54,36 +55,37 @@ Browser builds skip the file.
 | Bloom | 50 | 0–150 | Glow gain |
 | BloomThreshold | 60 | 0–100 | Peak linear channel threshold with a soft transition |
 | Fog | 40 | 0–80 | Maximum corner mist opacity |
-| Snow | 100 | 0–200 | Flake intensity relative to 100 |
-| SnowSpeed | 100 | 0–500 | Flake drift relative to 100 |
+| Snow | 100 | 0–200 | Snow or desert dust intensity relative to 100 |
+| SnowSpeed | 100 | 0–500 | Snow or desert dust drift relative to 100 |
 | Balance | 100 | 0–100 | How much of the map's own light is taken out first, so violet and bright blue maps start from the same base light |
 | Exposure | 40 | 10–200 | Brightness before the grade, 100 unchanged |
 
 ## What the look estimates
 
-Three snapshots are compared: the ground, the ground with trees and building
-bodies, and the finished objects. Matching pixels count as ground. Near-halved
-RGB565 colours count as sprite shadows. Those are taken off, and one softened
-shadow of the same shape is drawn out along the sprite shadows' own direction,
-right and slightly up. The sun streak follows the same direction.
+The renderer compares snapshots of the ground and the scene with objects.
+Matching pixels count as ground. Near-halved RGB565 colours count as sprite
+shadows. The renderer replaces these with soft shadows extending right and
+slightly up. Outside Snow, it limits the spread of short shadows under ore and
+pebbles and lifts dark object detail. The sun streak runs perpendicular to the
+shadows and bends slightly with the terrain pattern except on Snow and Lunar.
 
-Only the snow theater has a glow. Trees and building bodies never glow. Whatever is drawn after them can, such as
-fire, beams, explosions and yellow house-coloured flags.
+Bloom defaults to 50 on Snow and 0 elsewhere. Any theater can override it.
+Only positive bloom adds a third snapshot, taken after trees and buildings,
+and two blur targets. Unchanged building and tree pixels cannot glow. Later
+effects such as fire, beams and explosions can.
 
 Cliffs shade the ground behind them from the map's cell levels, and lightly what
 stands there. A step of one level is a ramp and casts nothing. Bridge decks count
-at their own height. Objects have no height information: shadows that fall on
-another building stay as the game draws them, and remembered buildings and cell
-overlays can already be in the ground picture. Each theater supplies its own
-light and weather: winter light and drifting snow on snow maps, a warm afternoon
-sun on temperate maps, clear daylight on urban and new urban maps, a golden sun
-and wind-blown dust on desert maps, and hard cold light with no clouds on lunar
-maps. Bright neutral ground stands in for snow and ice on snow maps.
+at their own height. On-screen cliff casters are checked against the shroud
+at their projected height. Off-screen cliffs have no visibility sample and can
+still cast shadows. Objects have no height information, so a shadow on a
+building stays as the game draws it.
 
-Lightning Storms and nuclear flashes are kept: the balance uses the map's light
-from before them. Units and buildings carry extra light of their own, so they
-lose the map's darkness but only part of its hue. Some keep a slight tint.
+Lightning Storms and nuclear flashes use the scenario's normal light for
+balance, even on the first frame after loading. Ordinary ambient fades and
+colour changes update the balance. Snow keeps its own white balance and uses
+bright neutral ground for glints.
 
-The shroud plane and black ground exclude hidden sources and destinations.
-Later labels and screen controls stay above the effect. Motion follows the
-tactical presentation clock, including holds and exact-step captures.
+The shroud and black ground mask the effect. Health bars, pips, later labels
+and screen controls draw above it at every zoom. Motion follows the tactical
+presentation clock, including holds and exact-step captures.

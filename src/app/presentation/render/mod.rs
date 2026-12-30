@@ -465,27 +465,23 @@ pub fn render_game<S>(
             lighting.source_revision(),
             || lighting.active_point_lights(),
         );
-        state.renderer.map_atmosphere.set_map_light(
-            lighting.ground_rgb_f32(),
-            lighting.smooth_override_active(),
-        );
     }
-    state.renderer.map_atmosphere.choose(
-        state.settings.box_ticked(
-            crate::ui::main_menu_dialogs::options::LauncherCheckboxId::MapAtmosphere,
-        ),
+    let host = &state.match_state.sim_runtime;
+    let sim = host.presentation().map(|runtime| &runtime.simulation);
+    let atmosphere = state.renderer.map_atmosphere.prepare(
         state
-            .match_state
-            .sim_runtime
-            .presentation()
-            .map(|runtime| runtime.simulation.session().theater()),
-    );
-    state.renderer.map_atmosphere.sync_levels(
-        state
-            .match_state
-            .sim_runtime
-            .presentation()
-            .and_then(|runtime| runtime.simulation.resolved_terrain()),
+            .settings
+            .box_ticked(crate::ui::main_menu_dialogs::options::LauncherCheckboxId::MapAtmosphere),
+        host.scenario_generation(),
+        sim.map(|sim| sim.session().theater()),
+        sim.map(|sim| {
+            let session = sim.session();
+            super::lighting::atmosphere_light(
+                session.lighting(),
+                session.theater().eq_ignore_ascii_case("SNOW"),
+            )
+        }),
+        sim.and_then(|sim| sim.resolved_terrain()),
     );
     let mut world = build_instances::build_world_instances(
         state.platform,
@@ -519,7 +515,7 @@ pub fn render_game<S>(
         .and_then(|overlay| overlay.pips())
         .is_some_and(|pips| pips.is_native_sheet());
     for layer in &mut world.object_layers {
-        object_extras::defer_health_to_frame(layer, world_camera, z);
+        object_extras::defer_health_to_frame(layer, world_camera, z, atmosphere);
         if tile_pips {
             object_extras::tile_health_pips(layer);
         }
@@ -1039,8 +1035,7 @@ pub fn render_game<S>(
         || !radials.draws.is_empty();
     // Empty unless the sim emitted Ares bounty text, so this runs in every game.
     let animated = animated || !flying_credits.is_empty();
-    let snow_enabled = state.renderer.map_atmosphere.poll_settings();
-    tactical_composite.record_contents(animated || snow_enabled);
+    tactical_composite.record_contents(animated || atmosphere);
     let bolt_lines = electric_bolts.shown(viewport.camera);
     // Uploads consume these resolved commands and cannot take further random draws.
     let tactical_draws = crate::app::presentation::airstrike_lines::composite(

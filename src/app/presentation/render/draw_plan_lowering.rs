@@ -436,11 +436,12 @@ pub(crate) enum ObjectExtrasRun {
     },
 }
 
-/// One parent's health strip drawn above the zoomed battlefield.
+/// One parent's health strip and pips drawn above the battlefield.
 pub(crate) struct FrameHealthBar {
     pub background: Option<u32>,
     pub shield_background: Option<u32>,
     pub fills: std::ops::Range<u32>,
+    pub scale: std::ops::Range<u32>,
 }
 
 /// One pairwise-disjoint wave of plain status sub-layers whose instances are
@@ -462,10 +463,11 @@ pub(crate) enum ExtrasDrawOp {
     Batch(StatusBatch),
 }
 
-/// One pairwise-disjoint wave of deferred zoomed frame health bars.
+/// One pairwise-disjoint wave of deferred health bars and pips.
 pub(crate) struct FrameHealthBatch {
     pub backgrounds: std::ops::Range<u32>,
     pub fills: std::ops::Range<u32>,
+    pub scale: std::ops::Range<u32>,
 }
 
 /// One native layer output: exact integer parent order plus flat GPU instances.
@@ -496,7 +498,7 @@ pub(crate) struct ObjectLayerPass {
     /// (`object_extras::prepare_status_batches`). When empty, replay walks
     /// `extras_runs` directly.
     pub extras_batches: Vec<ExtrasDrawOp>,
-    /// Wheel-zoom health commands removed from both world Extras visits.
+    /// Health and pip commands deferred from both world Extras visits.
     /// Indices still refer to the single `extras_instances` upload.
     pub frame_health: Vec<FrameHealthBar>,
     /// Optional pairwise-disjoint waves over `frame_health` built before upload.

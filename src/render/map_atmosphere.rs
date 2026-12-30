@@ -12,6 +12,7 @@ enum Theater {
     Snow,
     Temperate,
     Urban,
+    NewUrban,
     Desert,
     Lunar,
 }
@@ -20,8 +21,10 @@ impl From<&str> for Theater {
     fn from(name: &str) -> Self {
         if name.eq_ignore_ascii_case("SNOW") {
             Self::Snow
-        } else if name.eq_ignore_ascii_case("URBAN") || name.eq_ignore_ascii_case("NEWURBAN") {
+        } else if name.eq_ignore_ascii_case("URBAN") {
             Self::Urban
+        } else if name.eq_ignore_ascii_case("NEWURBAN") {
+            Self::NewUrban
         } else if name.eq_ignore_ascii_case("DESERT") {
             Self::Desert
         } else if name.eq_ignore_ascii_case("LUNAR") {
@@ -69,6 +72,7 @@ pub struct MapAtmosphere {
     cloud_edge: f32,
     sun_colour: [f32; 3],
     snow_glint: bool,
+    bend_sun: bool,
     fog_colour: [f32; 3],
     fog_uses_scene_light: bool,
     flake_colour: [f32; 3],
@@ -109,6 +113,7 @@ impl Default for MapAtmosphere {
             cloud_edge: 0.44,
             sun_colour: [1.0, 0.982, 0.891],
             snow_glint: true,
+            bend_sun: false,
             fog_colour: [0.48, 0.62, 0.78],
             fog_uses_scene_light: false,
             flake_colour: [0.9, 0.96, 1.0],
@@ -127,18 +132,18 @@ impl MapAtmosphere {
         // Keep the map's dusk, night and local lights outside the snow theater.
         let temperate = Self {
             balance: 0.0,
-            exposure: 50.0,
+            exposure: 53.0,
             full_day: 1.0,
             contrast: 112.0,
             saturation: 91.0,
-            dark_tint: [0.72, 0.91, 1.18],
+            dark_tint: [0.76, 0.93, 1.16],
             lit_tint: [0.97, 0.99, 1.0],
             warm_accent: 0.4,
             shadow_length: 80.0,
-            shadow_strength: 88.0,
+            shadow_strength: 83.0,
             shadow_absorption: [1.0, 0.92, 0.80],
-            cloud_strength: 55.0,
-            cloud_scale: 80.0,
+            cloud_strength: 49.0,
+            cloud_scale: 75.0,
             cloud_speed: 75.0,
             cloud_absorption: [1.1, 1.0, 0.82],
             sun_strength: 200.0,
@@ -146,6 +151,7 @@ impl MapAtmosphere {
             sun_width: 13.0,
             sun_colour: [1.0, 0.8, 0.45],
             snow_glint: false,
+            bend_sun: true,
             // By day only paint would glow: yellow buses, white cars.
             bloom: 0.0,
             fog: 16.0,
@@ -154,28 +160,39 @@ impl MapAtmosphere {
             snow: 0.0,
             ..Self::default()
         };
+        let urban = Self {
+            exposure: 57.0,
+            contrast: 110.0,
+            saturation: 98.0,
+            dark_tint: [0.76, 0.91, 1.14],
+            lit_tint: [0.93, 0.98, 1.04],
+            warm_accent: 0.9,
+            shadow_length: 65.0,
+            shadow_strength: 80.0,
+            shadow_absorption: [1.0, 0.98, 0.95],
+            cloud_strength: 44.0,
+            cloud_absorption: [1.03, 1.0, 0.96],
+            sun_width: 15.0,
+            sun_colour: [1.0, 0.90, 0.72],
+            fog: 12.0,
+            fog_colour: [0.6, 0.59, 0.56],
+            cloud_scale: 72.0,
+            ..temperate
+        };
         match theater {
             Theater::Snow => Self::default(),
             Theater::Temperate => temperate,
-            Theater::Urban => Self {
-                exposure: 52.0,
-                contrast: 110.0,
-                saturation: 98.0,
-                dark_tint: [0.76, 0.91, 1.14],
-                lit_tint: [0.93, 0.98, 1.04],
-                warm_accent: 0.9,
-                shadow_length: 65.0,
-                shadow_strength: 86.0,
-                shadow_absorption: [1.0, 0.98, 0.95],
-                cloud_strength: 52.0,
-                cloud_absorption: [1.03, 1.0, 0.96],
-                sun_strength: 200.0,
-                sun_colour: [1.0, 0.87, 0.64],
-                fog: 12.0,
-                fog_colour: [0.6, 0.59, 0.56],
+            Theater::NewUrban => Self {
+                exposure: 61.0,
+                contrast: 105.0,
+                cloud_strength: 41.0,
+                shadow_strength: 76.0,
+                dark_tint: [0.84, 0.95, 1.10],
                 cloud_scale: 85.0,
-                ..temperate
+                sun_colour: [1.0, 0.87, 0.64],
+                ..urban
             },
+            Theater::Urban => urban,
             Theater::Desert => Self {
                 saturation: 98.0,
                 dark_tint: [0.80, 0.91, 1.10],
@@ -184,13 +201,12 @@ impl MapAtmosphere {
                 shadow_length: 95.0,
                 shadow_strength: 88.0,
                 shadow_absorption: [0.94, 1.0, 0.88],
-                cloud_strength: 50.0,
-                cloud_edge: 0.5,
-                cloud_absorption: [0.98, 1.0, 0.95],
-                sun_strength: 200.0,
-                sun_width: 14.0,
-                sun_colour: [1.0, 0.82, 0.48],
-                fog: 24.0,
+                cloud_strength: 43.0,
+                cloud_edge: 0.54,
+                cloud_absorption: [1.08, 1.0, 0.82],
+                sun_width: 16.0,
+                sun_colour: [1.0, 0.88, 0.62],
+                fog: 18.0,
                 fog_colour: [0.84, 0.59, 0.31],
                 snow: 70.0,
                 flake_colour: [0.85, 0.62, 0.34],
@@ -202,20 +218,20 @@ impl MapAtmosphere {
                 ..temperate
             },
             Theater::Lunar => Self {
-                exposure: 60.0,
-                contrast: 114.0,
+                exposure: 63.0,
+                contrast: 110.0,
                 saturation: 100.0,
                 dark_tint: [0.94, 0.975, 1.02],
                 lit_tint: [0.96, 0.99, 1.01],
                 warm_accent: 0.9,
-                shadow_strength: 90.0,
+                shadow_strength: 86.0,
                 shadow_absorption: [1.0, 0.99, 0.98],
                 cloud_strength: 0.0,
-                sun_strength: 200.0,
+                bend_sun: false,
                 fog: 0.0,
                 full_day: 0.65,
                 sun_colour: [0.95, 0.97, 1.0],
-                sun_width: 10.0,
+                sun_width: 11.0,
                 ..temperate
             },
         }
@@ -384,7 +400,7 @@ impl Params {
         } else {
             1.0
         };
-        let sun = s.sun_strength * (0.3 + 0.7 * day);
+        let sun = s.sun_strength * day;
         let exposure = 100.0 + (s.exposure - 100.0) * day;
         Self {
             rect: rect.map(|n| n as f32),
@@ -426,7 +442,7 @@ impl Params {
                 [r, g, b, exposure * 0.01]
             },
             dark_tint: row(s.dark_tint, s.warm_accent),
-            lit_tint: row(s.lit_tint, 0.0),
+            lit_tint: row(s.lit_tint, if s.bend_sun { 1.0 } else { 0.0 }),
             shadow_absorption: row(s.shadow_absorption, 0.0),
             cloud_absorption: row(s.cloud_absorption, s.cloud_edge),
             sun_colour: row(s.sun_colour, if s.snow_glint { 1.0 } else { 0.0 }),
@@ -443,11 +459,13 @@ pub struct MapAtmospherePass {
     settings: MapAtmosphere,
     theater: Option<Theater>,
     ticked: bool,
-    /// The scenario's light outside storms and flashes, `None` before a match.
+    generation: u64,
     map_light: Option<[f32; 3]>,
     /// The level of every cell's ground and of its bridge deck, or its ground
     /// again without one, row by row, with the map's width.
-    levels: (u32, Vec<[u8; 2]>),
+    levels: (u32, Vec<[i8; 2]>),
+    min_level: i8,
+    terrain_writes: Option<(u64, u64)>,
     levels_changed: bool,
     /// Frames until the levels are read again.
     levels_due: u32,
@@ -458,17 +476,14 @@ pub struct MapAtmospherePass {
 
 impl MapAtmospherePass {
     pub fn new() -> Self {
-        let mut pass = Self {
+        Self {
             #[cfg(not(target_arch = "wasm32"))]
             file: SettingsFile::from_env(),
             ..Self::default()
-        };
-        pass.poll_settings();
-        pass
+        }
     }
 
-    /// Called before deciding whether another tactical composite is animated.
-    pub fn poll_settings(&mut self) -> bool {
+    fn poll_settings(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.file.as_mut().is_some_and(SettingsFile::poll) {
             self.refresh_settings();
@@ -493,58 +508,77 @@ impl MapAtmospherePass {
         }
     }
 
-    pub fn choose(&mut self, ticked: bool, theater: Option<&str>) {
+    fn choose(&mut self, ticked: bool, theater: Option<&str>) {
         self.ticked = ticked;
         let theater = theater.map(Theater::from);
-        let changed = theater != self.theater;
-        if changed {
+        if theater != self.theater {
             self.theater = theater;
             self.refresh_settings();
         }
-        if changed || !self.enabled() {
-            self.levels_due = 0;
-        }
     }
 
-    /// Keep the map's light. A Lightning Storm or a nuclear flash is left out
-    /// (`overridden`), so it still darkens or whitens the picture.
-    pub fn set_map_light(&mut self, light: [f32; 3], overridden: bool) {
-        if !overridden || self.map_light.is_none() {
-            self.map_light = Some(light);
-        }
-    }
-
-    /// Read the ground levels cliffs cast their shadows from. They hardly ever
-    /// change, so look once in half a second, which also catches a new match.
-    pub fn sync_levels(
+    /// The host advances the generation on map installs, loads and replay seeks.
+    pub fn prepare(
         &mut self,
+        ticked: bool,
+        generation: u64,
+        theater: Option<&str>,
+        light: Option<[f32; 3]>,
         terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
-    ) {
-        if !self.enabled() {
-            return;
+    ) -> bool {
+        self.choose(ticked, theater);
+        self.map_light = light;
+        if self.generation != generation || (terrain.is_none() && self.terrain_writes.is_some()) {
+            self.generation = generation;
+            self.levels.0 = 0;
+            self.levels.1.clear();
+            self.min_level = 0;
+            self.terrain_writes = None;
+            self.levels_due = 0;
+            self.levels_changed = true;
         }
+        let enabled = self.poll_settings();
+        if !enabled {
+            self.levels_due = 0;
+        } else if let Some(terrain) = terrain {
+            self.sync_levels(terrain);
+        }
+        enabled
+    }
+
+    fn sync_levels(&mut self, terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid) {
         if self.levels_due > 0 {
             self.levels_due -= 1;
             return;
         }
-        let Some(terrain) = terrain else { return };
+        let writes = (terrain.mutation_epoch(), terrain.cells_writes());
+        if self.terrain_writes == Some(writes) {
+            return;
+        }
+        self.terrain_writes = Some(writes);
         self.levels_due = 30;
         let width = usize::from(terrain.width());
-        let mut levels = vec![[0; 2]; width * usize::from(terrain.height())];
+        let len = width * usize::from(terrain.height());
+        let (old_width, levels) = &mut self.levels;
+        if *old_width != width as u32 || levels.len() != len {
+            *old_width = width as u32;
+            levels.clear();
+            levels.resize(len, [0; 2]);
+            self.levels_changed = true;
+        }
+        self.min_level = 0;
         for cell in terrain.iter() {
             let (x, y) = (usize::from(cell.rx), usize::from(cell.ry));
             if x < width
                 && let Some(slot) = levels.get_mut(y * width + x)
             {
-                let deck = cell.bridge_deck_level_if_any().unwrap_or(cell.level);
-                *slot = [cell.level, deck.max(cell.level)].map(|level| level.min(MAX_LEVEL));
+                let ground = cell.level as i8;
+                let deck = cell.bridge_deck_level_if_any().unwrap_or(cell.level) as i8;
+                let pair = [ground.min(MAX_LEVEL), deck.max(ground).min(MAX_LEVEL)];
+                self.min_level = self.min_level.min(ground);
+                self.levels_changed |= *slot != pair;
+                *slot = pair;
             }
-        }
-        let levels = (width as u32, levels);
-        if self.levels != levels {
-            self.levels = levels;
-            // The next ground capture uploads them.
-            self.levels_changed = true;
         }
     }
 
@@ -561,29 +595,22 @@ impl MapAtmospherePass {
         if !self.enabled() {
             return;
         }
-        let changed = std::mem::take(&mut self.levels_changed);
-        if self
-            .resources
-            .as_ref()
-            .is_none_or(|r| r.ground.format() != target.format())
+        let bloom = self.settings.bloom > 0.0;
+        if let Some(r) = &mut self.resources
+            && r.ground.format() == target.format()
         {
-            self.resources = Some(Box::new(Resources::new(
-                device,
-                queue,
-                batch,
-                target,
-                &self.levels,
-            )));
+            if self.levels_changed {
+                r.levels =
+                    level_binding(device, queue, &r.level_layout, &self.levels, self.min_level);
+            }
+            if r.ground.size() != target.size() || r.structures.is_some() != bloom {
+                r.resize(device, target, bloom);
+            }
+        } else {
+            self.resources = Some(Box::new(Resources::new(device, queue, batch, target, self)));
         }
-        let r = self.resources.as_mut().expect("created above");
-        // A fallen bridge changes the levels in the middle of a battle: keep
-        // the compiled pipelines.
-        if changed {
-            r.levels = level_texture(device, queue, &self.levels);
-        }
-        if changed || r.ground.size() != target.size() {
-            r.resize(device, target);
-        }
+        self.levels_changed = false;
+        let r = self.resources.as_ref().expect("created above");
         encoder.copy_texture_to_texture(
             target.as_image_copy(),
             r.ground.as_image_copy(),
@@ -594,12 +621,10 @@ impl MapAtmospherePass {
     /// Runs after trees and building bodies, before units, animations, fire
     /// and beams. Whatever still shows from this snapshot never glows.
     pub fn capture_structures(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
-        if self.settings.bloom > 0.0
-            && let Some(r) = &self.resources
-        {
+        if let Some(structures) = self.resources.as_ref().and_then(|r| r.structures.as_ref()) {
             encoder.copy_texture_to_texture(
                 target.as_image_copy(),
-                r.structures.as_image_copy(),
+                structures.as_image_copy(),
                 target.size(),
             );
         }
@@ -621,12 +646,13 @@ impl MapAtmospherePass {
         if width == 0 || height == 0 {
             return 0;
         }
-        let params = Params::new(
+        let mut params = Params::new(
             self.settings,
             self.map_light.unwrap_or([1.0; 3]),
             rect,
             clock_ms,
         );
+        params.shadow_absorption[3] = f32::from(self.min_level);
         queue.write_buffer(&r.uniform, 0, bytemuck::bytes_of(&params));
         encoder.copy_texture_to_texture(
             view.texture().as_image_copy(),
@@ -668,14 +694,15 @@ impl MapAtmospherePass {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, batch.camera_bind_group(), &[]);
             pass.set_bind_group(1, &stage.inputs, &[]);
+            pass.set_bind_group(2, &r.levels, &[]);
             pass.draw(0..3, 0..1);
         }
         passes
     }
 }
 
-/// The highest ground level (0 to 14) with a bridge deck four levels above.
-const MAX_LEVEL: u8 = 18;
+/// A bridge deck can sit four levels above level 14.
+const MAX_LEVEL: i8 = 18;
 const INTERMEDIATE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const PASSES: [&str; 7] = [
     "fs_mask",
@@ -697,7 +724,9 @@ struct Stage {
 /// two bounds the shader skips needless searches with. The first is the
 /// highest level drawn over the cell's place on the flat map; the second is
 /// the highest ground on the way to the sun from there.
-fn level_texels(width: usize, levels: &[[u8; 2]]) -> Vec<[u8; 4]> {
+fn level_texels(width: usize, levels: &[[i8; 2]], min_level: i8) -> Vec<[u8; 4]> {
+    // Keep bilinear samples unshifted on nonnegative maps.
+    let encode = |level: i8| (i16::from(level) - i16::from(min_level)) as u8;
     let height = levels.len().checked_div(width).unwrap_or(0);
     let at = |x: i32, y: i32| {
         let inside = (0..width as i32).contains(&x) && (0..height as i32).contains(&y);
@@ -735,26 +764,28 @@ fn level_texels(width: usize, levels: &[[u8; 2]]) -> Vec<[u8; 4]> {
             .map(|[ground, _]| ground)
             .max();
         texels.push([
-            ground,
-            surface,
+            encode(ground),
+            encode(surface),
             drawn.unwrap_or(0) as u8,
-            toward_sun.unwrap_or(0),
+            encode(toward_sun.unwrap_or(0)),
         ]);
     }
     texels
 }
 
-fn level_texture(
+fn level_binding(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    (width, levels): &(u32, Vec<[u8; 2]>),
-) -> wgpu::TextureView {
+    layout: &wgpu::BindGroupLayout,
+    (width, levels): &(u32, Vec<[i8; 2]>),
+    min_level: i8,
+) -> wgpu::BindGroup {
     // One flat cell stands in until the first map is read.
     let flat = levels.is_empty();
     let texels = if flat {
         vec![[0; 4]]
     } else {
-        level_texels(*width as usize, levels)
+        level_texels(*width as usize, levels, min_level)
     };
     let width = if flat { 1 } else { *width };
     let descriptor = wgpu::TextureDescriptor {
@@ -772,23 +803,32 @@ fn level_texture(
         view_formats: &[],
         texture_binding_view_dimension: None,
     };
-    wgpu::util::DeviceExt::create_texture_with_data(
+    let view = wgpu::util::DeviceExt::create_texture_with_data(
         device,
         queue,
         &descriptor,
         wgpu::util::TextureDataOrder::LayerMajor,
         bytemuck::cast_slice(&texels),
     )
-    .create_view(&Default::default())
+    .create_view(&Default::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Map ground levels"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
 }
 
 struct Resources {
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
-    levels: wgpu::TextureView,
+    level_layout: wgpu::BindGroupLayout,
+    levels: wgpu::BindGroup,
     pipelines: [wgpu::RenderPipeline; PASSES.len()],
     ground: wgpu::Texture,
-    structures: wgpu::Texture,
+    structures: Option<wgpu::Texture>,
     scene: wgpu::Texture,
     stages: [Stage; PASSES.len()],
 }
@@ -799,7 +839,7 @@ impl Resources {
         queue: &wgpu::Queue,
         batch: &BatchRenderer,
         target: &wgpu::Texture,
-        levels: &(u32, Vec<[u8; 2]>),
+        atmosphere: &MapAtmospherePass,
     ) -> Self {
         use super::shroud_buffer::{layout_entry, texture_entry, uniform_entry};
         let sample = wgpu::TextureSampleType::Float { filterable: true };
@@ -815,7 +855,6 @@ impl Resources {
                     5,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
-                texture_entry(6, sample),
             ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -824,14 +863,28 @@ impl Resources {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let levels = level_texture(device, queue, levels);
+        let level_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Map ground levels"),
+            entries: &[texture_entry(0, sample)],
+        });
+        let levels = level_binding(
+            device,
+            queue,
+            &level_layout,
+            &atmosphere.levels,
+            atmosphere.min_level,
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Map atmosphere"),
             source: wgpu::ShaderSource::Wgsl(shader_source().into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Map atmosphere"),
-            bind_group_layouts: &[Some(batch.camera_bind_group_layout()), Some(&layout)],
+            bind_group_layouts: &[
+                Some(batch.camera_bind_group_layout()),
+                Some(&layout),
+                Some(&level_layout),
+            ],
             immediate_size: 0,
         });
         let pipelines = PASSES.map(|name| {
@@ -866,11 +919,17 @@ impl Resources {
                 cache: None,
             })
         });
-        let ([ground, structures, scene], stages) =
-            Self::targets(device, target, &layout, &uniform, &levels);
+        let (ground, structures, scene, stages) = Self::targets(
+            device,
+            target,
+            &layout,
+            &uniform,
+            atmosphere.settings.bloom > 0.0,
+        );
         Self {
             layout,
             uniform,
+            level_layout,
             levels,
             pipelines,
             ground,
@@ -880,9 +939,9 @@ impl Resources {
         }
     }
 
-    fn resize(&mut self, device: &wgpu::Device, target: &wgpu::Texture) {
-        ([self.ground, self.structures, self.scene], self.stages) =
-            Self::targets(device, target, &self.layout, &self.uniform, &self.levels);
+    fn resize(&mut self, device: &wgpu::Device, target: &wgpu::Texture, bloom: bool) {
+        (self.ground, self.structures, self.scene, self.stages) =
+            Self::targets(device, target, &self.layout, &self.uniform, bloom);
     }
 
     fn targets(
@@ -890,8 +949,13 @@ impl Resources {
         target: &wgpu::Texture,
         layout: &wgpu::BindGroupLayout,
         uniform: &wgpu::Buffer,
-        levels: &wgpu::TextureView,
-    ) -> ([wgpu::Texture; 3], [Stage; PASSES.len()]) {
+        with_bloom: bool,
+    ) -> (
+        wgpu::Texture,
+        Option<wgpu::Texture>,
+        wgpu::Texture,
+        [Stage; PASSES.len()],
+    ) {
         let texture = |label, divisor| {
             let full = divisor == 1;
             let size = wgpu::Extent3d {
@@ -917,15 +981,19 @@ impl Resources {
             })
         };
         let ground = texture("Atmosphere ground", 1);
-        let structures = texture("Atmosphere structures", 1);
+        let structures = with_bloom.then(|| texture("Atmosphere structures", 1));
         let scene = texture("Atmosphere scene", 1);
         let g = ground.create_view(&Default::default());
-        let b = structures.create_view(&Default::default());
+        let b = structures
+            .as_ref()
+            .map(|t| t.create_view(&Default::default()));
         let s = scene.create_view(&Default::default());
         let mask = texture("Atmosphere mask / softened shadow", 2).create_view(&Default::default());
         let march = texture("Atmosphere projected shadow", 2).create_view(&Default::default());
-        let bloom = texture("Atmosphere bloom", 4).create_view(&Default::default());
-        let blur = texture("Atmosphere bloom horizontal", 4).create_view(&Default::default());
+        let bloom =
+            with_bloom.then(|| texture("Atmosphere bloom", 4).create_view(&Default::default()));
+        let blur = with_bloom
+            .then(|| texture("Atmosphere bloom horizontal", 4).create_view(&Default::default()));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Atmosphere bilinear"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -938,10 +1006,10 @@ impl Resources {
             (&g, &s, Some(&mask)),
             (&mask, &s, Some(&march)),
             (&march, &s, Some(&mask)),
-            (&b, &s, Some(&bloom)),
-            (&bloom, &s, Some(&blur)),
-            (&blur, &s, Some(&bloom)),
-            (&mask, &bloom, None),
+            (b.as_ref().unwrap_or(&g), &s, bloom.as_ref()),
+            (bloom.as_ref().unwrap_or(&g), &s, blur.as_ref()),
+            (blur.as_ref().unwrap_or(&g), &s, bloom.as_ref()),
+            (&mask, bloom.as_ref().unwrap_or(&g), None),
         ];
         let stages = std::array::from_fn(|i| {
             let (first, second, output) = stages[i];
@@ -974,10 +1042,6 @@ impl Resources {
                         binding: 5,
                         resource: wgpu::BindingResource::Sampler(&sampler),
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(levels),
-                    },
                 ],
             });
             Stage {
@@ -986,11 +1050,11 @@ impl Resources {
                 output: output.cloned(),
             }
         });
-        ([ground, structures, scene], stages)
+        (ground, structures, scene, stages)
     }
 }
 
-#[cfg(all(test, tests_render_s_z))]
+#[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
 
@@ -1018,9 +1082,74 @@ mod tests {
             MapAtmosphere::for_theater("MOD"),
             MapAtmosphere::for_theater("TEMPERATE")
         );
-        assert_eq!(
+        assert_ne!(
             MapAtmosphere::for_theater("NewUrban"),
             MapAtmosphere::for_theater("URBAN")
+        );
+    }
+
+    #[test]
+    fn replacing_a_world_drops_light_and_levels_even_in_the_same_theater() {
+        use crate::map::resolved_terrain::{test_flat_cell, test_grid};
+        let terrain = test_grid(2, 2, test_flat_cell);
+        let mut pass = MapAtmospherePass::default();
+        pass.prepare(true, 1, Some("SNOW"), Some([0.5; 3]), Some(&terrain));
+        assert_eq!(pass.map_light, Some([0.5; 3]));
+        assert_eq!(pass.levels.1.len(), 4);
+        let ridge = test_grid(2, 2, |x, y| {
+            let mut cell = test_flat_cell(x, y);
+            cell.level = 4;
+            cell
+        });
+        pass.prepare(true, 2, Some("SNOW"), Some([1.0; 3]), Some(&ridge));
+        assert_eq!(pass.map_light, Some([1.0; 3]));
+        assert_eq!(pass.levels.1, [[4, 4]; 4]);
+        pass.prepare(true, 3, Some("SNOW"), None, None);
+        assert_eq!(pass.map_light, None);
+        assert!(pass.levels.1.is_empty());
+    }
+
+    #[test]
+    fn negative_ground_and_positive_deck_keep_their_signed_order() {
+        use crate::map::resolved_terrain::{test_flat_cell, test_grid};
+        let terrain = test_grid(2, 1, |x, y| {
+            let mut cell = test_flat_cell(x, y);
+            cell.level = (-1i8) as u8;
+            cell.has_bridge_deck = x == 1;
+            cell.bridge_deck_level = 3;
+            cell
+        });
+        let mut pass = MapAtmospherePass::default();
+        pass.prepare(true, 1, Some("URBAN"), None, Some(&terrain));
+        assert_eq!(pass.levels.1, [[-1, -1], [-1, 3]]);
+        let texels = level_texels(2, &pass.levels.1, pass.min_level);
+        assert_eq!(texels[0][..2], [0, 0]);
+        assert_eq!(texels[1][..2], [0, 4]);
+    }
+
+    #[test]
+    fn night_has_no_sun_streak() {
+        for name in ["TEMPERATE", "URBAN", "NEWURBAN", "DESERT", "LUNAR"] {
+            let s = MapAtmosphere::for_theater(name);
+            let night = Params::new(s, [0.6 * s.full_day; 3], [0; 4], 0);
+            assert_eq!(night.sun[0], 0.0, "{name}");
+            assert_eq!(night.light[3], 1.0, "{name}");
+            let day = Params::new(s, [1.0; 3], [0; 4], 0);
+            assert_eq!(day.sun[0], 2.0, "{name}");
+            assert_eq!(day.lit_tint[3] > 0.0, name != "LUNAR");
+        }
+    }
+
+    #[test]
+    fn snow_skips_the_short_shadow_filter() {
+        for name in ["SNOW", "DESERT", "LUNAR", "URBAN", "NEWURBAN", "TEMPERATE"] {
+            let s = MapAtmosphere::for_theater(name);
+            let params = Params::new(s, [1.0; 3], [0; 4], 0);
+            assert_eq!(params.sun_colour[3] == 0.0, name != "SNOW");
+        }
+        assert!(
+            shader_source()
+                .contains("if settings.sun_colour.w == 0.0 && i > 0 && reached > projected")
         );
     }
 
@@ -1109,13 +1238,13 @@ mod tests {
     #[test]
     fn level_bounds_cover_the_ground_they_stand_for() {
         // A plateau of level 4 in the middle of a flat 24 x 24 map.
-        let mut levels = vec![[0u8; 2]; 24 * 24];
+        let mut levels = vec![[0i8; 2]; 24 * 24];
         for y in 10..14 {
             for x in 10..14 {
                 levels[y * 24 + x] = [4, 4];
             }
         }
-        let texels = level_texels(24, &levels);
+        let texels = level_texels(24, &levels, 0);
         let at = |x: usize, y: usize| texels[y * 24 + x];
         assert_eq!(at(12, 12)[..2], [4, 4]);
         // Drawn four half cells up the screen.
@@ -1125,7 +1254,7 @@ mod tests {
         // The sun stands toward smaller x and larger y.
         assert_eq!(at(13, 8)[3], 4);
         assert_eq!(at(11, 18)[3], 0);
-        assert!(level_texels(0, &[]).is_empty());
+        assert!(level_texels(0, &[], 0).is_empty());
     }
 
     #[test]
