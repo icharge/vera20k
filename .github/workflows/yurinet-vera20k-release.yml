@@ -54,7 +54,10 @@ env:
   RELEASE_REPO: icharge/yurinet-release
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: '11.0'
-  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+  # VCRUNTIME is linked in; the UCRT stays Windows' own ucrtbase.dll, because the crash reporter
+  # (src/util/crash/windows.rs) replaces its _seh_filter_exe, which libucrt.lib defines too (LNK2005).
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: >-
+    -C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib
 
 jobs:
   notices:
