@@ -83,6 +83,12 @@ compares it with the official VERA20k (`upstream/main`, checked 2026-11-30 at 69
 
 ### In YuriNET builds (`yurinet/main`)
 
+Release 0.4.1 (VERA20K 0.5.5-yurinet-0.4.1, branch `yurinet/release-0.4.1`, 2026-12-30) is 0.4.0 with upstream
+`main` 642df74e03 merged in and no new YuriNET feature. Its upstream code lets a player who drops out while
+loading return to the match (PR #7267), which needs a relay built from the same commit or later: update the
+relay before the game. The Mods page's Check Files is gone upstream (PR #7164), here too; the mod's files
+code stays, because lobbies with `mod_code` and mod rooms read it.
+
 As of 2026-12-28 the release line is `yurinet/release-0.4.0` (VERA20K 0.5.4-yurinet-0.4.0, built from
 f27f48a5f6 and live that day on Windows, Linux, macOS and the web): upstream
 `main` with everything 0.5.3-yurinet-0.3.8 had, the host's mod rules and the mod client modes and

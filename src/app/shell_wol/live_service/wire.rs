@@ -483,7 +483,7 @@ pub struct StartUser {
 // Deliberately no Debug: relay admission is a credential.
 #[derive(Deserialize)]
 pub struct RelayGrant {
-    pub address: std::net::SocketAddrV4,
+    pub address: std::net::SocketAddr,
     pub ticket: String,
     pub packet_key: String,
     pub payload_key: String,
@@ -536,7 +536,7 @@ pub struct WatchedUser {
 // Deliberately no Debug: a watch grant is a credential.
 #[derive(Deserialize)]
 pub struct WatchGrant {
-    pub address: std::net::SocketAddrV4,
+    pub address: std::net::SocketAddr,
     pub ticket: String,
     pub packet_key: String,
     pub payload_key: String,

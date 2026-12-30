@@ -15,7 +15,7 @@
 //! exchange and the current post-Logic visit while the client services its UI.
 
 use std::io;
-use std::net::SocketAddrV4;
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 
 pub mod automation;
@@ -144,7 +144,7 @@ pub enum LiveCommandError {
     #[error("remote House {house_id} has no direct endpoint: {endpoint}")]
     UnboundPeer {
         house_id: i32,
-        endpoint: SocketAddrV4,
+        endpoint: SocketAddr,
     },
     #[error("MaxAhead must be nonnegative, got {0}")]
     InvalidMaxAhead(i32),
@@ -256,6 +256,30 @@ impl LiveCommandSession {
         mode: LiveCommandMode,
         clock: Option<OrderingCertificate>,
     ) -> Result<Self, LiveCommandError> {
+        let begin = Self::prepare(
+            agreement,
+            &transport,
+            local_house,
+            initial_seed,
+            frame_send_rate,
+            mode,
+            clock,
+        )?;
+        Ok(begin(transport))
+    }
+
+    /// Everything that can refuse a start, while its owner still holds the
+    /// `transport` and can leave the match with it. The answer begins the
+    /// session [`Self::new`] makes, once it has the transport.
+    pub fn prepare(
+        agreement: StartupAgreement,
+        transport: &LanUdpTransport,
+        local_house: i8,
+        initial_seed: u32,
+        frame_send_rate: NonZeroU32,
+        mode: LiveCommandMode,
+        clock: Option<OrderingCertificate>,
+    ) -> Result<impl FnOnce(LanUdpTransport) -> Self + use<>, LiveCommandError> {
         // Only a LAN room has the players accept a module.
         if let Some(policy) = agreement.automation() {
             if clock.is_some() || mode != LiveCommandMode::Lan
@@ -276,7 +300,7 @@ impl LiveCommandSession {
                 .ok_or(LiveCommandError::InvalidRemoteHouse(id))?;
             if endpoint.port() == 0
                 || endpoint.ip().is_unspecified()
-                || endpoint.ip().is_broadcast()
+                || crate::net::udp::is_broadcast_address(endpoint)
                 || endpoint.ip().is_multicast()
             {
                 return Err(LiveCommandError::UnboundPeer {
@@ -300,7 +324,7 @@ impl LiveCommandSession {
         };
         let sequenced = clock
             .map(|clock| {
-                sequenced::SequencedSession::new(&agreement, &transport, local_house, &clock)
+                sequenced::SequencedSession::new(&agreement, transport, local_house, &clock)
             })
             .transpose()?;
         let startup = startup::StartupHandshake::new(
@@ -310,9 +334,10 @@ impl LiveCommandSession {
             initial_seed,
             frame_send_rate,
         )?;
-        Ok(Self {
+        let exchange = CommandExchange::new(houses)?;
+        Ok(move |transport| Self {
             transport,
-            exchange: CommandExchange::new(houses)?,
+            exchange,
             startup,
             local_house,
             initial_seed,
@@ -363,11 +388,11 @@ impl LiveCommandSession {
     /// fails. Orders already queued are ordinary commands and stay.
     pub fn retire_automation_authority(&mut self) { self.automation_lease.revoke(); }
 
-    pub fn primary_addr(&self) -> io::Result<SocketAddrV4> {
+    pub fn primary_addr(&self) -> io::Result<SocketAddr> {
         self.transport.primary_addr()
     }
 
-    pub fn alternate_addr(&self) -> io::Result<SocketAddrV4> {
+    pub fn alternate_addr(&self) -> io::Result<SocketAddr> {
         self.transport.alternate_addr()
     }
 
@@ -375,7 +400,7 @@ impl LiveCommandSession {
     ///lobby after gameplay. No second transport is constructed during return.
     pub fn into_transport(mut self) -> LanUdpTransport {
         if self.uses_sequenced_lockstep() {
-            self.transport.retire_relay();
+            self.transport.leave_relay();
         }
         self.transport
     }
@@ -545,8 +570,8 @@ impl LiveCommandSession {
     }
 
     /// Shared pause is a relay timeline control, independent of local menus.
-    /// A direct LAN match has none, and one spread over several relays
-    /// leaves it unavailable.
+    /// A direct LAN match has none, and one spread over several relays leaves
+    /// it unavailable while an older relay is among them.
     pub fn multiplayer_pause(&self) -> Option<MultiplayerPauseStatus> {
         self.sequenced
             .as_ref()
@@ -657,7 +682,7 @@ impl LiveCommandSession {
 
     pub fn renew_relay(
         &mut self,
-        address: SocketAddrV4,
+        address: SocketAddr,
         ticket: &[u8],
         key: [u8; 32],
         payload_key: [u8; 32],
@@ -738,7 +763,7 @@ impl LiveCommandSession {
     pub fn send_terminal_global(
         &mut self,
         payload: &[u8],
-        recipients: &[SocketAddrV4],
+        recipients: &[SocketAddr],
     ) -> io::Result<()> {
         self.transport.send_terminal_global(payload, recipients)
     }

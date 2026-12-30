@@ -47,6 +47,8 @@ mod disk_laser;
 pub use disk_laser::DiskLaserObservation;
 pub(crate) use disk_laser::{DiskLasers, construct_disk_laser, fire_disk_laser};
 #[cfg(all(test, tests_sim_world_c_o))]
+mod casualty_cell_tests;
+#[cfg(all(test, tests_sim_world_c_o))]
 mod disk_laser_tests;
 #[cfg(any(test, feature = "test-support"))] // shared by test groups
 pub mod entry_test_fixture;
@@ -280,6 +282,8 @@ mod gsi_04_18_tests;
 mod house_ai_activation_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod lifecycle_tests;
+#[cfg(all(test, tests_sim_world_p_s))]
+mod phobos_death_weapon_tests;
 #[cfg(all(test, tests_sim_world_p_s))]
 mod projectile_degenerates_tests;
 #[cfg(all(test, tests_sim_world_p_s))]
@@ -1996,6 +2000,7 @@ const WAKE_DRAW_FLAGS: u32 = 0x600;
 /// `TechnoTypeExt::Wake`, else `[General] Wake`.
 pub(crate) fn wake_anchor_for<'a>(
     entity: &crate::sim::game_entity::GameEntity,
+    active_tube: Option<vera20k_sim_world::sim::movement::state::LowBridgeTubeMovementState>,
     body_facing: crate::sim::movement::FacingClass,
     on_bridge: bool,
     object: &'a crate::rules::object_type::ObjectType,
@@ -2016,7 +2021,7 @@ pub(crate) fn wake_anchor_for<'a>(
         // Hover Process 514705..514717 exits before its wake on entering
         // a tube. The Drive/Ship tails have no such check.
         crate::rules::locomotor_type::LocomotorKind::Hover => {
-            binary_frame.is_multiple_of(10) && entity.active_tube().is_none()
+            binary_frame.is_multiple_of(10) && active_tube.is_none()
         }
         crate::rules::locomotor_type::LocomotorKind::Ship => {
             binary_frame.is_multiple_of(8) && !underwater
