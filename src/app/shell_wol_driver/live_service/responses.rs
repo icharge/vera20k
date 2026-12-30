@@ -1100,7 +1100,7 @@ mod tests {
         session
             .set_network_options(with_dropships.launch.options.clone())
             .unwrap();
-        service.publish_room_options(with_dropships);
+        service.publish_room_options(with_dropships, None);
         let http::Request::Command { id: newest, .. } = input.try_recv().unwrap() else {
             panic!("missing publication");
         };
