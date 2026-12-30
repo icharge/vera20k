@@ -89,7 +89,12 @@ loading return to the match (PR #7267), which needs a relay built from the same 
 relay before the game. The Mods page's Check Files is gone upstream (PR #7164), here too; the mod's files
 code stays, because lobbies with `mod_code` and mod rooms read it.
 
-As of 2026-12-28 the release line is `yurinet/release-0.4.0` (VERA20K 0.5.4-yurinet-0.4.0, built from
+0.4.1 is live since 2026-12-30 on Windows, Linux, both Macs and the web, built from 48ae84ccc9 (Windows from
+e03be388e1, which changes only the release workflow). The Windows release links VCRUNTIME statically but uses
+Windows' own UCRT: upstream's crash reporter defines `_seh_filter_exe`, which clashes with `libucrt.lib` in a
+full `crt-static` build (LNK2005).
+
+Before it, as of 2026-12-28, the release line was `yurinet/release-0.4.0` (VERA20K 0.5.4-yurinet-0.4.0, built from
 f27f48a5f6 and live that day on Windows, Linux, macOS and the web): upstream
 `main` with everything 0.5.3-yurinet-0.3.8 had, the host's mod rules and the mod client modes and
 colours below. The dropship loadout, its **Dropships** box in Game Options (upstream PR #7079) and
