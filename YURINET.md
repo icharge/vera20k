@@ -83,6 +83,11 @@ compares it with the official VERA20k (`upstream/main`, checked 2026-11-30 at 69
 
 ### In YuriNET builds (`yurinet/main`)
 
+Release 0.4.2 (VERA20K 0.5.5-yurinet-0.4.2, branch `yurinet/release-0.4.2`, 2026-12-31) is 0.4.1 with upstream
+`main` fa022f04b3 merged in and client-folder mods in online rooms (table below). `services/relay` has no code
+change since 642df74e03, so the relay stays as it is. When released, no online match had been played with a
+client-folder mod.
+
 Release 0.4.1 (VERA20K 0.5.5-yurinet-0.4.1, branch `yurinet/release-0.4.1`, 2026-12-30) is 0.4.0 with upstream
 `main` 642df74e03 merged in and no new YuriNET feature. Its upstream code lets a player who drops out while
 loading return to the match (PR #7267), which needs a relay built from the same commit or later: update the
