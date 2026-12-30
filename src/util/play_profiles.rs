@@ -1735,6 +1735,16 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
         skirmish_control: None,
     },
     SettingSpec {
+        key: "SnowAtmosphere",
+        label_key: "VERA:SnowAtmosphere",
+        help_key: "VERA:SnowAtmosphereHelp",
+        category: SettingCategory::Visuals,
+        scope: SettingScope::Local,
+        kind: SettingKind::Bool,
+        default: SettingDefault::Bool(false),
+        skirmish_control: None,
+    },
+    SettingSpec {
         key: "CommanderFeedback",
         label_key: "VERA:CommanderFeedback",
         help_key: "VERA:CommanderFeedbackHelp",

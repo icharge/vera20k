@@ -470,6 +470,16 @@ pub fn render_game<S>(
             lighting.smooth_override_active(),
         );
     }
+    state.renderer.snow_atmosphere.choose(
+        state.settings.box_ticked(
+            crate::ui::main_menu_dialogs::options::LauncherCheckboxId::SnowAtmosphere,
+        ),
+        state
+            .match_state
+            .sim_runtime
+            .presentation()
+            .map(|runtime| runtime.simulation.session().theater()),
+    );
     state.renderer.snow_atmosphere.sync_levels(
         state
             .match_state

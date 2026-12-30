@@ -1321,6 +1321,9 @@ pub enum LauncherCheckboxId {
     HighRefreshRateInBattle,
     /// The setup screens' map preview shows VERA's drawing of the whole map.
     HdMapPreviews,
+    /// Snow maps draw with a low sun, soft shadows, moving clouds and drifting
+    /// snow (`render::snow_atmosphere`). Takes effect at once.
+    SnowAtmosphere,
     /// The window's FPS readout: live state no profile stores.
     PerformanceStats,
     /// The next launch skips `Init_Game`'s logo movie (`0x0052C5E2`).
@@ -1678,6 +1681,7 @@ pub const ROWS: &[Row] = {
         row!(General, Checkbox(SmoothOnlineMenus), "SmoothOnlineMenus"),
         row!(General, Checkbox(WideMainMenu), "WideMainMenu"),
         row!(General, Checkbox(HdMapPreviews), "HdMapPreviews"),
+        row!(General, Checkbox(SnowAtmosphere), "SnowAtmosphere"),
         row!(General, Checkbox(VeraIcon), "VeraIcon"),
         row!(General, Checkbox(SkipIntro), "SkipIntro"),
         row!(General, Checkbox(ShowStringKeys), "ShowStringKeys"),

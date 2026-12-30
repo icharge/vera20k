@@ -33,7 +33,7 @@ struct Params {
 @group(1) @binding(3) var first: texture_2d<f32>;
 @group(1) @binding(4) var second: texture_2d<f32>;
 @group(1) @binding(5) var linear_filter: sampler;
-@group(1) @binding(6) var levels: texture_2d<f32>; // ground and bridge deck level of each map cell
+@group(1) @binding(6) var levels: texture_2d<f32>; // see `level_texels` in snow_atmosphere.rs
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -148,11 +148,13 @@ fn cell_at(flat_at: vec2f) -> vec2f {
     return vec2f(down + across, down - across) * 0.5;
 }
 
-// The level of the drawn surface there, a bridge deck where one is.
-fn surface_level(flat_at: vec2f) -> f32 {
+// What the map says about the cell there: its ground level, the level of its
+// drawn surface (a bridge deck where one is), and two bounds that spare most
+// pixels the searches below. Nothing is known outside the map.
+fn cell_levels(flat_at: vec2f, outside: vec4f) -> vec4f {
     let cell = vec2i(floor(cell_at(flat_at) + 0.5));
-    if any(cell < vec2i(0)) || any(cell >= vec2i(textureDimensions(levels))) { return 0.0; }
-    return round(textureLoad(levels, cell, 0).g * 255.0);
+    if any(cell < vec2i(0)) || any(cell >= vec2i(textureDimensions(levels))) { return outside; }
+    return round(textureLoad(levels, cell, 0) * 255.0);
 }
 
 // The ground's level blended between cells, so a cliff's zigzag of whole cells
@@ -167,16 +169,20 @@ fn ground_level(flat_at: vec2f) -> f32 {
 // of shadow like the game's own shadows, or in more for a longer `length`.
 fn cliff_shadow(world: vec2f, length: f32) -> f32 {
     // The drawn surface is the highest one that reaches this pixel.
-    var height = 18.0;
-    var top = 0.0;
-    for (; height > 0.0; height -= 1.0) {
-        top = surface_level(world + vec2f(0.0, height * 15.0));
-        if top >= height { break; }
+    let highest = vec4f(0.0, 0.0, 18.0, 18.0);
+    var height = cell_levels(world, highest).b;
+    var here = highest;
+    for (; height >= 0.0; height -= 1.0) {
+        here = cell_levels(world + vec2f(0.0, height * 15.0), highest);
+        if here.g >= height { break; }
     }
+    height = max(height, 0.0);
     // On a rock face the art has its own light and dark sides.
-    let face = height > 0.0 && top > height + 0.5;
-    let foot = world + vec2f(0.0, height * 15.0);
+    if height > 0.0 && here.g > height + 0.5 { return 0.0; }
     let sink = 1.0 / (14.0 + 0.3 * length);
+    // Nothing toward the sun stands high enough: most of any map.
+    if here.a - height - 14.0 * sink <= 0.7 { return 0.0; }
+    let foot = world + vec2f(0.0, height * 15.0);
     var hidden = 0.0;
     for (var i = 2; i <= 29; i++) {
         let far = f32(i) * 7.0;
@@ -184,7 +190,7 @@ fn cliff_shadow(world: vec2f, length: f32) -> f32 {
         // One level is a walkable ramp. Only a real step casts a shadow.
         hidden = max(hidden, smoothstep(0.7, 2.0, excess));
     }
-    return hidden * select(1.0, 0.0, face);
+    return hidden;
 }
 
 // No sprite foot or height is known here, so never guess a shadow from a
@@ -198,13 +204,16 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     if here.b > here.r && settings.shadow.x > 0.0 && settings.shadow.y > 0.0 {
         let size = vec2f(textureDimensions(first)) * 2.0;
         let span = SHADOW_WAY * (settings.shadow.x * camera.zoom);
-        for (var i = 0; i < 36; i++) {
-            let t = f32(i) / 35.0;
+        for (var i = 0; i < 20; i++) {
+            let t = f32(i) / 19.0;
+            // Farther along a shadow only gets weaker.
+            let most = 1.0 - smoothstep(0.0, 1.0, t);
+            if projected >= most { break; }
             let q = pos.xy * 2.0 - span * t;
             if !inside(q) { break; }
             let source = textureSampleLevel(first, linear_filter, q / size, 0.0);
             if source.b == 0.0 { break; }
-            projected = max(projected, source.g * (1.0 - smoothstep(0.0, 1.0, t)));
+            projected = max(projected, source.g * most);
         }
     }
     // The sprite shadow is used up here: hand the object coverage on instead.
@@ -218,7 +227,9 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 }
 
 // The far end of a shadow is weaker and more blurred than its start. Ground
-// just below a sprite's edge also darkens a little, which seats it.
+// just below a sprite's edge also darkens a little, which seats it. The object
+// coverage is used up here, so its channel takes the clouds, which are far
+// too broad to need every pixel.
 @fragment
 fn fs_soften(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let here = textureLoad(first, vec2i(pos.xy), 0);
@@ -237,7 +248,8 @@ fn fs_soften(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             contact += textureSampleLevel(first, linear_filter, above * inv, 0.0).g * weight;
         }
     }
-    return vec4f(1.0 - (1.0 - shade) * (1.0 - 0.8 * contact), here.g, cliff, here.a);
+    let cover = clouds(block_world(pos.xy * 2.0) + camera.camera_pos);
+    return vec4f(1.0 - (1.0 - shade) * (1.0 - 0.8 * contact), cover, cliff, here.a);
 }
 
 // Threshold before downsampling so a one-pixel laser survives. Include a
@@ -251,11 +263,14 @@ fn fs_bright(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let pixel = origin + vec2i(i % 4, i / 4);
         let p = vec2f(pixel) + 0.5;
         if !inside(p) { continue; }
-        let base = textureLoad(ground, pixel, 0).rgb;
         let shown = textureLoad(scene, pixel, 0).rgb;
+        // Too dark to glow, whatever it is.
+        if peak(shown) <= settings.weather.x - 0.1 { continue; }
         // Ground, trees and buildings never glow by themselves: only what is
         // drawn after them can, such as fire, lamps, beams and explosions.
-        if all(shown == base) || all(shown == textureLoad(first, pixel, 0).rgb) { continue; }
+        if all(shown == textureLoad(first, pixel, 0).rgb) { continue; }
+        let base = textureLoad(ground, pixel, 0).rgb;
+        if all(shown == base) { continue; }
         let c = shown;
         let intensity = smoothstep(settings.weather.x - 0.1, settings.weather.x + 0.1, peak(c));
         let colour = smoothstep(0.16, 0.42, chroma(c));
@@ -327,10 +342,12 @@ fn clouds(at: vec2f) -> f32 {
     return smoothstep(0.44, 0.76, 0.5 + 0.36 * broad + 0.2 * fine + 0.07 * wisps);
 }
 
-fn glare(world: vec2f, across: f32, base: vec3f) -> vec3f {
-    let snow = smoothstep(0.35, 0.75, luma(base)) * (1.0 - smoothstep(0.12, 0.3, chroma(base)));
+fn glare(world: vec2f, across: f32, ground_colour: vec3f) -> vec3f {
     let dx = (across - settings.sun.y) / settings.sun.z;
-    if snow == 0.0 || abs(dx) > 4.0 { return vec3f(0.0); }
+    if abs(dx) > 4.0 { return vec3f(0.0); }
+    let base = balanced(ground_colour, false);
+    let snow = smoothstep(0.35, 0.75, luma(base)) * (1.0 - smoothstep(0.12, 0.3, chroma(base)));
+    if snow == 0.0 { return vec3f(0.0); }
     // The sun stays at one screen azimuth. Broad patches and short ripples
     // on the reflecting surface move with the map, even at fractional zoom.
     let patches = fog_noise(world / vec2f(64.0, 40.0));
@@ -394,7 +411,7 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let absorption = mix(vec3f(1.0), vec3f(1.0, 0.74, 0.42), tint);
     var c = balanced(select(original.rgb, base, sprite_shadow), object) * settings.light.w;
     c *= (1.0 - absorption * (shadow * settings.shadow.y));
-    let cover = clouds(world);
+    let cover = shade.g;
     let cloud = cover * settings.shadow.z;
     // Shade is lit by the sky, so it loses red before it loses blue.
     c *= 1.0 - vec3f(1.18, 1.0, 0.72) * (cloud * select(1.0, 0.45, object));
@@ -403,7 +420,7 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         let direct = (1.0 - shadow) * (1.0 - 0.85 * cover * smoothstep(0.0, 0.3, settings.shadow.z));
         // The streak stands square to the light, like the shadows' own edge.
         let lean = SHADOW_WAY.y / SHADOW_WAY.x * (uv.y - 0.5) * settings.rect.w / settings.rect.z;
-        c += glare(world, uv.x + lean, balanced(base, false)) * direct;
+        c += glare(world, uv.x + lean, base) * direct;
     }
     let at_quarter = pos.xy / (4.0 * vec2f(textureDimensions(second)));
     c += textureSampleLevel(second, linear_filter, at_quarter, 0.0).rgb * settings.sun.w;

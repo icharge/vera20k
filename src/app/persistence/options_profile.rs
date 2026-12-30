@@ -283,6 +283,9 @@ pub struct RetailOptionsProfile {
     render_interpolation: bool,
     /// `[VERA] HighRefreshRateInBattle=`: allow battlefield draws at the monitor's refresh rate.
     high_refresh_rate_in_battle: bool,
+    /// `[VERA] SnowAtmosphere=`: snow maps draw with winter light
+    /// (`render::snow_atmosphere`). Off by default; presentation only.
+    snow_atmosphere: bool,
     /// `[VERA] HdMapPreviews=`: the setup screens' map preview shows VERA's
     /// own drawing of the whole map (`app::map_picture`) in place of
     /// the map's `[PreviewPack]` picture. On by default; presentation only.
@@ -684,6 +687,7 @@ impl Default for RetailOptionsProfile {
             vsync: true,
             render_interpolation: true,
             high_refresh_rate_in_battle: false,
+            snow_atmosphere: false,
             hd_map_previews: true,
             house_color_strength: crate::rules::house_colors::STRENGTH_RETAIL,
             shift_queue: false,
@@ -766,7 +770,7 @@ pub struct FormattedProfileSections {
     pub network: [(&'static str, String); 4],
     /// VERA's own section, written after the native ones.
     /// Android also stores the gesture choice and the two targeting offsets.
-    pub vera: [(&'static str, String); 93 + 3 * cfg!(target_os = "android") as usize],
+    pub vera: [(&'static str, String); 94 + 3 * cfg!(target_os = "android") as usize],
 }
 
 impl RetailOptionsLoad {
@@ -1077,6 +1081,7 @@ impl RetailOptionsProfile {
                 vera.read_bool("RenderInterpolation", self.render_interpolation);
             self.high_refresh_rate_in_battle =
                 vera.read_bool("HighRefreshRateInBattle", self.high_refresh_rate_in_battle);
+            self.snow_atmosphere = vera.read_bool("SnowAtmosphere", self.snow_atmosphere);
             self.hd_map_previews = vera.read_bool("HdMapPreviews", self.hd_map_previews);
             // A non-numeric value answers 0, which the clamp lifts to the
             // retail strength rather than to a negative boost.
@@ -1459,6 +1464,10 @@ impl RetailOptionsProfile {
                 (
                     "HighRefreshRateInBattle",
                     format_bool(self.high_refresh_rate_in_battle).to_string(),
+                ),
+                (
+                    "SnowAtmosphere",
+                    format_bool(self.snow_atmosphere).to_string(),
                 ),
                 (
                     "HdMapPreviews",
@@ -2368,6 +2377,7 @@ macro_rules! stored_box {
             C::VSync => $($borrow)+ $profile.vsync,
             C::RenderInterpolation => $($borrow)+ $profile.render_interpolation,
             C::HighRefreshRateInBattle => $($borrow)+ $profile.high_refresh_rate_in_battle,
+            C::SnowAtmosphere => $($borrow)+ $profile.snow_atmosphere,
             C::HdMapPreviews => $($borrow)+ $profile.hd_map_previews,
             C::SkipIntro => $($borrow)+ $profile.skip_intro,
             C::ShowStringKeys => $($borrow)+ $profile.show_string_keys,
@@ -3392,6 +3402,17 @@ ScoreVolume=0.3\nIsScoreShuffle=yes\nSoundLatency=4\nInGameMusic=no\n[VERA]\nZoo
                 .unwrap()
                 .read_bool("HighRefreshRateInBattle", true)
         );
+    }
+
+    #[test]
+    fn snow_atmosphere_is_off_until_chosen_and_round_trips() {
+        let startup = RetailStartupOptions::default();
+        let mut profile = load_snapshot(&startup, b"").retained_profile;
+        assert!(!profile.box_ticked(LauncherCheckboxId::SnowAtmosphere));
+        profile.tick_box(LauncherCheckboxId::SnowAtmosphere, true);
+        let saved = profile.transform_settings(b"");
+        let profile = load_snapshot(&startup, &saved).retained_profile;
+        assert!(profile.box_ticked(LauncherCheckboxId::SnowAtmosphere));
     }
 
     #[test]

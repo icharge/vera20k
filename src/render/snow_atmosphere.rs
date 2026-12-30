@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
 
-//! Optional snow-map demo. The two snapshots and all weather belong to the
+//! Optional winter light on snow maps, `[VERA] SnowAtmosphere=`. The snapshots and all weather belong to the
 //! renderer. Neither the terrain cache nor the simulation sees the result.
 
 use super::batch::BatchRenderer;
@@ -239,15 +239,18 @@ impl Params {
     }
 }
 
-/// The file is optional. With no opt-in even the shader and layouts stay uncreated.
+/// Switched on, even the shader and layouts are only created in a snow battle.
 #[derive(Default)]
 pub struct SnowAtmospherePass {
     settings: SnowAtmosphere,
+    /// The player's box is ticked and the battle is on a snow map.
+    chosen: bool,
     /// The scenario's light outside storms and flashes, `None` before a match.
     map_light: Option<[f32; 3]>,
     /// The level of every cell's ground and of its bridge deck, or its ground
     /// again without one, row by row, with the map's width.
     levels: (u32, Vec<[u8; 2]>),
+    levels_changed: bool,
     /// Frames until the levels are read again.
     levels_due: u32,
     #[cfg(not(target_arch = "wasm32"))]
@@ -271,11 +274,25 @@ impl SnowAtmospherePass {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(settings) = self.file.as_mut().and_then(SettingsFile::poll) {
             self.settings = settings;
-            if !settings.enabled {
-                self.resources = None;
-            }
         }
-        self.settings.enabled
+        if !self.enabled() {
+            self.resources = None;
+        }
+        self.enabled()
+    }
+
+    /// The tuning file can force the look onto any map for judging it.
+    fn enabled(&self) -> bool {
+        self.chosen || self.settings.enabled
+    }
+
+    /// Follow the Options box. Only the snow theater has the look: its colours
+    /// and its sun assume white ground.
+    pub fn choose(&mut self, ticked: bool, theater: Option<&str>) {
+        self.chosen = ticked && theater.is_some_and(|name| name.eq_ignore_ascii_case("SNOW"));
+        if !self.enabled() {
+            self.levels_due = 0;
+        }
     }
 
     /// Keep the map's light. A Lightning Storm or a nuclear flash is left out
@@ -292,7 +309,7 @@ impl SnowAtmospherePass {
         &mut self,
         terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
     ) {
-        if !self.settings.enabled {
+        if !self.enabled() {
             return;
         }
         if self.levels_due > 0 {
@@ -315,8 +332,8 @@ impl SnowAtmospherePass {
         let levels = (width as u32, levels);
         if self.levels != levels {
             self.levels = levels;
-            // The next ground capture uploads them with everything else.
-            self.resources = None;
+            // The next ground capture uploads them.
+            self.levels_changed = true;
         }
     }
 
@@ -330,9 +347,10 @@ impl SnowAtmospherePass {
         batch: &BatchRenderer,
         target: &wgpu::Texture,
     ) {
-        if !self.settings.enabled {
+        if !self.enabled() {
             return;
         }
+        let changed = std::mem::take(&mut self.levels_changed);
         if self
             .resources
             .as_ref()
@@ -347,7 +365,12 @@ impl SnowAtmospherePass {
             )));
         }
         let r = self.resources.as_mut().expect("created above");
-        if r.ground.size() != target.size() {
+        // A fallen bridge changes the levels in the middle of a battle: keep
+        // the compiled pipelines.
+        if changed {
+            r.levels = level_texture(device, queue, &self.levels);
+        }
+        if changed || r.ground.size() != target.size() {
             r.resize(device, target);
         }
         encoder.copy_texture_to_texture(
@@ -450,6 +473,95 @@ struct Stage {
     output: Option<wgpu::TextureView>,
 }
 
+/// Four bytes for every map cell: the ground's level, its drawn surface's, and
+/// two bounds the shader skips needless searches with. The first is the
+/// highest level drawn over the cell's place on the flat map; the second is
+/// the highest ground on the way to the sun from there.
+fn level_texels(width: usize, levels: &[[u8; 2]]) -> Vec<[u8; 4]> {
+    let height = levels.len().checked_div(width).unwrap_or(0);
+    let at = |x: i32, y: i32| {
+        let inside = (0..width as i32).contains(&x) && (0..height as i32).contains(&y);
+        inside.then(|| levels[y as usize * width + x as usize])
+    };
+    // `cliff_shadow` looks 14 to 203 world pixels against SHADOW_WAY, and its
+    // blended level reaches into the neighbouring cells.
+    let mut way: Vec<(i32, i32)> = Vec::new();
+    for step in 2..=29 {
+        let far = step as f32 * 7.0;
+        let (across, down) = (-0.975 * far / 30.0, 0.223 * far / 15.0);
+        let (x, y) = ((down + across) * 0.5, (down - across) * 0.5);
+        for dy in (y - 1.5).floor() as i32..=(y + 1.5).ceil() as i32 {
+            for dx in (x - 1.5).floor() as i32..=(x + 1.5).ceil() as i32 {
+                if !way.contains(&(dx, dy)) {
+                    way.push((dx, dy));
+                }
+            }
+        }
+    }
+    let mut texels = Vec::with_capacity(levels.len());
+    for (i, &[ground, surface]) in levels.iter().enumerate() {
+        let (x, y) = ((i % width) as i32, (i / width) as i32);
+        // A level lifts the picture half a cell along both axes.
+        let drawn = (1..=i32::from(MAX_LEVEL)).rev().find(|&level| {
+            let (near, far) = (level / 2, (level + 1) / 2);
+            [(near, near), (near, far), (far, near), (far, far)]
+                .into_iter()
+                .filter_map(|(dx, dy)| at(x + dx, y + dy))
+                .any(|[_, surface]| i32::from(surface) >= level)
+        });
+        let toward_sun = way
+            .iter()
+            .filter_map(|&(dx, dy)| at(x + dx, y + dy))
+            .map(|[ground, _]| ground)
+            .max();
+        texels.push([
+            ground,
+            surface,
+            drawn.unwrap_or(0) as u8,
+            toward_sun.unwrap_or(0),
+        ]);
+    }
+    texels
+}
+
+fn level_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    (width, levels): &(u32, Vec<[u8; 2]>),
+) -> wgpu::TextureView {
+    // One flat cell stands in until the first map is read.
+    let flat = levels.is_empty();
+    let texels = if flat {
+        vec![[0; 4]]
+    } else {
+        level_texels(*width as usize, levels)
+    };
+    let width = if flat { 1 } else { *width };
+    let descriptor = wgpu::TextureDescriptor {
+        label: Some("Snow ground levels"),
+        size: wgpu::Extent3d {
+            width,
+            height: texels.len() as u32 / width,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    };
+    wgpu::util::DeviceExt::create_texture_with_data(
+        device,
+        queue,
+        &descriptor,
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(&texels),
+    )
+    .create_view(&Default::default())
+}
+
 struct Resources {
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
@@ -467,7 +579,7 @@ impl Resources {
         queue: &wgpu::Queue,
         batch: &BatchRenderer,
         target: &wgpu::Texture,
-        (width, levels): &(u32, Vec<[u8; 2]>),
+        levels: &(u32, Vec<[u8; 2]>),
     ) -> Self {
         use super::shroud_buffer::{layout_entry, texture_entry, uniform_entry};
         let sample = wgpu::TextureSampleType::Float { filterable: true };
@@ -492,35 +604,7 @@ impl Resources {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // One flat cell stands in until the first map is read.
-        let flat = levels.is_empty();
-        let size = wgpu::Extent3d {
-            width: if flat { 1 } else { *width },
-            height: if flat { 1 } else { levels.len() as u32 / width },
-            depth_or_array_layers: 1,
-        };
-        let levels = wgpu::util::DeviceExt::create_texture_with_data(
-            device,
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Snow ground levels"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rg8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            if flat {
-                &[0, 0]
-            } else {
-                bytemuck::cast_slice(levels)
-            },
-        )
-        .create_view(&Default::default());
+        let levels = level_texture(device, queue, levels);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Snow atmosphere"),
             source: wgpu::ShaderSource::Wgsl(shader_source().into()),
@@ -689,6 +773,44 @@ impl Resources {
 #[cfg(all(test, tests_render_s_z))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_box_works_on_snow_maps_only() {
+        let mut pass = SnowAtmospherePass::default();
+        for (ticked, theater, on) in [
+            (true, Some("SNOW"), true),
+            (true, Some("snow"), true),
+            (true, Some("TEMPERATE"), false),
+            (true, None, false),
+            (false, Some("SNOW"), false),
+        ] {
+            pass.choose(ticked, theater);
+            assert_eq!(pass.poll_settings(), on, "{ticked} {theater:?}");
+        }
+    }
+
+    /// The two bounds must never hide a cell the shader's search would find.
+    #[test]
+    fn level_bounds_cover_the_ground_they_stand_for() {
+        // A plateau of level 4 in the middle of a flat 24 x 24 map.
+        let mut levels = vec![[0u8; 2]; 24 * 24];
+        for y in 10..14 {
+            for x in 10..14 {
+                levels[y * 24 + x] = [4, 4];
+            }
+        }
+        let texels = level_texels(24, &levels);
+        let at = |x: usize, y: usize| texels[y * 24 + x];
+        assert_eq!(at(12, 12)[..2], [4, 4]);
+        // Drawn four half cells up the screen.
+        assert_eq!(at(10, 10)[2], 4);
+        assert_eq!(at(8, 8)[2], 4);
+        assert_eq!(at(20, 20)[2], 0);
+        // The sun stands toward smaller x and larger y.
+        assert_eq!(at(13, 8)[3], 4);
+        assert_eq!(at(11, 18)[3], 0);
+        assert!(level_texels(0, &[]).is_empty());
+    }
 
     #[test]
     fn settings_are_opt_in_and_finite() {

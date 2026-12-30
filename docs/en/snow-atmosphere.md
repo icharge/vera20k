@@ -1,20 +1,29 @@
-# Snow atmosphere demo
+# Snow atmosphere
 
-This optional renderer effect uses the existing sprites. It defaults to off.
-For a native build, set `VERA20K_SNOW_ATMOSPHERE` to a UTF-8 text file's path
-before starting the game. Pick a snow map. The demo applies to any battlefield
-while enabled. It changes no simulation, save, replay or network data.
+Snow maps can draw with a low sun, soft shadows, moving clouds, corner mist and
+drifting snow, using the existing sprites. Turn on **Snow Atmosphere** under
+Options, General, or set `SnowAtmosphere=yes` under `[VERA]` in `VERA.INI`. It is
+off by default, takes effect at once and works on maps of the snow theater only.
+It changes no simulation, save, replay or network data, so players in one match
+can choose differently.
 
-Start the file with `Enabled=true`. Put one `Key=Value` per line, using plain
+## Tuning file
+
+To change the look in a native build, set `VERA20K_SNOW_ATMOSPHERE` to a UTF-8
+text file's path before starting the game. `Enabled=true` in it forces the look
+onto any map, whatever the box says. With `Enabled=false` the box decides and the
+file only sets the values below.
+
+Put one `Key=Value` per line, using plain
 numbers without a percent sign. Save edits during play to tune the picture.
 The renderer checks for a changed modification time at most twice a second.
-Set `Enabled=false` to compare the original. A missing file disables the effect.
+A missing file leaves the defaults.
 Missing, invalid and non-finite values use their defaults and warn once per key.
-Finite values are clamped. Browser builds skip file loading and start disabled.
+Finite values are clamped. Browser builds skip the file.
 
 | Key | Default | Range | Effect |
 |---|---:|---:|---|
-| Enabled | false | true/false or 1/0 | Run the demo |
+| Enabled | false | true/false or 1/0 | Force the look onto any map |
 | Grade | 100 | 0–100 | Blend in the cold grade, including contrast and saturation |
 | Contrast | 118 | 50–150 | Contrast around middle grey, 100 unchanged |
 | Saturation | 80 | 0–150 | Colour intensity, 100 unchanged |
@@ -35,7 +44,7 @@ Finite values are clamped. Browser builds skip file loading and start disabled.
 | Balance | 100 | 0–100 | How much of the map's own light is taken out first, so violet and bright blue maps start from the same white snow |
 | Exposure | 40 | 10–200 | Brightness before the grade, 100 unchanged |
 
-## What the demo estimates
+## What the look estimates
 
 Three snapshots are compared: the ground, the ground with trees and building
 bodies, and the finished objects. Matching pixels count as ground. Near-halved
