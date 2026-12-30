@@ -1,11 +1,22 @@
-# Snow atmosphere
+# Map atmosphere
 
-Snow maps can draw with a low sun, soft shadows, moving clouds, corner mist and
-drifting snow, using the existing sprites. Turn on **Snow Atmosphere** under
-Options, General, or set `MapAtmosphere=yes` under `[VERA]` in `VERA.INI`. It is
-off by default, takes effect at once and works on maps of the snow theater only.
+Maps can draw with soft shadows, moving cloud shadows, corner mist and a light
+that fits their theater, using the existing sprites. Turn on **Map Atmosphere**
+under Options, General, or set `MapAtmosphere=yes` under `[VERA]` in `VERA.INI`.
+It is off by default, takes effect at once and works on maps of every theater.
 It changes no simulation, save, replay or network data, so players in one match
 can choose differently.
+
+| Theater | Look |
+|---|---|
+| Snow | Winter light and drifting snow |
+| Temperate | Warm afternoon sun |
+| Urban, New Urban | Clear daylight |
+| Desert | Golden sun and wind-blown dust |
+| Lunar | Hard cold light, no clouds or cloud shadows |
+
+Soft shadows appear on every theater. Moving cloud shadows appear everywhere
+except lunar.
 
 ## Tuning file
 
@@ -14,20 +25,22 @@ text file's path before starting the game. `Enabled=true` in it forces the look
 onto any map, whatever the box says. With `Enabled=false` the box decides and the
 file only sets the values below.
 
-Put one `Key=Value` per line, using plain
-numbers without a percent sign. Save edits during play to tune the picture.
-The renderer checks for a changed modification time at most twice a second.
-A missing file leaves the defaults.
-Missing, invalid and non-finite values use their defaults and warn once per key.
-Finite values are clamped. Browser builds skip the file.
+Each theater has its own default values. The Default column lists the values for
+the snow theater; other theaters use their own. Put one `Key=Value` per line,
+using plain numbers without a percent sign. Keys present in the file override the
+current theater's values; missing keys keep them. Invalid and non-finite values
+warn once per key and keep the theater's value. Finite values are clamped. Save
+edits during play to tune the picture. The renderer checks for a changed
+modification time at most twice a second. A missing file leaves the defaults.
+Browser builds skip the file.
 
 | Key | Default | Range | Effect |
 |---|---:|---:|---|
 | Enabled | false | true/false or 1/0 | Force the look onto any map |
-| Grade | 100 | 0–100 | Blend in the cold grade, including contrast and saturation |
+| Grade | 100 | 0–100 | Blend in the grade, including contrast and saturation |
 | Contrast | 118 | 50–150 | Contrast around middle grey, 100 unchanged |
 | Saturation | 80 | 0–150 | Colour intensity, 100 unchanged |
-| ShadowTint | 100 | 0–100 | Blue tint on the shadows |
+| ShadowTint | 100 | 0–100 | Tint on the shadows |
 | ShadowLength | 75 | 0–128 | How far a shadow is drawn out past the sprite shadow, in world pixels. Cliff shadows grow with it. 0 leaves only the contact shade |
 | ShadowStrength | 80 | 0–80 | Shadow darkness |
 | CloudStrength | 48 | 0–65 | Maximum cloud dimming on ground |
@@ -41,7 +54,7 @@ Finite values are clamped. Browser builds skip the file.
 | Fog | 40 | 0–80 | Maximum corner mist opacity |
 | Snow | 100 | 0–200 | Flake intensity relative to 100 |
 | SnowSpeed | 100 | 0–500 | Flake drift relative to 100 |
-| Balance | 100 | 0–100 | How much of the map's own light is taken out first, so violet and bright blue maps start from the same white snow |
+| Balance | 100 | 0–100 | How much of the map's own light is taken out first, so violet and bright blue maps start from the same base light |
 | Exposure | 40 | 10–200 | Brightness before the grade, 100 unchanged |
 
 ## What the look estimates
@@ -59,8 +72,11 @@ Cliffs shade the ground behind them from the map's cell levels, and lightly what
 stands there. A step of one level is a ramp and casts nothing. Bridge decks count
 at their own height. Objects have no height information: shadows that fall on
 another building stay as the game draws them, and remembered buildings and cell
-overlays can already be in the ground picture. Bright neutral ground stands in
-for snow and ice.
+overlays can already be in the ground picture. Each theater supplies its own
+light and weather: winter light and drifting snow on snow maps, a warm afternoon
+sun on temperate maps, clear daylight on urban and new urban maps, a golden sun
+and wind-blown dust on desert maps, and hard cold light with no clouds on lunar
+maps. Bright neutral ground stands in for snow and ice on snow maps.
 
 Lightning Storms and nuclear flashes are kept: the balance uses the map's light
 from before them. Units and buildings carry extra light of their own, so they

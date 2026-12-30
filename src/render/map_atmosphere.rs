@@ -2,14 +2,39 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
 
-//! Optional winter light on snow maps, `[VERA] MapAtmosphere=`. The snapshots and all weather belong to the
-//! renderer. Neither the terrain cache nor the simulation sees the result.
+//! Optional theater lighting, `[VERA] MapAtmosphere=`. The snapshots and weather
+//! belong to the renderer. Neither the terrain cache nor the simulation sees them.
 
 use super::batch::BatchRenderer;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Theater {
+    Snow,
+    Temperate,
+    Urban,
+    Desert,
+    Lunar,
+}
+
+impl From<&str> for Theater {
+    fn from(name: &str) -> Self {
+        if name.eq_ignore_ascii_case("SNOW") {
+            Self::Snow
+        } else if name.eq_ignore_ascii_case("URBAN") || name.eq_ignore_ascii_case("NEWURBAN") {
+            Self::Urban
+        } else if name.eq_ignore_ascii_case("DESERT") {
+            Self::Desert
+        } else if name.eq_ignore_ascii_case("LUNAR") {
+            Self::Lunar
+        } else {
+            Self::Temperate
+        }
+    }
+}
+
 /// File units are percentages except for shadow length (world pixels).
 /// No profile, replay, map or gameplay owner needs to know these controls.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MapAtmosphere {
     pub enabled: bool,
     pub grade: f32,
@@ -32,6 +57,21 @@ pub struct MapAtmosphere {
     /// How much of the map's own light is taken out before grading.
     pub balance: f32,
     pub exposure: f32,
+    // Linear colours and the fraction of the grade spared on warm accents.
+    dark_tint: [f32; 3],
+    lit_tint: [f32; 3],
+    warm_accent: f32,
+    shadow_absorption: [f32; 3],
+    cloud_absorption: [f32; 3],
+    cloud_edge: f32,
+    sun_colour: [f32; 3],
+    snow_glint: bool,
+    fog_colour: [f32; 3],
+    fog_uses_scene_light: bool,
+    flake_colour: [f32; 3],
+    // Squared distance weights, far and near radii, then velocities in pixels/s.
+    flake_shape: [f32; 4],
+    drift: [f64; 4],
 }
 
 impl Default for MapAtmosphere {
@@ -57,14 +97,122 @@ impl Default for MapAtmosphere {
             snow_speed: 100.0,
             balance: 100.0,
             exposure: 40.0,
+            dark_tint: [0.60, 0.80, 1.12],
+            lit_tint: [0.88, 1.0, 1.17],
+            warm_accent: 0.9,
+            shadow_absorption: [1.0, 0.74, 0.42],
+            cloud_absorption: [1.18, 1.0, 0.72],
+            cloud_edge: 0.44,
+            sun_colour: [1.0, 0.982, 0.891],
+            snow_glint: true,
+            fog_colour: [0.48, 0.62, 0.78],
+            fog_uses_scene_light: false,
+            flake_colour: [0.9, 0.96, 1.0],
+            flake_shape: [1.0, 0.63, 0.86, 1.85],
+            drift: [8.0, 23.0, 17.0, 44.0],
         }
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
 impl MapAtmosphere {
-    fn parse(text: &str, warned: &mut u32) -> Self {
-        // A small demo file. Each key has a stable warning bit across reloads.
+    pub fn for_theater(name: &str) -> Self {
+        Self::preset(Theater::from(name))
+    }
+
+    fn preset(theater: Theater) -> Self {
+        // Keep the map's dusk, night and local lights outside the snow theater.
+        let temperate = Self {
+            balance: 0.0,
+            exposure: 92.0,
+            contrast: 108.0,
+            saturation: 91.0,
+            dark_tint: [0.98, 0.985, 1.02],
+            lit_tint: [1.045, 0.99, 0.91],
+            warm_accent: 0.4,
+            shadow_length: 80.0,
+            shadow_strength: 82.0,
+            shadow_absorption: [1.0, 0.92, 0.80],
+            cloud_strength: 42.0,
+            cloud_scale: 95.0,
+            cloud_speed: 75.0,
+            cloud_absorption: [1.1, 1.0, 0.82],
+            sun_strength: 45.0,
+            sun_x: 28.0,
+            sun_width: 26.0,
+            sun_colour: [1.0, 0.71, 0.33],
+            snow_glint: false,
+            // By day only paint would glow: yellow buses, white cars.
+            bloom: 0.0,
+            fog: 16.0,
+            fog_colour: [0.68, 0.62, 0.52],
+            fog_uses_scene_light: true,
+            snow: 0.0,
+            ..Self::default()
+        };
+        match theater {
+            Theater::Snow => Self::default(),
+            Theater::Temperate => temperate,
+            Theater::Urban => Self {
+                exposure: 94.0,
+                contrast: 106.0,
+                saturation: 98.0,
+                dark_tint: [0.99, 1.0, 1.0],
+                lit_tint: [1.018, 1.0, 0.975],
+                warm_accent: 0.9,
+                shadow_length: 65.0,
+                shadow_strength: 78.0,
+                shadow_absorption: [1.0, 0.98, 0.95],
+                cloud_strength: 36.0,
+                cloud_absorption: [1.03, 1.0, 0.96],
+                sun_strength: 30.0,
+                sun_colour: [1.0, 0.85, 0.65],
+                fog: 12.0,
+                fog_colour: [0.6, 0.59, 0.56],
+                cloud_scale: 110.0,
+                ..temperate
+            },
+            Theater::Desert => Self {
+                saturation: 98.0,
+                dark_tint: [1.015, 0.975, 0.98],
+                lit_tint: [1.055, 1.0, 0.88],
+                warm_accent: 0.65,
+                shadow_length: 95.0,
+                shadow_strength: 85.0,
+                shadow_absorption: [0.94, 1.0, 0.88],
+                cloud_strength: 30.0,
+                cloud_edge: 0.5,
+                cloud_absorption: [0.98, 1.0, 0.95],
+                sun_strength: 48.0,
+                sun_width: 30.0,
+                sun_colour: [1.0, 0.66, 0.23],
+                fog: 24.0,
+                fog_colour: [0.84, 0.59, 0.31],
+                snow: 70.0,
+                flake_colour: [0.85, 0.62, 0.34],
+                flake_shape: [0.22, 1.0, 0.42, 0.68],
+                drift: [43.0, 3.0, 79.0, 7.0],
+                ..temperate
+            },
+            Theater::Lunar => Self {
+                exposure: 93.0,
+                contrast: 114.0,
+                saturation: 100.0,
+                dark_tint: [0.94, 0.975, 1.02],
+                lit_tint: [0.96, 0.99, 1.01],
+                warm_accent: 0.9,
+                shadow_strength: 90.0,
+                shadow_absorption: [1.0, 0.99, 0.98],
+                cloud_strength: 0.0,
+                sun_strength: 0.0,
+                fog: 0.0,
+                ..temperate
+            },
+        }
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    fn with_overrides(mut self, text: &str, warned: &mut u32) -> Self {
+        // Each key has a stable warning bit across reloads.
         let mut bit = 1u32;
         let mut read = |key: &str, valid: &mut dyn FnMut(&str) -> bool| {
             let value = text
@@ -75,13 +223,16 @@ impl MapAtmosphere {
                     let (name, value) = line.split_once('=')?;
                     name.trim().eq_ignore_ascii_case(key).then(|| value.trim())
                 });
-            if !value.is_some_and(valid) && *warned & bit == 0 {
-                log::warn!("Snow atmosphere: missing or invalid {key}, using its default");
+            if let Some(value) = value
+                && !valid(value)
+                && *warned & bit == 0
+            {
+                log::warn!("Map atmosphere: invalid {key}, keeping the preset value");
                 *warned |= bit;
             }
             bit <<= 1;
         };
-        let mut s = Self::default();
+        let s = &mut self;
         read("Enabled", &mut |value| {
             s.enabled = match value {
                 "1" => true,
@@ -120,15 +271,17 @@ impl MapAtmosphere {
         number("SnowSpeed", &mut s.snow_speed, 0.0, 500.0);
         number("Balance", &mut s.balance, 0.0, 100.0);
         number("Exposure", &mut s.exposure, 10.0, 200.0);
-        s
+        self
     }
 }
 
 /// Wall time throttles filesystem access only, even during accelerated captures.
 /// All shader motion comes from the tactical composite's supplied clock.
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
 struct SettingsFile {
     path: std::path::PathBuf,
+    text: String,
     checked: Option<std::time::Instant>,
     modified: Option<std::time::SystemTime>,
     warned: u32,
@@ -140,38 +293,37 @@ impl SettingsFile {
         let path = std::env::var_os("VERA20K_MAP_ATMOSPHERE").filter(|s| !s.is_empty())?;
         Some(Self {
             path: path.into(),
-            checked: None,
-            modified: None,
-            warned: 0,
+            ..Self::default()
         })
     }
 
-    fn poll(&mut self) -> Option<MapAtmosphere> {
+    fn poll(&mut self) -> bool {
         if self.checked.is_some_and(|t| t.elapsed().as_millis() < 500) {
-            return None;
+            return false;
         }
         self.checked = Some(std::time::Instant::now());
         let result = std::fs::metadata(&self.path)
             .and_then(|m| m.modified())
             .and_then(|mtime| {
                 if self.modified == Some(mtime) {
-                    return Ok(None);
+                    return Ok(false);
                 }
-                let text = std::fs::read_to_string(&self.path)?;
+                self.text = std::fs::read_to_string(&self.path)?;
                 self.modified = Some(mtime);
-                Ok(Some(MapAtmosphere::parse(&text, &mut self.warned)))
+                Ok(true)
             });
         result.unwrap_or_else(|error| {
-            self.modified = None;
+            let changed = self.modified.take().is_some();
+            self.text.clear();
             const IO_WARNING: u32 = 1 << 31;
             if self.warned & IO_WARNING == 0 {
                 log::warn!(
-                    "Snow atmosphere: {}: {error}, disabling",
+                    "Map atmosphere: {}: {error}, using the preset",
                     self.path.display()
                 );
                 self.warned |= IO_WARNING;
             }
-            Some(MapAtmosphere::default())
+            changed
         })
     }
 }
@@ -191,16 +343,25 @@ struct Params {
     weather: [f32; 4],
     flakes: [f32; 4],
     light: [f32; 4],
+    dark_tint: [f32; 4],
+    lit_tint: [f32; 4],
+    shadow_absorption: [f32; 4],
+    cloud_absorption: [f32; 4],
+    sun_colour: [f32; 4],
+    fog_colour: [f32; 4],
+    flake_colour: [f32; 4],
+    flake_shape: [f32; 4],
 }
 
 impl Params {
     fn new(s: MapAtmosphere, map_light: [f32; 3], rect: [u32; 4], clock_ms: u64) -> Self {
-        // Keep sub-pixel motion even when the clock is machine uptime. Snow
+        // Keep sub-pixel motion even when the clock is machine uptime. Drift
         // repeats every 256 lattice cells, independently along each axis.
         let seconds = clock_ms as f64 * 0.001;
-        let snow = |speed: f64, spacing: f64| {
+        let drift = |speed: f64, spacing: f64| {
             (seconds * f64::from(s.snow_speed) * 0.01 * speed).rem_euclid(spacing * 256.0) as f32
         };
+        let row = |[r, g, b]: [f32; 3], w| [r, g, b, w];
         Self {
             rect: rect.map(|n| n as f32),
             grade: [s.grade, s.contrast, s.saturation, s.shadow_tint].map(|n| n * 0.01),
@@ -217,12 +378,17 @@ impl Params {
                 s.snow * 0.01,
                 (seconds % 86400.0) as f32 * s.cloud_speed * 0.01,
             ],
-            flakes: [
-                snow(8.0, 53.0),
-                snow(23.0, 53.0),
-                snow(17.0, 113.0),
-                snow(44.0, 113.0),
-            ],
+            flakes: if s.snow > 0.0 {
+                let [x, y, u, v] = s.drift;
+                [
+                    drift(x, 53.0),
+                    drift(y, 53.0),
+                    drift(u, 113.0),
+                    drift(v, 113.0),
+                ]
+            } else {
+                [0.0; 4]
+            },
             light: {
                 // A map may set any light, even none: never divide by it raw.
                 let [r, g, b] = map_light.map(|light| {
@@ -235,16 +401,24 @@ impl Params {
                 });
                 [r, g, b, s.exposure * 0.01]
             },
+            dark_tint: row(s.dark_tint, s.warm_accent),
+            lit_tint: row(s.lit_tint, 0.0),
+            shadow_absorption: row(s.shadow_absorption, 0.0),
+            cloud_absorption: row(s.cloud_absorption, s.cloud_edge),
+            sun_colour: row(s.sun_colour, if s.snow_glint { 1.0 } else { 0.0 }),
+            fog_colour: row(s.fog_colour, if s.fog_uses_scene_light { 1.0 } else { 0.0 }),
+            flake_colour: row(s.flake_colour, 0.0),
+            flake_shape: s.flake_shape,
         }
     }
 }
 
-/// Switched on, even the shader and layouts are only created in a snow battle.
+/// All theaters share the same pipelines and snapshots.
 #[derive(Default)]
 pub struct MapAtmospherePass {
     settings: MapAtmosphere,
-    /// The player's box is ticked and the battle is on a snow map.
-    chosen: bool,
+    theater: Option<Theater>,
+    ticked: bool,
     /// The scenario's light outside storms and flashes, `None` before a match.
     map_light: Option<[f32; 3]>,
     /// The level of every cell's ground and of its bridge deck, or its ground
@@ -272,8 +446,8 @@ impl MapAtmospherePass {
     /// Called before deciding whether another tactical composite is animated.
     pub fn poll_settings(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(settings) = self.file.as_mut().and_then(SettingsFile::poll) {
-            self.settings = settings;
+        if self.file.as_mut().is_some_and(SettingsFile::poll) {
+            self.refresh_settings();
         }
         if !self.enabled() {
             self.resources = None;
@@ -283,14 +457,27 @@ impl MapAtmospherePass {
 
     /// The tuning file can force the look onto any map for judging it.
     fn enabled(&self) -> bool {
-        self.chosen || self.settings.enabled
+        self.theater.is_some() && (self.ticked || self.settings.enabled)
     }
 
-    /// Follow the Options box. Only the snow theater has the look: its colours
-    /// and its sun assume white ground.
+    fn refresh_settings(&mut self) {
+        let Some(theater) = self.theater else { return };
+        self.settings = MapAtmosphere::preset(theater);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(file) = &mut self.file {
+            self.settings = self.settings.with_overrides(&file.text, &mut file.warned);
+        }
+    }
+
     pub fn choose(&mut self, ticked: bool, theater: Option<&str>) {
-        self.chosen = ticked && theater.is_some_and(|name| name.eq_ignore_ascii_case("SNOW"));
-        if !self.enabled() {
+        self.ticked = ticked;
+        let theater = theater.map(Theater::from);
+        let changed = theater != self.theater;
+        if changed {
+            self.theater = theater;
+            self.refresh_settings();
+        }
+        if changed || !self.enabled() {
             self.levels_due = 0;
         }
     }
@@ -383,7 +570,9 @@ impl MapAtmospherePass {
     /// Runs after trees and building bodies, before units, animations, fire
     /// and beams. Whatever still shows from this snapshot never glows.
     pub fn capture_structures(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::Texture) {
-        if let Some(r) = &self.resources {
+        if self.settings.bloom > 0.0
+            && let Some(r) = &self.resources
+        {
             encoder.copy_texture_to_texture(
                 target.as_image_copy(),
                 r.structures.as_image_copy(),
@@ -420,7 +609,14 @@ impl MapAtmospherePass {
             r.scene.as_image_copy(),
             r.scene.size(),
         );
+        let mut passes = 0;
         for (pipeline, stage) in r.pipelines.iter().zip(&r.stages) {
+            if params.sun[3] == 0.0
+                && matches!(stage.name, "fs_bright" | "fs_horizontal" | "fs_vertical")
+            {
+                continue;
+            }
+            passes += 1;
             let load = if stage.output.is_some() {
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
             } else {
@@ -450,7 +646,7 @@ impl MapAtmospherePass {
             pass.set_bind_group(1, &stage.inputs, &[]);
             pass.draw(0..3, 0..1);
         }
-        PASSES.len()
+        passes
     }
 }
 
@@ -538,7 +734,7 @@ fn level_texture(
     };
     let width = if flat { 1 } else { *width };
     let descriptor = wgpu::TextureDescriptor {
-        label: Some("Snow ground levels"),
+        label: Some("Map ground levels"),
         size: wgpu::Extent3d {
             width,
             height: texels.len() as u32 / width,
@@ -584,7 +780,7 @@ impl Resources {
         use super::shroud_buffer::{layout_entry, texture_entry, uniform_entry};
         let sample = wgpu::TextureSampleType::Float { filterable: true };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Snow atmosphere"),
+            label: Some("Map atmosphere"),
             entries: &[
                 uniform_entry(0),
                 texture_entry(1, sample),
@@ -599,18 +795,18 @@ impl Resources {
             ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Snow atmosphere"),
+            label: Some("Map atmosphere"),
             size: std::mem::size_of::<Params>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let levels = level_texture(device, queue, levels);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Snow atmosphere"),
+            label: Some("Map atmosphere"),
             source: wgpu::ShaderSource::Wgsl(shader_source().into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Snow atmosphere"),
+            label: Some("Map atmosphere"),
             bind_group_layouts: &[Some(batch.camera_bind_group_layout()), Some(&layout)],
             immediate_size: 0,
         });
@@ -696,18 +892,18 @@ impl Resources {
                 texture_binding_view_dimension: None,
             })
         };
-        let ground = texture("Snow ground", 1);
-        let structures = texture("Snow structures", 1);
-        let scene = texture("Snow scene", 1);
+        let ground = texture("Atmosphere ground", 1);
+        let structures = texture("Atmosphere structures", 1);
+        let scene = texture("Atmosphere scene", 1);
         let g = ground.create_view(&Default::default());
         let b = structures.create_view(&Default::default());
         let s = scene.create_view(&Default::default());
-        let mask = texture("Snow mask / softened shadow", 2).create_view(&Default::default());
-        let march = texture("Snow projected shadow", 2).create_view(&Default::default());
-        let bloom = texture("Snow bloom", 4).create_view(&Default::default());
-        let blur = texture("Snow bloom horizontal", 4).create_view(&Default::default());
+        let mask = texture("Atmosphere mask / softened shadow", 2).create_view(&Default::default());
+        let march = texture("Atmosphere projected shadow", 2).create_view(&Default::default());
+        let bloom = texture("Atmosphere bloom", 4).create_view(&Default::default());
+        let blur = texture("Atmosphere bloom horizontal", 4).create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Snow bilinear"),
+            label: Some("Atmosphere bilinear"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
@@ -775,18 +971,112 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_box_works_on_snow_maps_only() {
+    fn the_box_works_in_every_theater() {
         let mut pass = MapAtmospherePass::default();
-        for (ticked, theater, on) in [
-            (true, Some("SNOW"), true),
-            (true, Some("snow"), true),
-            (true, Some("TEMPERATE"), false),
-            (true, None, false),
-            (false, Some("SNOW"), false),
+        for name in [
+            "SNOW",
+            "temperate",
+            "URBAN",
+            "NewUrban",
+            "desert",
+            "LUNAR",
+            "MOD",
         ] {
-            pass.choose(ticked, theater);
-            assert_eq!(pass.poll_settings(), on, "{ticked} {theater:?}");
+            pass.choose(true, Some(name));
+            assert!(pass.poll_settings(), "{name}");
+            assert_eq!(pass.settings, MapAtmosphere::for_theater(name));
+            pass.choose(false, Some(name));
+            assert!(!pass.poll_settings(), "{name}");
         }
+        pass.choose(true, None);
+        assert!(!pass.poll_settings());
+        assert_eq!(
+            MapAtmosphere::for_theater("MOD"),
+            MapAtmosphere::for_theater("TEMPERATE")
+        );
+        assert_eq!(
+            MapAtmosphere::for_theater("NewUrban"),
+            MapAtmosphere::for_theater("URBAN")
+        );
+    }
+
+    #[test]
+    fn snow_uses_the_defaults() {
+        let s = MapAtmosphere::for_theater("sNoW");
+        assert_eq!(s, MapAtmosphere::default());
+        let p = Params::new(s, [1.0; 3], [0; 4], 1000);
+        assert_eq!(p.dark_tint, [0.60, 0.80, 1.12, 0.9]);
+        assert_eq!(p.lit_tint, [0.88, 1.0, 1.17, 0.0]);
+        assert_eq!(p.shadow_absorption, [1.0, 0.74, 0.42, 0.0]);
+        assert_eq!(p.cloud_absorption, [1.18, 1.0, 0.72, 0.44]);
+        assert_eq!(p.sun_colour, [1.0, 0.982, 0.891, 1.0]);
+        assert_eq!(p.fog_colour, [0.48, 0.62, 0.78, 0.0]);
+        assert_eq!(p.flake_colour, [0.9, 0.96, 1.0, 0.0]);
+        assert_eq!(p.flake_shape, [1.0, 0.63, 0.86, 1.85]);
+        assert_eq!(p.flakes, [8.0, 23.0, 17.0, 44.0]);
+    }
+
+    #[test]
+    fn other_theaters_keep_the_maps_own_light() {
+        for name in ["TEMPERATE", "URBAN", "NEWURBAN", "DESERT", "LUNAR", "MOD"] {
+            let s = MapAtmosphere::for_theater(name);
+            let p = Params::new(s, [0.6, 0.5, 0.7], [0; 4], 1000);
+            assert_eq!(p.light[..3], [1.0; 3], "{name}");
+            assert!((0.9..=1.0).contains(&p.light[3]), "{name}");
+            if name == "DESERT" {
+                assert!(p.weather[2] > 0.0);
+                assert!(p.flakes[0] > p.flakes[1] && p.flakes[2] > p.flakes[3]);
+            } else {
+                assert_eq!(p.weather[2], 0.0, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn lunar_has_no_weather() {
+        let s = MapAtmosphere::for_theater("lunar");
+        assert_eq!([s.cloud_strength, s.fog, s.snow], [0.0; 3]);
+    }
+
+    #[test]
+    fn missing_keys_keep_the_preset_without_warning() {
+        let preset = MapAtmosphere::for_theater("DESERT");
+        let mut warned = 0;
+        let settings = preset.with_overrides("Grade=45", &mut warned);
+        assert_eq!(
+            settings,
+            MapAtmosphere {
+                grade: 45.0,
+                ..preset
+            }
+        );
+        assert_eq!(warned, 0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn file_overrides_follow_the_theater() {
+        let mut pass = MapAtmospherePass {
+            file: Some(SettingsFile {
+                text: "Enabled=true\nContrast=115".into(),
+                ..SettingsFile::default()
+            }),
+            ..MapAtmospherePass::default()
+        };
+        for name in ["SNOW", "LUNAR", "TEMPERATE"] {
+            pass.choose(false, Some(name));
+            assert!(pass.enabled());
+            assert_eq!(
+                pass.settings,
+                MapAtmosphere {
+                    enabled: true,
+                    contrast: 115.0,
+                    ..MapAtmosphere::for_theater(name)
+                }
+            );
+        }
+        pass.choose(false, None);
+        assert!(!pass.enabled());
     }
 
     /// The two bounds must never hide a cell the shader's search would find.
@@ -817,7 +1107,7 @@ mod tests {
         let mut warned = 0;
         let defaults = MapAtmosphere::default();
         assert!(!defaults.enabled);
-        let settings = MapAtmosphere::parse(
+        let settings = defaults.with_overrides(
             "# demo\n Enabled = true\nGrade=NaN\nContrast=inf\nSnow=-12\nSunX=145\n\
              CloudScale=0\nBloomThreshold=68.5\nFog=\nShadowLength=9999",
             &mut warned,
@@ -832,9 +1122,11 @@ mod tests {
         assert_eq!(settings.cloud_scale, 10.0);
         assert_eq!(settings.bloom_threshold, 68.5);
         assert_eq!(settings.shadow_length, 128.0);
-        assert_ne!(warned, 0);
-        assert!(!MapAtmosphere::parse("Enabled=maybe", &mut warned).enabled);
-        assert!(MapAtmosphere::parse("Enabled=1", &mut warned).enabled);
+        assert_eq!(warned.count_ones(), 3);
+        let invalid = defaults.with_overrides("Enabled=maybe\nGrade=NaN", &mut warned);
+        assert!(!invalid.enabled);
+        assert_eq!(warned.count_ones(), 4);
+        assert!(defaults.with_overrides("Enabled=1", &mut warned).enabled);
     }
 
     #[test]
@@ -859,7 +1151,7 @@ mod tests {
             naga::valid::Capabilities::empty(),
         )
         .validate(&module)
-        .expect("snow atmosphere validates");
+        .expect("map atmosphere validates");
         let options = naga::back::glsl::Options {
             version: naga::back::glsl::Version::Embedded {
                 version: 300,

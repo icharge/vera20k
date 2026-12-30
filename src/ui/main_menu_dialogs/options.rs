@@ -1321,8 +1321,8 @@ pub enum LauncherCheckboxId {
     HighRefreshRateInBattle,
     /// The setup screens' map preview shows VERA's drawing of the whole map.
     HdMapPreviews,
-    /// Snow maps draw with a low sun, soft shadows, moving clouds and drifting
-    /// snow (`render::map_atmosphere`). Takes effect at once.
+    /// Maps draw with light suited to their theater, soft shadows and moving
+    /// cloud shadows (`render::map_atmosphere`). Takes effect at once.
     MapAtmosphere,
     /// The window's FPS readout: live state no profile stores.
     PerformanceStats,

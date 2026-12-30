@@ -283,8 +283,9 @@ pub struct RetailOptionsProfile {
     render_interpolation: bool,
     /// `[VERA] HighRefreshRateInBattle=`: allow battlefield draws at the monitor's refresh rate.
     high_refresh_rate_in_battle: bool,
-    /// `[VERA] MapAtmosphere=`: snow maps draw with winter light
-    /// (`render::map_atmosphere`). Off by default; presentation only.
+    /// `[VERA] MapAtmosphere=`: maps draw with light suited to their theater,
+    /// soft shadows and moving cloud shadows (`render::map_atmosphere`).
+    /// Off by default; presentation only.
     map_atmosphere: bool,
     /// `[VERA] HdMapPreviews=`: the setup screens' map preview shows VERA's
     /// own drawing of the whole map (`app::map_picture`) in place of

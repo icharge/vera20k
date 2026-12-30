@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
 
-// VERA-only snow demo. Ordinary sRGB snapshots decode on load. Only the
-// RGB565 shadow test goes back to encoded bytes. Intermediates are linear.
+// Ordinary sRGB snapshots decode on load. Intermediates are linear.
 // tactical_shader::world_source supplies block_world, tactical A and fog_noise.
 struct Camera {
     screen_size: vec2f,
@@ -26,6 +25,14 @@ struct Params {
     weather: vec4f, // bloom threshold, fog, snow, cloud time
     flakes: vec4f,  // two independently wrapped drift offsets
     light: vec4f,   // the map's own light to take out, exposure
+    dark_tint: vec4f, // RGB, warm accent protection
+    lit_tint: vec4f,
+    shadow_absorption: vec4f,
+    cloud_absorption: vec4f, // RGB, lower edge of cloud cover
+    sun_colour: vec4f, // RGB, snow glint
+    fog_colour: vec4f, // RGB, follow scene light
+    flake_colour: vec4f,
+    flake_shape: vec4f, // squared distance weights, far and near radii
 };
 @group(1) @binding(0) var<uniform> settings: Params;
 @group(1) @binding(1) var ground: texture_2d<f32>;
@@ -193,6 +200,12 @@ fn cliff_shadow(world: vec2f, length: f32) -> f32 {
     return hidden;
 }
 
+// How much of the mask there is an object or a shadow rather than bare ground.
+fn covered(uv: vec2f) -> f32 {
+    let there = textureSampleLevel(first, linear_filter, uv, 0.0);
+    return min(there.r + there.g, 1.0);
+}
+
 // No sprite foot or height is known here, so never guess a shadow from a
 // sprite's outline. Draw out the native shadows along their own direction as
 // a lower sun would: search toward the light at fixed distances, without
@@ -204,6 +217,7 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     if here.b > here.r && settings.shadow.x > 0.0 && settings.shadow.y > 0.0 {
         let size = vec2f(textureDimensions(first)) * 2.0;
         let span = SHADOW_WAY * (settings.shadow.x * camera.zoom);
+        let crumb = SHADOW_WAY * (4.0 * camera.zoom);
         for (var i = 0; i < 20; i++) {
             let t = f32(i) / 19.0;
             // Farther along a shadow only gets weaker.
@@ -213,7 +227,15 @@ fn fs_march(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             if !inside(q) { break; }
             let source = textureSampleLevel(first, linear_filter, q / size, 0.0);
             if source.b == 0.0 { break; }
-            projected = max(projected, source.g * most);
+            var reached = source.g * most;
+            if i > 0 && reached > projected {
+                // Toward the light a real shadow leads on into more shadow or
+                // into its owner. Behind the tiny shadows of ore and pebbles
+                // lies bare ground: drawn out, a field of them would merge
+                // into one brown patch.
+                reached = min(source.g, min(covered((q - crumb) / size), covered((q - 2.0 * crumb) / size))) * most;
+            }
+            projected = max(projected, reached);
         }
     }
     // The sprite shadow is used up here: hand the object coverage on instead.
@@ -248,7 +270,10 @@ fn fs_soften(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             contact += textureSampleLevel(first, linear_filter, above * inv, 0.0).g * weight;
         }
     }
-    let cover = clouds(block_world(pos.xy * 2.0) + camera.camera_pos);
+    var cover = 0.0;
+    if settings.shadow.z > 0.0 {
+        cover = clouds(block_world(pos.xy * 2.0) + camera.camera_pos);
+    }
     return vec4f(1.0 - (1.0 - shade) * (1.0 - 0.8 * contact), cover, cliff, here.a);
 }
 
@@ -327,7 +352,7 @@ fn flake(p: vec2f, spacing: f32, radius: f32) -> f32 {
     let d = (fract(cell) - centre) * spacing;
     let size = radius * (0.6 + f32(seed >> 20u) / 4096.0);
     let width = max(size, 0.65 / camera.zoom);
-    let distance_sq = dot(d, d * vec2f(1.0, 0.63));
+    let distance_sq = dot(d, d * settings.flake_shape.xy);
     return exp(-distance_sq / (width * width)) * (size / width);
 }
 
@@ -339,7 +364,7 @@ fn clouds(at: vec2f) -> f32 {
     let broad = fog_noise((world - vec2f(9.0, 2.0) * t) / (700.0 * scale));
     let fine = fog_noise((world - vec2f(4.0, 1.5) * t) / (260.0 * scale) + vec2f(31.0));
     let wisps = fog_noise((world - vec2f(6.0, 2.5) * t) / (95.0 * scale) + vec2f(broad, fine) * 0.7);
-    return smoothstep(0.44, 0.76, 0.5 + 0.36 * broad + 0.2 * fine + 0.07 * wisps);
+    return smoothstep(settings.cloud_absorption.w, 0.76, 0.5 + 0.36 * broad + 0.2 * fine + 0.07 * wisps);
 }
 
 fn glare(world: vec2f, across: f32, ground_colour: vec3f) -> vec3f {
@@ -353,17 +378,16 @@ fn glare(world: vec2f, across: f32, ground_colour: vec3f) -> vec3f {
     let patches = fog_noise(world / vec2f(64.0, 40.0));
     let ripple = fog_noise(vec2f(dot(world, SHADOW_WAY), world.x * -SHADOW_WAY.y + world.y * SHADOW_WAY.x) / vec2f(13.0, 3.0));
     let reflection = clamp(0.74 + 0.38 * patches + 0.33 * ripple, 0.1, 1.25);
-    return vec3f(1.0, 0.982, 0.891) * (settings.sun.x * snow * exp(-0.5 * dx * dx) * reflection);
+    return settings.sun_colour.rgb * (settings.sun.x * snow * exp(-0.5 * dx * dx) * reflection);
 }
 
-// Dark tones fall to deep blue, lit snow stays a pale cold white. Reds and
-// yellows (fire, lamps, ore, warm house colours) keep their own colour.
+// Protect saturated accents such as fire, ore and house colours.
 fn cold_grade(c: vec3f) -> vec3f {
     let y = luma(c);
     let colourful = chroma(c) / max(peak(c), 0.05);
     let warm = smoothstep(0.0, 0.25, (c.r - c.b) / max(peak(c), 0.05));
-    let accent = smoothstep(0.35, 0.85, colourful) * mix(0.45, 0.9, warm);
-    let tint = mix(vec3f(0.60, 0.80, 1.12), vec3f(0.88, 1.0, 1.17), smoothstep(0.02, 0.7, y));
+    let accent = smoothstep(0.35, 0.85, colourful) * mix(0.45, settings.dark_tint.w, warm);
+    let tint = mix(settings.dark_tint.rgb, settings.lit_tint.rgb, smoothstep(0.02, 0.7, y));
     let muted = mix(vec3f(y), c, settings.grade.z);
     // A power curve around middle grey preserves black and dark sprite detail.
     let contrast = pow(max(y, 0.001) / 0.18, settings.grade.y - 1.0);
@@ -394,7 +418,6 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         if vis == 1.0 { return original; }
         return vec4f(0.0, 0.0, 0.0, original.a);
     }
-    let world = block_world(pos.xy) + camera.camera_pos;
     let uv = (pos.xy - settings.rect.xy) / settings.rect.zw;
     let packed = u32(round(textureLoad(first, pixel / 2, 0).a * 255.0));
     let lane = u32(pixel.x % 2 + 2 * (pixel.y % 2));
@@ -408,29 +431,47 @@ fn fs_finish(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     // A cliff shades what stands behind it as well, only less.
     let shadow = select(max(shade.r, shade.b), 0.55 * shade.b, object);
     let tint = settings.grade.w;
-    let absorption = mix(vec3f(1.0), vec3f(1.0, 0.74, 0.42), tint);
+    let absorption = mix(vec3f(1.0), settings.shadow_absorption.rgb, tint);
     var c = balanced(select(original.rgb, base, sprite_shadow), object) * settings.light.w;
     c *= (1.0 - absorption * (shadow * settings.shadow.y));
     let cover = shade.g;
-    let cloud = cover * settings.shadow.z;
-    // Shade is lit by the sky, so it loses red before it loses blue.
-    c *= 1.0 - vec3f(1.18, 1.0, 0.72) * (cloud * select(1.0, 0.45, object));
+    if settings.shadow.z > 0.0 {
+        let cloud = cover * settings.shadow.z;
+        c *= 1.0 - settings.cloud_absorption.rgb * (cloud * select(1.0, 0.45, object));
+    }
     c = cold_grade(c);
-    if !object {
+    if settings.sun.x > 0.0 && !object {
         let direct = (1.0 - shadow) * (1.0 - 0.85 * cover * smoothstep(0.0, 0.3, settings.shadow.z));
         // The streak stands square to the light, like the shadows' own edge.
         let lean = SHADOW_WAY.y / SHADOW_WAY.x * (uv.y - 0.5) * settings.rect.w / settings.rect.z;
-        c += glare(world, uv.x + lean, base) * direct;
+        if settings.sun_colour.w > 0.0 {
+            let world = block_world(pos.xy) + camera.camera_pos;
+            c += glare(world, uv.x + lean, base) * direct;
+        } else {
+            // Broad sunlight leaves black alone and tapers off on pale ground.
+            let dx = (uv.x + lean - settings.sun.y) / settings.sun.z;
+            let gain = settings.sun.x * exp(-0.5 * dx * dx) * direct;
+            c += c * settings.sun_colour.rgb * (gain * (1.0 - min(peak(c), 1.0)));
+        }
     }
-    let at_quarter = pos.xy / (4.0 * vec2f(textureDimensions(second)));
-    c += textureSampleLevel(second, linear_filter, at_quarter, 0.0).rgb * settings.sun.w;
+    if settings.sun.w > 0.0 {
+        let at_quarter = pos.xy / (4.0 * vec2f(textureDimensions(second)));
+        c += textureSampleLevel(second, linear_filter, at_quarter, 0.0).rgb * settings.sun.w;
+    }
     let air = (pos.xy - settings.rect.xy) / camera.zoom;
-    let veil = corner_fog(uv, air) * select(1.0, 0.28, object);
-    c = mix(c, vec3f(0.48, 0.62, 0.78), veil);
-    let far = flake(air - settings.flakes.xy, 53.0, 0.86);
-    let near = flake(air - settings.flakes.zw, 113.0, 1.85);
-    let flakes = (0.38 * far + 0.51 * near) * settings.weather.z * select(1.0, 0.24, object);
-    c = mix(c, vec3f(0.9, 0.96, 1.0), min(flakes, 0.72));
+    if settings.weather.y > 0.0 {
+        var veil = corner_fog(uv, air) * select(1.0, 0.28, object);
+        if settings.fog_colour.w > 0.0 {
+            veil *= min(1.0, 2.0 * luma(c));
+        }
+        c = mix(c, settings.fog_colour.rgb, veil);
+    }
+    if settings.weather.z > 0.0 {
+        let far = flake(air - settings.flakes.xy, 53.0, settings.flake_shape.z);
+        let near = flake(air - settings.flakes.zw, 113.0, settings.flake_shape.w);
+        let flakes = (0.38 * far + 0.51 * near) * settings.weather.z * select(1.0, 0.24, object);
+        c = mix(c, settings.flake_colour.rgb, min(flakes, 0.72));
+    }
     // Compress overbright glints without a hard white plateau.
     let excess = max(c - 0.82, vec3f(0.0));
     c = min(c, vec3f(0.82)) + excess / (1.0 + excess / 0.18);
