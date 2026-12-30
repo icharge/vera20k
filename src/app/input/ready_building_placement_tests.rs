@@ -833,6 +833,147 @@ fn building_and_defense_tab_history_outlives_the_single_saved_retry() {
 }
 
 #[test]
+fn teammate_placement_does_not_leave_building_ready_for_tab() {
+    let rules = RuleSet::from_ini_with_fixed_art_for_test(
+        &crate::rules::ini_parser::IniFile::from_str(
+            "[Countries]\n0=Americans\n1=Alliance\n2=Russians\n3=Soviet\n\
+             [InfantryTypes]\n\
+             [VehicleTypes]\n\
+             [AircraftTypes]\n\
+             [BuildingTypes]\n\
+             0=GACNST\n\
+             1=GAPOWR\n\
+             2=GAPILL\n\
+             [GACNST]\nOwner=Americans,Alliance,Russians,Soviet\n\
+             Strength=1000\n\
+             Armor=wood\n\
+             BaseNormal=yes\n\
+             ConstructionYard=yes\n\
+             Factory=BuildingType\n\
+             TechLevel=1\n\
+             [GAPOWR]\nOwner=Americans,Alliance,Russians,Soviet\n\
+             Strength=750\n\
+             Armor=wood\n\
+             Cost=800\n\
+             Adjacent=2\n\
+             TechLevel=1\n\
+             [GAPILL]\nOwner=Americans,Alliance,Russians,Soviet\n\
+             Strength=500\n\
+             Armor=wood\n\
+             Cost=500\n\
+             BuildCat=Combat\n\
+             Adjacent=2\n\
+             TechLevel=1\n\
+             [Clear]\nBuildable=yes\n",
+        ),
+        &crate::rules::ini_parser::IniFile::from_str(
+            "[GACNST]\nFoundation=4x3\n\
+             [GAPOWR]\nFoundation=2x2\n\
+             [GAPILL]\nFoundation=2x2\n",
+        ),
+    )
+    .expect("shared-house placement fixture rules and art should parse");
+
+    for (name, tab, category) in [
+        ("GAPOWR", SidebarTab::Building, ProductionCategory::Building),
+        ("GAPILL", SidebarTab::Defense, ProductionCategory::Defense),
+    ] {
+        let mut sim = Simulation::with_seed(0x4FB8_4001);
+        sim.intern_rule_type_ids(&rules);
+        sim.resolve_type_handles(&rules);
+        let owner = sim.intern("Americans");
+        let mut house = HouseState::new(owner, 0, Some(owner), true, 50_000, 10);
+        house.project_country_mults(&rules, sim.interner());
+        sim.houses_mut_for_test().register(house);
+        sim.session_mut_for_test()
+            .set_current_house_for_test(Some(owner));
+        crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
+        *sim.fog_mut_for_test() = crate::sim::vision::FogState::new(32, 32);
+        sim.fog_mut_for_test().reveal_all_for_owner(owner);
+        sim.spawn_object("GACNST", "Americans", 4, 4, 0, &rules)
+            .expect("flat clear ground hosts the construction yard");
+
+        let type_id = sim.interner().get(name).expect("rules type interned");
+        let held = production::complete_held_building_for_test(&mut sim, &rules, owner, type_id);
+        assert!(
+            sim.entities()
+                .get_with_status(held)
+                .is_some_and(|(_, status)| status.in_limbo()),
+            "{name}: the finished building waits in limbo for placement"
+        );
+
+        let mut projection = SidebarProjectionState::default();
+        projection
+            .model
+            .reconcile_cameos(owner, &[], 4, &[], rules.ares());
+        let mut published_ready = false;
+        for output in sim.take_lifecycle_outputs_for_test() {
+            if matches!(
+                output,
+                LifecycleOutput::ProductionBuildingReady {
+                    owner: ready_owner,
+                    category: ready_category,
+                    stable_id,
+                } if ready_owner == owner
+                    && ready_category == category
+                    && stable_id == held
+            ) {
+                published_ready = true;
+            }
+            projection
+                .model
+                .apply_lifecycle_output(&output, Some(owner), rules.ares());
+        }
+        assert!(
+            published_ready,
+            "{name}: the simulation publishes the completed building"
+        );
+        assert_eq!(
+            projection.model.ready_building_for_tab(&sim, owner, tab),
+            Some((type_id, held)),
+            "{name}: the waiting building is ready on its tab"
+        );
+
+        let command = CommandEnvelope::new(
+            owner,
+            sim.session().tick() + 1,
+            Command::PlaceReadyBuilding {
+                type_id,
+                rx: 8,
+                ry: 4,
+            },
+        );
+        sim.queue_commands([command]);
+        let due = sim.take_due_commands();
+        let frame = sim
+            .advance_app_frame(
+                &due,
+                &rules,
+                67,
+                TickLane::Ordinary,
+                &mut FrameEffects::default(),
+            )
+            .expect("ordinary authoritative placement frame");
+        assert!(
+            sim.entities()
+                .get_with_status(held)
+                .is_some_and(|(_, status)| !status.in_limbo()),
+            "{name}: the placement command unlimbos the building on the map"
+        );
+        for output in &frame.lifecycle_outputs {
+            projection
+                .model
+                .apply_lifecycle_output(output, Some(owner), rules.ares());
+        }
+        assert_eq!(
+            projection.model.ready_building_for_tab(&sim, owner, tab),
+            None,
+            "{name}: a building already on the map is not ready for placement"
+        );
+    }
+}
+
+#[test]
 #[ignore = "slow; CI runs it"]
 fn pending_produce_right_click_suspends_on_arrival_without_duplicate_orders() {
     let native: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
