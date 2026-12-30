@@ -2115,7 +2115,7 @@ impl App {
                 &mut state.movies,
                 &mut state.dialogs,
             ),
-            Action::Network | Action::WwOnline if state.process_assets.uses_client_catalog() => {
+            Action::Network if state.process_assets.uses_client_catalog() => {
                 super::shell_main_menu::open_shell_notice(
                     &state.platform.window,
                     &state.renderer,
@@ -2125,7 +2125,7 @@ impl App {
                     &state.process_assets,
                     &state.strings,
                     &state.settings,
-                    "This mod's client catalog is available in Skirmish. Choose No mod under Options, Mods to play online or on a network.".into(),
+                    "This mod's client catalog is available in Skirmish and online. Choose No mod under Options, Mods to play on a network.".into(),
                 );
             }
             Action::Network | Action::WwOnline => {

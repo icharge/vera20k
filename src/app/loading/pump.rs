@@ -486,9 +486,13 @@ impl LoadingRequest {
         // The client applies the code for its mode to the map it launches.
         // The native mode object and the normal Rules layers still own their
         // separate setup. Only the imported catalog's own maps take this code.
-        if self.startup().session_mode()
-            == crate::app::match_runtime::session::SessionMode::Skirmish
-            && let Some(session) = self.skirmish_launch_session()
+        // YuriNET: an online match takes it too, on every player's machine
+        // alike: the lobby starts no match between different mod files.
+        use crate::app::match_runtime::session::SessionMode;
+        if matches!(
+            self.startup().session_mode(),
+            SessionMode::Skirmish | SessionMode::Wol
+        ) && let Some(session) = self.skirmish_launch_session()
         {
             let super_weapons = session.options.super_weapons;
             let additions = |map: &str| {

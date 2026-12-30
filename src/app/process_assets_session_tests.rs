@@ -742,3 +742,98 @@ fn active_rules_answers_shell_rules_on_network_pages_with_installed_sim_host() {
     );
     assert!(ptr::eq(empty, shell_rules));
 }
+
+/// YuriNET: a mod that renames its gameplay INIs (`mod.ini [Files]`, or the
+/// names in its own DLLs) is offered under the original names, the only ones
+/// a lobby takes, and every player still reads the mod's own files.
+#[test]
+fn a_mods_renamed_rules_are_offered_online_under_the_original_names() {
+    use crate::app::process_assets::RoomIniInputs;
+    use crate::assets::asset_manager::test_support::audio_test_install;
+    use crate::util::ini_roots::IniRootConfig;
+    let build = |label: &str, value: i32| {
+        let installation = audio_test_install(label);
+        for (file, contents) in [
+            ("rulesmd.ini", "[General]\nPlayableCountries=27\n"),
+            ("artmd.ini", "[UNIT]\nFrames=1\n"),
+            ("aimd.ini", "[AI]\nValue=1\n"),
+            ("battle.ini", "[General]\nMaximumCheerRate=1\n"),
+        ] {
+            std::fs::write(installation.path().join(file), contents).unwrap();
+        }
+        let folder = installation.path().join("Mods").join("Renamed");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (file, contents) in [
+            (
+                "rulesnew.ini",
+                format!("[General]\nPlayableCountries={value}\n"),
+            ),
+            ("artnew.ini", "[UNIT]\nFrames=2\n".to_owned()),
+            ("ainew.ini", "[AI]\nValue=2\n".to_owned()),
+        ] {
+            std::fs::write(folder.join(file), contents).unwrap();
+        }
+        let config = crate::assets::mod_definition::ResourceConfig {
+            ini: IniRootConfig {
+                profile: crate::util::ini_roots::IniProfile::Custom,
+                rules: Some("rulesnew.ini".into()),
+                art: Some("artnew.ini".into()),
+                ai: Some("ainew.ini".into()),
+                ..Default::default()
+            },
+            mod_folder: Some(crate::util::mod_package::ModFolder::loose(folder.clone())),
+            ..Default::default()
+        };
+        let assets = AssetManager::with_mod(
+            installation.path(),
+            Some(&folder),
+            MediaArchiveMode::STOCK_DIGITAL,
+        )
+        .unwrap()
+        .with_resource_config(&config)
+        .unwrap();
+        let mut process =
+            ProcessAssets::new(MediaArchiveMode::STOCK_DIGITAL, false).with_resources(config);
+        process.initialize_sources_if_needed(&assets).unwrap();
+        process.return_from_loading(assets);
+        (installation, process)
+    };
+    let (_a, host) = build("renamed-mod-host", 13);
+    let (_b, mut guest) = build("renamed-mod-guest", 13);
+    let (_c, other) = build("renamed-mod-other", 14);
+    let pin = host.host_mod_ruleset("battle.ini", true).unwrap();
+    let names: Vec<_> = pin.files[..3]
+        .iter()
+        .map(|file| file.as_ref().unwrap().name.as_str())
+        .collect();
+    assert_eq!(names, ["rulesmd.ini", "artmd.ini", "aimd.ini"]);
+    let pack = guest
+        .local_official_pack(&pin, "battle.ini")
+        .unwrap()
+        .unwrap();
+    assert!(other.local_official_pack(&pin, "battle.ini").is_err());
+    let inputs = || RoomIniInputs {
+        mode: Some("battle.ini"),
+        manifest: Some(&pack.manifest),
+        official: Some(&pin),
+        verified: Some(&pack),
+        computers: true,
+    };
+    assert!(guest.sync_room_inis(inputs()).unwrap());
+    assert!(guest.official_start_inputs_active(inputs()));
+    assert_eq!(guest.playable_countries(), 13);
+    // A recording of the match plays by the same files.
+    let recorded =
+        crate::rules::room_inis::RecordedRoomRules::capture(&pack, "battle.ini", Some(&pin))
+            .unwrap();
+    let bound = recorded.bind(other.manager().unwrap()).unwrap();
+    let rules = bound.get("rulesnew.ini").unwrap().as_ref().unwrap();
+    assert_eq!(
+        rules
+            .ini
+            .section("General")
+            .unwrap()
+            .get_for_test("PlayableCountries"),
+        Some("13")
+    );
+}

@@ -233,7 +233,9 @@ impl ScenarioCatalog {
                     && digest == metadata.source_sha256
             })
             && (metadata.digest.is_empty() || metadata.digest == digest)
-            && capacity == metadata.player_capacity
+            // A client catalog can seat fewer players than the map has starts.
+            && (capacity == metadata.player_capacity
+                || !seed && (2..capacity).contains(&metadata.player_capacity))
             && metadata.effective_digest
                 == crate::map::source::effective_network_map_digest(&loaded.ini, seed, ares)
     }
@@ -579,6 +581,39 @@ mod tests {
                 .verify_network_map_input("Wide.map", &metadata, root.path(), &assets, false)
                 .is_some()
         );
+    }
+
+    /// YuriNET: a client catalog's `MaxPlayers=` can seat fewer players than
+    /// the map has starts. The host offers that number, and a guest takes it.
+    #[test]
+    fn a_catalogs_lower_player_limit_is_no_different_map() {
+        let root = TestDirectory::new("catalog-player-limit");
+        let map = "[Map]\nTheater=TEMPERATE\nSize=0,0,2,1\nLocalSize=0,0,2,1\n[IsoMapPack5]\n1=DwALABwBAAIA/////wAAABEAAA==\n[Waypoints]\n0=1001\n1=1002\n2=1003\n3=1004\n";
+        root.write("Limited.map", map.as_bytes());
+        let assets = AssetManager::from_loose_root_for_test(root.path());
+        let mut record = SkirmishScenarioRecord::concrete_from_ini(
+            0,
+            SkirmishScenarioSource::ClientCatalog,
+            "Limited.map",
+            &IniFile::from_str(map),
+        );
+        assert_eq!(record.player_capacity, 4);
+        record.player_capacity = 2;
+        let catalog = ScenarioCatalog::from_records(vec![record]);
+        let mut metadata = catalog
+            .network_map_metadata("Limited.map", root.path(), &assets, false)
+            .unwrap();
+        assert_eq!(metadata.player_capacity, 2);
+        let accepted = |metadata: &NetworkMapMetadata| {
+            catalog
+                .verify_network_map_input("Limited.map", metadata, root.path(), &assets, false)
+                .is_some()
+        };
+        assert!(accepted(&metadata));
+        for wrong in [5, 0] {
+            metadata.player_capacity = wrong;
+            assert!(!accepted(&metadata));
+        }
     }
 
     #[test]

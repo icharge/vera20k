@@ -72,7 +72,15 @@ impl RecordedRoomRules {
                 "recorded official ruleset changed"
             );
             pin.verify_download(&bytes, &self.mode)?;
-            return BoundRoomInis::bind_for_room(assets, &self.manifest, &bytes, &self.mode, true);
+            if !pin.is_host_mod() {
+                return BoundRoomInis::bind_for_room(
+                    assets,
+                    &self.manifest,
+                    &bytes,
+                    &self.mode,
+                    true,
+                );
+            }
         }
         let sources: Sources = serde_json::from_slice(&bytes)?;
         ensure!(

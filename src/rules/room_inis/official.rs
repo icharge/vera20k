@@ -37,16 +37,32 @@ impl OfficialRuleset {
     /// YuriNET: names `pack`, the room rules the host's mod gives `mode`, for
     /// the lobby to pin (docs/en/lobby-protocol.md "Host mod rules"). Every
     /// player builds the pack from their own copy of the mod; no INI travels.
+    /// A mod that renames its Rules, Art and AI INIs is named by the original
+    /// names, which is all a lobby takes: the pack, and so its digest, keeps
+    /// the mod's own.
     pub fn for_host_mod(assets: &AssetManager, pack: &RoomIniPack, mode: &str) -> Result<Self> {
         let sources: Sources = serde_json::from_slice(&pack.bytes)?;
         let stock = ShippedInis::new(assets);
         let mut remaining = MAX_INPUT_BYTES;
         let mut files = [None, None, None, None, None];
-        for ((file, name), root) in files.iter_mut().zip(&sources.names).zip(&sources.roots) {
+        let official = assets.installed_ini_roots().with_official_gameplay_files();
+        let mut pinned = sources.names.clone();
+        for (name, root) in pinned
+            .iter_mut()
+            .zip([official.rules(), official.art(), official.ai()])
+        {
+            *name = root.to_ascii_lowercase();
+        }
+        for (((file, name), root), pinned) in files
+            .iter_mut()
+            .zip(&sources.names)
+            .zip(&sources.roots)
+            .zip(pinned)
+        {
             if let Some(root) = root {
                 let bytes = root.read(name, &stock, &mut remaining)?;
                 *file = Some(OfficialFile {
-                    name: name.clone(),
+                    name: pinned,
                     byte_length: bytes.len(),
                     source_sha256: sha256_hex(&bytes),
                 });
@@ -191,9 +207,12 @@ impl OfficialRuleset {
         let sources: Sources = serde_json::from_slice(bytes)?;
         if self.is_host_mod() {
             // Host packs may carry includes and edits of the original INIs;
-            // binding them verifies each one.
+            // binding them verifies each one. Their Rules, Art and AI keep the
+            // mod's own names (`for_host_mod`).
             ensure!(
-                sources.version == 1 && sources.names == names,
+                sources.version == 1
+                    && sources.names[..3].iter().all(|name| ini_name(name))
+                    && sources.names[3..] == names[3..],
                 "unexpected host mod rules sources"
             );
             return Ok(RoomIniPack {

@@ -234,7 +234,8 @@ impl ProcessAssets {
                 manifest,
                 &pack.bytes,
                 mode,
-                inputs.official.is_some(),
+                // A host's mod is read under this mod's own names.
+                inputs.official.is_some_and(|pin| !pin.is_host_mod()),
             )?;
         }
         Ok(true)

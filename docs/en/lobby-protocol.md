@@ -1026,9 +1026,11 @@ their includes). No INI travels.
 The lobby may pin the room to it, and sends it back as `official_ruleset`. Every player
 builds the pack from their own copy of the mod and refuses the room's rules when it
 differs. The lobby holds no such package, so nobody downloads one. Reports and Start
-compare the pin as they do any other. Without a mod, with a mod that changes none of these
-INIs, whose INIs are encrypted or whose gameplay INI roots have other names, and in
-Multiplayer Campaign rooms, the field is left out and the lobby picks the rules.
+compare the pin as they do any other. A mod whose Rules, Art and AI INIs have other names is
+pinned under the original names (`rulesmd.ini`, `artmd.ini`, `aimd.ini`, or Red Alert 2's);
+`source_sha256` covers the pack, which keeps the mod's own names. Without a mod, with a mod
+that changes none of these INIs or whose INIs are encrypted, and in Multiplayer Campaign
+rooms, the field is left out and the lobby picks the rules.
 
 ## Room list summaries
 

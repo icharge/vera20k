@@ -798,10 +798,10 @@ without merging them by hand — either as ZIPs (`Mods/My Mod/01 Base.zip`,
   game's `ai.ini`). See [INI roots and archive names](ini-roots.md).
 - **Extracted external client folders:** Drop the folder containing
   `Resources/ClientDefinitions.ini` and the game archives directly into `Mods/` and select it:
-  - Uses the client's `MPMapsPath` catalog for offline Skirmish maps and modes. A catalog
+  - Uses the client's `MPMapsPath` catalog for Skirmish and online maps and modes. A catalog
     without a `[GameModes]` list gets the modes its maps name. (Missing or
-    unreadable catalogs leave those maps unavailable; client-only forced options, random maps,
-    and multiplayer through the client catalog are not used.)
+    unreadable catalogs leave those maps unavailable; client-only forced options and random maps
+    are not used, and LAN rooms are not available with the client catalog.)
   - Reads static filename rewrites from eligible DLL patch tables (or uses explicit names from
     `mod.ini`).
   - Automatically activates VERA20k's Ares reader when `ares.dll` and `ares.dll.inj` are
