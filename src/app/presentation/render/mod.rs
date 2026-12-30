@@ -465,14 +465,14 @@ pub fn render_game<S>(
             lighting.source_revision(),
             || lighting.active_point_lights(),
         );
-        state.renderer.snow_atmosphere.set_map_light(
+        state.renderer.map_atmosphere.set_map_light(
             lighting.ground_rgb_f32(),
             lighting.smooth_override_active(),
         );
     }
-    state.renderer.snow_atmosphere.choose(
+    state.renderer.map_atmosphere.choose(
         state.settings.box_ticked(
-            crate::ui::main_menu_dialogs::options::LauncherCheckboxId::SnowAtmosphere,
+            crate::ui::main_menu_dialogs::options::LauncherCheckboxId::MapAtmosphere,
         ),
         state
             .match_state
@@ -480,7 +480,7 @@ pub fn render_game<S>(
             .presentation()
             .map(|runtime| runtime.simulation.session().theater()),
     );
-    state.renderer.snow_atmosphere.sync_levels(
+    state.renderer.map_atmosphere.sync_levels(
         state
             .match_state
             .sim_runtime
@@ -1039,7 +1039,7 @@ pub fn render_game<S>(
         || !radials.draws.is_empty();
     // Empty unless the sim emitted Ares bounty text, so this runs in every game.
     let animated = animated || !flying_credits.is_empty();
-    let snow_enabled = state.renderer.snow_atmosphere.poll_settings();
+    let snow_enabled = state.renderer.map_atmosphere.poll_settings();
     tactical_composite.record_contents(animated || snow_enabled);
     let bolt_lines = electric_bolts.shown(viewport.camera);
     // Uploads consume these resolved commands and cannot take further random draws.

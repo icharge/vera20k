@@ -2,14 +2,14 @@
 
 Snow maps can draw with a low sun, soft shadows, moving clouds, corner mist and
 drifting snow, using the existing sprites. Turn on **Snow Atmosphere** under
-Options, General, or set `SnowAtmosphere=yes` under `[VERA]` in `VERA.INI`. It is
+Options, General, or set `MapAtmosphere=yes` under `[VERA]` in `VERA.INI`. It is
 off by default, takes effect at once and works on maps of the snow theater only.
 It changes no simulation, save, replay or network data, so players in one match
 can choose differently.
 
 ## Tuning file
 
-To change the look in a native build, set `VERA20K_SNOW_ATMOSPHERE` to a UTF-8
+To change the look in a native build, set `VERA20K_MAP_ATMOSPHERE` to a UTF-8
 text file's path before starting the game. `Enabled=true` in it forces the look
 onto any map, whatever the box says. With `Enabled=false` the box decides and the
 file only sets the values below.

@@ -33,7 +33,7 @@ struct Params {
 @group(1) @binding(3) var first: texture_2d<f32>;
 @group(1) @binding(4) var second: texture_2d<f32>;
 @group(1) @binding(5) var linear_filter: sampler;
-@group(1) @binding(6) var levels: texture_2d<f32>; // see `level_texels` in snow_atmosphere.rs
+@group(1) @binding(6) var levels: texture_2d<f32>; // see `level_texels` in map_atmosphere.rs
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {

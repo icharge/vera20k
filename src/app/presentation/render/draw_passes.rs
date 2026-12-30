@@ -704,7 +704,7 @@ pub(super) fn dispatch_draw_passes<S>(
 
     // Draw, shift and restore all have the finished terrain here. Keep the
     // demo snapshot separate from both retained pictures.
-    renderer.snow_atmosphere.capture_ground(
+    renderer.map_atmosphere.capture_ground(
         renderer.gpu.device(),
         renderer.gpu.queue(),
         encoder,
@@ -837,7 +837,7 @@ pub(super) fn dispatch_draw_passes<S>(
     }
 
     renderer
-        .snow_atmosphere
+        .map_atmosphere
         .capture_structures(encoder, view.texture());
 
     // First rally pass before the Display object loop.
@@ -1093,7 +1093,7 @@ pub(super) fn dispatch_draw_passes<S>(
     renderer
         .terrain_draw_renderer
         .draw_surface_lines(encoder, view, &[data.surface_effects]);
-    let snow_passes = renderer.snow_atmosphere.finish(
+    let snow_passes = renderer.map_atmosphere.finish(
         renderer.gpu.queue(),
         encoder,
         &renderer.batch_renderer,

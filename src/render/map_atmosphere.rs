@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Additional GPLv3 Section 7 terms apply where applicable; see LEGAL.md.
 
-//! Optional winter light on snow maps, `[VERA] SnowAtmosphere=`. The snapshots and all weather belong to the
+//! Optional winter light on snow maps, `[VERA] MapAtmosphere=`. The snapshots and all weather belong to the
 //! renderer. Neither the terrain cache nor the simulation sees the result.
 
 use super::batch::BatchRenderer;
@@ -10,7 +10,7 @@ use super::batch::BatchRenderer;
 /// File units are percentages except for shadow length (world pixels).
 /// No profile, replay, map or gameplay owner needs to know these controls.
 #[derive(Clone, Copy, Debug)]
-pub struct SnowAtmosphere {
+pub struct MapAtmosphere {
     pub enabled: bool,
     pub grade: f32,
     pub contrast: f32,
@@ -34,7 +34,7 @@ pub struct SnowAtmosphere {
     pub exposure: f32,
 }
 
-impl Default for SnowAtmosphere {
+impl Default for MapAtmosphere {
     fn default() -> Self {
         Self {
             enabled: false,
@@ -62,7 +62,7 @@ impl Default for SnowAtmosphere {
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
-impl SnowAtmosphere {
+impl MapAtmosphere {
     fn parse(text: &str, warned: &mut u32) -> Self {
         // A small demo file. Each key has a stable warning bit across reloads.
         let mut bit = 1u32;
@@ -137,7 +137,7 @@ struct SettingsFile {
 #[cfg(not(target_arch = "wasm32"))]
 impl SettingsFile {
     fn from_env() -> Option<Self> {
-        let path = std::env::var_os("VERA20K_SNOW_ATMOSPHERE").filter(|s| !s.is_empty())?;
+        let path = std::env::var_os("VERA20K_MAP_ATMOSPHERE").filter(|s| !s.is_empty())?;
         Some(Self {
             path: path.into(),
             checked: None,
@@ -146,7 +146,7 @@ impl SettingsFile {
         })
     }
 
-    fn poll(&mut self) -> Option<SnowAtmosphere> {
+    fn poll(&mut self) -> Option<MapAtmosphere> {
         if self.checked.is_some_and(|t| t.elapsed().as_millis() < 500) {
             return None;
         }
@@ -159,7 +159,7 @@ impl SettingsFile {
                 }
                 let text = std::fs::read_to_string(&self.path)?;
                 self.modified = Some(mtime);
-                Ok(Some(SnowAtmosphere::parse(&text, &mut self.warned)))
+                Ok(Some(MapAtmosphere::parse(&text, &mut self.warned)))
             });
         result.unwrap_or_else(|error| {
             self.modified = None;
@@ -171,13 +171,13 @@ impl SettingsFile {
                 );
                 self.warned |= IO_WARNING;
             }
-            Some(SnowAtmosphere::default())
+            Some(MapAtmosphere::default())
         })
     }
 }
 
 fn shader_source() -> String {
-    super::tactical_shader::world_source(include_str!("snow_atmosphere.wgsl"))
+    super::tactical_shader::world_source(include_str!("map_atmosphere.wgsl"))
 }
 
 // vec4 rows keep the same uniform layout on WebGL2 and native devices.
@@ -194,7 +194,7 @@ struct Params {
 }
 
 impl Params {
-    fn new(s: SnowAtmosphere, map_light: [f32; 3], rect: [u32; 4], clock_ms: u64) -> Self {
+    fn new(s: MapAtmosphere, map_light: [f32; 3], rect: [u32; 4], clock_ms: u64) -> Self {
         // Keep sub-pixel motion even when the clock is machine uptime. Snow
         // repeats every 256 lattice cells, independently along each axis.
         let seconds = clock_ms as f64 * 0.001;
@@ -241,8 +241,8 @@ impl Params {
 
 /// Switched on, even the shader and layouts are only created in a snow battle.
 #[derive(Default)]
-pub struct SnowAtmospherePass {
-    settings: SnowAtmosphere,
+pub struct MapAtmospherePass {
+    settings: MapAtmosphere,
     /// The player's box is ticked and the battle is on a snow map.
     chosen: bool,
     /// The scenario's light outside storms and flashes, `None` before a match.
@@ -258,7 +258,7 @@ pub struct SnowAtmospherePass {
     resources: Option<Box<Resources>>,
 }
 
-impl SnowAtmospherePass {
+impl MapAtmospherePass {
     pub fn new() -> Self {
         let mut pass = Self {
             #[cfg(not(target_arch = "wasm32"))]
@@ -776,7 +776,7 @@ mod tests {
 
     #[test]
     fn the_box_works_on_snow_maps_only() {
-        let mut pass = SnowAtmospherePass::default();
+        let mut pass = MapAtmospherePass::default();
         for (ticked, theater, on) in [
             (true, Some("SNOW"), true),
             (true, Some("snow"), true),
@@ -815,9 +815,9 @@ mod tests {
     #[test]
     fn settings_are_opt_in_and_finite() {
         let mut warned = 0;
-        let defaults = SnowAtmosphere::default();
+        let defaults = MapAtmosphere::default();
         assert!(!defaults.enabled);
-        let settings = SnowAtmosphere::parse(
+        let settings = MapAtmosphere::parse(
             "# demo\n Enabled = true\nGrade=NaN\nContrast=inf\nSnow=-12\nSunX=145\n\
              CloudScale=0\nBloomThreshold=68.5\nFog=\nShadowLength=9999",
             &mut warned,
@@ -833,13 +833,13 @@ mod tests {
         assert_eq!(settings.bloom_threshold, 68.5);
         assert_eq!(settings.shadow_length, 128.0);
         assert_ne!(warned, 0);
-        assert!(!SnowAtmosphere::parse("Enabled=maybe", &mut warned).enabled);
-        assert!(SnowAtmosphere::parse("Enabled=1", &mut warned).enabled);
+        assert!(!MapAtmosphere::parse("Enabled=maybe", &mut warned).enabled);
+        assert!(MapAtmosphere::parse("Enabled=1", &mut warned).enabled);
     }
 
     #[test]
     fn weather_follows_only_the_supplied_clock() {
-        let settings = SnowAtmosphere::default();
+        let settings = MapAtmosphere::default();
         let at = |ms| Params::new(settings, [1.0; 3], [7, 11, 1279, 719], ms);
         let held = at(3_000_000_000);
         let repeated = at(3_000_000_000);
