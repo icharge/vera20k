@@ -690,6 +690,7 @@ pub fn place_production_with_overlays<'k>(
             });
         return Err(CommandRefusal::NotReady);
     };
+    let product = held.entity_id();
     // Original PLACE4FB1DA keeps Object::FindFactory(0,0)'s yard through
     // HELLO, Unlimbo (including the wall arm), the child's C message and the
     // yard's FirstContact BREAK. The House factory owns the completed object.
@@ -798,6 +799,8 @@ pub fn place_production_with_overlays<'k>(
                 rules,
                 owner_id,
                 yard,
+                product,
+                (rx, ry),
             );
             return Err(CommandRefusal::CannotPlace);
         }
@@ -817,6 +820,8 @@ pub fn place_production_with_overlays<'k>(
                 rules,
                 owner_id,
                 yard,
+                product,
+                (rx, ry),
             );
             return Err(CommandRefusal::CannotPlace);
         };
@@ -853,6 +858,8 @@ pub fn place_production_with_overlays<'k>(
                 rules,
                 owner_id,
                 yard,
+                product,
+                (rx, ry),
             );
             return Err(CommandRefusal::CannotPlace);
         }
@@ -919,6 +926,8 @@ pub fn place_production_with_overlays<'k>(
                 rules,
                 owner_id,
                 yard,
+                product,
+                (rx, ry),
             );
             return Err(CommandRefusal::CannotPlace);
         }
@@ -949,6 +958,8 @@ pub fn place_production_with_overlays<'k>(
                 rules,
                 owner_id,
                 yard,
+                product,
+                (rx, ry),
             );
             return Err(CommandRefusal::CannotPlace);
         };
@@ -1039,8 +1050,13 @@ pub fn place_production_with_overlays<'k>(
             owner: owner_id,
             building_type: type_interned,
         });
-    sim.lifecycle_outputs
-        .emit(crate::sim::world::LifecycleOutput::BuildingPlacementSucceeded { owner: owner_id });
+    sim.lifecycle_outputs.emit(
+        crate::sim::world::LifecycleOutput::BuildingPlacementSucceeded {
+            owner: owner_id,
+            product,
+            cell: (rx, ry),
+        },
+    );
     crate::sim::radio::transmit_to_contact(
         sim,
         yard,
@@ -1083,9 +1099,15 @@ fn failed_building_unlimbo(
     rules: &RuleSet,
     owner: InternedId,
     yard: u64,
+    product: u64,
+    cell: (u16, u16),
 ) {
     sounds.emit(crate::sim::world::SimSoundEvent::CannotDeployHere { owner });
-    lifecycle_outputs.emit(crate::sim::world::LifecycleOutput::BuildingPlacementRetry { owner });
+    lifecycle_outputs.emit(crate::sim::world::LifecycleOutput::BuildingPlacementRetry {
+        owner,
+        product,
+        cell,
+    });
     crate::sim::radio::transmit_object_message_to_contact(
         &mut *substrate,
         interner,

@@ -659,9 +659,12 @@ fn pending_grid_marks_the_release_foundation_and_uses_its_ground_height() {
         ]
     );
 
+    let product = ready_product(&fixture, "GAPOWR");
     assert!(fixture.input.apply_lifecycle_output(
         &LifecycleOutput::BuildingPlacementRetry {
             owner: fixture.owner,
+            product,
+            cell: clicked,
         },
         Some(fixture.owner),
     ));
@@ -1820,7 +1823,9 @@ fn late_stationary_blocker_restores_saved_product_and_requests_preview_refresh()
     assert_eq!(
         placement_facts(&frame),
         vec![LifecycleOutput::BuildingPlacementRetry {
-            owner: fixture.owner
+            owner: fixture.owner,
+            product,
+            cell: (8, 4),
         }]
     );
     assert_eq!(
@@ -1915,10 +1920,14 @@ fn same_frame_success_then_failure_clears_backup_in_both_building_orders() {
                     owner: fixture.owner
                 },
                 LifecycleOutput::BuildingPlacementSucceeded {
-                    owner: fixture.owner
+                    owner: fixture.owner,
+                    product: first_id,
+                    cell: (8, 4),
                 },
                 LifecycleOutput::BuildingPlacementRetry {
-                    owner: fixture.owner
+                    owner: fixture.owner,
+                    product: second_id,
+                    cell: (8, 4),
                 },
             ]
         );
@@ -1980,7 +1989,9 @@ fn retry_then_linked_abandon_preserves_current_until_product_expiry_in_the_same_
         placement_facts(&frame),
         vec![
             LifecycleOutput::BuildingPlacementRetry {
-                owner: fixture.owner
+                owner: fixture.owner,
+                product: retained_product,
+                cell: (8, 4),
             },
             LifecycleOutput::BuildingProductionAbandoned {
                 owner: fixture.owner
@@ -2720,7 +2731,11 @@ fn same_factory_rearm_retains_the_old_cameos_factory_link_and_construction_order
         placement_facts(&frame),
         vec![
             LifecycleOutput::BuildingProductionAbandoned { owner },
-            LifecycleOutput::BuildingPlacementSucceeded { owner },
+            LifecycleOutput::BuildingPlacementSucceeded {
+                owner,
+                product,
+                cell: (8, 4),
+            },
         ]
     );
     consume_frame_outputs(&mut fixture, &frame, Some(owner));
@@ -2797,6 +2812,7 @@ fn saved_product_expiry_clears_backup_without_clearing_another_current_product()
     );
 
     install_late_stationary_blocker(&mut fixture, (8, 4));
+    let pill_product = ready_product(&fixture, "GAPILL");
     let failed = CommandEnvelope::new(
         fixture.owner,
         fixture.sim.session().tick() + 1,
@@ -2809,7 +2825,11 @@ fn saved_product_expiry_clears_backup_without_clearing_another_current_product()
     let frame = advance_commands(&mut fixture, &[failed]);
     assert_eq!(
         placement_facts(&frame),
-        vec![LifecycleOutput::BuildingPlacementRetry { owner }]
+        vec![LifecycleOutput::BuildingPlacementRetry {
+            owner,
+            product: pill_product,
+            cell: (8, 4),
+        }]
     );
     assert_eq!(consume_frame_outputs(&mut fixture, &frame, Some(owner)), 0);
     assert!(fixture.input.targeting_mode().is_none());
@@ -2997,4 +3017,427 @@ fn a_refused_place_drops_the_saved_pending_foundation() {
     assert!(input.pending_building_placement_preview().is_none());
     assert_eq!(input.targeting_mode(), active_cursor.as_ref());
     assert!(input.building_placement_preview().is_some());
+}
+
+fn shared_house_grid_fixture() -> Fixture {
+    let rules = RuleSet::from_ini_with_fixed_art_for_test(
+        &crate::rules::ini_parser::IniFile::from_str(
+            "[Countries]\n0=Americans\n1=Alliance\n2=Russians\n3=Soviet\n\
+             [InfantryTypes]\n[VehicleTypes]\n[AircraftTypes]\n\
+             [BuildingTypes]\n0=GACNST\n1=GAPOWR\n2=GAPILL\n\
+             [GACNST]\nOwner=Americans,Alliance,Russians,Soviet\nStrength=1000\nArmor=wood\nBaseNormal=yes\nConstructionYard=yes\nFactory=BuildingType\nTechLevel=1\n\
+             [GAPOWR]\nOwner=Americans,Alliance,Russians,Soviet\nStrength=750\nArmor=wood\nCost=800\nAdjacent=2\nTechLevel=1\n\
+             [GAPILL]\nOwner=Americans,Alliance,Russians,Soviet\nStrength=500\nArmor=wood\nCost=500\nBuildCat=Combat\nAdjacent=2\nTechLevel=1\n\
+             [Clear]\nBuildable=yes\n",
+        ),
+        &crate::rules::ini_parser::IniFile::from_str(
+            "[GACNST]\nFoundation=4x3\n[GAPOWR]\nFoundation=2x2\n[GAPILL]\nFoundation=2x2\n",
+        ),
+    )
+    .expect("fixture rules and art should parse");
+    let mut sim = Simulation::with_seed(0x4FB8_4001);
+    sim.intern_rule_type_ids(&rules);
+    sim.resolve_type_handles(&rules);
+    let owner = sim.intern("Americans");
+    let mut house = HouseState::new(owner, 0, Some(owner), true, 50_000, 10);
+    house.project_country_mults(&rules, sim.interner());
+    sim.houses_mut_for_test().register(house);
+    sim.session_mut_for_test()
+        .set_current_house_for_test(Some(owner));
+    crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
+    *sim.fog_mut_for_test() = crate::sim::vision::FogState::new(32, 32);
+    sim.fog_mut_for_test().reveal_all_for_owner(owner);
+    sim.spawn_object("GACNST", "Americans", 4, 4, 0, &rules)
+        .expect("yard");
+    let power_type = sim.interner().get("GAPOWR").unwrap();
+    let pill_type = sim.interner().get("GAPILL").unwrap();
+    production::complete_held_building_for_test(&mut sim, &rules, owner, power_type);
+    let pill_product =
+        production::complete_held_building_for_test(&mut sim, &rules, owner, pill_type);
+    let mut projection = SidebarProjectionState::default();
+    projection
+        .model
+        .reconcile_cameos(owner, &[], 4, &[], rules.ares());
+    for output in sim.take_lifecycle_outputs_for_test() {
+        let _ = projection
+            .model
+            .apply_lifecycle_output(&output, Some(owner), rules.ares());
+    }
+    let mut input = MatchInputState::new(HotkeyBindings::default());
+    assert!(input.begin_building_placement("GAPILL", pill_product, owner));
+    let preview = production::placement_preview_for_owner_with_overlays(
+        &sim,
+        &rules,
+        "Americans",
+        "GAPILL",
+        8,
+        6,
+        Some(rules.overlay_registry()),
+    )
+    .expect("GAPILL preview");
+    assert!(preview.in_build_area && preview.foundation_visible);
+    input.set_building_placement_preview(Some(preview));
+    Fixture {
+        sim,
+        rules,
+        owner,
+        input,
+        projection,
+    }
+}
+
+fn consume_shared_frame_outputs(
+    fixture: &mut Fixture,
+    frame: &SimFrameOutput,
+    local_house: Option<InternedId>,
+) -> usize {
+    let mut refreshes = 0;
+    for output in &frame.lifecycle_outputs {
+        let ares = fixture.rules.ares();
+        if let Some(cursor_clear) =
+            fixture
+                .projection
+                .model
+                .apply_lifecycle_output(output, local_house, ares)
+        {
+            fixture
+                .input
+                .apply_shared_house_lifecycle_output(&cursor_clear, local_house);
+        }
+        refreshes += usize::from(
+            fixture
+                .input
+                .apply_shared_house_lifecycle_output(output, local_house),
+        );
+    }
+    refreshes
+}
+
+#[test]
+fn shared_house_other_building_success_keeps_the_open_grid_and_preview() {
+    let mut fixture = shared_house_grid_fixture();
+    let owner = fixture.owner;
+    let power_product = ready_product(&fixture, "GAPOWR");
+    let pill_product = ready_product(&fixture, "GAPILL");
+    let power_type = fixture.sim.interner().get("GAPOWR").unwrap();
+    let preview = fixture.input.building_placement_preview().unwrap().clone();
+    let command = CommandEnvelope::new(
+        owner,
+        fixture.sim.session().tick() + 1,
+        Command::PlaceReadyBuilding {
+            type_id: power_type,
+            rx: 8,
+            ry: 4,
+        },
+    );
+    let frame = advance_commands(&mut fixture, &[command]);
+    assert_eq!(
+        consume_shared_frame_outputs(&mut fixture, &frame, Some(owner)),
+        0
+    );
+    assert!(frame.lifecycle_outputs.iter().any(|output| matches!(
+        output,
+        LifecycleOutput::BuildingPlacementSucceeded {
+            owner: fact_owner,
+            product,
+            ..
+        } if *fact_owner == owner && *product == power_product
+    )));
+    assert!(
+        frame
+            .lifecycle_outputs
+            .iter()
+            .all(|output| !matches!(output, LifecycleOutput::BuildingPlacementRetry { .. }))
+    );
+    let (placed, status) = fixture
+        .sim
+        .entities()
+        .get_with_status(power_product)
+        .expect("GAPOWR placed on the map");
+    assert!(!status.in_limbo());
+    assert_eq!((placed.position.rx(), placed.position.ry()), (8, 4));
+    let Some(TargetingMode::BuildingPlacement(target)) = fixture.input.targeting_mode() else {
+        panic!("GAPOWR success must keep the GAPILL grid");
+    };
+    assert_eq!(target.type_id(), "GAPILL");
+    assert_eq!(target.product_id(), Some(pill_product));
+    assert_same_preview(
+        fixture.input.building_placement_preview().unwrap(),
+        &preview,
+    );
+}
+
+#[test]
+fn shared_house_same_building_success_closes_the_open_grid() {
+    let mut fixture = shared_house_grid_fixture();
+    let owner = fixture.owner;
+    let pill_product = ready_product(&fixture, "GAPILL");
+    let pill_type = fixture.sim.interner().get("GAPILL").unwrap();
+    let command = CommandEnvelope::new(
+        owner,
+        fixture.sim.session().tick() + 1,
+        Command::PlaceReadyBuilding {
+            type_id: pill_type,
+            rx: 8,
+            ry: 4,
+        },
+    );
+    let frame = advance_commands(&mut fixture, &[command]);
+    assert!(frame.lifecycle_outputs.iter().any(|output| matches!(
+        output,
+        LifecycleOutput::BuildingPlacementSucceeded {
+            owner: fact_owner,
+            product,
+            ..
+        } if *fact_owner == owner && *product == pill_product
+    )));
+    let (placed, status) = fixture
+        .sim
+        .entities()
+        .get_with_status(pill_product)
+        .expect("GAPILL placed on the map");
+    assert!(!status.in_limbo());
+    assert_eq!((placed.position.rx(), placed.position.ry()), (8, 4));
+    assert_eq!(
+        consume_shared_frame_outputs(&mut fixture, &frame, Some(owner)),
+        0
+    );
+    assert!(fixture.input.targeting_mode().is_none());
+    assert!(fixture.input.building_placement_preview().is_none());
+}
+
+#[test]
+fn shared_house_other_building_retry_keeps_open_and_pending_gapill() {
+    let mut fixture = shared_house_grid_fixture();
+    let owner = fixture.owner;
+    let power_product = ready_product(&fixture, "GAPOWR");
+    let pill_product = ready_product(&fixture, "GAPILL");
+    let power_type = fixture.sim.interner().get("GAPOWR").unwrap();
+    let _submitted = submit_current_building(&mut fixture, (8, 6));
+    let pending_preview = fixture
+        .input
+        .pending_building_placement_preview()
+        .expect("submitted GAPILL keeps its pending foundation")
+        .clone();
+    assert!(
+        fixture
+            .input
+            .begin_building_placement("GAPILL", pill_product, owner)
+    );
+    let current_preview = production::placement_preview_for_owner_with_overlays(
+        &fixture.sim,
+        &fixture.rules,
+        "Americans",
+        "GAPILL",
+        8,
+        4,
+        Some(fixture.rules.overlay_registry()),
+    )
+    .expect("open GAPILL preview");
+    fixture
+        .input
+        .set_building_placement_preview(Some(current_preview.clone()));
+    let _blocker = install_late_stationary_blocker(&mut fixture, (8, 4));
+    let failed = CommandEnvelope::new(
+        owner,
+        fixture.sim.session().tick() + 1,
+        Command::PlaceReadyBuilding {
+            type_id: power_type,
+            rx: 8,
+            ry: 4,
+        },
+    );
+    let frame = advance_commands(&mut fixture, &[failed]);
+    assert!(frame.lifecycle_outputs.iter().any(|output| matches!(
+        output,
+        LifecycleOutput::BuildingPlacementRetry {
+            owner: fact_owner,
+            product,
+            ..
+        } if *fact_owner == owner && *product == power_product
+    )));
+    assert_eq!(
+        consume_shared_frame_outputs(&mut fixture, &frame, Some(owner)),
+        0
+    );
+    let Some(TargetingMode::BuildingPlacement(target)) = fixture.input.targeting_mode() else {
+        panic!("GAPOWR retry must keep the open GAPILL grid");
+    };
+    assert_eq!(target.type_id(), "GAPILL");
+    assert_eq!(target.product_id(), Some(pill_product));
+    assert_same_preview(
+        fixture.input.building_placement_preview().unwrap(),
+        &current_preview,
+    );
+    let saved = fixture
+        .input
+        .building_placement_view()
+        .saved_retry
+        .expect("pending GAPILL placement stays saved");
+    assert_eq!(saved.type_id(), "GAPILL");
+    assert_eq!(saved.product_id(), Some(pill_product));
+    assert_same_preview(
+        fixture
+            .input
+            .pending_building_placement_preview()
+            .expect("saved GAPILL pending foundation survives"),
+        &pending_preview,
+    );
+}
+
+#[test]
+fn shared_house_local_retry_restores_the_pending_grid() {
+    let mut fixture = shared_house_grid_fixture();
+    let owner = fixture.owner;
+    let pill_product = ready_product(&fixture, "GAPILL");
+    let pill_type = fixture.sim.interner().get("GAPILL").unwrap();
+    let preview = fixture.input.building_placement_preview().unwrap().clone();
+    let _submitted = submit_current_building(&mut fixture, (8, 6));
+    assert!(fixture.input.targeting_mode().is_none());
+    let _blocker = install_late_stationary_blocker(&mut fixture, (8, 4));
+    let failed = CommandEnvelope::new(
+        owner,
+        fixture.sim.session().tick() + 1,
+        Command::PlaceReadyBuilding {
+            type_id: pill_type,
+            rx: 8,
+            ry: 4,
+        },
+    );
+    let frame = advance_commands(&mut fixture, &[failed]);
+    assert!(frame.lifecycle_outputs.iter().any(|output| matches!(
+        output,
+        LifecycleOutput::BuildingPlacementRetry {
+            owner: fact_owner,
+            product,
+            ..
+        } if *fact_owner == owner && *product == pill_product
+    )));
+    assert_eq!(
+        consume_shared_frame_outputs(&mut fixture, &frame, Some(owner)),
+        1
+    );
+    let Some(TargetingMode::BuildingPlacement(target)) = fixture.input.targeting_mode() else {
+        panic!("local GAPILL retry restores its grid");
+    };
+    assert_eq!(target.type_id(), "GAPILL");
+    assert_eq!(target.product_id(), Some(pill_product));
+    assert_same_preview(
+        fixture.input.building_placement_preview().unwrap(),
+        &preview,
+    );
+    assert!(
+        fixture
+            .input
+            .building_placement_view()
+            .saved_retry
+            .is_none()
+    );
+    assert!(fixture.input.pending_building_placement_preview().is_none());
+}
+
+#[test]
+fn shared_house_own_building_expiry_closes_the_grid() {
+    let mut fixture = shared_house_grid_fixture();
+    let owner = fixture.owner;
+    let pill_product = ready_product(&fixture, "GAPILL");
+    let output = LifecycleOutput::ObjectPointerExpired {
+        stable_id: pill_product,
+    };
+    assert!(
+        !fixture
+            .input
+            .apply_shared_house_lifecycle_output(&output, Some(owner))
+    );
+    assert!(fixture.input.targeting_mode().is_none());
+    assert!(fixture.input.building_placement_preview().is_none());
+    assert!(
+        fixture
+            .input
+            .building_placement_view()
+            .saved_retry
+            .is_none()
+    );
+}
+
+#[test]
+fn one_player_success_of_other_building_still_closes_the_grid() {
+    let mut fixture = shared_house_grid_fixture();
+    let owner = fixture.owner;
+    let power_product = ready_product(&fixture, "GAPOWR");
+    let output = LifecycleOutput::BuildingPlacementSucceeded {
+        owner,
+        product: power_product,
+        cell: (8, 4),
+    };
+    assert!(!fixture.input.apply_lifecycle_output(&output, Some(owner)));
+    assert!(fixture.input.targeting_mode().is_none());
+    assert!(fixture.input.building_placement_preview().is_none());
+}
+
+#[test]
+fn shared_house_cancel_closes_only_the_cancelled_buildings_grid() {
+    for (cancelled, keeps_grid) in [("GAPOWR", true), ("GAPILL", false)] {
+        let mut fixture = shared_house_grid_fixture();
+        let owner = fixture.owner;
+        let product = ready_product(&fixture, cancelled);
+        let cancel = cancel_envelope(&fixture, cancelled);
+        for commands in [&[cancel][..], &[][..]] {
+            let frame = advance_commands(&mut fixture, commands);
+            assert_eq!(
+                consume_shared_frame_outputs(&mut fixture, &frame, Some(owner)),
+                0
+            );
+        }
+        assert!(
+            fixture.sim.entities().get(product).is_none(),
+            "{cancelled}: the cancelled building is gone"
+        );
+        assert_eq!(
+            fixture
+                .input
+                .targeting_mode()
+                .and_then(TargetingMode::as_building_placement),
+            keeps_grid.then_some("GAPILL"),
+            "{cancelled} cancelled"
+        );
+        assert_eq!(
+            fixture.input.building_placement_preview().is_some(),
+            keeps_grid
+        );
+    }
+}
+
+/// `PerFactoryQueues=yes`: a PLACE names only a type, so it may take another
+/// yard's building of that type than the one the player armed.
+#[test]
+fn shared_house_result_at_the_pending_cell_resolves_another_yards_building() {
+    for succeeded in [true, false] {
+        let mut fixture = shared_house_grid_fixture();
+        let owner = fixture.owner;
+        let product = ready_product(&fixture, "GAPOWR");
+        let cell = (8, 6);
+        let _submitted = submit_current_building(&mut fixture, cell);
+        let output = if succeeded {
+            LifecycleOutput::BuildingPlacementSucceeded {
+                owner,
+                product,
+                cell,
+            }
+        } else {
+            LifecycleOutput::BuildingPlacementRetry {
+                owner,
+                product,
+                cell,
+            }
+        };
+        assert_eq!(
+            fixture
+                .input
+                .apply_shared_house_lifecycle_output(&output, Some(owner)),
+            !succeeded
+        );
+        assert!(fixture.input.pending_building_placement_preview().is_none());
+        assert_eq!(fixture.input.targeting_mode().is_none(), succeeded);
+    }
 }

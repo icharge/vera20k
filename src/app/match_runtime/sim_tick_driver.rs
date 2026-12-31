@@ -3837,6 +3837,13 @@ fn finish_simulation_frame(
         .is_some_and(crate::rules::ruleset::RuleSet::ares);
         let viewer_only = state.match_state.is_watching()
             || state.match_state.match_diagnostics.is_replay_playback();
+        let local_house_shared = local_house.is_some_and(|house| {
+            state
+                .match_state
+                .sim_runtime
+                .runtime()
+                .is_some_and(|rt| rt.simulation.house_player_count(house) > 1)
+        });
         for output in drained_lifecycle_outputs {
             if let Some(cursor_clear) = state
                 .match_state
@@ -3846,16 +3853,30 @@ fn finish_simulation_frame(
                 .model
                 .apply_lifecycle_output(&output, local_house, ares)
             {
+                if local_house_shared {
+                    state
+                        .match_state
+                        .input
+                        .apply_shared_house_lifecycle_output(&cursor_clear, local_house);
+                } else {
+                    state
+                        .match_state
+                        .input
+                        .apply_lifecycle_output(&cursor_clear, local_house);
+                }
+            }
+            let refresh_preview = if local_house_shared {
                 state
                     .match_state
                     .input
-                    .apply_lifecycle_output(&cursor_clear, local_house);
-            }
-            if state
-                .match_state
-                .input
-                .apply_lifecycle_output(&output, local_house)
-            {
+                    .apply_shared_house_lifecycle_output(&output, local_house)
+            } else {
+                state
+                    .match_state
+                    .input
+                    .apply_lifecycle_output(&output, local_house)
+            };
+            if refresh_preview {
                 let rules_source = crate::app::shell_rules::RulesSource::of(
                     state.frontend.chrome.shell_route(),
                     state.frontend.chrome.screen(),

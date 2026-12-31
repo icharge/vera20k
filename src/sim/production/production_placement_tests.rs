@@ -369,10 +369,10 @@ fn mark_allied(sim: &mut Simulation, a: &str, b: &str) {
         .insert(a);
 }
 
-fn ready_building(sim: &mut Simulation, rules: &RuleSet, owner: &str, type_id: &str) {
+fn ready_building(sim: &mut Simulation, rules: &RuleSet, owner: &str, type_id: &str) -> u64 {
     let owner_id = sim.interner.intern(owner);
     let type_id = sim.interner.intern(type_id);
-    super::complete_held_building_for_test(sim, rules, owner_id, type_id);
+    super::complete_held_building_for_test(sim, rules, owner_id, type_id)
 }
 
 /// Place `owner`'s ready `type_id` at `cell` through Place_Production.
@@ -532,7 +532,7 @@ fn a_second_place_of_one_ready_building_resolves_the_pending_foundation() {
     spawn_structure(&mut sim, &rules, 1, "Americans", "GACNST", 10, 10);
     let americans = sim.interner.intern("Americans");
 
-    ready_building(&mut sim, &rules, "Americans", "GAPOWR");
+    let product = ready_building(&mut sim, &rules, "Americans", "GAPOWR");
     let before = sim.lifecycle_outputs.as_slice().len();
 
     assert!(place_building(
@@ -566,7 +566,11 @@ fn a_second_place_of_one_ready_building_resolves_the_pending_foundation() {
     assert_eq!(
         placement,
         vec![
-            crate::sim::world::LifecycleOutput::BuildingPlacementSucceeded { owner: americans },
+            crate::sim::world::LifecycleOutput::BuildingPlacementSucceeded {
+                owner: americans,
+                product,
+                cell: (12, 10),
+            },
             crate::sim::world::LifecycleOutput::BuildingPlacementRefused {
                 owner: americans,
                 category: ProductionCategory::Building,

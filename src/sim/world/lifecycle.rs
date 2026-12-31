@@ -578,10 +578,16 @@ pub enum LifecycleOutput {
     /// local input owner restores its saved transaction, not the event type.
     BuildingPlacementRetry {
         owner: InternedId,
+        /// The held building the PLACE took, and its foundation origin.
+        product: u64,
+        cell: (u16, u16),
     },
     /// HousePlace4FB328 clears active and saved placement after BuildingSlam.
     BuildingPlacementSucceeded {
         owner: InternedId,
+        /// The held building the PLACE took, and its foundation origin.
+        product: u64,
+        cell: (u16, u16),
     },
     /// HouseClass::Place_Object 0x004FB0E0 returns before either placement
     /// tail when its factory holds no completed product (or no active

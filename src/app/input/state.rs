@@ -1747,10 +1747,12 @@ impl MatchInputState {
     ) -> bool {
         use crate::sim::world::LifecycleOutput;
         match *output {
-            LifecycleOutput::BuildingPlacementRetry { owner } if local_house == Some(owner) => {
+            LifecycleOutput::BuildingPlacementRetry { owner, .. } if local_house == Some(owner) => {
                 return self.retry_building_placement();
             }
-            LifecycleOutput::BuildingPlacementSucceeded { owner } if local_house == Some(owner) => {
+            LifecycleOutput::BuildingPlacementSucceeded { owner, .. }
+                if local_house == Some(owner) =>
+            {
                 self.finish_building_placement();
             }
             // A non-sentinel building PLACE whose ready product or yard was
@@ -1779,6 +1781,74 @@ impl MatchInputState {
             _ => {}
         }
         false
+    }
+
+    /// Whether the saved placement is the one a PLACE of `product` at `cell`
+    /// resolves. With `PerFactoryQueues=yes` the PLACE may take another
+    /// yard's building of the same type, so its cell also names it.
+    fn saved_placement_names(&self, product: u64, cell: (u16, u16)) -> bool {
+        self.saved_building_placement.as_ref().is_some_and(|saved| {
+            saved.target.product_id() == Some(product)
+                || saved
+                    .pending_preview
+                    .as_ref()
+                    .is_some_and(|preview| (preview.rx, preview.ry) == cell)
+        })
+    }
+
+    /// VERA shared control: when several players share the local House, a
+    /// product-targeted success, retry or expiry affects only that building.
+    pub fn apply_shared_house_lifecycle_output(
+        &mut self,
+        output: &crate::sim::world::LifecycleOutput,
+        local_house: Option<InternedId>,
+    ) -> bool {
+        use crate::sim::world::LifecycleOutput;
+        match *output {
+            LifecycleOutput::BuildingPlacementSucceeded {
+                owner,
+                product,
+                cell,
+            } if local_house == Some(owner) => {
+                let clears_current = self.targeting_mode.as_ref().is_some_and(|mode| match mode {
+                    crate::app::types::TargetingMode::BuildingPlacement(target) => {
+                        target.product_id() == Some(product)
+                            || (target.product_id().is_none() && !target.is_cheat())
+                    }
+                    _ => false,
+                });
+                if clears_current {
+                    self.clear_building_placement();
+                }
+                if self.saved_placement_names(product, cell) {
+                    self.saved_building_placement = None;
+                }
+                false
+            }
+            LifecycleOutput::BuildingPlacementRetry {
+                owner,
+                product,
+                cell,
+            } if local_house == Some(owner) => {
+                if self.saved_placement_names(product, cell) {
+                    return self.retry_building_placement();
+                }
+                false
+            }
+            LifecycleOutput::BuildingProductionAbandoned { .. } => false,
+            LifecycleOutput::ObjectPointerExpired { stable_id } => {
+                if self.targeting_mode.as_ref().is_some_and(|mode| match mode {
+                    crate::app::types::TargetingMode::BuildingPlacement(target) => {
+                        target.product_id() == Some(stable_id)
+                    }
+                    _ => false,
+                }) {
+                    self.clear_building_placement();
+                }
+                self.apply_lifecycle_output(output, local_house)
+            }
+            _ => self.apply_lifecycle_output(output, local_house),
+        }
     }
 
     /// Discards all outgoing-world transient orders, latches, and entity-id
