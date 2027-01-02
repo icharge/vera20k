@@ -134,6 +134,11 @@ pub struct ObjectSubstrate {
     /// caller that called into the chain applies them before it goes on.
     #[serde(skip)]
     pub(crate) call_follow_ups: crate::sim::world::CallFollowUps,
+    /// Repair switches waiting to be raised as `RepairToggled` module events.
+    /// Never saved: the world caller drains them right after the call that
+    /// made them.
+    #[serde(skip)]
+    pub(crate) repair_toggles: crate::sim::production::RepairToggles,
     /// `VoxelAnimClass` registry — the flying VXL debris a death throws. Shares
     /// the global object-ID namespace and the LogicVector with entities and
     /// anims, exactly as native's `VoxelAnimClass::Constructor` does through
@@ -162,6 +167,21 @@ pub struct ObjectSubstrate {
 }
 
 impl ObjectSubstrate {
+    /// Remove_Tracking's GameState-low-byte gate for the concrete Techno
+    /// destructors (`0x0041410B`, `0x0043BF34`, `0x00517E2E`, `0x00735816`).
+    /// The admitted entity store contains constructor-complete concrete types;
+    /// the native null-Type branch is outside that representation.
+    pub(crate) fn destructor_unregister_house_tracking(
+        &mut self,
+        houses: &mut crate::sim::houses::Houses,
+        stable_id: u64,
+        game_state: i32,
+    ) {
+        if (game_state as u8) != 0 {
+            crate::sim::house_tracking::HouseTracking::unregister_object(self, houses, stable_id);
+        }
+    }
+
     /// The buildings waiting for the Ares factory queue refresh, in order.
     pub(crate) fn ares_temporal_factory_refresh(&self) -> &[u64] {
         &self.ares_temporal_factory_refresh
@@ -247,6 +267,7 @@ impl ObjectSubstrate {
             anims,
             discovery_follow_ups: self.discovery_follow_ups.clone(),
             call_follow_ups: self.call_follow_ups.clone(),
+            repair_toggles: Default::default(),
             voxel_anims,
             spotlights,
             particle_systems,
@@ -278,6 +299,7 @@ impl ObjectSubstrate {
             anims: AnimStore::default(),
             discovery_follow_ups: Default::default(),
             call_follow_ups: Default::default(),
+            repair_toggles: Default::default(),
             voxel_anims: VoxelAnimStore::default(),
             spotlights: Default::default(),
             particle_systems: ParticleSystemStore::default(),
@@ -341,6 +363,7 @@ impl ObjectSubstrate {
             b"raw-dummy-occupation-v1".hash(hasher);
             dummy.hash(hasher);
         }
+        self.raw_cell_occupation.hash_elevated(hasher);
         let entry_count = self.raw_cell_occupation.entry_count();
         if entry_count == 0 {
             return;

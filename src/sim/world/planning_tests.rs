@@ -21,6 +21,7 @@ use crate::sim::world::planning::encode_plan_node_delete_record;
 use crate::sim::world::planning::encode_plan_node_delete_record_for_node;
 use crate::sim::world::planning::encode_planning_order_record;
 use crate::sim::world::planning::planning_acknowledge;
+use crate::sim::world::planning::planning_change_owner;
 use crate::sim::world::planning::planning_connect_actors;
 use crate::sim::world::planning::planning_detach_actor;
 use crate::sim::world::planning::planning_draw_graph;
@@ -223,6 +224,135 @@ fn native_loop_consumption_rotates_head_and_updates_pending() {
             row["after_pending"].as_i64().unwrap() as i32
         );
     }
+}
+
+#[test]
+fn bridge_planning_keeps_same_frame_stops_on_different_levels_distinct() {
+    use crate::sim::command::{MegaMissionOrder, MegaMissionRecord};
+    let (mut sim, rules, owner) = fixture();
+    for (entity_id, level) in [(1, 4), (2, 8)] {
+        let cmd = Command::MoveToDeck {
+            entity_id,
+            target_rx: 12,
+            target_ry: 15,
+            level,
+        };
+        let record = encode_planning_order_record(
+            &sim.substrate.entities,
+            &sim.session,
+            &sim.houses,
+            owner,
+            &cmd,
+            None,
+        )
+        .unwrap();
+        apply(&mut sim, &rules, record);
+        assert_eq!(sim.planning_move_destination(entity_id), Some((12, 15)));
+    }
+    assert_eq!(sim.planning.nodes.len(), 2);
+    let commit = encode_plan_commit_record(&sim.session, &sim.houses, owner).unwrap();
+    apply(&mut sim, &rules, commit);
+    for (entity_id, level) in [(1, 4), (2, 8)] {
+        let path = &sim.planning.paths[&entity_id];
+        let record = path
+            .current
+            .as_ref()
+            .or_else(|| sim.planning.nodes[&path.nodes[0]].order(entity_id))
+            .unwrap();
+        assert_eq!(
+            MegaMissionRecord::decode_planned(record).unwrap().0.order,
+            MegaMissionOrder::MoveToDeck {
+                target_x: 12,
+                target_y: 15,
+                level
+            }
+        );
+    }
+}
+
+#[test]
+fn bridge_planning_draws_connects_and_deletes_at_the_requested_height() {
+    use crate::sim::command::MegaMissionTarget;
+    use crate::sim::components::DriveCoord;
+    let (mut sim, rules, owner) = fixture();
+    for (entity_id, level) in [(1, 4), (2, 8)] {
+        let cmd = Command::MoveToDeck {
+            entity_id,
+            target_rx: 12,
+            target_ry: 15,
+            level,
+        };
+        let order = sim
+            .encode_planning_order_record(owner, &cmd, Some((12, 15)))
+            .unwrap();
+        apply(&mut sim, &rules, order);
+    }
+    let graph = sim.planning_draw_graph(owner, None, None);
+    assert_eq!(graph.nodes.len(), 2);
+    for (node, level) in graph.nodes.iter().zip([4, 8]) {
+        let coord = DriveCoord::cell(
+            12,
+            15,
+            level * crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS,
+        );
+        assert_eq!(node.coord, coord);
+        let actor = graph
+            .actors
+            .iter()
+            .find(|actor| actor.actor_id == node.members[0])
+            .unwrap();
+        assert_eq!(actor.connection.as_ref().unwrap().target, coord);
+        let (x, y) = crate::util::lepton::absolute_leptons_to_screen(coord.x, coord.y, coord.z);
+        let point = [x as i32, y as i32];
+        assert_eq!(
+            sim.planning_input_node_at_screen(owner, Some(3), point),
+            Some(node.id)
+        );
+    }
+    let high = &graph.nodes[1];
+    let (x, y) =
+        crate::util::lepton::absolute_leptons_to_screen(high.coord.x, high.coord.y, high.coord.z);
+    let connect = sim
+        .encode_plan_connect_record_at_screen(owner, 3, [x as i32, y as i32])
+        .unwrap();
+    assert_eq!(
+        super::read_edit_target(&connect, 5),
+        Some((MegaMissionTarget::Cell { x: 12, y: 15 }, Some(8)))
+    );
+    apply(&mut sim, &rules, connect);
+    assert_eq!(sim.planning.paths[&3].nodes, [high.id]);
+    let delete = sim
+        .encode_plan_node_delete_record_for_node(owner, high.id)
+        .unwrap();
+    let mut malformed = delete.clone();
+    malformed.payload_mut()[3] |= 0x80;
+    assert_planning_refused(&mut sim, &malformed);
+    assert_eq!(sim.planning.nodes.len(), 2);
+    apply(&mut sim, &rules, delete);
+    assert!(sim.planning.paths[&3].nodes.is_empty());
+    assert!(sim.planning.paths[&2].nodes.is_empty());
+    assert_eq!(sim.planning.paths[&1].nodes, [graph.nodes[0].id]);
+}
+
+#[test]
+fn bridge_planning_edit_preserves_wide_cells_and_rejects_invalid_heights() {
+    use crate::sim::command::MegaMissionTarget;
+    let target = MegaMissionTarget::Cell { x: 1023, y: 1001 };
+    let (sim, _, owner) = fixture();
+    let mut record = super::planning_header(&sim.session, &sim.houses, owner, 0x2c).unwrap();
+    for level in [4, 8, 127] {
+        let (value, kind) = super::deck_edit_token(target, level).unwrap();
+        record.payload_mut()[0..4].copy_from_slice(&value.to_le_bytes());
+        record.payload_mut()[4] = kind;
+        assert_eq!(
+            super::read_edit_target(&record, 0),
+            Some((target, Some(level)))
+        );
+    }
+    for level in [-1, 0, 3, 128] {
+        assert!(super::deck_edit_token(target, level).is_none());
+    }
+    assert!(super::deck_edit_token(MegaMissionTarget::Cell { x: 1024, y: 0 }, 4).is_none());
 }
 
 #[test]
@@ -2767,6 +2897,119 @@ fn draw_graph_current_destination_uses_attack_target_and_mega_resume_latch() {
     assert!(graph.actors[0].current_leg.is_none());
     assert!(graph.actors[0].connection.is_some());
 }
+
+/// A single-waypoint route leaves its queue empty. The token keeps the
+/// staged order and the executing leg is all that is left to draw.
+#[test]
+fn draw_graph_keeps_the_executing_leg_of_a_consumed_single_waypoint_route() {
+    use crate::sim::components::{DriveCoord, NavTargetRef};
+    use crate::sim::mission::{MissionId, MissionType};
+    let (mut sim, rules, owner) = fixture();
+    append(&mut sim, &rules, owner, 1, (20, 15));
+    sim.substrate
+        .entities
+        .mission_mut_for_test(1)
+        .unwrap()
+        .set_current_for_test(MissionId::from_known(MissionType::Guard), 0);
+    let commit = encode_plan_commit_record(&sim.session, &sim.houses, owner).unwrap();
+    apply(&mut sim, &rules, commit);
+    let path = &sim.planning.paths[&1];
+    assert!(path.nodes.is_empty());
+    assert!(path.current.is_some());
+    // The commit commences Deliberate; settle the actor on Guard with no
+    // queued mission so only the consumed route (not the deliberate pending
+    // leg branch) is what draws.
+    sim.substrate
+        .entities
+        .mission_mut_for_test(1)
+        .unwrap()
+        .assign_transition(MissionId::from_known(MissionType::Guard), 0);
+    sim.substrate
+        .entities
+        .get_mut(1)
+        .unwrap()
+        .navigation
+        .set_nav_com_for_test(Some(NavTargetRef::cell(20, 15)));
+    sim.substrate.entities.set_selected_for_test(1, false);
+    assert!(super::planning_draw_candidates(&sim.substrate.entities, &sim.planning).contains(&1));
+    let graph = sim.planning_draw_graph(owner, None, None);
+    assert_eq!(graph.actors.len(), 1);
+    let actor = &graph.actors[0];
+    assert_eq!(actor.actor_id, 1);
+    assert!(actor.connection.is_none());
+    assert!(actor.badge.is_none());
+    assert_eq!(
+        actor.current_leg.as_ref().unwrap().target,
+        DriveCoord::cell(20, 15, 0)
+    );
+    // The in-flight latch clears when the staged order is dispatched; the
+    // move it started still draws.
+    planning_acknowledge(&mut sim.planning, 1);
+    let graph = sim.planning_draw_graph(owner, None, None);
+    assert_eq!(graph.actors.len(), 1);
+    assert_eq!(
+        graph.actors[0].current_leg.as_ref().unwrap().target,
+        DriveCoord::cell(20, 15, 0)
+    );
+    // At arrival the token remembers the order, but no marker should linger.
+    let mut arrived = sim.clone();
+    let actor = arrived.substrate.entities.get_mut(1).unwrap();
+    actor.position.set_rx_for_test(20);
+    actor.position.set_ry_for_test(15);
+    actor.position.set_sub_x_for_test(crate::util::lepton::CELL_CENTER_LEPTON);
+    actor.position.set_sub_y_for_test(crate::util::lepton::CELL_CENTER_LEPTON);
+    actor.position.set_exact_z_leptons_for_test(Some(0));
+    actor.navigation.set_nav_com_for_test(None);
+    actor.navigation.set_nav_com_aux_for_test(None);
+    assert!(arrived.planning_draw_graph(owner, None, None).actors.is_empty());
+
+    // An ownership change leaves a token with neither a node nor a staged
+    // order: that actor draws nothing.
+    append(&mut sim, &rules, owner, 2, (16, 15));
+    planning_change_owner(
+        &sim.substrate.entities,
+        &sim.session,
+        &sim.houses,
+        &mut sim.planning,
+        2,
+    );
+    sim.substrate
+        .entities
+        .get_mut(2)
+        .unwrap()
+        .navigation
+        .set_nav_com_for_test(Some(NavTargetRef::cell(16, 15)));
+    let graph = sim.planning_draw_graph(owner, None, None);
+    assert_eq!(
+        graph
+            .actors
+            .iter()
+            .map(|actor| actor.actor_id)
+            .collect::<Vec<_>>(),
+        vec![1]
+    );
+    // An ordinary order that replaced the plan leaves the token behind with
+    // no node. Its leg is not the staged one, so the actor draws nothing.
+    sim.substrate
+        .entities
+        .get_mut(1)
+        .unwrap()
+        .navigation
+        .set_nav_com_for_test(Some(NavTargetRef::cell(24, 15)));
+    planning_detach_actor(
+        &sim.substrate.entities,
+        &sim.session,
+        &sim.houses,
+        &mut sim.planning,
+        1,
+    );
+    let graph = sim.planning_draw_graph(owner, None, None);
+    assert!(
+        graph.actors.is_empty(),
+        "the replaced plan must not draw its old leg"
+    );
+}
+
 
 #[test]
 fn delete_handoff_uses_first_member_successor_and_invalidates_retained_node() {

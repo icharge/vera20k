@@ -721,14 +721,29 @@ impl PlanningState {
 }
 
 impl PlanningNode {
-    fn target(&self) -> Option<MegaMissionTarget> {
+    fn first_record(&self) -> Option<&CommandRecord> {
         self.live_members
             .values()
             .next()
             .and_then(|actor| self.orders.get(actor))
             .and_then(|orders| orders.front())
             .map(|order| &order.record)
-            .and_then(planning_record_target)
+    }
+
+    fn target(&self) -> Option<MegaMissionTarget> {
+        self.first_record().and_then(planning_record_target)
+    }
+
+    fn deck_level(&self) -> Option<i16> {
+        self.first_record().and_then(planning_deck_level)
+    }
+
+    fn edit_token(&self) -> Option<(i32, u8)> {
+        let target = self.target()?;
+        match self.deck_level() {
+            Some(level) => deck_edit_token(target, level),
+            None => target.order_token().ok(),
+        }
     }
 
     /// `PlanningNodeClass::AddMember @ 0x00633FA0`'s node half: the member
@@ -782,6 +797,15 @@ pub(crate) fn planning_has_remaining_nodes(
 }
 
 impl Simulation {
+    pub(crate) fn planning_has_remaining_nodes(&self, actor: u64) -> bool {
+        planning_has_remaining_nodes(&self.planning, actor)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn start_planning_path_with_node_for_test(&mut self, actor: u64, node: u64) {
+        start_planning_path_with_node_for_test(&mut self.planning, actor, node);
+    }
+
     /// ClearScene6370B0 and TechnoLoad70BF79 discard active YR planning:
     /// `Planning__ResetState @ 0x006370B0` runs `PlanningTokenClass::Clear
     /// @ 0x00636120` on each token, frees it and zeroes AC4B84.
@@ -829,6 +853,26 @@ pub(crate) fn start_empty_planning_path_for_test(
         actor,
         PlanningPath {
             nodes: Vec::new(),
+            pending: -1,
+            loop_start: None,
+            loop_changed: false,
+            executing: true,
+            current: None,
+        },
+    );
+}
+
+/// Give `actor` an executing planning path that still has a pending node.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn start_planning_path_with_node_for_test(
+    planning: &mut crate::sim::world::planning::PlanningState,
+    actor: u64,
+    node: u64,
+) {
+    planning.paths.insert(
+        actor,
+        PlanningPath {
+            nodes: vec![node],
             pending: -1,
             loop_start: None,
             loop_changed: false,
@@ -956,6 +1000,9 @@ pub fn encode_planning_order_record(
     // this auxiliary token, so the group retains one shared waypoint.
     let mut mission = MegaMissionRecord::decode(&record)?;
     if let MegaMissionOrder::Move { target_x, target_y }
+    | MegaMissionOrder::MoveToDeck {
+        target_x, target_y, ..
+    }
     | MegaMissionOrder::AttackMove {
         destination:
             MegaMissionTarget::Cell {
@@ -1241,7 +1288,7 @@ pub(crate) fn planning_record_request(
         0x2b => Some((30, None, MegaMissionTarget::Null)),
         0x2a => {
             let actor = planning_record_actor(record)?;
-            Some((29, Some(actor), read_target(record, 5)?))
+            Some((29, Some(actor), read_edit_target(record, 5)?.0))
         }
         MEGAMISSION_OPCODE if MegaMissionRecord::planning_flag(record) == Some(1) => {
             let actor = planning_record_actor(record)?;
@@ -1268,24 +1315,26 @@ impl Simulation {
     ) -> Option<Result<Vec<CommandEnvelope>, ()>> {
         let first = order.first()?;
         let mut actors = Vec::with_capacity(order.len());
-        let mut target = MegaMissionTarget::Null;
+        let mut destination = None;
         for command in order {
             let Command::PlanningRecord { record } = &command.payload else {
                 return None;
             };
-            let Some((29, Some(actor), node_target)) = planning_record_request(record) else {
+            if record.opcode() != 0x2a {
                 return None;
-            };
-            actors.push(actor);
-            target = node_target;
+            }
+            actors.push(planning_record_actor(record)?);
+            destination = Some(read_edit_target(record, 5)?);
         }
         let owner = first.owner;
-        let node = planning_target_coords(
+        let (target, level) = destination?;
+        let node = planning_surface_coords(
             &self.substrate.entities,
             &self.substrate.voxel_anims,
             &self.terrain_objects,
             self.map.resolved_terrain.as_ref(),
             target,
+            level,
         )
         .and_then(|coord| {
             planning_node_at_coords(
@@ -1299,6 +1348,7 @@ impl Simulation {
                 &self.planning,
                 owner,
                 coord,
+                level,
                 PlanningAuthority::Stock,
             )
         });
@@ -1313,13 +1363,18 @@ impl Simulation {
             connected
                 .into_iter()
                 .map(|actor| {
-                    let record = encode_house_planning_record(
+                    let mut record = encode_house_planning_record(
                         &self.substrate.entities,
                         &self.session,
                         &self.houses,
                         owner,
                         &HousePlanningEdit::Connect { actor, target },
                     )?;
+                    if level.is_some() {
+                        let (value, kind) = self.planning.nodes[&node].edit_token()?;
+                        record.payload_mut()[5..9].copy_from_slice(&value.to_le_bytes());
+                        record.payload_mut()[9] = kind;
+                    }
                     Some(CommandEnvelope::new(
                         owner,
                         first.execute_tick,
@@ -1453,7 +1508,7 @@ fn planning_connect_record_to_node(
     .ok()?;
     record.payload_mut()[0..4].copy_from_slice(&value.to_le_bytes());
     record.payload_mut()[4] = kind;
-    let (value, kind) = planning.nodes[&node].target()?.order_token().ok()?;
+    let (value, kind) = planning.nodes[&node].edit_token()?;
     record.payload_mut()[5..9].copy_from_slice(&value.to_le_bytes());
     record.payload_mut()[9] = kind;
     Some(record)
@@ -1537,7 +1592,7 @@ fn planning_delete_record_for_node(
     node: u64,
 ) -> Option<CommandRecord> {
     let mut record = planning_header(session, houses, owner, 0x2c)?;
-    let (value, kind) = planning.nodes[&node].target()?.order_token().ok()?;
+    let (value, kind) = planning.nodes[&node].edit_token()?;
     record.payload_mut()[0..4].copy_from_slice(&value.to_le_bytes());
     record.payload_mut()[4] = kind;
     Some(record)
@@ -1549,7 +1604,10 @@ impl Simulation {
     pub fn planning_move_destination(&self, actor: u64) -> Option<(i16, i16)> {
         let order = planning_tail_node(&self.planning, actor)?.order(actor)?;
         match MegaMissionRecord::decode_planned(order)?.0.order {
-            MegaMissionOrder::Move { target_x, target_y } => Some((target_x, target_y)),
+            MegaMissionOrder::Move { target_x, target_y }
+            | MegaMissionOrder::MoveToDeck {
+                target_x, target_y, ..
+            } => Some((target_x, target_y)),
             MegaMissionOrder::AttackMove {
                 destination: MegaMissionTarget::Cell { x, y },
                 ..
@@ -1702,7 +1760,9 @@ fn planning_draw_candidates(entities: &EntityStore, planning: &PlanningState) ->
             planning
                 .paths
                 .iter()
-                .filter_map(|(&actor, path)| (!path.nodes.is_empty()).then_some(actor)),
+                .filter_map(|(&actor, path)| {
+                    (!path.nodes.is_empty() || path.current.is_some()).then_some(actor)
+                }),
         );
         ids.sort_unstable();
         ids.dedup();
@@ -1738,9 +1798,7 @@ fn build_planning_draw_graph(
             .is_some_and(|entity| entity_visible(actor, entity))
     };
     let record_coord = |record: &CommandRecord| {
-        planning_record_target(record).and_then(|target| {
-            planning_target_coords(entities, voxel_anims, terrain_objects, terrain, target)
-        })
+        planning_record_coords(entities, voxel_anims, terrain_objects, terrain, record)
     };
     // The shared marker is the click target for editing. Each controlled
     // unit's route and green dot use its own assigned cell instead.
@@ -1891,10 +1949,16 @@ fn build_planning_draw_graph(
             .then(|| planning.paths.get(&actor_id))
             .flatten();
         let has_nodes = path.is_some_and(|path| !path.nodes.is_empty());
+        // The last waypoint leaves the queue before the actor reaches it.
+        // Only the staged order still identifies that leg.
+        let staged_target = path
+            .filter(|path| path.nodes.is_empty())
+            .and_then(|path| path.current.as_ref())
+            .and_then(record_coord);
         let is_deliberate = hot.mission().current().known() == Some(MissionType::Deliberate)
             || hot.mission().queued().known() == Some(MissionType::Deliberate);
         let selected = hot.is_selected();
-        if !has_nodes && !selected && !is_deliberate {
+        if !has_nodes && staged_target.is_none() && !selected && !is_deliberate {
             continue;
         }
         if !entity_visible(actor_id, entity) {
@@ -1936,15 +2000,12 @@ fn build_planning_draw_graph(
         // queued waypoints so Planning Mode shows where selected units are
         // headed.
         let area_guard_idle = mission == Some(MissionType::AreaGuard)
-            && (entity.category() == EntityCategory::Structure
+            && (entity.category().is_structure()
                 || (entity.navigation.nav_com().is_none()
                     && hot.attack_target().target().is_none()));
         let draw_action =
             mission != Some(MissionType::Guard) && !area_guard_idle && (has_nodes || selected);
-        if !draw_action && !has_nodes {
-            continue;
-        }
-        let current_leg = draw_action
+        let destination = (draw_action || staged_target.is_some())
             .then(|| {
                 crate::sim::movement::ground_pose::current_destination_coords(
                     entity,
@@ -1954,13 +2015,29 @@ fn build_planning_draw_graph(
                     terrain,
                 )
             })
-            .flatten()
-            .map(|target| PlanningDrawSegment {
-                source: actor_coord,
-                target,
-                owner,
-                bright: false,
-            });
+            .flatten();
+        // A replacement order can leave an empty token behind. Only show
+        // the staged leg while the destination still matches.
+        // With no order, the destination query falls back to the actor's
+        // position. At arrival that can equal the last waypoint exactly.
+        let staged_draw = staged_target.is_some()
+            && destination == staged_target
+            && if mission == Some(MissionType::Attack) {
+                hot.attack_target().target().is_some()
+            } else {
+                !entity.category().is_structure()
+                    && (entity.navigation.nav_com_aux().is_some()
+                        || entity.navigation.nav_com().is_some())
+            };
+        if !draw_action && !staged_draw && !has_nodes {
+            continue;
+        }
+        let current_leg = destination.map(|target| PlanningDrawSegment {
+            source: actor_coord,
+            target,
+            owner,
+            bright: false,
+        });
         let (has_mega_target, mega_target) = entity.seldom.mega_mission.planning_draw_target();
         let in_limbo = hot.status().in_limbo();
         let marker_only = if in_limbo {
@@ -2117,15 +2194,8 @@ pub(crate) fn planning_node_at_cell(
 }
 
 impl Simulation {
-    /// PlanMgr 0x00638E60's hover AC4CCC: the node under `point`
-    /// ([`Self::planning_node_id_at_screen`]'s half-open 16x16 box), kept only
-    /// when Planning__GetInvalidNodeReason admits it for `selected`. A refused
-    /// node goes to AC4C3C, which nothing reads. Residuals: the press-held
-    /// node AC4C38 gate is not kept (it only holds between an admitted press
-    /// and its release); 638E60 re-runs the gate only when the node under the
-    /// mouse changes, while this re-checks it each frame against the current
-    /// selection; and it hit-tests the first node in AC4C18 before its owner
-    /// test, while this finds the first own node (allied plans only).
+    /// Eligibility on entering a node. The client retains an admitted
+    /// hover across selection changes until the cursor leaves that node.
     pub fn planning_hover_node(
         &self,
         owner: InternedId,
@@ -2148,15 +2218,8 @@ impl Simulation {
     }
 }
 
-/// PlanMgr 0x00638E60's hover AC4CCC: the node under `point`
-/// ([`planning_node_id_at_screen`]'s half-open 16x16 box), kept only
-/// when Planning__GetInvalidNodeReason admits it for `selected`. A refused
-/// node goes to AC4C3C, which nothing reads. Residuals: the press-held
-/// node AC4C38 gate is not kept (it only holds between an admitted press
-/// and its release); 638E60 re-runs the gate only when the node under the
-/// mouse changes, while this re-checks it each frame against the current
-/// selection; and it hit-tests the first node in AC4C18 before its owner
-/// test, while this finds the first own node (allied plans only).
+/// On first hover, the original game tests the
+/// first node before the owner check; here we find the first editable node.
 pub fn planning_hover_node(
     entities: &EntityStore,
     voxel_anims: &VoxelAnimStore,
@@ -2235,6 +2298,11 @@ fn planning_invalid_node_reason(
 }
 
 impl Simulation {
+    /// Selection gate for a newly hit, editable node.
+    pub fn planning_accepts_hover(&self, selected: &[u64], node: u64) -> bool {
+        planning_invalid_node_reason(&self.planning, selected, node).is_none()
+    }
+
     /// PlanMgr 0x0063A8E0 on the left release: a node under it that 63AC70
     /// refuses consumes the release (0x0063AA65..0x0063AA7E), which then
     /// neither connects nor orders.
@@ -2300,7 +2368,7 @@ impl Simulation {
         point: [i32; 2],
         rules: Option<&crate::rules::ruleset::RuleSet>,
     ) -> Option<PlanningPressRefusal> {
-        planning_press_refusal(
+        if let Some(node) = planning_input_refusal_node(
             &self.substrate.entities,
             &self.substrate.voxel_anims,
             &self.interner,
@@ -2311,99 +2379,46 @@ impl Simulation {
             &self.planning,
             selected,
             point,
-            rules,
-        )
+        ) {
+            return planning_invalid_node_reason(&self.planning, selected, node)
+                .map(|_| PlanningPressRefusal::InvalidNode);
+        }
+        self.planning_selection_refusal(selected, rules)
     }
-}
 
-/// PlanMgr 0x0063A5A0, which ScrollClass's left press (0x00693187) runs
-/// ahead of the capture. A node under the press that 63AC70 refuses
-/// answers InvalidNode; an admitted node passes. With no node hit,
-/// 0x00639DA0 walks the selection in order: the first object that is not
-/// a Techno answers NoUnknowns, the first Techno that cannot use waypoints
-/// answers by WhatAmI (Aircraft, Building, else NoUnknowns).
-/// TechnoClass::CanUseWaypoint 0x0070F070 asks the type (vt+0xA0):
-/// AircraftType 0x0041CB50 and BuildingType 0x00465910 answer false, and
-/// Infantry and Unit types jump to the base 0x00711E80, true.
-pub fn planning_press_refusal(
-    entities: &EntityStore,
-    voxel_anims: &VoxelAnimStore,
-    interner: &StringInterner,
-    terrain_objects: &TerrainObjectStore,
-    session: &ScenarioSession,
-    houses: &Houses,
-    terrain: Option<&ResolvedTerrainGrid>,
-    planning: &crate::sim::world::planning::PlanningState,
-    selected: &[u64],
-    point: [i32; 2],
-    rules: Option<&crate::rules::ruleset::RuleSet>,
-) -> Option<PlanningPressRefusal> {
-    if let Some(node) = planning_input_refusal_node(
-        entities,
-        voxel_anims,
-        interner,
-        terrain_objects,
-        session,
-        houses,
-        terrain,
-        planning,
-        selected,
-        point,
-    ) {
-        return planning_invalid_node_reason(planning, selected, node)
-            .map(|_| PlanningPressRefusal::InvalidNode);
-    }
-    planning_selection_refusal(entities, interner, selected, rules)
-}
-
-impl Simulation {
-    /// PlanMgr639DA0's selection-only check, also used directly by radar
-    /// input653CD1 without a tactical node hit test or refusal message.
+    /// Selection check shared by tactical clicks away from nodes and the radar.
     pub fn planning_selection_refusal(
         &self,
         selected: &[u64],
         rules: Option<&crate::rules::ruleset::RuleSet>,
     ) -> Option<PlanningPressRefusal> {
-        planning_selection_refusal(&self.substrate.entities, &self.interner, selected, rules)
+        selected.iter().find_map(|&id| {
+            let entity = self.substrate.entities.get(id)?;
+            match entity.category() {
+                EntityCategory::Aircraft => {
+                    let allowed = rules.is_some_and(|rules| {
+                        self.flight_panel(id, rules).is_some()
+                            || self
+                                .interner
+                                .object_type(entity.type_ref(), rules)
+                                .is_some_and(|object| {
+                                    object.can_use_waypoint(
+                                        rules.general.extended_aircraft_missions,
+                                        rules.phobos() && rules.general.building_waypoints,
+                                    )
+                                })
+                    });
+                    (!allowed).then_some(PlanningPressRefusal::NoAircraft)
+                }
+                EntityCategory::Structure => {
+                    let allowed = rules
+                        .is_some_and(|rules| rules.phobos() && rules.general.building_waypoints);
+                    (!allowed).then_some(PlanningPressRefusal::NoBuildings)
+                }
+                EntityCategory::Unit | EntityCategory::Infantry => None,
+            }
+        })
     }
-}
-
-/// PlanMgr639DA0's selection-only check, also used directly by radar
-/// input653CD1 without a tactical node hit test or refusal message.
-pub fn planning_selection_refusal(
-    entities: &EntityStore,
-    interner: &StringInterner,
-    selected: &[u64],
-    rules: Option<&crate::rules::ruleset::RuleSet>,
-) -> Option<PlanningPressRefusal> {
-    selected.iter().find_map(|&id| {
-        let entity = entities.get(id)?;
-        match entity.category() {
-            EntityCategory::Aircraft => {
-                let extended = match rules {
-                    Some(rules) => {
-                        interner
-                            .object_type(entity.type_ref(), rules)
-                            .is_some_and(|object| {
-                                object.can_use_waypoint(
-                                    rules.general.extended_aircraft_missions,
-                                    rules.phobos() && rules.general.building_waypoints,
-                                )
-                            })
-                    }
-                    None => false,
-                };
-                (!extended).then_some(PlanningPressRefusal::NoAircraft)
-            }
-            EntityCategory::Structure => {
-                let allowed = rules.is_some_and(|rules| {
-                    rules.phobos() && rules.general.building_waypoints
-                });
-                (!allowed).then_some(PlanningPressRefusal::NoBuildings)
-            }
-            EntityCategory::Unit | EntityCategory::Infantry => None,
-        }
-    })
 }
 
 fn local_planning_authority(
@@ -2552,6 +2567,7 @@ pub fn planning_input_node_at_screen(
                 planning,
                 group,
                 coord,
+                planning.nodes[&hit].deck_level(),
                 authority,
             )
         }
@@ -2732,13 +2748,59 @@ fn planning_node_coords(
     planning: &crate::sim::world::planning::PlanningState,
     id: u64,
 ) -> Option<DriveCoord> {
-    planning_target_coords(
+    planning_record_coords(
         entities,
         voxel_anims,
         terrain_objects,
         terrain,
-        planning.nodes.get(&id)?.target()?,
+        planning.nodes.get(&id)?.first_record()?,
     )
+}
+
+fn planning_deck_level(record: &CommandRecord) -> Option<i16> {
+    if record.payload()[MEGAMISSION_SECONDARY_KIND_OFFSET]
+        == crate::sim::command::DECK_LEVEL_KIND_V1
+        && let MegaMissionOrder::MoveToDeck { level, .. } =
+            MegaMissionRecord::decode_planned(record)?.0.order
+    {
+        return Some(level);
+    }
+    None
+}
+
+fn planning_record_coords(
+    entities: &EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    terrain_objects: &TerrainObjectStore,
+    terrain: Option<&ResolvedTerrainGrid>,
+    record: &CommandRecord,
+) -> Option<DriveCoord> {
+    planning_surface_coords(
+        entities,
+        voxel_anims,
+        terrain_objects,
+        terrain,
+        planning_record_target(record)?,
+        planning_deck_level(record),
+    )
+}
+
+fn planning_surface_coords(
+    entities: &EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    terrain_objects: &TerrainObjectStore,
+    terrain: Option<&ResolvedTerrainGrid>,
+    target: MegaMissionTarget,
+    level: Option<i16>,
+) -> Option<DriveCoord> {
+    if let Some(level) = level {
+        // Keep an existing waypoint editable even if its bridge later breaks.
+        let (rx, ry) = deck_cell(target, level)?;
+        return crate::sim::movement::ground_pose::deck_destination(
+            crate::sim::components::NavTargetRef::Deck { rx, ry, level },
+        );
+    }
+    planning_target_coords(entities, voxel_anims, terrain_objects, terrain, target)
 }
 
 /// Node6339B0 obtains its group from the first live actor, not event bytes.
@@ -2885,12 +2947,14 @@ fn planning_node_at_coords(
     planning: &crate::sim::world::planning::PlanningState,
     owner: InternedId,
     coord: DriveCoord,
+    deck_level: Option<i16>,
     authority: PlanningAuthority,
 ) -> Option<u64> {
     let cell = coord_cell(coord)?;
     match authority {
         PlanningAuthority::Stock => {
             planning_candidates(entities, session, houses, planning, owner, cell)
+                .filter(|id| planning.nodes[id].deck_level() == deck_level)
                 .filter(|id| {
                     planning_node_coords(
                         entities,
@@ -2904,6 +2968,7 @@ fn planning_node_at_coords(
                 .min()
         }
         PlanningAuthority::Source(_) => planning_nodes_at_cell(planning, cell)
+            .filter(|id| planning.nodes[id].deck_level() == deck_level)
             .filter(|&id| {
                 planning_node_coords(
                     entities,
@@ -3071,7 +3136,10 @@ fn prune_target(record: &CommandRecord) -> Option<MegaMissionTarget> {
     if record.opcode() != MEGAMISSION_OPCODE {
         return None;
     }
-    let offset = if record.payload()[MEGAMISSION_SECONDARY_KIND_OFFSET] != NULL_TARGET_KIND {
+    let offset = if !matches!(
+        record.payload()[MEGAMISSION_SECONDARY_KIND_OFFSET],
+        NULL_TARGET_KIND | crate::sim::command::DECK_LEVEL_KIND_V1
+    ) {
         MEGAMISSION_SECONDARY_VALUE_OFFSET
     } else {
         MEGAMISSION_DESTINATION_VALUE_OFFSET
@@ -3323,12 +3391,14 @@ pub(super) fn apply_planning_record(
             rules,
         ),
         0x2c => {
-            let Some(coord) = planning_target_coords(
+            let (target, level) = read_edit_target(record, 0)?;
+            let Some(coord) = planning_surface_coords(
                 &*entities,
                 voxel_anims,
                 terrain_objects,
                 terrain,
-                read_target(record, 0).unwrap_or(MegaMissionTarget::Null),
+                target,
+                level,
             ) else {
                 return None;
             };
@@ -3343,6 +3413,7 @@ pub(super) fn apply_planning_record(
                 &*planning,
                 owner,
                 coord,
+                level,
                 authority,
             ) else {
                 return None;
@@ -3357,7 +3428,11 @@ pub(super) fn apply_planning_record(
                 .and_then(|actor| planning.paths.get(actor))
                 .and_then(|path| {
                     let index = path.nodes.iter().position(|id| *id == node)?;
-                    path.node_at(i32::try_from(index + 1).ok()?)
+                    // A single-node loop wraps to itself. The entire node
+                    // (including repeated occurrences) is about to disappear.
+                    (1..=path.nodes.len())
+                        .filter_map(|offset| path.node_at(i32::try_from(index + offset).ok()?))
+                        .find(|&next| next != node)
                 });
             let members: Vec<_> = planning.nodes[&node]
                 .live_members
@@ -3442,7 +3517,7 @@ fn planning_append(
     // a building path cannot queue a Move, Area Guard or mission it cannot run.
     if rules.phobos()
         && rules.general.building_waypoints
-        && entity.category() == EntityCategory::Structure
+        && entity.category().is_structure()
         && !matches!(order.order, MegaMissionOrder::Attack { .. })
     {
         return PlanningAppend::Refused;
@@ -3466,11 +3541,8 @@ fn planning_append(
             (group, houses.index_of(actor_house))
         }
     };
-    let Some(target) = planning_record_target(record) else {
-        return PlanningAppend::Refused;
-    };
     let Some(coord) =
-        planning_target_coords(entities, voxel_anims, terrain_objects, terrain, target)
+        planning_record_coords(entities, voxel_anims, terrain_objects, terrain, record)
     else {
         return PlanningAppend::Refused;
     };
@@ -3482,6 +3554,9 @@ fn planning_append(
     // (0x00638208, 0x00634290), before the disposition check 0x00638CE0:
     // the other members' events of a group append reach this.
     let frame = record.frame_stamp();
+    // A same-frame click can name the same cell on two distinct bridges.
+    // The native node index groups XY candidates; compare the ordered surface too.
+    let requested_level = planning_deck_level(record);
     let shared = planning
         .locations
         .get(&(cell, frame))
@@ -3491,6 +3566,7 @@ fn planning_append(
         .copied()
         .filter(|id| {
             planning.nodes[id].frame == frame
+                && planning.nodes[id].deck_level() == requested_level
                 && planning_node_house(entities, session, houses, planning, *id) == Some(group)
                 && planning_node_coords(
                     entities,
@@ -3544,6 +3620,19 @@ fn planning_append(
     // Capture or Eaten is terminal (1, PostTerminatingCommand 0x006382B6);
     // a continual tail 638C40 accepts is 2 (PostContinualCommand
     // 0x0063831B). A tail is terminal even while it is still being edited.
+    // A fitted bomb makes a single pass over a cell. Leave room for the
+    // outbound leg, both when adding the strike and when reading it back.
+    let continual = |mission, kind| {
+        planning_continual(mission, kind)
+            && !(mission == 1
+                && entity.module_weapon(0).is_some_and(|weapon| {
+                    interner
+                        .object_type(entity.type_ref(), rules)
+                        .and_then(|ty| ty.flight_weapons.as_deref())
+                        .and_then(|weapons| rules.weapon_index(&weapons[1]))
+                        == Some(weapon)
+                }))
+    };
     let tail = planning
         .paths
         .get(&actor)
@@ -3561,7 +3650,7 @@ fn planning_append(
                 PlanningAppendMessage::PostTerminatingCommand,
             );
         }
-        if planning_continual(mission, kind) {
+        if continual(mission, kind) {
             return refuse(
                 lifecycle_outputs,
                 PlanningAppendMessage::PostContinualCommand,
@@ -3581,7 +3670,7 @@ fn planning_append(
         record.payload()[MEGAMISSION_ACTION_OFFSET],
         record.payload()[MEGAMISSION_SECONDARY_KIND_OFFSET],
     );
-    let pending = if matches!(mission, 7..=9) || planning_continual(mission, kind) {
+    let pending = if matches!(mission, 7..=9) || continual(mission, kind) {
         Some(PlanningAppendMessage::PostTerminatingCommand)
     } else {
         (count == 15).then_some(PlanningAppendMessage::NodeMaximum)
@@ -3708,7 +3797,7 @@ fn planning_connect(
     // unarmed airfield cannot execute the copied attack loop. Each retask
     // breaks pad zero and restarts Mission_Repair's shared reload delay.
     if rules.fixes_original_bugs()
-        && entity.category() == EntityCategory::Structure
+        && entity.category().is_structure()
         && interner
             .object_type(entity.type_ref(), rules)
             .is_some_and(|ty| {
@@ -3720,9 +3809,15 @@ fn planning_connect(
     {
         return None;
     }
-    let coord = read_target(record, 5).and_then(|target| {
-        planning_target_coords(entities, voxel_anims, terrain_objects, terrain, target)
-    })?;
+    let (target, level) = read_edit_target(record, 5)?;
+    let coord = planning_surface_coords(
+        entities,
+        voxel_anims,
+        terrain_objects,
+        terrain,
+        target,
+        level,
+    )?;
     let group = match authority {
         PlanningAuthority::Stock => owner,
         PlanningAuthority::Source(_) => entity.owner(),
@@ -3738,6 +3833,7 @@ fn planning_connect(
         &*planning,
         group,
         coord,
+        level,
         authority,
     )?;
     if let Some((path, index)) = planning
@@ -3909,7 +4005,11 @@ fn planning_promote_patrol(
         node.moves_promoted = true;
         for orders in node.orders.values_mut() {
             for order in orders {
-                if order.record.payload()[MEGAMISSION_ACTION_OFFSET] == 2 {
+                // An exact bridge stop must retain its move-only height token.
+                if order.record.payload()[MEGAMISSION_ACTION_OFFSET] == 2
+                    && order.record.payload()[MEGAMISSION_SECONDARY_KIND_OFFSET]
+                        != crate::sim::command::DECK_LEVEL_KIND_V1
+                {
                     order.record.payload_mut()[MEGAMISSION_ACTION_OFFSET] = 29;
                 }
             }
@@ -4009,7 +4109,7 @@ pub(crate) fn planning_enter_idle(
     // Phobos extended missions: an aircraft out of rounds returns to its
     // airfield instead of consuming the next waypoint. The airfield's release
     // resumes the path after rearming (`docking::airfield_reload`).
-    if entity.category() == crate::map::entities::EntityCategory::Aircraft
+    if entity.category().is_aircraft()
         && entity.ammo().is_some_and(|ammo| ammo.current() == 0)
         && interner
             .object_type(entity.type_ref(), rules)
@@ -4022,7 +4122,7 @@ pub(crate) fn planning_enter_idle(
     {
         return false;
     }
-    let admitted = if entity.category() == crate::map::entities::EntityCategory::Aircraft {
+    let admitted = if entity.category().is_aircraft() {
         aircraft_arrival
     } else {
         !entity.is_warping_in()
@@ -4291,6 +4391,54 @@ pub(super) fn planning_record_actor(record: &CommandRecord) -> Option<u64> {
         },
         _ => None,
     }
+}
+
+// Connect and delete only have a single five-byte target field. Keep all
+// native tokens intact and reserve this kind exclusively for deck edits.
+// Bits 0..9 = X, 10..19 = Y, 20..26 = level. Higher bits must be zero.
+const DECK_EDIT_KIND_V1: u8 = 0x8d;
+
+fn deck_cell(target: MegaMissionTarget, level: i16) -> Option<(u16, u16)> {
+    const {
+        assert!(crate::map::cell_index::MAX_CELL_SIDE <= 1024);
+    }
+    let MegaMissionTarget::Cell { x, y } = target else {
+        return None;
+    };
+    let side = crate::map::cell_index::MAX_CELL_SIDE as i16;
+    if !(0..side).contains(&x)
+        || !(0..side).contains(&y)
+        || !crate::map::bridge_spans::DECK_LEVELS.contains(&level)
+    {
+        return None;
+    }
+    Some((x as u16, y as u16))
+}
+
+fn deck_edit_token(target: MegaMissionTarget, level: i16) -> Option<(i32, u8)> {
+    let (x, y) = deck_cell(target, level)?;
+    Some((
+        i32::from(x) | (i32::from(y) << 10) | (i32::from(level) << 20),
+        DECK_EDIT_KIND_V1,
+    ))
+}
+
+fn read_edit_target(
+    record: &CommandRecord,
+    offset: usize,
+) -> Option<(MegaMissionTarget, Option<i16>)> {
+    let payload = record.payload();
+    if *payload.get(offset + 4)? != DECK_EDIT_KIND_V1 {
+        return Some((read_target(record, offset)?, None));
+    }
+    let word = i32::from_le_bytes(payload.get(offset..offset + 4)?.try_into().ok()?);
+    let target = MegaMissionTarget::Cell {
+        x: (word & 1023) as i16,
+        y: ((word >> 10) & 1023) as i16,
+    };
+    let level = (word >> 20) as i16;
+    deck_cell(target, level)?;
+    Some((target, Some(level)))
 }
 
 fn read_target(record: &CommandRecord, offset: usize) -> Option<MegaMissionTarget> {

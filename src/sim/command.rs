@@ -280,6 +280,9 @@ pub const CELL_TARGET_KIND: u8 = 0x0b;
 /// VERA orders v1. The kind distinguishes two cell words from every
 /// retail token, including noncanonical signed values in old recordings.
 pub const EXTENDED_CELL_TARGET_KIND_V1: u8 = 0x8b;
+/// Only MOVE may use this secondary token. The destination remains a native
+/// (or extended) cell, leaving the planning auxiliary token independent.
+pub const DECK_LEVEL_KIND_V1: u8 = 0x8c;
 pub const NULL_TARGET_KIND: u8 = 0;
 const MOVE_ACTION: u8 = 2;
 const AREA_GUARD_ACTION: u8 = 11;
@@ -577,6 +580,14 @@ pub const MODULE_MESSAGE_BYTES: usize = crate::sim::MAX_MESSAGE_BYTES;
 pub const VERA_SILO_SUPER_OPCODE: u8 = 0x35;
 /// Layout: `type_index:i32, building_id:i32, cell:i16x2` (12 bytes).
 pub const VERA_SILO_SUPER_PAYLOAD_LEN: u8 = 12;
+/// VERA-only: who plays a House from now on ([`HandOverRecord`]).
+pub const VERA_HAND_OVER_OPCODE: u8 = 0x3A;
+/// Layout: `house_index:i32, controller:u8` (5 bytes).
+pub const VERA_HAND_OVER_PAYLOAD_LEN: u8 = 5;
+/// VERA-only: whether the sending player is here ([`PresenceRecord`]).
+pub const VERA_PRESENCE_OPCODE: u8 = 0x3B;
+/// Layout: `here:u8, reached:u32` (5 bytes).
+pub const VERA_PRESENCE_PAYLOAD_LEN: u8 = 5;
 
 #[path = "planning_batch.rs"]
 pub mod planning_batch;
@@ -680,6 +691,8 @@ pub fn event_body_len(opcode: u8) -> Option<u8> {
         VERA_DROPSHIP_LOADOUT_OPCODE | VERA_DROPSHIP_DRAFT_OPCODE => {
             Some(VERA_DROPSHIP_LOADOUT_PAYLOAD_LEN)
         }
+        VERA_HAND_OVER_OPCODE => Some(VERA_HAND_OVER_PAYLOAD_LEN),
+        VERA_PRESENCE_OPCODE => Some(VERA_PRESENCE_PAYLOAD_LEN),
         // Ares 3.0 1006A130: TrenchRedirectClick (0x60) carries 10 bytes. Only
         // a game Ares plays in raises one (`context_order`'s trench Enter).
         ARES_TRENCH_REDIRECT_OPCODE => Some(ARES_TRENCH_REDIRECT_PAYLOAD_LEN),
@@ -1012,11 +1025,18 @@ pub struct ModuleMessageRecord {
     pub data: Vec<u8>,
 }
 
+/// Reserved wire band for stacked Multi-Mod `ui.wasm` -> `rules.wasm` messages
+/// (`128 + k` <-> `ModuleSource::ModLayer(k)`).
+pub const MODULE_MESSAGE_MOD_LAYER_BASE: u8 = 128;
+
 impl ModuleMessageRecord {
     /// `None` for an unknown source or a message longer than
     /// [`MODULE_MESSAGE_BYTES`].
     pub fn encode(&self) -> Option<CommandRecord> {
-        if self.source > 1 || self.data.len() > MODULE_MESSAGE_BYTES {
+        let valid_source = self.source <= 1
+            || (MODULE_MESSAGE_MOD_LAYER_BASE..MODULE_MESSAGE_MOD_LAYER_BASE + 32)
+                .contains(&self.source);
+        if !valid_source || self.data.len() > MODULE_MESSAGE_BYTES {
             return None;
         }
         let mut payload = [0u8; VERA_MODULE_MESSAGE_PAYLOAD_LEN as usize];
@@ -1040,7 +1060,10 @@ impl ModuleMessageRecord {
         }
         let payload = &record.payload()[..usize::from(VERA_MODULE_MESSAGE_PAYLOAD_LEN)];
         let (source, len) = (payload[0], usize::from(payload[1]));
-        if source > 1 || len > MODULE_MESSAGE_BYTES || payload[2 + len..].iter().any(|&b| b != 0) {
+        let valid_source =
+            source <= 1 || (MODULE_MESSAGE_MOD_LAYER_BASE..MODULE_MESSAGE_MOD_LAYER_BASE + 32).contains(&source);
+        if !valid_source || len > MODULE_MESSAGE_BYTES || payload[2 + len..].iter().any(|&b| b != 0)
+        {
             return None;
         }
         Some(Self {
@@ -1113,6 +1136,111 @@ impl DropshipLoadoutRecord {
             frame: record.frame_stamp(),
             picks,
             base,
+        })
+    }
+}
+
+/// Who plays a House after [`Command::HandOver`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HouseController {
+    /// The player who gives the order.
+    Player,
+    /// The computer, at a computer slot's level: the code a launch's seats
+    /// carry (`skirmish_launch::AiDifficulty::seat_code`).
+    Computer { level: u8 },
+}
+
+/// VERA-only: `house_index`'s House is played by `controller` from now on
+/// ([`Command::HandOver`]). It names the House rather than taking the
+/// sender's, so the same event can seat a player at a House they do not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandOverRecord {
+    pub house_id: i8,
+    pub frame: i32,
+    pub house_index: i32,
+    pub controller: HouseController,
+}
+
+impl HandOverRecord {
+    /// The controller byte of a House its player takes back.
+    const PLAYER: u8 = u8::MAX;
+
+    /// `None` for a sender no event header can carry, or a level that is no
+    /// computer's.
+    pub fn encode(self) -> Option<CommandRecord> {
+        let controller = match self.controller {
+            HouseController::Player => Self::PLAYER,
+            HouseController::Computer { level } => (level != Self::PLAYER).then_some(level)?,
+        };
+        let [a, b, c, d] = self.house_index.to_le_bytes();
+        CommandRecord::encode(
+            VERA_HAND_OVER_OPCODE,
+            i32::from(self.house_id),
+            self.frame,
+            &[a, b, c, d, controller],
+        )
+        .ok()
+    }
+
+    pub fn decode(record: &CommandRecord) -> Option<Self> {
+        if record.opcode() != VERA_HAND_OVER_OPCODE || record.house_id() < 0 {
+            return None;
+        }
+        let [controller] = record.payload_field::<4, 1>();
+        Some(Self {
+            house_id: record.house_id(),
+            frame: record.frame_stamp(),
+            house_index: i32::from_le_bytes(record.payload_field::<0, 4>()),
+            controller: match controller {
+                Self::PLAYER => HouseController::Player,
+                level => HouseController::Computer { level },
+            },
+        })
+    }
+}
+
+/// VERA-only: the sender's own game says that its player is here, or that
+/// they leave for now ([`Command::Presence`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresenceRecord {
+    pub house_id: i8,
+    pub frame: i32,
+    pub here: bool,
+    /// The match frame the sender's game had reached. The header's frame is
+    /// where the record joins the match, which a game that is still catching
+    /// up may be far behind.
+    pub reached: u32,
+}
+
+impl PresenceRecord {
+    /// `None` for a sender no event header can carry.
+    pub fn encode(self) -> Option<CommandRecord> {
+        let mut payload = [0; VERA_PRESENCE_PAYLOAD_LEN as usize];
+        payload[0] = u8::from(self.here);
+        payload[1..].copy_from_slice(&self.reached.to_le_bytes());
+        CommandRecord::encode(
+            VERA_PRESENCE_OPCODE,
+            i32::from(self.house_id),
+            self.frame,
+            &payload,
+        )
+        .ok()
+    }
+
+    pub fn decode(record: &CommandRecord) -> Option<Self> {
+        if record.opcode() != VERA_PRESENCE_OPCODE || record.house_id() < 0 {
+            return None;
+        }
+        let here = match record.payload_field::<0, 1>() {
+            [0] => false,
+            [1] => true,
+            _ => return None,
+        };
+        Some(Self {
+            house_id: record.house_id(),
+            frame: record.frame_stamp(),
+            here,
+            reached: u32::from_le_bytes(record.payload_field::<1, 4>()),
         })
     }
 }
@@ -1552,6 +1680,11 @@ pub enum MegaMissionOrder {
         target_x: i16,
         target_y: i16,
     },
+    MoveToDeck {
+        target_x: i16,
+        target_y: i16,
+        level: i16,
+    },
     /// Move with an object as its destination token, which the object
     /// receiver `0x004D74E0` sends (`0x004D7C76`).
     MoveToObject {
@@ -1665,7 +1798,10 @@ impl MegaMissionRecord {
                 target,
                 destination,
             } => (29, target, destination),
-            MegaMissionOrder::Move { target_x, target_y } => (
+            MegaMissionOrder::Move { target_x, target_y }
+            | MegaMissionOrder::MoveToDeck {
+                target_x, target_y, ..
+            } => (
                 MOVE_ACTION,
                 MegaMissionTarget::Null,
                 MegaMissionTarget::Cell {
@@ -1687,7 +1823,10 @@ impl MegaMissionRecord {
                 destination,
             } => (mission as u8, target, destination),
         };
-        let (target_value, target_kind) = target.order_token()?;
+        let (target_value, target_kind) = match self.order {
+            MegaMissionOrder::MoveToDeck { level, .. } => (i32::from(level), DECK_LEVEL_KIND_V1),
+            _ => target.order_token()?,
+        };
         let (destination_value, destination_kind) = destination.order_token()?;
         let (auxiliary_value, auxiliary_kind) = match self.auxiliary {
             MegaMissionTarget::Null => (self.source_id, NULL_TARGET_KIND),
@@ -1751,10 +1890,16 @@ impl MegaMissionRecord {
         if payload[MEGAMISSION_SOURCE_KIND_OFFSET] != ABSTRACT_OBJECT_TARGET_KIND {
             return None;
         }
-        let target = MegaMissionTarget::from_order_token(
-            secondary,
-            payload[MEGAMISSION_SECONDARY_KIND_OFFSET],
-        )?;
+        let secondary_kind = payload[MEGAMISSION_SECONDARY_KIND_OFFSET];
+        let deck = secondary_kind == DECK_LEVEL_KIND_V1;
+        let target = if deck {
+            if action != MOVE_ACTION || !(4..=127).contains(&secondary) {
+                return None;
+            }
+            MegaMissionTarget::Null
+        } else {
+            MegaMissionTarget::from_order_token(secondary, secondary_kind)?
+        };
         let destination = MegaMissionTarget::from_order_token(
             destination,
             payload[MEGAMISSION_DESTINATION_KIND_OFFSET],
@@ -1780,6 +1925,14 @@ impl MegaMissionRecord {
                 target,
                 destination,
             },
+            (MOVE_ACTION, _, MegaMissionTarget::Cell { x, y }) if deck => {
+                MegaMissionOrder::MoveToDeck {
+                    target_x: x,
+                    target_y: y,
+                    level: secondary as i16,
+                }
+            }
+            _ if deck => return None,
             (MOVE_ACTION, MegaMissionTarget::Null, MegaMissionTarget::Cell { x, y }) => {
                 MegaMissionOrder::Move {
                     target_x: x,
@@ -2217,6 +2370,26 @@ pub enum Command {
     /// The issuing House's picks while it still chooses (0x39), shown to
     /// observers, watchers and replays, and accepted when the time runs out.
     DropshipDraft { picks: Vec<u8>, base: Vec<u8> },
+    /// VERA extension: the House at registration index `house_index` is
+    /// played by `controller` from now on (0x3A, `sim::stand_in`): the
+    /// computer in its player's place, or that player again.
+    HandOver {
+        house_index: i32,
+        controller: HouseController,
+    },
+    /// VERA extension: the issuing player is `here`, or leaves for now
+    /// (0x3B, `sim::stand_in`), and their game has `reached` this frame of
+    /// the match. It says so by itself every few seconds, for the computer
+    /// plays on for a player the others stop hearing.
+    Presence { here: bool, reached: u32 },
+    /// A tactical click on an authored bridge. (cell, level) uniquely
+    /// identifies a deck, even when its section subsequently disappears.
+    MoveToDeck {
+        entity_id: u64,
+        target_rx: u16,
+        target_ry: u16,
+        level: i16,
+    },
 }
 
 /// A local selection clears first, removes individual members, then
@@ -2282,6 +2455,7 @@ impl Command {
             | Self::Select { .. }
             | Self::SelectGesture { .. }
             | Self::Move { .. }
+            | Self::MoveToDeck { .. }
             | Self::MoveToObject { .. }
             | Self::Stop { .. }
             | Self::Attack { .. }
@@ -2322,7 +2496,9 @@ impl Command {
             | Self::AssignControlGroup { .. }
             | Self::ModuleMessage { .. }
             | Self::DropshipLoadout { .. }
-            | Self::DropshipDraft { .. } => [None, None],
+            | Self::DropshipDraft { .. }
+            | Self::HandOver { .. }
+            | Self::Presence { .. } => [None, None],
         };
         ids.into_iter().flatten()
     }
@@ -2341,6 +2517,7 @@ impl Command {
             | Self::CancelPaidSuperWeapon { .. } => false,
             Self::PlanningRecord { .. }
             | Self::Move { .. }
+            | Self::MoveToDeck { .. }
             | Self::MoveToObject { .. }
             | Self::Stop { .. }
             | Self::Attack { .. }
@@ -2387,7 +2564,9 @@ impl Command {
             | Self::SynchronizedRecord { .. }
             | Self::ModuleMessage { .. }
             | Self::DropshipLoadout { .. }
-            | Self::DropshipDraft { .. } => true,
+            | Self::DropshipDraft { .. }
+            | Self::HandOver { .. }
+            | Self::Presence { .. } => true,
         }
     }
 
@@ -2414,6 +2593,7 @@ impl Command {
     pub fn megamission_actor(&self) -> Option<u64> {
         match self {
             Self::Move { entity_id, .. }
+            | Self::MoveToDeck { entity_id, .. }
             | Self::MoveToObject { entity_id, .. }
             | Self::AttackMove { entity_id, .. }
             | Self::Guard { entity_id, .. }

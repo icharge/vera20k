@@ -289,15 +289,11 @@ pub(crate) fn sidebar_layout_spec(
         settings.sidebar_columns().count()
     };
     spec.apply_player_columns(columns);
-    let horizontal_tabs = spec.place(SidebarPart::Defenses)[0]
-        > spec.place(SidebarPart::Buildings)[0]
-        && (spec.place(SidebarPart::Defenses)[1] - spec.place(SidebarPart::Buildings)[1]).abs()
-            < 1.0;
     spec.six_tabs = !map_picture
         && !platform.capture.running()
         && settings.effective_six_tabs()
         && has_six_tab_art
-        && horizontal_tabs;
+        && spec.has_horizontal_tabs();
     spec
 }
 
@@ -1248,7 +1244,7 @@ pub(crate) fn minimap_shown(presentation: &MatchPresentationState) -> bool {
 
 /// Whether the cursor is over the radar's map gadget (`0x00B04A10`): the
 /// aperture, online or not. [`is_cursor_over_minimap`] is its image.
-pub(crate) fn is_cursor_over_radar_gadget(
+pub fn is_cursor_over_radar_gadget(
     platform: &PlatformState,
     renderer: &RendererState,
     screen: &GameScreen,
@@ -1371,7 +1367,10 @@ pub(crate) fn minimap_input_target(
     presentation: &MatchPresentationState,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     settings: &RetailOptionsProfile,
-) -> Option<crate::render::radar::NativeRadarInputTarget> {
+) -> Option<(
+    crate::render::radar::NativeRadarInputTarget,
+    Option<crate::app::types::RadarContact>,
+)> {
     let rect = active_minimap_screen_rect(
         platform,
         renderer,
@@ -1383,12 +1382,31 @@ pub(crate) fn minimap_input_target(
     );
     // Input may run before any render: the frame of the current world.
     let frame = presentation.frame(sim_runtime)?;
-    presentation.radar().minimap()?.native_input_target_in_rect(
+    let minimap = presentation.radar().minimap()?;
+    let bounds = [rect.x, rect.y, rect.w, rect.h];
+    let centre = sidebar_cursor_centre(platform, renderer, screen, input, presentation, settings);
+    let target = minimap.native_input_target_in_rect(
         sidebar_cursor(platform, renderer, screen, input, presentation, settings),
-        sidebar_cursor_centre(platform, renderer, screen, input, presentation, settings),
-        [rect.x, rect.y, rect.w, rect.h],
+        centre,
+        bounds,
         frame.as_ref(),
-    )
+    )?;
+    // Use the same fractional projection as the painted contacts. A radar
+    // pixel can span several cells, especially on large maps.
+    let anchors = presentation.effects().unit_motion().painted_anchors();
+    let contact = if !anchors.radar_contacts.is_empty()
+        && target.tracker_hit.is_none()
+        && let Some(content) = minimap.content_screen_rect_in_rect(rect.x, rect.y, rect.w, rect.h)
+        && let Some(([left, top], [across, down])) = minimap.map_projection_over(content)
+    {
+        anchors.nearest_contact([centre.0, centre.1], 2.5, |contact| {
+            let [x, y] = contact.map;
+            [left + (x - y) * across, top + (x + y) * down]
+        })
+    } else {
+        None
+    };
+    Some((target, contact))
 }
 
 pub fn minimap_object_click_position(
@@ -1627,9 +1645,8 @@ pub(crate) fn ensure_current_sidebar_chrome(
 }
 
 /// Keep VERA's smooth sidebar (`render::sidebar_smoothing`) at this frame's
-/// draw scale, or drop its copies when the option is off, the sidebar draws
-/// at its own pixels, or the scale is not a whole one (xBR has no 1.5x).
-/// HD art (`render::hd_switch`) turns it on too: its HD pictures come through it.
+/// draw scale. Native art gets contrast only. Reference captures retain
+/// the original pixels unless they request smoothing or HD art.
 pub(crate) fn prepare_smooth_sidebar(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -1639,19 +1656,23 @@ pub(crate) fn prepare_smooth_sidebar(
     shell_rules: &crate::app::shell_rules::ShellRules,
     settings: &RetailOptionsProfile,
 ) {
-    let hd_art = crate::app::presentation::sidebar_surface::hd_art_on(settings).0;
-    let scale = (settings.draws_smooth_sidebar(platform.capture.choices()) || hd_art)
-        .then(|| {
-            crate::app::presentation::sidebar_surface::sidebar_frame(
-                platform,
-                settings,
-                renderer,
-                frontend.screen,
-                match_state.match_presentation.sidebar_layout_spec(),
-            )
-            .draw_scale()
-        })
-        .filter(|scale| *scale >= 2.0 && scale.fract() == 0.0)
+    use crate::app::presentation::sidebar_surface;
+
+    let hd_art = sidebar_surface::hd_art_on(settings).0;
+    let stock = sidebar_surface::filter_stock_sidebar(
+        platform.capture.choices(),
+        sidebar_surface::touch_hud_active(),
+    );
+    let frame = sidebar_surface::sidebar_frame(
+        platform,
+        settings,
+        renderer,
+        frontend.screen,
+        match_state.match_presentation.sidebar_layout_spec(),
+    );
+    let scale = (stock || hd_art)
+        .then(|| frame.draw_scale())
+        .filter(|scale| *scale >= 1.0 && scale.fract() == 0.0)
         .map(|scale| scale as u32);
     let side = current_sidebar_side(
         &match_state.sim_runtime,
@@ -1668,6 +1689,9 @@ pub(crate) fn prepare_smooth_sidebar(
     }
     if let Some(set) = atlases.sidebar_chrome_mut() {
         set.set_smooth_scale(side, gpu, batch, scale, hd_art);
+        if let Some(shown) = set.resolve_side(side) {
+            shown.atlas.ask_hd_shell_scale(frame.scale());
+        }
     }
 }
 
@@ -2118,17 +2142,18 @@ mod tests {
         };
         let vehicle = cameo("TANK", ProductionCategory::Vehicle, false);
         let aircraft = cameo("PLANE", ProductionCategory::Aircraft, false);
+        let ship = cameo("SHIP", ProductionCategory::Ship, true);
         let owner = Default::default();
         let mut spec = SidebarChromeLayoutSpec::stock();
         spec.six_tabs = true;
         let mut sidebar = SidebarPresentation::new(spec, 0);
-        let seed = [vehicle.id, aircraft.id].map(|id| match id {
+        let seed = [vehicle.id, aircraft.id, ship.id].map(|id| match id {
             CameoId::Object(id) => id,
             CameoId::SuperWeapon(_) => unreachable!(),
         });
         let reconciled = sidebar.projection_mut().model.reconcile_cameos(
             owner,
-            &[vehicle.clone(), aircraft.clone()],
+            &[vehicle.clone(), aircraft.clone(), ship.clone()],
             3,
             &seed,
             false,
@@ -2140,8 +2165,21 @@ mod tests {
                 .model
                 .cameo_strips()
                 .six_tab_unit_counts(),
-            [1, 1, 0]
+            [1, 1, 1]
         );
+        // The unit-tab key steps through the split tabs, Shift backwards.
+        assert_eq!(sidebar.command_tab(4), Some(SidebarTab::Aircraft));
+        assert_eq!(sidebar.command_tab(5), Some(SidebarTab::Naval));
+        for (active, forward, back) in [
+            (SidebarTab::Building, 3, 3),
+            (SidebarTab::Vehicle, 4, 5),
+            (SidebarTab::Aircraft, 5, 3),
+            (SidebarTab::Naval, 3, 4),
+        ] {
+            sidebar.set_active_tab(active);
+            assert_eq!(sidebar.unit_tab_cycle_index(false), forward, "{active:?}");
+            assert_eq!(sidebar.unit_tab_cycle_index(true), back, "{active:?}");
+        }
         sidebar.set_active_tab(SidebarTab::Aircraft);
         assert_eq!(sidebar.active_tab(), SidebarTab::Aircraft);
 
@@ -2159,12 +2197,21 @@ mod tests {
                 .reconcile_cameos(owner, &[vehicle], 3, &[], false);
         sidebar.apply_cameo_transitions(reconciled.transitions());
         assert_eq!(sidebar.active_tab(), SidebarTab::Vehicle);
+        assert_eq!(sidebar.command_tab(4), None, "no aircraft left");
+        assert_eq!(sidebar.unit_tab_cycle_index(false), 3, "nowhere to step");
 
         // Toggling six-tab mode off maps an Aircraft tab back to Vehicle.
         sidebar.set_active_tab(SidebarTab::Aircraft);
         assert_eq!(sidebar.active_tab(), SidebarTab::Aircraft);
         sidebar.set_layout_spec(SidebarChromeLayoutSpec::stock());
         assert_eq!(sidebar.active_tab(), SidebarTab::Vehicle);
+
+        // A layout that keeps four tabs keeps the unit-tab key on their one
+        // unit tab, whatever the player's option says.
+        sidebar.set_active_tab(SidebarTab::Building);
+        assert_eq!(sidebar.unit_tab_cycle_index(false), 3);
+        assert_eq!(sidebar.command_tab(3), Some(SidebarTab::Vehicle));
+        assert_eq!(sidebar.command_tab(4), None);
     }
 
     /// Retail rules and art: whose cameo `TechnoTypeClass::GetCameo`

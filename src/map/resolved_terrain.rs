@@ -53,6 +53,7 @@ use std::sync::{
 
 mod allocated_order;
 mod bridge_flags;
+mod layered;
 #[cfg(any(test, feature = "test-support"))]
 pub mod build;
 #[cfg(not(any(test, feature = "test-support")))]
@@ -944,6 +945,7 @@ impl TrackRecalcClean {
 
 #[derive(Debug, Clone)]
 pub struct ResolvedTerrainGrid {
+    bridge_spans: Option<Arc<crate::map::bridge_spans::BridgeSpans>>,
     width: u16,
     height: u16,
     /// Immutable projection of the scenario's TerrainRules speed rows. Real
@@ -958,6 +960,9 @@ pub struct ResolvedTerrainGrid {
     /// real cell, the shared Dummy's own). Bound beside `land_speed_costs`
     /// from the same scenario's registry; empty when no registry was bound.
     overlay_passability: crate::util::synced::Synced<Vec<OverlayPassability>>,
+    /// Phobos' rule for deck cells without `0x200`, in CheckCellPassability
+    /// 4834A0 ([`Self::bind_deck_edge_rule`]).
+    refuses_deck_edges: bool,
     /// Pristine TMP dimensions used by Techno draw depth (0x547150/0x704350).
     /// Derived asset data, keyed by tile identity rather than mutable cell:
     /// never serialized or included in simulation hashes. Every drawn object
@@ -1350,7 +1355,10 @@ impl ResolvedTerrainGrid {
         self.track_recalc_clean = Default::default();
         self.destroyable_cliff_catalog = None;
         self.deformation_catalog = None;
-        self.ice_catalog = None;
+        self.ice_catalog = self
+            .ice_catalog
+            .take()
+            .and_then(ice::IceCatalog::into_picture);
     }
 
     /// The placement pass needs the pre-placement terrain while it writes
@@ -1492,10 +1500,12 @@ impl ResolvedTerrainGrid {
         Self {
             width,
             height,
+            bridge_spans: None,
             level_span: LevelSpan::of_terrain(&cells),
             cells: terrain_cells::TerrainCells::new(cells),
             land_speed_costs: land_speed_cost_profiles(None),
             overlay_passability: Default::default(),
+            refuses_deck_edges: false,
             native_tmp_draw_heights: Default::default(),
             shared_cell_dummy: SharedCellDummy::fresh(),
             mutation_epoch: 0,
@@ -1572,6 +1582,16 @@ impl ResolvedTerrainGrid {
             .ok()
             .and_then(|index| self.overlay_passability.get(index))
             .copied()
+    }
+
+    /// Whether CheckCellPassability4834A0 refuses the deck of a bridge cell
+    /// without `0x200`. The simulation binds it from its rules every frame.
+    pub fn bind_deck_edge_rule(&mut self, refuses: bool) {
+        self.refuses_deck_edges = refuses;
+    }
+
+    pub fn refuses_deck_edges(&self) -> bool {
+        self.refuses_deck_edges
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1916,7 +1936,7 @@ impl ResolvedTerrainGrid {
     /// Immutable cells in the grid's established storage order.
     /// Synced in chunks into the presentation copy (see `terrain_cells`).
     #[inline]
-    pub fn cells(&self) -> &crate::util::synced::ChunkedVec<ResolvedTerrainCell> {
+    pub fn cells(&self) -> &crate::util::synced::SharedChunks<ResolvedTerrainCell> {
         self.cells.all()
     }
 
@@ -1951,7 +1971,7 @@ impl ResolvedTerrainGrid {
     #[cfg(any(test, feature = "test-support"))]
     pub fn cells_mut_for_test(
         &mut self,
-    ) -> &mut crate::util::synced::ChunkedVec<ResolvedTerrainCell> {
+    ) -> &mut crate::util::synced::SharedChunks<ResolvedTerrainCell> {
         self.level_span = LevelSpan::FULL;
         self.cells.all_mut()
     }
@@ -2098,6 +2118,18 @@ impl ResolvedTerrainGrid {
             .is_none_or(|mask| mask.get(index).copied().unwrap_or(false))
     }
 
+    /// A destroyed span can leave just its ramps. Check these at load
+    /// so repairing one never triggers the first bridge color upload.
+    pub fn has_high_bridge_tiles(&self) -> bool {
+        self.has_bridge_height_flags()
+            || self.tile_attributes().any(|(_, cell)| {
+                self.high_bridge_tile_offset(cell).is_some()
+                    || self.high_bridge_rim_tiles.is_some_and(|tiles| {
+                        tiles.is_ramp(cell.final_tile_index, cell.final_sub_tile)
+                    })
+            })
+    }
+
     /// Return the cell's zero-based slot in the first sixteen tiles of either
     /// active high-bridge set. Concrete wins if malformed theater data makes
     /// the two ranges overlap, matching the engine's predicate order.
@@ -2124,6 +2156,10 @@ impl ResolvedTerrainGrid {
 }
 
 impl crate::map::terrain::TacticalCellLookup for ResolvedTerrainGrid {
+    fn bridge_spans(&self) -> Option<&crate::map::bridge_spans::BridgeSpans> {
+        ResolvedTerrainGrid::bridge_spans(self)
+    }
+
     fn max_cell_level(&self) -> i8 {
         self.level_span().max
     }

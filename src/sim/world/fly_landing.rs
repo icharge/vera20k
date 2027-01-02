@@ -3,6 +3,7 @@
 //! Native executable corpus: tools/spatial_oracle/fly_landing_phase.*.
 use super::{Simulation, display_layers::DisplayLayer};
 use crate::map::bridge_facts::BRIDGE_FLAG_STRUCTURAL;
+#[cfg(test)]
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid};
 use crate::rules::ruleset::RuleSet;
@@ -22,7 +23,7 @@ use crate::sim::movement::{air_movement, ground_pose, locomotor::MovementLayer};
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
 use crate::sim::pathfinding::PathGrid;
-use crate::sim::pathfinding::zone_map::ZoneGrid;
+use crate::sim::pathfinding::zone::ZoneGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
@@ -631,15 +632,10 @@ pub(super) fn foot_land_zone_clear(
     };
     let e = entities.get(id).unwrap();
     let type_object = interner.object_type(e.type_ref(), rules);
-    // Phobos `FootClass_IsLandZoneClear_ReplaceHardcode` (hook
-    // `0x4DDD66`, `Ext/Aircraft/Hooks.cpp`): an extended-missions aircraft
-    // asks with its own SpeedType/MovementZone instead of Track/Normal, so
-    // a Winged aircraft may keep a water destination.
-    let extended_aircraft = type_object.is_some_and(|object| {
-        object.extended_aircraft_missions(rules.general.extended_aircraft_missions)
-    });
     let (requested, object) = match destination {
-        NavTargetRef::Cell { rx, ry } => ((rx as i16, ry as i16), None),
+        NavTargetRef::Cell { rx, ry } | NavTargetRef::Deck { rx, ry, .. } => {
+            ((rx as i16, ry as i16), None)
+        }
         NavTargetRef::Object { id: object } => {
             let Some(center) = fire_location_center(
                 entities,
@@ -691,13 +687,14 @@ pub(super) fn foot_land_zone_clear(
     let (Some(terrain), Some(retained)) = (resolved_terrain, identity) else {
         return false;
     };
-    let (speed_type, movement_zone) = if extended_aircraft {
-        type_object.map_or((SpeedType::Track, MovementZone::Normal), |object| {
+    // Phobos `FootClass_IsLandZoneClear_ReplaceHardcode` (hook `0x4DDD66`,
+    // `Ext/Aircraft/Hooks.cpp`) asks with the type's own pair instead, for
+    // every type: a Winged aircraft may go to water or a tree's cell.
+    let (speed_type, movement_zone) = type_object
+        .filter(|_| rules.phobos())
+        .map_or((SpeedType::Track, MovementZone::Normal), |object| {
             (object.speed_type, object.movement_zone)
-        })
-    } else {
-        (SpeedType::Track, MovementZone::Normal)
-    };
+        });
     if !check_cell_passability(
         &canonical_cell_ref(terrain, retained),
         CellPassabilityArgs {
@@ -723,11 +720,14 @@ pub(super) fn foot_land_zone_clear(
         Some(claims) => claims.holds(object, retained),
         None => entities.values_with_status().any(|(other, status)| {
             other.stable_id() != id
-                && other.category() == EntityCategory::Aircraft
+                && other.category().is_aircraft()
                 && status.is_object_alive()
                 && !status.in_limbo()
                 && match (object, other.navigation.nav_com()) {
-                    (None, Some(NavTargetRef::Cell { rx, ry })) => {
+                    (
+                        None,
+                        Some(NavTargetRef::Cell { rx, ry } | NavTargetRef::Deck { rx, ry, .. }),
+                    ) => {
                         resolved_terrain.map_or((rx, ry) == (cell.0 as u16, cell.1 as u16), |t| {
                             use crate::map::cell_index::NativeCellIdentity;
                             //4DDDBF compares retained pointers. Do not
@@ -837,7 +837,7 @@ pub(super) fn finish_fly_layer_transition(
                     Some(NavTargetRef::Object { id }) => {
                         e.seldom.radio_contacts.slot(0) != Some(id)
                     }
-                    Some(NavTargetRef::Cell { .. }) => true,
+                    Some(NavTargetRef::Cell { .. } | NavTargetRef::Deck { .. }) => true,
                     None => false,
                 }
         }) {
@@ -966,9 +966,9 @@ impl crate::sim::world::ObjectSubstrate {
             .entities
             .get_with_status(id)
             .is_some_and(|(entity, status)| {
-                entity.category() != EntityCategory::Structure
+                !entity.category().is_structure()
                     && !status.in_limbo()
-                    && entity.air_tracker_cell() != (0, 0)
+                    && self.entities.air_tracker_cell(id) != (0, 0)
             })
         {
             self.aircraft_tracker_remove(id);
@@ -1201,7 +1201,7 @@ mod tests {
                 "{input}"
             );
             assert_eq!(
-                e.air_spatial_bucket().is_some(),
+                sim.substrate.entities.air_spatial_bucket(1).is_some(),
                 expected["state"]["air_members"] == 1,
                 "{input}"
             );
@@ -1675,7 +1675,7 @@ mod tests {
                 row["input"]
             );
             assert_eq!(
-                u64::from(e.air_spatial_bucket().is_some()),
+                u64::from(sim.substrate.entities.air_spatial_bucket(1).is_some()),
                 after["air_members"].as_u64().unwrap(),
                 "{}",
                 row["input"]
@@ -1738,7 +1738,7 @@ mod tests {
         )
         .unwrap();
         let e = sim.substrate.entities.get(1).unwrap();
-        assert!(e.air_spatial_bucket().is_some());
+        assert!(sim.substrate.entities.air_spatial_bucket(1).is_some());
         assert!(
             e.locomotor
                 .as_ref()
@@ -1779,7 +1779,7 @@ mod tests {
         }
         let e = sim.substrate.entities.get(1).unwrap();
         assert_eq!(e.position.exact_z_leptons(), Some(0));
-        assert_eq!(e.air_spatial_bucket(), None);
+        assert_eq!(sim.substrate.entities.air_spatial_bucket(1), None);
         assert!(
             !e.locomotor
                 .as_ref()

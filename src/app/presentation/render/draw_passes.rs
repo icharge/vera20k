@@ -62,7 +62,10 @@ pub(super) struct DrawPassData<'a> {
     pub smudge: &'a [SpriteInstance],
     /// Per smudge, the terrain tiles drawn before it.
     pub smudge_cuts: &'a [u32],
+    /// Per smudge, the overlay atlas page (`0` = primary 1x/2x, `1` = compact 4x).
+    pub smudge_pages: &'a [u8],
     pub bridge_shadows: &'a [SpriteInstance],
+    pub projected_bridge_shadow_count: u32,
     pub object_layers: &'a [super::draw_plan_lowering::ObjectLayerPass; 5],
     pub fogged_objects: &'a super::draw_plan_lowering::ObjectLayerPass,
     pub building_status_text:
@@ -195,6 +198,7 @@ fn draw_sidebar_surface(
             minimap.map_or(0, |m| m.picture_generation()),
             radar_anim.map_or(0, |ra| ra.picture_generation()),
         ],
+        coverage: presentation.radar_coverage().picture(),
         outline: pool.generation(VIEWPORT_OUTLINE),
         outline_on_minimap,
         text_in_surface,
@@ -209,6 +213,13 @@ fn draw_sidebar_surface(
         }
         SidebarRedraw::Whole => None,
     };
+    let coverage_area = place_minimap_coverage(
+        &renderer.radar_coverage,
+        renderer.gpu.queue(),
+        surface,
+        minimap,
+        data.minimap,
+    );
     // The strip's own layers and the bar stay clear of the minimap's quad.
     let whole = minimap_area.is_none();
     let camera = surface.camera(SidebarPart::Column);
@@ -331,10 +342,21 @@ fn draw_sidebar_surface(
     }
     draw(camera, radar_anim.map(|ra| ra.texture()), "radar_anim");
     draw(camera, minimap.map(|m| m.map_texture()), "minimap");
-    draw(camera, minimap.map(|m| m.white_texture()), "viewport_rect");
-    draw(
+    if let Some([x, y, width, height]) = coverage_area {
+        pass.set_scissor_rect(x, y, width, height);
+        renderer.radar_coverage.draw_minimap(&mut pass);
+        let (size, _) = surface.column_size();
+        let [x, y, width, height] = minimap_area.unwrap_or([0, 0, size.0, size.1]);
+        pass.set_scissor_rect(x, y, width, height);
+    }
+    let white = minimap.map(|m| m.white_texture());
+    draw_pooled_with_camera(&mut pass, batch, camera, pool, white, "viewport_rect");
+    draw_pooled_with_camera(
+        &mut pass,
+        batch,
         camera,
-        minimap.map(|m| m.white_texture()),
+        pool,
+        white,
         "radar_content_boundary",
     );
     drop(pass);
@@ -352,6 +374,36 @@ fn draw_sidebar_surface(
         chrome_texture(data.smooth_command_bar),
         "command_bar",
     );
+}
+
+/// Place VERA's radar coverage on the minimap, if both show; the column's
+/// pixels it may draw on.
+fn place_minimap_coverage(
+    coverage: &crate::render::radar_coverage::RadarCoverageRenderer,
+    queue: &wgpu::Queue,
+    surface: &crate::app::presentation::sidebar_surface::SidebarSurface,
+    minimap: Option<&crate::render::radar::minimap::MinimapRenderer>,
+    quads: &[SpriteInstance],
+) -> Option<[u32; 4]> {
+    let quad = quads
+        .first()
+        .filter(|_| coverage.has_minimap_sheet() || coverage.has_contacts())?;
+    let (origin, cell) = minimap?.map_projection_over(surface.column_rect(quad))?;
+    let ((width, height), scale) = surface.column_size();
+    coverage.prepare_minimap(
+        queue,
+        crate::render::radar_coverage::CoverageView {
+            target_size: [width as f32, height as f32],
+            origin,
+            cell,
+            level: 0.0,
+            // Finer lines than the battlefield's suit so small a map.
+            ui_scale: 0.7 * scale,
+            icon_radius: 1.85 * scale,
+            z_origin: 0,
+        },
+    );
+    surface.column_area(quad)
 }
 
 /// The radar's pictures for this frame: the minimap's composition
@@ -469,10 +521,25 @@ pub(super) fn dispatch_draw_passes<S>(
             settings,
         ),
     );
+    if let Some(ground) = match_state
+        .match_presentation
+        .atlases()
+        .tile_atlas()
+        .and_then(|atlas| atlas.ground())
+    {
+        ground.see(data.terrain);
+    }
     let ground = GroundFrame {
         terrain: data.terrain,
         smudge: data.smudge,
         a_plane: match_state.match_presentation.atlases().shroud_buffer(),
+    };
+    // Remembered buildings are part of the kept ground. VERA's radar coverage
+    // lies on that ground, so with it they are drawn after it instead.
+    let fogged_with_ground: &[_] = if renderer.radar_coverage.has_ground_sheet() {
+        &[]
+    } else {
+        &data.fogged_objects.runs
     };
     let terrain_step = {
         let presentation = &match_state.match_presentation;
@@ -488,7 +555,7 @@ pub(super) fn dispatch_draw_passes<S>(
                 .map_or(0, |shroud| shroud.generation()),
             smooth_light: renderer.smooth_lightmap.generation(),
             tactical: [tac_x, tac_y, tac_w, tac_h],
-            fogged_sources: fogged_sources(presentation, batch, &data.fogged_objects.runs),
+            fogged_sources: fogged_sources(presentation, batch, fogged_with_ground),
             atlases: [
                 atlases
                     .tile_atlas()
@@ -497,19 +564,25 @@ pub(super) fn dispatch_draw_passes<S>(
                 overlay_atlas.and_then(|atlas| atlas.zshape_bind_group().cloned()),
                 atlases
                     .bridge_atlas()
-                    .map(|atlas| atlas.texture.bind_group.clone()),
+                    .map(|atlas| atlas.texture.for_shadow().bind_group.clone()),
             ],
             twin_art: [
                 atlases
                     .tile_atlas()
                     .map_or(0, |atlas| atlas.hd_generation()),
-                overlay_atlas.map_or(0, |atlas| atlas.hd_generation()),
+                overlay_atlas
+                    .map_or(0, |atlas| atlas.hd_generation())
+                    .wrapping_add(
+                        atlases
+                            .bridge_atlas()
+                            .map_or(0, |atlas| atlas.hd_generation() << 32),
+                    ),
             ],
             targets: [view.texture().clone(), world_depth.texture().clone()],
         };
         let draws = TerrainDraws {
             cell_bodies: data.cell_body_draws,
-            fogged_runs: &data.fogged_objects.runs,
+            fogged_runs: fogged_with_ground,
         };
         renderer
             .terrain_picture
@@ -550,6 +623,7 @@ pub(super) fn dispatch_draw_passes<S>(
                 pool,
                 &match_state.match_presentation,
                 data.smudge_cuts,
+                data.smudge_pages,
             );
         }
         pass.set_scissor_rect(tac_x, tac_y, tac_w, tac_h);
@@ -560,7 +634,7 @@ pub(super) fn dispatch_draw_passes<S>(
                 ..
             }
         );
-        let has_fogged = !data.fogged_objects.runs.is_empty();
+        let has_fogged = !fogged_with_ground.is_empty();
         if keep_ground || has_fogged {
             drop(pass);
             renderer
@@ -574,9 +648,8 @@ pub(super) fn dispatch_draw_passes<S>(
             // Native base terrain draws fogged objects after tiles/smudges and
             // before cell content and buildings.
             if has_fogged {
-                merge_passes::draw_native_object_pass(
+                draw_fogged_objects(
                     encoder,
-                    super::merge_passes::ObjectDrawPhase::Display,
                     view,
                     &world_depth,
                     &mut renderer.terrain_draw_renderer,
@@ -584,20 +657,8 @@ pub(super) fn dispatch_draw_passes<S>(
                     &renderer.batch_renderer,
                     pool.get("fogged_objects"),
                     data.fogged_objects,
-                    match_state.match_presentation.atlases().overlay_atlas(),
-                    match_state.match_presentation.atlases().unit_atlas(),
-                    Some(pose_cache),
-                    match_state.match_presentation.atlases().sprite_atlas(),
-                    match_state.match_presentation.atlases().palette_set(),
-                    match_state
-                        .match_presentation
-                        .atlases()
-                        .building_zshape()
-                        .map_or(renderer.batch_renderer.default_zshape_bind_group(), |z| {
-                            &z.bind_group
-                        }),
-                    None,
-                    None,
+                    match_state.match_presentation.atlases(),
+                    pose_cache,
                 );
             }
             // --- Step 2: The cell body sweep (SHP depth read + write) ---
@@ -644,6 +705,33 @@ pub(super) fn dispatch_draw_passes<S>(
         }
     }
 
+    // Sample the finished terrain before drawing any remembered buildings
+    // or command marks. The radar edge must stay underneath both.
+    if renderer.radar_coverage.has_ground_sheet() {
+        renderer.radar_coverage.draw_sheet(
+            renderer.gpu.device(),
+            encoder,
+            view,
+            &world_depth,
+            [tac_x, tac_y, tac_w, tac_h],
+        );
+        renderer
+            .terrain_draw_renderer
+            .note_external_passes(encoder, 1);
+        draw_fogged_objects(
+            encoder,
+            view,
+            &world_depth,
+            &mut renderer.terrain_draw_renderer,
+            [tac_x, tac_y, tac_w, tac_h],
+            &renderer.batch_renderer,
+            pool.get("fogged_objects"),
+            data.fogged_objects,
+            match_state.match_presentation.atlases(),
+            pose_cache,
+        );
+    }
+
     let bracket_tex = match_state
         .match_presentation
         .atlases()
@@ -679,8 +767,8 @@ pub(super) fn dispatch_draw_passes<S>(
             .note_external_passes(encoder, 1);
     }
 
-    // Overlay shadows use native destination halving and read/write Z after
-    // all overlay bodies.
+    // Shadows halve the destination after overlay bodies. Only native
+    // overlays also store the shadow depth.
     if !data.bridge_shadows.is_empty() {
         draw_bridge_shadows(
             encoder,
@@ -691,11 +779,12 @@ pub(super) fn dispatch_draw_passes<S>(
             &renderer.batch_renderer,
             pool.get("overlay_bridge_body_shadow"),
             data.bridge_shadows,
+            data.projected_bridge_shadow_count,
             match_state
                 .match_presentation
                 .atlases()
                 .bridge_atlas()
-                .map(|atlas| &atlas.texture),
+                .map(|atlas| atlas.texture.for_shadow()),
         );
     }
 
@@ -1013,6 +1102,21 @@ pub(super) fn dispatch_draw_passes<S>(
         );
     }
 
+    if let Some((buffer, count)) = pool.get("ice_charge_clocks")
+        && count > 0
+        && let Some(strip) = match_state
+            .match_presentation
+            .atlases()
+            .selection_overlay()
+            .and_then(|overlay| overlay.bomb_clock())
+    {
+        renderer.batch_renderer.draw_with_buffer_passthrough(
+            &mut pass,
+            strip.texture(),
+            buffer,
+            count,
+        );
+    }
     // BeaconManager Draw 430AC0 (6D46B6) precedes BandBox. Its flags 600
     // bypass A and Z; each House row has its own Convert strip.
     if let Some(art) = match_state.match_presentation.atlases().beacon_art() {
@@ -1036,10 +1140,21 @@ pub(super) fn dispatch_draw_passes<S>(
         .atlases()
         .selection_overlay()
         .map(|overlay| overlay.white_texture());
+    let teammate_arrow = match_state
+        .match_presentation
+        .atlases()
+        .software_cursor()
+        .and_then(crate::app::presentation::teammate_cursor_marks::arrow)
+        .map(|(frame, _)| &frame.texture);
     for (texture, key) in [
         (beacon_label_solid, "beacon_label_fill"),
         (beacon_label_solid, "beacon_label_outline"),
         (Some(renderer.bit_font.atlas()), "beacon_label_text"),
+        // VERA's teammate cursors (`teammate_cursor_marks`).
+        (teammate_arrow, "teammate_cursor_arrows"),
+        (beacon_label_solid, "teammate_cursor_fill"),
+        (beacon_label_solid, "teammate_cursor_border"),
+        (Some(renderer.bit_font.atlas()), "teammate_cursor_names"),
     ] {
         draw_pooled_passthrough(
             &mut pass,
@@ -1172,8 +1287,12 @@ pub(super) fn dispatch_draw_passes<S>(
         );
     }
 
-    // Finish the world passes before drawing deferred health strips, the
-    // map border, and the screen controls over the battlefield.
+    renderer.radar_coverage.draw_air_beams(&mut pass);
+    // Contacts lie above terrain effects, but the deferred health strips,
+    // map border and screen controls remain on top of them.
+    if renderer.radar_coverage.has_contacts() {
+        renderer.radar_coverage.draw_contacts(&mut pass);
+    }
     drop(pass);
     let frame_depth = renderer.depth_target.view();
     let health_cameras = data
@@ -1841,7 +1960,7 @@ pub(super) fn dispatch_draw_passes<S>(
         .retail_screenshot_frame_cache
         .stage_in_place_composition(
             renderer.game_frame_texture(),
-            renderer.gpu.config().format,
+            renderer.gpu.surface_format(),
             target_width,
             target_height,
             renderer.gpu.config().width,
@@ -1899,6 +2018,9 @@ fn fogged_sources(
         .building_zshape()
         .map_or(batch.default_zshape_bind_group(), |z| &z.bind_group);
     let pages = runs.iter().filter_map(|run| match run.target {
+        ObjectTexture::UnitAtlasPage(page) => {
+            presentation.atlases().unit_atlas()?.pages().get(page)
+        }
         ObjectTexture::ShpPage(page) | ObjectTexture::SpriteAtlasEdit(page, _) => {
             presentation.atlases().sprite_atlas()?.pages().get(page)
         }
@@ -1910,19 +2032,62 @@ fn fogged_sources(
         .collect()
 }
 
+/// Draw the remembered buildings on the ground.
+fn draw_fogged_objects(
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    terrain: &mut crate::render::terrain_draw::TerrainDrawRenderer,
+    tactical: [u32; 4],
+    batch: &BatchRenderer,
+    buffer: Option<(&wgpu::Buffer, u32)>,
+    fogged: &super::draw_plan_lowering::ObjectLayerPass,
+    atlases: &crate::app::presentation::state_owners::MatchAtlases,
+    pose_cache: &crate::render::unit_pose_cache::VxlPoseFrameCache,
+) {
+    let zshape = atlases
+        .building_zshape()
+        .map_or(batch.default_zshape_bind_group(), |z| &z.bind_group);
+    merge_passes::draw_native_object_pass(
+        encoder,
+        super::merge_passes::ObjectDrawPhase::Display,
+        view,
+        depth,
+        terrain,
+        tactical,
+        batch,
+        buffer,
+        fogged,
+        atlases.overlay_atlas(),
+        atlases.unit_atlas(),
+        Some(pose_cache),
+        atlases.sprite_atlas(),
+        atlases.palette_set(),
+        zshape,
+        None,
+        None,
+    );
+}
+
 fn draw_tiles_and_smudges<'a>(
     pass: &mut wgpu::RenderPass<'a>,
     batch: &'a BatchRenderer,
     pool: &'a InstanceBufferPool,
     presentation: &'a crate::app::presentation::state::MatchPresentationState,
     cuts: &[u32],
+    pages: &[u8],
 ) {
     let tiles = presentation.atlases().tile_atlas().zip(pool.get("terrain"));
     let smudges = presentation.atlases().overlay_atlas().zip(pool.get("smudge"));
     let draw_tiles = |pass: &mut wgpu::RenderPass<'a>, range: std::ops::Range<u32>| {
         if let Some((atlas, (buffer, count))) = tiles {
             let range = range.start.min(count)..range.end.min(count);
-            batch.draw_zdepth_range(pass, &atlas.zdepth_bind_group, buffer, range);
+            match atlas.ground().and_then(|ground| ground.draw()) {
+                Some(ground) => {
+                    batch.draw_ground_range(pass, ground, &atlas.zdepth_bind_group, buffer, range);
+                }
+                None => batch.draw_zdepth_range(pass, &atlas.zdepth_bind_group, buffer, range),
+            }
         }
     };
     let mut drawn = 0;
@@ -1931,13 +2096,18 @@ fn draw_tiles_and_smudges<'a>(
         let count = count.min(cuts.len() as u32);
         while smudge < count {
             let cut = cuts[smudge as usize];
+            let page = pages.get(smudge as usize).copied().unwrap_or(0);
             let run = cuts[smudge as usize..count as usize]
                 .iter()
-                .take_while(|&&next| next == cut)
+                .enumerate()
+                .take_while(|&(offset, &next)| {
+                    next == cut && pages.get(smudge as usize + offset).copied().unwrap_or(0) == page
+                })
                 .count() as u32;
             draw_tiles(pass, drawn..cut.max(drawn));
             drawn = cut.max(drawn);
-            batch.draw_passthrough_range(pass, &atlas.texture, buffer, smudge, run);
+            let tex = atlas.page(page).unwrap_or(&atlas.texture);
+            batch.draw_passthrough_range(pass, tex, buffer, smudge, run);
             smudge += run;
         }
     }
@@ -2163,9 +2333,20 @@ pub(crate) fn draw_pooled_cell_bodies<'a>(
                         .unwrap_or_else(|| batch.default_zshape_bind_group()),
                 )
             }),
+            CellBodyAtlas::Overlay4x => overlay_atlas.and_then(|atlas| {
+                Some((
+                    atlas.page(1)?,
+                    atlas
+                        .zshape_bind_group()
+                        .unwrap_or_else(|| batch.default_zshape_bind_group()),
+                ))
+            }),
             CellBodyAtlas::Bridge => {
-                bridge_atlas.map(|atlas| (&atlas.texture, batch.default_zshape_bind_group()))
+                bridge_atlas.map(|atlas| (atlas.texture.for_draw(), batch.default_zshape_bind_group()))
             }
+            CellBodyAtlas::Bridge4x => bridge_atlas.and_then(|atlas| {
+                Some((atlas.page(1)?, batch.default_zshape_bind_group()))
+            }),
         };
         let Some((texture, zshape)) = texture else {
             continue;
@@ -2199,13 +2380,15 @@ pub(crate) fn draw_bridge_shadows(
     batch: &BatchRenderer,
     buffer: Option<(&wgpu::Buffer, u32)>,
     instances: &[SpriteInstance],
+    projected_count: u32,
     texture: Option<&BatchTexture>,
 ) -> crate::render::terrain_draw::TerrainBatchStats {
     let (Some((buffer, count)), Some(texture)) = (buffer, texture) else {
         return Default::default();
     };
     assert_eq!(count as usize, instances.len());
-    terrain.draw_span(
+    let native_count = count - projected_count;
+    let mut stats = terrain.draw_span(
         encoder,
         color,
         depth,
@@ -2213,7 +2396,7 @@ pub(crate) fn draw_bridge_shadows(
         |_| Some(texture),
         buffer,
         instances,
-        (0..count).map(
+        (0..native_count).map(
             |index| crate::render::terrain_draw::DestinationEditCommand {
                 index,
                 piece: crate::render::terrain_draw::TerrainPiece::Shadow,
@@ -2222,7 +2405,21 @@ pub(crate) fn draw_bridge_shadows(
             },
         ),
         tactical,
-    )
+    );
+    if projected_count != 0 {
+        stats.accumulate(terrain.draw_projected_bridge_shadows(
+            encoder,
+            color,
+            depth,
+            batch,
+            texture,
+            buffer,
+            instances,
+            native_count..count,
+            tactical,
+        ));
+    }
+    stats
 }
 
 #[cfg(all(test, tests_app_presentation_render))]
@@ -2260,11 +2457,13 @@ mod tests {
     #[test]
     fn ground_marks_follow_the_kept_ground_and_precede_buildings_and_objects() {
         let kept = source_offset(".keep(renderer.gpu.device(), encoder)");
+        let coverage = source_offset("renderer.radar_coverage.draw_sheet(");
         let marks = source_offset("\"ground_marks\"");
         let rings = source_offset("\"ground_strokes\"");
         let building_bases = source_offset("ObjectDrawPhase::BuildingBase");
         let objects = source_offset("for layer in 0..=3 {");
-        assert!(kept < marks, "the kept ground must not store the marks");
+        assert!(kept < coverage, "coverage stays out of the terrain cache");
+        assert!(coverage < marks, "formation marks stay above radar coverage");
         assert!(
             marks < rings,
             "the ferry's circles follow the formation dots"
@@ -2333,7 +2532,10 @@ mod tests {
         assert!(placement < sparkle);
         // 6D492B, then timer lines6D4941..6D4B25 and tactical text6D4E20.
         // The result owner supplies either GRFXTXT or its CSF fallback.
-        assert!(sparkle < health && health < border);
+        let beams = source_offset("renderer.radar_coverage.draw_air_beams(");
+        let contacts = source_offset("renderer.radar_coverage.draw_contacts(");
+        assert!(sparkle < beams && beams < contacts);
+        assert!(contacts < health && health < border);
         assert!(border < timer_fill);
         assert!(timer_fill < timer_text);
         assert!(timer_text < outcome_start);
@@ -2353,8 +2555,8 @@ mod tests {
         let timer_tail = &PRODUCTION[sparkle..outcome_start];
         assert_eq!(
             timer_tail.matches(".draw").count() + timer_tail.matches("draw_pooled").count(),
-            6,
-            "PixelFX, the map border, the two timer submissions and VERA's module battlefield layer \
+            8,
+            "PixelFX, air beams, radar contacts, the map border, the two timer submissions and VERA's module battlefield layer \
              (its fills and named pictures, then its text after its picture files) \
              precede the native result draw"
         );
@@ -2393,7 +2595,8 @@ mod tests {
         assert!(cameo_overlay < sidebar_text);
         assert!(sidebar_text < radar_anim);
         assert!(radar_anim < minimap);
-        assert!(minimap < viewport);
+        let contacts = source_offset("renderer.radar_coverage.draw_minimap(");
+        assert!(minimap < contacts && contacts < viewport);
         assert!(viewport < boundary);
         assert!(boundary < message);
 

@@ -1,9 +1,10 @@
 //! Common casing, recessed production portraits and switches. The same local
 //! rectangles drive input, both at the end of the strip and in a free window.
 use super::super::health_templates::HealthBand;
+use super::super::radar_coverage::{controls::Readout, steering::MAX_TILT};
 use super::super::sidebar_build::place_canvas_crop_in_slot;
-use super::selection::{Group, Portrait, Selection};
-use super::{Command, Face, Hit, Rect, Tint};
+use super::selection::{FuelBuilding, Group, Portrait, Selection};
+use super::{Command, Face, Hit, KEYS, Key, Mode, Order, Rect, Tint};
 use crate::app::input::state::MatchInputState;
 use crate::render::batch::SpriteInstance;
 use crate::sim::world::{FlightLoad, FuelFlow};
@@ -79,6 +80,7 @@ impl Face<'_> {
         let primary = matches!(
             hit,
             Hit::Order(Command::Deploy | Command::Pack | Command::Fire | Command::Unload)
+                | Hit::Radar(Key::Order(Order::Scan))
         );
         let tones = if !enabled {
             DISABLED
@@ -135,7 +137,7 @@ impl Face<'_> {
             self.label(box_at(x + 2., y + nudge, w - 4., h), label, ink);
         } else {
             let cx = (x + w * 0.5).floor();
-            let up = hit == Hit::Toggle && !self.layout.expanded;
+            let up = hit == Hit::Radar(Key::Raise) || (hit == Hit::Toggle && !self.layout.expanded);
             let close = hit == Hit::Close;
             for j in 0..if close { 9 } else { 6 } {
                 let row = j as f32;
@@ -276,14 +278,18 @@ impl Face<'_> {
             Some(Hit::More(_)) => "More orders",
             _ => status,
         };
-        // The title stays put when a short status gives way to a hover hint.
+        // Anchor the title on the left and the hint on the right. Either
+        // can use the other's spare space before a long name has to be cut.
         let end = l.toggle_rect().x - 7.;
-        let title_width = ((end - x - 16.) * 0.60).round();
-        let status_width = (end - x - title_width - 16.).min(self.font.text_width(message) as f32);
+        let title = name.to_uppercase();
+        let available = end - x - 18.;
+        let title_width = self.font.text_width(&title) as f32;
+        let status_width = (self.font.text_width(message) as f32)
+            .min((available - title_width).max((available * 0.4).round()));
         let lamp = end - status_width - 10.;
         self.text(
-            box_at(x, y, title_width, 18.),
-            &name.to_uppercase(),
+            box_at(x, y, available - status_width, 18.),
+            &title,
             YELLOW,
             0.,
         );
@@ -428,7 +434,10 @@ impl Face<'_> {
             YELLOW
         } else if g.signal == FuelFlow::Offline || (group.flight.is_some() && g.level <= 200) {
             ORANGE
-        } else if !matches!(g.signal, FuelFlow::Idle | FuelFlow::Parked) {
+        } else if !matches!(
+            g.signal,
+            FuelFlow::Idle | FuelFlow::Parked | FuelFlow::Linked
+        ) {
             GREEN
         } else if g.level <= 200 {
             ORANGE
@@ -497,6 +506,11 @@ impl Face<'_> {
         self.bezel(box_at(l.inset(), y, w, h), group, None);
         let below = if l.expanded { l.footer() } else { y + h + 9. };
         let hp = format!("{} / {}", group.health, group.strength);
+        let hp = if self.font.text_width(&hp) as f32 > w {
+            format!("{}/{}", group.health, group.strength)
+        } else {
+            hp
+        };
         self.label(
             box_at(l.inset(), below, w, if l.expanded { 21. } else { 15. }),
             &hp,
@@ -558,8 +572,8 @@ impl Face<'_> {
         }
     }
 
-    /// Fit the labels together so narrower windows never squeeze just one
-    /// command. Drawing and pointer routing share each key's rectangle.
+    /// Keep columns, shortcuts and click targets aligned. On a narrow
+    /// drawer only the label that needs the shorter wording changes.
     fn order_row(
         &mut self,
         row: &[Command],
@@ -568,36 +582,40 @@ impl Face<'_> {
         y: f32,
         active: impl Fn(Command) -> bool,
     ) {
-        let layout = self.layout;
-        let key = |i| layout.key_row(left, right, y, i, row.len());
-        let font = self.font;
-        let fit = font
-            .first_fit(|font| {
-                row.iter()
-                    .enumerate()
-                    .all(|(i, command)| font.text_width(command.label()) as f32 + 6. <= key(i).w)
-            })
-            .unwrap_or_else(|tightest| tightest);
-        font.fitted(fit, |_| {
-            for (i, &command) in row.iter().enumerate() {
-                self.soft_key(
-                    key(i),
-                    Hit::Order(command),
-                    self.hover,
-                    command.label(),
-                    active(command),
-                    true,
-                );
-            }
-        });
+        for (i, &command) in row.iter().enumerate() {
+            let key = self.layout.key_row(left, right, y, i, row.len());
+            let label = if self.font.text_width(command.label()) as f32 + 6. <= key.w {
+                command.label()
+            } else {
+                command.short_label()
+            };
+            self.soft_key(
+                key,
+                Hit::Order(command),
+                self.hover,
+                label,
+                active(command),
+                true,
+            );
+        }
     }
 
-    fn refinery(&mut self, group: &Group, dragging: bool) {
+    fn fuel_building(&mut self, group: &Group, kind: FuelBuilding, dragging: bool) {
+        let reserve = kind == FuelBuilding::Reserve;
         let l = self.layout;
         let x = l.keys_left();
         let width = l.width() - l.inset() - x;
         let signal = group.gauge.map_or(FuelFlow::Idle, |d| d.signal);
         let (label, tone, detail) = match signal {
+            FuelFlow::Offline if reserve => ("No link", ORANGE, "Needs powered refinery nearby"),
+            FuelFlow::Supplying if reserve => ("Supplying", GREEN, "Feeding refinery pumps"),
+            FuelFlow::Filling if reserve => ("Storing", GREEN, "Taking refinery overflow"),
+            FuelFlow::Linked if reserve && group.gauge.is_some_and(|d| d.level == 1000) => {
+                ("Full", YELLOW, "Ready for deliveries")
+            }
+            FuelFlow::Linked if reserve => ("Linked", ICE, "Stores excess production"),
+            _ if reserve => ("Starting", ICE, "Checking refinery link"),
+            FuelFlow::Supplying => ("Storing", GREEN, "Filling nearby fuel storage"),
             FuelFlow::Filling => ("Refining", GREEN, "Oil Derricks boost production"),
             FuelFlow::Loading => ("Loading", GREEN, "Fuel Truck at the pumps"),
             FuelFlow::Docked => ("Docked", GREEN, "Truck full and ready to leave"),
@@ -614,7 +632,15 @@ impl Face<'_> {
         self.fill(x, l.content_y() + 23., width, 1., RULE);
         self.text(
             box_at(x, l.order_y(), width, 20.),
-            "Dock alongside for priority",
+            if reserve {
+                if signal == FuelFlow::Offline {
+                    "Link range is 8 cells"
+                } else {
+                    "Trucks load at the refinery"
+                }
+            } else {
+                "Dock alongside for priority"
+            },
             ICE,
             0.,
         );
@@ -805,7 +831,11 @@ impl Face<'_> {
         }
         let pages = count.div_ceil(slots);
         *page = (*page).min(pages - 1);
-        let y = if l.expanded { l.content_y() } else { 23. };
+        let y = if l.expanded {
+            l.content_y()
+        } else {
+            l.grip_y() + 22.
+        };
         let available = l.footer() - y - 7.;
         if paged {
             for (x, go, label) in [
@@ -868,10 +898,94 @@ impl Face<'_> {
         }
     }
 
+    fn radar(&mut self, display: &Readout<'_>) {
+        let t = display.tracker;
+        let group = &display.group;
+        let l = self.layout;
+        let left = l.keys_left();
+        let right = l.width() - l.inset();
+        let span = right - left;
+        let pin = l.pin_rect();
+        self.soft_key(
+            pin,
+            Hit::Radar(Key::Pin),
+            self.hover,
+            if display.pinned { "Pinned" } else { "Pin map" },
+            display.pinned,
+            true,
+        );
+        let degrees = ((u32::from(t.bearing) + 8192) * 360 + 32768) / 65536 % 360;
+        let x = pin.x + pin.w + 1.;
+        self.label(
+            box_at(x, l.footer(), right - x, 21.),
+            &format!("{degrees:03}°"),
+            ACCENT,
+        );
+        if let Some((range, count)) = display.returns {
+            let y = (l.content_y() + l.order_y()) * 0.5;
+            self.fill(left, y - 2., span, 1., RULE);
+            let distance = if range.fract() == 0. {
+                format!("{range}")
+            } else {
+                format!("{range:.1}")
+            };
+            self.label(
+                box_at(left, y, span * 0.5, 21.),
+                &format!("Range {distance} cells"),
+                ICE,
+            );
+            self.label(
+                box_at(left + span * 0.5, y, span * 0.5, 21.),
+                &format!("Returns {count}"),
+                ORANGE,
+            );
+        }
+        if span >= 222. {
+            self.label(box_at(left, l.order_y(), 26., 21.), "Arc", ICE);
+            self.label(box_at(right - 134., l.order_y(), 32., 21.), "Tilt", ICE);
+        }
+        let width = match t.width {
+            Some(n) => format!("{n}°"),
+            None if group.count == 1 => format!("Auto {}°", t.degrees),
+            None => "Auto arc".to_owned(),
+        };
+        let tilt = format!("{}°", t.elevation);
+        let labels = [
+            "Auto",
+            "Spin",
+            "Air Track",
+            "Hold",
+            "Scan once",
+            &width,
+            "",
+            &tilt,
+            "",
+        ];
+        for (i, action) in KEYS.into_iter().enumerate() {
+            let active = action == Hit::Radar(Key::Order(Order::Mode(t.mode)))
+                || (action == Hit::Radar(Key::Level) && t.tilt.is_some());
+            let enabled = match action {
+                Hit::Radar(Key::Order(Order::Scan)) => group.ready > 0,
+                Hit::Radar(Key::Raise) => t.tilt != Some(MAX_TILT),
+                Hit::Radar(Key::Lower) => t.tilt != Some(0),
+                _ => true,
+            };
+            self.soft_key(
+                l.action_rect(i),
+                action,
+                self.hover,
+                labels[i],
+                active,
+                enabled,
+            );
+        }
+    }
+
     pub(super) fn paint(
         &mut self,
         selection: &Selection,
         input: &MatchInputState,
+        readout: Option<Readout<'_>>,
         dragging: bool,
         page: &mut usize,
         order_page: &mut usize,
@@ -905,8 +1019,43 @@ impl Face<'_> {
         }
         let g = &groups[0];
         self.identity(g);
-        if g.refinery {
-            self.refinery(g, dragging);
+        if let Some(readout) = readout {
+            let group = &readout.group;
+            let status = match self.hover {
+                Some(Hit::Radar(Key::Order(Order::Mode(Mode::Auto)))) => "Auto track",
+                Some(Hit::Radar(Key::Order(Order::Mode(Mode::AirTrack)))) => "Track aircraft",
+                Some(Hit::Radar(Key::Order(Order::Mode(Mode::Hold)))) => "Drag to aim",
+                Some(Hit::Radar(Key::Order(Order::Mode(Mode::Spin)))) => "Keep turning",
+                Some(Hit::Radar(Key::Order(Order::Scan))) if group.ready > 0 => "One full turn",
+                Some(Hit::Radar(Key::Width)) => "Change arc",
+                Some(Hit::Radar(Key::Pin)) if readout.pinned => "Unpin map",
+                Some(Hit::Radar(Key::Pin)) => "Pin coverage",
+                Some(Hit::Radar(Key::Level)) => "Auto tilt",
+                Some(Hit::Radar(Key::Raise)) => "Tilt up",
+                Some(Hit::Radar(Key::Lower)) => "Tilt down",
+                _ if group.air && group.count == 1 => match readout.tracker.air_track_count() {
+                    3 => "Air track 3/3",
+                    2 => "Air track 2/3",
+                    _ => "Air track 1/3",
+                },
+                _ if group.air => "Air track",
+                _ => group.status(readout.tracker),
+            };
+            self.heading(
+                &g.portrait.name,
+                status,
+                if group.online < group.count {
+                    ORANGE
+                } else {
+                    GREEN
+                },
+                dragging,
+            );
+            self.radar(&readout);
+            return;
+        }
+        if let Some(kind) = g.fuel_building {
+            self.fuel_building(g, kind, dragging);
             return;
         }
         let status = if input.ferry().armed() {

@@ -76,7 +76,7 @@ impl Simulation {
         };
         // Ares BuildingClass_Disappear_PrismForward (10016470, hook
         // 0x44EBF0) takes a building out of its Prism network first.
-        if context.rules.ares() && category == EntityCategory::Structure {
+        if context.rules.ares() && category.is_structure() {
             self.substrate
                 .ares_prism_remove_from_network(stable_id, true);
         }
@@ -308,26 +308,26 @@ impl Simulation {
         let mut death_effects = crate::sim::combat::DeathEffects::default();
         let mut under_attack_events = Vec::new();
         // `0x00442532`/`0x00442543`: both ends are GetCoords (vt+0x48).
-        let Some((centre, helipad)) =
-            self.substrate
-                .entities
-                .get_with_status(building_id)
-                .and_then(|(b, b_status)| {
-                    let object = self.object_type(b.type_ref(), rules)?;
-                    let centre = crate::sim::movement::ground_pose::object_get_coords(
-                        b,
-                        b_status.on_bridge(),
-                        self.map.resolved_terrain.as_ref(),
-                    );
-                    Some((
-                        [
-                            i64::from(centre.x),
-                            i64::from(centre.y),
-                            i64::from(centre.z),
-                        ],
-                        object.helipad,
-                    ))
-                })
+        let Some((centre, helipad)) = self
+            .substrate
+            .entities
+            .get_with_status(building_id)
+            .and_then(|(b, b_status)| {
+                let object = self.object_type(b.type_ref(), rules)?;
+                let centre = crate::sim::movement::ground_pose::object_get_coords(
+                    b,
+                    b_status.on_bridge(),
+                    self.map.resolved_terrain.as_ref(),
+                );
+                Some((
+                    [
+                        i64::from(centre.x),
+                        i64::from(centre.y),
+                        i64::from(centre.z),
+                    ],
+                    object.helipad,
+                ))
+            })
         else {
             return (death_effects, under_attack_events);
         };
@@ -401,7 +401,7 @@ impl Simulation {
                         .entities
                         .get(contact)
                         .is_some_and(|aircraft| {
-                            aircraft.category() == EntityCategory::Aircraft
+                            aircraft.category().is_aircraft()
                                 && self.object_type(aircraft.type_ref(), rules).is_some_and(
                                     |object| {
                                         object.extended_aircraft_fast_scramble(
@@ -499,7 +499,7 @@ impl Simulation {
         if let Some(entity) = self.substrate.entities.get_mut(stable_id) {
             entity.clear_live_path_head();
         }
-        if category == EntityCategory::Infantry {
+        if category.is_infantry() {
             let answer = infantry_stop_driver(
                 self.playfield_bounds(),
                 self.playfield_size_height(),
@@ -587,7 +587,7 @@ impl Simulation {
             return;
         };
         let category = entity.category();
-        let walking_infantry = category == EntityCategory::Infantry
+        let walking_infantry = category.is_infantry()
             && entity.locomotor.as_ref().is_some_and(|locomotor| {
                 locomotor.active_kind() == crate::rules::locomotor_type::LocomotorKind::Walk
             });
@@ -599,11 +599,9 @@ impl Simulation {
                 &mut FrameEffects::default(),
             );
         } else {
-            let (target_changed, mission) = self
-                .substrate
-                .entities
-                .slot_of(stable_id)
-                .map_or((false, crate::sim::mission::MissionCom::default()), |slot| {
+            let (target_changed, mission) = self.substrate.entities.slot_of(stable_id).map_or(
+                (false, crate::sim::mission::MissionCom::default()),
+                |slot| {
                     (
                         self.substrate
                             .entities
@@ -612,8 +610,12 @@ impl Simulation {
                             .is_some(),
                         self.substrate.entities.mission_at(slot),
                     )
-                });
-            if let Some((entity, attack_target, passive_scan)) = self
+                },
+            );
+            if target_changed {
+                self.release_lift_for_target(stable_id, None, context.rules, context.effects());
+            }
+            let assigned = if let Some((entity, attack_target, passive_scan)) = self
                 .substrate
                 .entities
                 .get_mut_with_target_and_passive_scan(stable_id)
@@ -626,6 +628,25 @@ impl Simulation {
                     None,
                     context.rules.ares_form(),
                     context.rules.keeps_interrupted_burst(),
+                )
+            } else {
+                false
+            };
+            if assigned {
+                crate::sim::combat::gattling::apply_rate_down_target_reset(
+                    &mut self.substrate.entities,
+                    &self.interner,
+                    &self.session,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.sound_events,
+                    &self.houses,
+                    self.map.resolved_terrain.as_ref(),
+                    &self.super_weapons,
+                    &self.terrain_objects,
+                    stable_id,
+                    context.rules,
+                    context.effects(),
                 );
             }
             if target_changed {
@@ -682,23 +703,26 @@ impl Simulation {
     }
 }
 
-pub(super) fn run_represented_uninit_pre_hook(
-    substrate: &mut ObjectSubstrate,
-    lifecycle_test_events: &mut LifecycleTestEvents,
-    stable_id: u64,
-) {
-    #[cfg(not(any(test, feature = "test-support")))]
-    let _ = lifecycle_test_events;
-    // Object UnInit5F6616 expires damage-fire owners before Building's
-    // destructor43BDE0 destroys the remaining slot Anims. Do not run the
-    // recovery path here: it converts coordinates and stops sounds early.
-    // Ordinary21slots have no Anim owner+CC and survive this broadcast;
-    // Building43BDC5 clears them only at deferred scalar destruction.
-    Simulation::close_kill_record(&mut *substrate, stable_id);
-    crate::sim::docking::bunker_link::break_links_on_despawn(&mut *substrate, stable_id);
-    #[cfg(any(test, feature = "test-support"))]
-    trace_lifecycle_for_test(
-        lifecycle_test_events,
-        LifecycleTestEvent::UninitClassPre { stable_id },
-    );
+impl ObjectSubstrate {
+    /// `ObjectClass::UnInit` represented pre-hook (`5F6616`): expire
+    /// damage-fire owners before Building's destructor43BDE0 destroys the
+    /// remaining slot Anims, without the recovery path that converts
+    /// coordinates and stops sounds early. Ordinary21slots have no Anim
+    /// owner+CC and survive this broadcast; Building43BDC5 clears them only at
+    /// deferred scalar destruction.
+    pub(crate) fn run_represented_uninit_pre_hook(
+        &mut self,
+        lifecycle_test_events: &mut LifecycleTestEvents,
+        stable_id: u64,
+    ) {
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = lifecycle_test_events;
+        Simulation::close_kill_record(self, stable_id);
+        crate::sim::docking::bunker_link::break_links_on_despawn(self, stable_id);
+        #[cfg(any(test, feature = "test-support"))]
+        trace_lifecycle_for_test(
+            lifecycle_test_events,
+            LifecycleTestEvent::UninitClassPre { stable_id },
+        );
+    }
 }

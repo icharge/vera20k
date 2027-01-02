@@ -10,6 +10,7 @@
 //! Steam gamemd controls: trigger_action_values --all-to-hunt;
 //! Unlimbo/Team/UnInit remain declared dependencies in that corpus.
 
+#[cfg(test)]
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::NativeCellQuery;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -199,7 +200,7 @@ fn sellbuilding_direct_scatter_handoff(
     let Some((pax, core)) = sim.substrate.entities.get_with_core(passenger_id) else {
         return;
     };
-    if pax.category() != EntityCategory::Infantry
+    if !pax.category().is_infantry()
         || !core.is_alive()
         || core.status().is_dying()
         || pax.passenger_role().is_inside_transport()
@@ -1690,7 +1691,9 @@ pub(crate) mod tests {
                         "the ejected GI survives carrier UnInit"
                     );
                     let nav_com = survivor.navigation.nav_com().map(|target| match target {
-                        NavTargetRef::Cell { rx, ry } => [rx, ry],
+                        NavTargetRef::Cell { rx, ry } | NavTargetRef::Deck { rx, ry, .. } => {
+                            [rx, ry]
+                        }
                         NavTargetRef::Object { .. } => panic!("ejected GI scatters to a cell"),
                     });
                     json!({

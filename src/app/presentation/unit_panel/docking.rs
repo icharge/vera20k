@@ -2,8 +2,8 @@
 //! button hit boxes never move. Only unused space can become a dock.
 use super::{Hit, Layout, Rect, SidebarFrame};
 
-pub(super) const WIDTH: f32 = 334.;
-pub(super) const HEIGHT: f32 = 110.;
+pub(super) const MIN_DOCK_WIDTH: f32 = 334.;
+const HEIGHT: f32 = 116.;
 const MIN_WIDTH: f32 = 292.;
 const MAX_WIDTH: f32 = 548.;
 const WINDOW_MIN: [f32; 2] = [344., 148.];
@@ -33,9 +33,9 @@ impl Default for Position {
         Self {
             mode: Mode::Docked,
             slide: 1.,
-            width: WIDTH,
+            width: 384.,
             offset: [0.5, 0.5],
-            size: [352., 156.],
+            size: [404., 164.],
         }
     }
 }
@@ -83,9 +83,9 @@ fn rail(frame: SidebarFrame, commands_end: Option<f32>) -> Option<Rect> {
     }
     let right = ((left + width) as f32).min(play.x + play.w);
     let free = right - commands_end?.max(left as f32) - (CAP * frame.scale()).round() - 2.;
-    // Keep one native pixel per pixel of the default instrument. Squeezing
-    // it into a shorter rail truncates the two adjacent movement orders.
-    (free >= WIDTH).then_some(Rect {
+    // Prefer a wider drawer, but keep the compact dock available on a
+    // shorter strip without shrinking the type or covering an order.
+    (free >= MIN_DOCK_WIDTH).then_some(Rect {
         x: right - free,
         y: top as f32,
         w: free,
@@ -103,7 +103,11 @@ impl Position {
             (WINDOW_MIN[0], WINDOW_MIN[1], play.w, play.h)
         } else {
             (
-                if strip.is_some() { WIDTH } else { MIN_WIDTH },
+                if strip.is_some() {
+                    MIN_DOCK_WIDTH
+                } else {
+                    MIN_WIDTH
+                },
                 HEIGHT,
                 strip.map_or(play.w - GAP * 2., |r| r.w),
                 play.h - GAP * 2.,
@@ -352,7 +356,7 @@ impl Layout {
     }
 
     pub(super) fn grip_y(self) -> f32 {
-        if self.expanded { 6. } else { 2. }
+        if self.expanded { 6. } else { 4. }
     }
     pub(super) fn inset(self) -> f32 {
         if self.expanded { 12. } else { 8. }
@@ -361,13 +365,21 @@ impl Layout {
         self.inset() + if self.expanded { 93. } else { 79. }
     }
     pub(super) fn content_y(self) -> f32 {
-        if self.expanded { 36. } else { 26. }
+        if self.expanded { 36. } else { 30. }
     }
     pub(super) fn order_y(self) -> f32 {
         self.footer() - if self.expanded { 26. } else { 27. }
     }
     pub(super) fn footer(self) -> f32 {
-        self.height() - if self.expanded { 35. } else { 28. }
+        self.height() - if self.expanded { 35. } else { 29. }
+    }
+    pub(super) fn pin_rect(self) -> Rect {
+        self.radar_footer_key(1)
+    }
+    fn radar_footer_key(self, index: usize) -> Rect {
+        // Keep space at the right for the three-digit bearing.
+        let end = self.width() - self.inset() - 44.;
+        self.key_row(self.keys_left(), end, self.footer(), index, 2)
     }
     pub(super) fn toggle_rect(self) -> Rect {
         Rect {
@@ -396,6 +408,35 @@ impl Layout {
             w: edge(i + 1) - edge(i) - 2.,
             h: 21.,
         }
+    }
+
+    pub(super) fn action_rect(self, i: usize) -> Rect {
+        let left = self.keys_left();
+        let right = self.width() - self.inset();
+        let span = right - left;
+        let t = self.order_y();
+        let (x, y, w) = match i {
+            0..=3 => {
+                let marks = [0., 0.232, 0.454, 0.778, 1.];
+                let a = ((span + 2.) * marks[i]).round();
+                let b = ((span + 2.) * marks[i + 1]).round();
+                (left + a, self.content_y(), b - a - 2.)
+            }
+            4 => return self.radar_footer_key(0),
+            5 => {
+                let pad = if span >= 222. { 27. } else { 0. };
+                (
+                    left + pad,
+                    t,
+                    span - (if pad > 0. { 136. } else { 106. }) - pad,
+                )
+            }
+            6 => (right - 23., t, 23.),
+            7 => (right - 74., t, 49.),
+            8 => (right - 99., t, 23.),
+            _ => unreachable!(),
+        };
+        Rect { x, y, w, h: 21. }
     }
 
     pub(super) fn resize_hit(self, x: f32, y: f32) -> Option<Hit> {

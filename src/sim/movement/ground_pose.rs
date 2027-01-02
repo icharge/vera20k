@@ -18,7 +18,7 @@ use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::navcom::navigation_target_coordinate;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
-use crate::sim::pathfinding::zone_map::ZoneGrid;
+use crate::sim::pathfinding::zone::ZoneGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
@@ -235,6 +235,26 @@ pub(crate) fn navigation_should_be_on_bridge(
     let head_ground = ground_height_in_cell(cells, head_cell, navigation)?;
     let current_cell = cells.lookup_world(current.x, current.y);
     let current_ground = ground_height_in_cell(cells, current_cell, current)?;
+    if let Some(spans) = cells.terrain().bridge_spans() {
+        let point = |cell| {
+            let (x, y) = cells.coord(cell);
+            (x as u16, y as u16)
+        };
+        let ground = |cell| i16::from(cells.ground_fields(cell).0 as i8);
+        let z = if on_bridge {
+            (current.z / GROUND_LEVEL_HEIGHT_LEPTONS) as i16
+        } else {
+            ground(current_cell)
+        };
+        if let Some(step) = spans.step(
+            point(current_cell),
+            point(head_cell),
+            z,
+            [ground(current_cell), ground(head_cell)],
+        ) {
+            return Ok(matches!(step, crate::map::bridge_spans::Step::Deck(_)));
+        }
+    }
     if !on_bridge && current_ground.wrapping_sub(head_ground) > 3 * GROUND_LEVEL_HEIGHT_LEPTONS {
         return Ok(cells.flags(cells.lookup_world(navigation.x, navigation.y)) & 0x100 != 0);
     }
@@ -327,6 +347,7 @@ pub(crate) fn foot_set_location(
     rules: &crate::rules::ruleset::RuleSet,
     interner: &crate::sim::intern::StringInterner,
 ) {
+    let eater_before = entities.parasite(id).eater();
     let Some(entity) = entities.get_mut(id) else {
         return;
     };
@@ -335,7 +356,7 @@ pub(crate) fn foot_set_location(
     if changed {
         let eater = rules
             .parasite_follows_set_location()
-            .then(|| entity.parasite().eater())
+            .then_some(eater_before)
             .flatten();
         let has_passengers = entity
             .passenger_role()
@@ -446,7 +467,7 @@ pub(crate) fn object_target_coords(
     object_type: Option<&crate::rules::object_type::ObjectType>,
 ) -> DriveCoord {
     let mut coord = object_get_coords(entity, on_bridge, terrain);
-    if entity.category() == crate::map::entities::EntityCategory::Structure
+    if entity.category().is_structure()
         && let Some(kind) = object_type
     {
         let [x, y, z] = kind.target_coord_offset();
@@ -530,6 +551,18 @@ pub(crate) fn target_get_target_coords(
     }
 }
 
+/// The ordered world point is independent of which deck is highest now.
+pub fn deck_destination(target: crate::sim::components::NavTargetRef) -> Option<DriveCoord> {
+    let crate::sim::components::NavTargetRef::Deck { rx, ry, level } = target else {
+        return None;
+    };
+    Some(DriveCoord::cell(
+        rx,
+        ry,
+        i32::from(level) * crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS,
+    ))
+}
+
 /// Foot4D8560/Techno705CA0, virtual+42C. An attacking object uses TarCom;
 /// another Foot prefers auxiliary NavCom, then NavCom. Without a retained
 /// target the raw Object+9C Location is returned, not its foundation center.
@@ -546,12 +579,18 @@ pub(crate) fn current_destination_coords(
         .is_some_and(|m| m.effective().known() == Some(MissionType::Attack));
     let target = if attacking {
         entities.attack_target_of(entity.stable_id())
-    } else if entity.category() != crate::map::entities::EntityCategory::Structure {
-        entity
-            .navigation
-            .nav_com_aux()
-            .or(entity.navigation.nav_com())
-            .map(TargetKind::from)
+    } else if !entity.category().is_structure() {
+        let nav = entity.navigation.nav_com();
+        let auxiliary = entity.navigation.nav_com_aux();
+        // Planning keeps a plain auxiliary cell even for a deck move.
+        // Use the ordered height when both refer to the same cell.
+        if let Some(dest) = nav
+            && auxiliary.is_none_or(|aux| TargetKind::from(aux) == TargetKind::from(dest))
+            && let Some(point) = deck_destination(dest)
+        {
+            return Some(point);
+        }
+        auxiliary.or(nav).map(TargetKind::from)
     } else {
         None
     };
@@ -581,7 +620,7 @@ pub(crate) fn resolve_target_distance_endpoint(
     let foundation = match target {
         crate::sim::combat::TargetKind::Entity(target) => entities
             .get(target)
-            .filter(|entity| entity.category() == crate::map::entities::EntityCategory::Structure)
+            .filter(|entity| entity.category().is_structure())
             .map(|building| {
                 let (width, height) = building.seldom.type_facts.foundation().dimensions();
                 (i32::from(width), i32::from(height))
@@ -907,13 +946,14 @@ impl Simulation {
 /// ([`super::navcom::object_navigation_coordinate`]), then one lookup.
 pub fn entity_navigation_cell_identity(
     entity: &crate::sim::game_entity::GameEntity,
+    active_tube: Option<vera20k_sim_world::sim::movement::state::LowBridgeTubeMovementState>,
     cells: &NativeCellQuery<'_>,
     rules: Option<(
         &crate::rules::ruleset::RuleSet,
         &crate::sim::intern::StringInterner,
     )>,
 ) -> Result<NativeCellIdentity, String> {
-    entity_navigation_cell_words(entity, Some(cells.terrain()), rules)
+    entity_navigation_cell_words(entity, active_tube, Some(cells.terrain()), rules)
         .map(|cell| cells.lookup(cell))
 }
 
@@ -921,13 +961,14 @@ pub fn entity_navigation_cell_identity(
 /// from the object already in hand, even in a frame without terrain.
 pub fn entity_navigation_cell_words(
     entity: &crate::sim::game_entity::GameEntity,
+    active_tube: Option<vera20k_sim_world::sim::movement::state::LowBridgeTubeMovementState>,
     terrain: Option<&ResolvedTerrainGrid>,
     rules: Option<(
         &crate::rules::ruleset::RuleSet,
         &crate::sim::intern::StringInterner,
     )>,
 ) -> Result<(i16, i16), String> {
-    let point = super::navcom::object_navigation_coordinate(entity, None, terrain, rules, || {
+    let point = super::navcom::object_navigation_coordinate(entity, active_tube, None, terrain, rules, || {
         Err("a null requester has no coordinate".into())
     })?;
     Ok(navigation_cell_words(point))

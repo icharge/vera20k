@@ -28,7 +28,7 @@ pub fn foundation_center_xy(
 /// from the foundation its type stamped on it at construction.
 pub fn object_center_xy(entity: &GameEntity) -> [i32; 2] {
     let location = position_world_xy(&entity.position);
-    if entity.category() == crate::map::entities::EntityCategory::Structure {
+    if entity.category().is_structure() {
         foundation_center_xy(location, entity.seldom.type_facts.foundation())
     } else {
         location
@@ -63,6 +63,15 @@ pub fn object_ground_z_leptons(
     terrain: Option<&ResolvedTerrainGrid>,
 ) -> i32 {
     let [x, y] = position_world_xy(&entity.position);
+    if on_bridge
+        && let Some(spans) = terrain.and_then(|t| t.bridge_spans())
+        && let Some(deck) = spans.at_level(
+            (entity.position.rx(), entity.position.ry()),
+            i16::from(entity.position.z()),
+        )
+    {
+        return i32::from(deck.level) * GROUND_LEVEL_HEIGHT_LEPTONS;
+    }
     if on_bridge && let Some(deck) = corrected_deck_z_at_xy([x, y], terrain) {
         return deck;
     }

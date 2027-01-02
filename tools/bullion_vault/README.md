@@ -1,32 +1,42 @@
 # VERA20k Extended
 
-The optional mod in [data/Mods/BullionVault](../../data/Mods/BullionVault) combines jet loadouts, field refueling, the Treasury, the Unit Command Panel and Firefinder. The two INI roots load the player's Yuri's Revenge rules and art first. The archive contains only the mod's additions.
+The optional mod in [data/Mods/BullionVault](../../data/Mods/BullionVault) combines jet loadouts, field refueling, the Treasury, the Unit Command Panel and Skywarden. The two INI roots load the player's Yuri's Revenge rules and art first. The archive contains only the mod's additions.
 
-## Build a player ZIP
+To play, open **Options → Mods → Get Mods**, select **VERA20k Extended** and press **Download**.
+
+## Build the Get Mods ZIP
 
 Run these commands from the repository root with Python 3.12 or later.
 
 ```sh
-python3 tools/bullion_vault/package.py VERA20kExtended.zip
-python3 tools/bullion_vault/package.py --check VERA20kExtended.zip
+python3 tools/bullion_vault/package.py "VERA20k Extended 3.2.zip"
+python3 tools/bullion_vault/package.py --check "VERA20k Extended 3.2.zip"
 python3 -m unittest tools.bullion_vault.test_package
 ```
 
-Install the ZIP with **Options → Mods → Add Mod**, or copy the runtime folder into **Mods** as `VERA20kExtended`. Packaging generates `mod-files.txt` for **Check Files**. Desktop packages carry the ZIP in **BundledMods**. On first launch the game installs it alongside any older `BullionVault` folder and leaves the player's current selection alone. Later launches respect edits, renames and deletions.
+Match the ZIP name and version to `mod.ini`. Packaging generates `mod-files.txt`, the [file list](../../docs/en/modding.md#a-mods-file-list) that tells a complete copy from a changed one. To test a local build before publishing, import the ZIP with **Options → Mods → Add Mod**.
 
-## Unit commands and vehicles
+## Unit commands and radar
 
 Select a unit to open the drawer. With mixed forces, click a portrait to isolate a type. Drag up to float the panel and pull it back to dock. Treasury can stay open while giving orders.
 
-Build a Battle Lab and produce Firefinder at an Allied War Factory for $900. The vehicle, turret and production portrait match the [standalone Firefinder](../../data/Mods/Firefinder). Keep the seven runtime files in sync when updating the vehicle.
+Build a Battle Lab and train Skywarden at an Allied War Factory for $900. Keep your radar powered. In a local skirmish, select the vehicle to adjust the scan mode, arc and elevation. Extended draws the antenna at its full scan bearing. **Smooth unit movement** interpolates the antenna and the green field between ticks.
 
-The `[HUD]` section in `mod.ini` enables the panel for this mod. Explicit player settings under `[VERA]` in `VERA.INI` take precedence. The mod leaves that file untouched.
+Keep `Skywarden.glb`, `Skywarden.mask.png` and `graphics.ini` together. The GLB contains the body with its rolling tracks, the rotating mount and the tilt poses. The mask supplies team colours. The [standalone Skywarden](../../data/Mods/Firefinder) uses its own voxel art and animation. Both versions share `vehicle.ini` and `DXSGNL.png`.
+
+The `[HUD]` section in `mod.ini` enables the panel and local radar for this mod. Explicit player settings under `[VERA]` in `VERA.INI` take precedence. The mod makes no changes to that file.
+
+`tc-rules.ini` enables `[General] SpySatPasses=yes`. With Fog of War on, powered Spy Satellite Uplinks share one pass per game minute. A pass crosses one of five strips in 20 seconds and reveals each point for six seconds. The direction reverses each minute. With fog off, SpySat keeps its usual whole-map reveal.
 
 ## Airfield operations
 
-Select a Harrier or Black Eagle, or a group of the same type. Choose **AA missile** to intercept aircraft, **Air to ground** for the jet’s usual missile, or **Bomb** to dive towards a ground target, drop one unguided bomb and climb away. Use **Force fire** to bomb an empty cell. The highlighted button selects the next load. The label beside the fuel gauge shows what the jet carries now. A docked jet can switch immediately. An airborne one changes weapons when it lands.
+Select a Harrier or Black Eagle, or a group of the same type. Choose **AA missile** to intercept aircraft, **Air to ground** for the jet’s usual missile, or **Bomb** to dive towards a ground target, drop one unguided bomb and climb away. The jet releases before it reaches the target. The bomb carries the jet’s forward speed and falls away as the jet pulls up. Use **Force fire** to bomb an empty cell. The highlighted button selects the next load. The label beside the fuel gauge shows what the jet carries now. A docked jet can switch immediately. An airborne one changes weapons when it lands.
 
-A move order sends the jet into a banked holding pattern around the destination. After a strike, a player-controlled jet stays airborne even with no ammunition. **Return** calls it back to rearm and refuel. Without an order it turns home at 15% fuel, or sooner if the trip needs a larger reserve. When no pad is available it retries while it still has fuel. A jet stranded in the air with an empty tank crashes.
+With **AA missile** loaded, a Harrier or Black Eagle automatically fires at an enemy aircraft within 13½ cells while flying to a destination or circling it. It holds fire on the way back to base.
+
+A move order sends the jet into a banked holding pattern around the destination. As soon as it uses its last missile or bomb, the jet returns to an airfield to rearm and refuel. It also returns at 15% fuel, or sooner if the trip needs a larger reserve. **Return** calls it back manually. If no pad is available, the jet keeps trying while it has fuel. A jet that runs out of fuel in the air crashes.
+
+Hold **Z** (Planning Mode), click the waypoints in order, then release **Z** to fly the route. For a bombing run, plot the approach and attack the target. For a patrol, place at least three waypoints and click the first one again before releasing **Z**. Returning to base cancels the rest of the route, including patrol loops and any waypoints after the last shot.
 
 The two aircraft sections in `flight.ini` name the alternate weapons with `Flight.AA` and `Flight.Bomb`. Their `Fuel.Range` is the number of cells a full tank covers at cruise speed. Every moment in flight counts, including circling. The same large-map bonus applies as for ground vehicles. The airfield services jets separately from the Fuel Trucks. Computer-controlled aircraft and scripted flights keep their usual missions.
 
@@ -40,7 +50,9 @@ A $600 Fuel Truck starts empty. Its own engine can always drive to a powered Oil
 
 Every faction can build an Oil Refinery after a War Factory. Each powered refinery stores six loads and makes one every 240 simulation frames. An owned Oil Derrick adds 50% production, up to two. Select the refinery to see its stock. War Factories, Service Depots and captured Oil Derricks can still service ordinary vehicles locally. The Treasury handles bonds and loans.
 
-Map authors can set `Fuel.Initial` to the initial fill percentage. Use `Fuel.Cargo` in vehicle loads, `Fuel.Radius` for base service range or 1 for a truck, `Fuel.Production` in frames per load and `Fuel.Well` on oil producers. The mod declares the fuel variables in `rules/vera.json`. Load the matching engine and mod together.
+Build a **Fuel Storage Bunker** for $600 after your first refinery. Within eight cells of the nearest powered refinery you own, each bunker takes up to six spare loads once the refinery is full. The reserve automatically feeds the pumps as trucks load. Measure the distance between building centres. Select the bunker to check its stock and connection. A disconnected bunker keeps its fuel. Capturing it takes its contents too, while destroying it loses the stored fuel.
+
+Map authors can set `Fuel.Initial` to the initial fill percentage. Use `Fuel.Cargo` in vehicle loads, `Fuel.Radius` for base service range or 1 for a truck, `Fuel.Production` in frames per load and `Fuel.Well` on oil producers. A building with only `Fuel.Cargo` and no production, pump radius or well acts as a reserve. The mod declares the fuel variables in `rules/vera.json`. Load the matching engine and mod together.
 
 ## Rebuild the modules
 

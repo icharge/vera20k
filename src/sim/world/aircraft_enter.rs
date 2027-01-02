@@ -2,7 +2,6 @@
 //! (`aircraft::enter_mission`): the radio exchanges with the dock, the
 //! dock coordinate and the landing step.
 use super::{FrameEffects, Simulation};
-use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::aircraft::carryall::is_carryall;
 use crate::sim::aircraft::enter_mission::{self, EnterHost, EnterNav};
@@ -86,14 +85,14 @@ impl EnterHost for WorldEnter<'_> {
     fn nav_com(&mut self) -> EnterNav {
         match self.entity().navigation.nav_com() {
             None => EnterNav::None,
-            Some(NavTargetRef::Cell { .. }) => EnterNav::Other,
+            Some(NavTargetRef::Cell { .. } | NavTargetRef::Deck { .. }) => EnterNav::Other,
             Some(NavTargetRef::Object { id }) => {
                 if self
                     .sim
                     .substrate
                     .entities
                     .get(id)
-                    .is_some_and(|object| object.category() == EntityCategory::Structure)
+                    .is_some_and(|object| object.category().is_structure())
                 {
                     EnterNav::Building(id)
                 } else {

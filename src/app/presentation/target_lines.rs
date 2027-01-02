@@ -52,6 +52,12 @@ impl SelectedActionLine {
             self.start.x += dx;
             self.start.y += dy;
             if let Some(target) = self.target {
+                // Radar places an enemy out of sight no better than its contact.
+                if let Some(contact) = motion.painted_anchors().radar_contacts.get(&target) {
+                    let [x, y] = contact.world;
+                    self.end = ScreenPoint { x, y };
+                    return self;
+                }
                 let [dx, dy] = motion.offset(target);
                 self.end.x += dx;
                 self.end.y += dy;
@@ -97,6 +103,7 @@ pub(crate) fn build_target_line_strokes(
     house_colors: &HouseColorMap,
     wall_ms: u32,
     viewport: TacticalViewport,
+    sight: Option<super::instances::MatchEffectSight<'_>>,
     mut after_entity: Option<&mut dyn FnMut(u64, &mut Vec<SurfaceStroke>)>,
 ) -> Vec<SurfaceStroke> {
     let (Some(sim), Some(frame)) = (sim, frame) else {
@@ -166,7 +173,7 @@ pub(crate) fn build_target_line_strokes(
         .map(|palette| [action_line_word(palette, 3), action_line_word(palette, 8)]);
     let mut control = rules
         .map(|rules| {
-            super::control_links::prepare(sim, frame, rules, house_colors, wall_ms, viewport)
+            super::control_links::prepare(sim, frame, rules, house_colors, wall_ms, viewport, sight)
         })
         .unwrap_or_default();
     if words.is_none() && control.is_empty() && after_entity.is_none() && psychic.is_none() {
@@ -298,7 +305,7 @@ pub(crate) fn build_factory_rally_line_strokes(
         };
         if !entity.selected
             || !entity.is_object_alive()
-            || entity.category() != EntityCategory::Structure
+            || !entity.category().is_structure()
         {
             continue;
         }
@@ -335,7 +342,7 @@ fn selected_action_line_for_entity(
     sim: &Simulation,
 ) -> Option<SelectedActionLine> {
     if !entity.selected
-        || entity.category() == EntityCategory::Structure
+        || entity.category().is_structure()
         || !sim.house_is_human_player(entity.owner())
     {
         return None;
@@ -351,7 +358,7 @@ pub(crate) fn rally_target(
     cells: &NativeCellQuery<'_>,
 ) -> Option<crate::sim::components::DriveCoord> {
     use crate::sim::movement::ground_pose::{query_surface_z, target_get_coords};
-    if entity.category() != EntityCategory::Structure {
+    if !entity.category().is_structure() {
         return None;
     }
     let mut target = target_get_coords(
@@ -412,7 +419,9 @@ pub(crate) fn action_line_endpoints(
     );
     // Foot4DC205..4DC27A keeps target+48 Z unless the in-Size cell has flag100.
     // Use the movement surface there, including the bridge correction over dips.
-    if sim.map_cell_in_bounds(end_cell)
+    if let Some(ordered) = crate::sim::movement::ground_pose::deck_destination(nav_target) {
+        end = ordered;
+    } else if sim.map_cell_in_bounds(end_cell)
         && let Some(cells) = cells
         && cells.flags(cells.lookup_world(end.x, end.y)) & 0x100 != 0
     {
@@ -544,7 +553,7 @@ fn target_laser_draws_at<'a>(
     let mut draws = Vec::new();
     // Every test only reads, so the cheap ones go first: most units have
     // not fired in the last 15 frames.
-    if entity.category() != EntityCategory::Unit
+    if !entity.category().is_unit()
         || (frame as i32).wrapping_sub(entity.last_fire_frame.frame() as i32) >= 15
         || !sim
             .interner()
@@ -720,6 +729,36 @@ mod tests {
     use crate::sim::components::NavTargetRef;
     use crate::sim::game_entity::GameEntity;
 
+    #[test]
+    fn bridge_action_line_ends_on_the_ordered_deck() {
+        let (mut sim, rules, _) = crate::sim::world::entry_test_fixture::crossing_fixture();
+        let id = sim
+            .spawn_object("MTNK", "Americans", 12, 18, 0, &rules)
+            .unwrap();
+        let mut ends = Vec::new();
+        for level in [4, 8] {
+            let order = crate::sim::command::Command::MoveToDeck {
+                entity_id: id,
+                target_rx: 16,
+                target_ry: 18,
+                level,
+            };
+            assert!(sim.apply_command("Americans", &order, Some(&rules)));
+            let cells = sim.resolved_terrain().map(NativeCellQuery::isolated);
+            let line = action_line_endpoints(
+                sim.entities().get(id).unwrap(),
+                false,
+                &sim,
+                Some(&rules),
+                cells.as_ref(),
+            )
+            .unwrap();
+            ends.push(line.end);
+        }
+        assert_eq!(ends[0].x, ends[1].x);
+        assert_eq!(ends[0].y - ends[1].y, 60.);
+    }
+
     fn sim_with_selected_unit_that_has_attack_and_move() -> Simulation {
         let mut sim = Simulation::new();
         let mut unit = GameEntity::test_default(1, "MTNK", "Americans", 10, 10);
@@ -781,6 +820,7 @@ mod tests {
                 &HouseColorMap::new(),
                 0,
                 test_viewport(),
+                None,
                 Some(&mut callback),
             )
             .is_empty()
@@ -804,6 +844,7 @@ mod tests {
                 &HouseColorMap::new(),
                 0,
                 test_viewport(),
+                None,
                 Some(&mut callback),
             )
             .is_empty()

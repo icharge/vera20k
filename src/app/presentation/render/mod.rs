@@ -259,37 +259,19 @@ pub fn render_game<S>(
     // around the view (ALL06, SOV03) or jump the camera in the same trigger
     // (SOV01 SP3.6, action 112); only SOV01's SP4.5b and base-gained shrinks
     // can leave the view outside, until the player scrolls. VERA moves it at once.
-    // HD voxels (`render::vxl_raster::VxlHd`): pictures the unit atlas
-    // rasterizes from here on (this frame's first draws included) also make
-    // their 2x picture once the camera has zoomed in or HD art has been on
-    // during this run, so they show at once when it zooms in
-    // (`UnitAtlas::set_hd_voxels`). A match starts at 100% with HD art on too.
     let hd_art_on = crate::app::presentation::sidebar_surface::hd_art_on(state.settings).0;
-    // The camera's zoom: the wheel's times the Options zoom's.
-    let zooms_in = state.match_state.input.zoom_level()
-        * state.renderer.frame_scale(state.frontend.screen)
-        > 1.0;
-    let hd_voxels = state
-        .renderer
-        .hd_art_zoom
-        .note_camera_zoom(zooms_in || hd_art_on);
-    if let Some(atlas) = state.match_state.match_presentation.atlases_mut().unit_atlas_mut() {
-        atlas.set_hd_voxels(hd_voxels);
-    }
     if let Some(zoom) = crate::render::hd_switch::capture_zoom() {
         state.match_state.input.set_zoom_immediate(zoom);
     }
-    // Posed voxels are drawn afresh each frame: make their HD picture only
-    // while the camera zooms in (`VxlPoseFrameCache::set_hd_switches`).
-    // The capture zoom above may have changed the wheel's zoom.
     let zooms_in = state.match_state.input.zoom_level()
         * state.renderer.frame_scale(state.frontend.screen)
         > 1.0;
-    let hd = crate::render::unit_pose_cache::HdSwitches {
-        voxels: hd_voxels,
-        poses: zooms_in,
-    };
-    state.renderer.unit_frame.set_hd_switches(hd);
+    // The stable pictures keep their subpixel coverage from first use.
+    // Their second texture is only needed once the camera can sample it.
+    if let Some(atlas) = state.match_state.match_presentation.atlases_mut().unit_atlas_mut() {
+        atlas.set_hd_voxels(zooms_in);
+    }
+    state.renderer.unit_frame.set_hd_voxels(zooms_in);
     let (input, world) = state.match_state.camera_mut();
     crate::app::input::camera::clamp_camera_to_playable_area(
         state.platform,
@@ -340,6 +322,9 @@ pub fn render_game<S>(
     let vsh = sh / z;
 
     let world_camera = state.renderer.batch_renderer.camera_uniform();
+    // VERA's radar coverage, off by default. The minimap and the draw passes
+    // below read what it works out here.
+    crate::app::presentation::radar_coverage::present(state, times.radar_ms, world_camera);
 
     // Phase 1: Build game-world instances (terrain, overlays, entities).
     let phase1_started = render_started.map(|_| Instant::now());
@@ -352,7 +337,10 @@ pub fn render_game<S>(
         state.shell_rules,
         state.match_state.sim_runtime.rules(),
     );
-    let cursor_targets = state.match_state.as_view().cursor_targets(state.config, rules);
+    let cursor_targets = state
+        .match_state
+        .as_view()
+        .cursor_targets(state.config, rules);
     // A selected building is in the selection, so only its few members are
     // asked, not every record of the frame.
     let selected_building = state
@@ -361,7 +349,7 @@ pub fn render_game<S>(
         .frame(state.match_state.sim_runtime)
         .is_some_and(|frame| {
             let selected_structure = |entity: &crate::app::presentation::frame::ObjectRecord| {
-                entity.category() == crate::map::entities::EntityCategory::Structure
+                entity.category().is_structure()
                     && entity.selected
             };
             let found = cursor_targets
@@ -383,7 +371,15 @@ pub fn render_game<S>(
         .match_state
         .match_presentation
         .ensure_surface_palette(state.process_assets.manager());
+    let teammate_selected = state.settings.teammate_cursors()
+        && state
+            .match_state
+            .match_presentation
+            .teammate_cursors()
+            .selections(crate::app::match_runtime::frame_pacer::wall_clock_ms())
+            .any(|(_, ids)| !ids.is_empty());
     let surface_palette = (selected_building
+        || teammate_selected
         || !state
             .match_state
             .match_presentation
@@ -787,13 +783,22 @@ pub fn render_game<S>(
         combat_lights.extend_from_slice(&layer.light_records);
     }
     let persistent_light_start = combat_lights.len();
+    let match_sight = state
+        .match_state
+        .sim_runtime
+        .presentation()
+        .and_then(|runtime| {
+            crate::app::presentation::instances::MatchEffectSight::new(&runtime.simulation, sandbox)
+        });
     {
         let presentation = &state.match_state.match_presentation;
         combat_lights.extend(
             presentation
                 .effects()
                 .combat_lights()
-                .draw_records(&mut presentation.detail_mut()),
+                .draw_records(&mut presentation.detail_mut())
+                .into_iter()
+                .filter(|draw| match_sight.is_none_or(|s| s.shows(draw.coord.x, draw.coord.y))),
         );
     }
     let persistent_lights = persistent_light_start..combat_lights.len();
@@ -940,14 +945,17 @@ pub fn render_game<S>(
     let viewer = local_owner
         .as_deref()
         .and_then(|name| sim?.interner().get(name));
-    let translucent_fog =
-        sim.is_some_and(|sim| state.config.translucent_fog_enabled(sim.session()));
+    let conceal_objects =
+        sim.is_some_and(|sim| state.config.fog_conceals_objects(sim.session()));
     // Use the same authoritative cell visibility as object admission. The
     // shaded screen A plane can include edge blends and height projection;
     // its brightness is not a separate visibility decision.
     let effect_hidden = |x: i32, y: i32| {
+        if let Some(sight) = match_sight {
+            return !sight.shows(x, y);
+        }
         let (rx, ry) = crate::app::presentation::instances::lepton_cell(x, y);
-        translucent_fog
+        conceal_objects
             && !sandbox
             && sim.is_some_and(|sim| {
                 crate::app::presentation::instances::translucent_fog_conceals_cell(
@@ -959,6 +967,12 @@ pub fn render_game<S>(
                     sim.resolved_terrain(),
                 )
             })
+    };
+    let beam_visible = |from, to: crate::sim::projectile::ProjectileCoord| {
+        match_sight.map_or_else(
+            || !effect_hidden(to.x, to.y),
+            |sight| sight.shows_beam(from, to),
+        )
     };
     // Each composite runs Tactical's order: LaserDraw550240 (6D4669) and
     // EBolt (6D466E) request process Main, then the Airstrike shades follow
@@ -983,13 +997,13 @@ pub fn render_game<S>(
     for _ in 0..steps {
         lasers.composite(&mut main);
         electric_bolts.composite(viewport, bolt_palette, &mut main, |birth| {
-            !effect_hidden(birth.to.x, birth.to.y)
+            beam_visible(birth.from, birth.to)
         });
         airstrike_shades.step(&ui.tactical_line_calls, &main, phobos);
         line_trails.composite(
             |id| Some(sim?.projectiles().get(id)?.position()),
-            |owner, coord| {
-                if !translucent_fog || sandbox {
+            |owner, [newer, older]| {
+                if !conceal_objects || sandbox {
                     return true;
                 }
                 let Some(sim) = sim else {
@@ -999,21 +1013,24 @@ pub fn render_game<S>(
                     owner.and_then(|id| sim.projectiles().get(id)),
                     trail_frame.as_deref(),
                 ) {
-                    return !crate::app::presentation::instances::translucent_fog_conceals_bullet(
-                        sim,
-                        frame,
-                        bullet,
-                        [coord.x, coord.y, coord.z],
-                        local_owner.as_deref(),
-                        viewer,
-                        crate::app::presentation::instances::effective_fog_of_war(sim, viewer),
-                    );
+                    let visible = |coord: crate::sim::projectile::ProjectileCoord| {
+                        !crate::app::presentation::instances::translucent_fog_conceals_bullet(
+                            sim,
+                            frame,
+                            bullet,
+                            [coord.x, coord.y, coord.z],
+                            local_owner.as_deref(),
+                            viewer,
+                            crate::app::presentation::instances::effective_fog_of_war(sim, viewer),
+                        )
+                    };
+                    return visible(newer) && (match_sight.is_none() || visible(older));
                 }
-                !effect_hidden(coord.x, coord.y)
+                beam_visible(older, newer)
             },
         );
         radiation_beams.composite(frame_rate, viewport, &main, |birth| {
-            !effect_hidden(birth.to.x, birth.to.y)
+            beam_visible(birth.from, birth.to)
         });
     }
     // The effects above that age or take Main draws in each composite count
@@ -1036,6 +1053,7 @@ pub fn render_game<S>(
         clock_ms as u32,
         airstrike_shades,
         viewport,
+        |from, to| match_sight.is_none_or(|sight| sight.shows_link(from, to)),
     );
     let segments = line_trails.shown();
     let beam_draws = radiation_beams.shown(viewport.camera);
@@ -1045,7 +1063,7 @@ pub fn render_game<S>(
     terrain.set_surface_line_subpixel_offset(surface_line_subpixel_offset(viewport, world_camera));
     let laser_draws = lasers
         .draws()
-        .filter(|draw| !effect_hidden(draw.to.x, draw.to.y));
+        .filter(|draw| beam_visible(draw.from, draw.to));
     let detail_level = toggles.in_game_options().detail_level;
     let surface_effects = terrain.prepare_surface_lines(
         gpu.device(),
@@ -1164,7 +1182,9 @@ pub fn render_game<S>(
             terrain: &world.terrain.normal,
             smudge: &world.smudge,
             smudge_cuts: &world.smudge_cuts,
+            smudge_pages: &world.smudge_pages,
             bridge_shadows: &world.bridge_body_shadow,
+            projected_bridge_shadow_count: world.projected_bridge_shadow_count,
             object_layers: &world.object_layers,
             fogged_objects: &world.fogged_objects,
             building_status_text: &world.building_status_text,
@@ -1982,6 +2002,14 @@ fn upload_to_gpu(
             rules,
             state.settings,
         );
+    let teammate_cursors =
+        crate::app::presentation::teammate_cursor_marks::instances(
+            &state.renderer.bit_font,
+            state.match_state.as_view(),
+            rules,
+            state.settings,
+            crate::app::match_runtime::frame_pacer::wall_clock_ms(),
+        );
 
     // Ares DisplayCredits' labels draw when Ares plays, the answer under
     // which the sim pays a bounty (`sim::combat::record_kill`).
@@ -2139,12 +2167,17 @@ fn upload_to_gpu(
     }
 
     // UI overlays
+    pool.upload("ice_charge_clocks", &ui.ice_charge_clocks);
     for (house, beacons) in ui.beacons.iter().enumerate() {
         pool.upload_page("beacons", house, beacons);
     }
     pool.upload("beacon_label_fill", &beacon_label_fill);
     pool.upload("beacon_label_outline", &beacon_label_outline);
     pool.upload("beacon_label_text", &beacon_label_text);
+    pool.upload("teammate_cursor_arrows", &teammate_cursors.arrows);
+    pool.upload("teammate_cursor_fill", &teammate_cursors.fills);
+    pool.upload("teammate_cursor_border", &teammate_cursors.borders);
+    pool.upload("teammate_cursor_names", &teammate_cursors.names);
     pool.upload("drag", ui.drag.as_slice().as_flattened());
     pool.upload("ground_marks", &ui.ground_marks);
     pool.upload_strokes("ground_strokes", &ui.ground_strokes);

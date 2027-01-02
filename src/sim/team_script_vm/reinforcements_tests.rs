@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use super::*;
-use crate::map::entities::EntityCategory;
 use crate::map::playfield::PlayfieldBounds;
 use crate::map::resolved_terrain::{test_flat_cell, test_grid};
 use crate::map::waypoints::Waypoint;
@@ -709,14 +708,14 @@ fn droppod_reinforcements_bypass_a_nearby_refinery() {
         assert_eq!(
             sim.entities()
                 .values()
-                .filter(|entity| entity.category() == EntityCategory::Aircraft)
+                .filter(|entity| entity.category().is_aircraft())
                 .count(),
             1
         );
         let members: Vec<_> = sim
             .entities()
             .values_with_status()
-            .filter(|(entity, _)| entity.category() == EntityCategory::Infantry)
+            .filter(|(entity, _)| entity.category().is_infantry())
             .collect();
         assert_eq!(members.len(), 2);
         assert!(members.iter().all(|(_, status)| status.in_limbo()));
@@ -766,7 +765,7 @@ fn ares_droppod_reinforcement_carrier_is_the_countrys_paradrop_plane() {
     let planes: Vec<_> = sim
         .entities()
         .values()
-        .filter(|entity| entity.category() == EntityCategory::Aircraft)
+        .filter(|entity| entity.category().is_aircraft())
         .map(|entity| sim.interner().resolve(entity.type_ref()).to_owned())
         .collect();
     assert_eq!(planes, ["CARGOPLANE"]);
@@ -915,7 +914,7 @@ fn droppod_reinforcement_carrier_matches_original_constructor_cargo_and_orders()
         let limbo: Vec<_> = sim
             .entities()
             .values_with_status()
-            .filter(|(entity, _)| entity.category() == EntityCategory::Infantry)
+            .filter(|(entity, _)| entity.category().is_infantry())
             .map(|(_, status)| status.in_limbo())
             .collect();
         assert_eq!(
@@ -1729,6 +1728,69 @@ fn action4_recruits_real_released_members_then_script50_and_cleanup_share_owners
     );
 }
 
+#[test]
+fn action_42_keeps_the_reinforcement_in_its_script_team() {
+    use crate::sim::projectile::ProjectileCoord;
+    use crate::sim::trigger_runtime::StockActionCall;
+
+    let _ares = crate::rules::ares_switch::read_ares_way(true);
+    let ini = IniFile::from_str(
+        "[Countries]\n0=Americans\n[VehicleTypes]\n0=SCOUT\n\
+         [SCOUT]\nStrength=100\nArmor=none\nSpeed=5\nPrimary=PULSE\n\
+         Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n\
+         [Weapons]\n0=PULSE\n[PULSE]\nDamage=0\nRange=5\nWarhead=EMPWH\n\
+         [EMPWH]\nCellSpread=3\nEMP.Duration=10\n\
+         Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+    );
+    let rules = RuleSet::from_ini(&ini).unwrap();
+    let input = serde_json::json!({"entries": [["SCOUT", 1]], "origin": [40, 20]});
+    let mut sim = reinforcement_world(&rules, &TerrainRules::from_ini(&ini), &input);
+    let team_type = sim.interner().get("TT").unwrap();
+    let mut effects = FrameEffects::default();
+    let (spawned, _) = sim.spawn_team_reinforcements(team_type, 4, &rules, None, &mut effects);
+    assert!(spawned);
+    let member = sim
+        .entities()
+        .values()
+        .find(|e| sim.interner().resolve(e.type_ref()) == "SCOUT")
+        .expect("placed scout")
+        .stable_id();
+    let team = sim
+        .team_script_vm()
+        .team_of(member)
+        .expect("original script team");
+    let index = (0..i32::try_from(rules.weapon_array_len()).unwrap())
+        .find(|&i| rules.weapon_by_array_index(i).is_some_and(|w| w.id == "PULSE"))
+        .unwrap();
+    assert!(sim.run_stock_action(
+        StockActionCall {
+            kind: 42,
+            value: Some(index),
+            waypoint: Some(4),
+            ..Default::default()
+        },
+        &rules,
+        None,
+        &mut effects,
+    ));
+    sim.apply_call_follow_ups(&rules, &mut effects);
+    assert_eq!(sim.team_script_vm().team_of(member), Some(team));
+
+    // A real EMP on the same member must still release it from the team.
+    let pos = position_world_coord(&sim.entities().get(member).unwrap().position);
+    sim.detonate_warhead_at(
+        &rules,
+        None,
+        ProjectileCoord::new(pos.x, pos.y, pos.z),
+        0,
+        rules.warhead("EMPWH").unwrap(),
+        None,
+        &mut effects,
+    );
+    assert_eq!(sim.entities().get(member).unwrap().emp_remaining(), 10);
+    assert_eq!(sim.team_script_vm().team_of(member), None);
+}
+
 /// #4974: action 107 placed a Team whose only member is a Unit with a Jumpjet
 /// locomotor and no `Speed=` (its type speed stays 0). The specific Foot
 /// constructor still creates the instance (`0x007354CE..0x00735566`), so
@@ -2120,4 +2182,229 @@ fn the_engines_dropships_land_a_loadout_one_after_the_other() {
     run_until(&mut sim, start + 1200);
     assert_eq!(landed(&sim), 2);
     assert!(!sim.houses().get(&house).unwrap().is_defeated());
+}
+
+/// One player's loadout of three units, their type list and keys `unit`, and two
+/// GIs among them, brought by dropship `ship` to the start at (60, 50), `keys`
+/// added to the map's `[General]`. All five must be on the map once it is empty. `ground` closes cells to land units,
+/// a `YARD` of 4x4 cells goes up at each (frame, x, y) of `buildings`, and
+/// `call` is the map's own team to send. Answers where it unloaded, and the
+/// battle frames when it was empty and when it had left.
+fn fly_loadout(
+    (list, unit): (&str, &str),
+    keys: &str,
+    ship: &str,
+    call: Option<&str>,
+    ground: impl Fn(u16, u16) -> bool,
+    buildings: &[(u64, u16, u16)],
+) -> ((u16, u16), u64, u64) {
+    use crate::sim::command::{Command, CommandEnvelope};
+
+    let types = match list {
+        "InfantryTypes" => "[InfantryTypes]\n0=E1\n1=E2\n".to_owned(),
+        _ => format!("[InfantryTypes]\n0=E2\n[{list}]\n0=E1\n"),
+    };
+    let map = IniFile::from_str(&format!(
+        "[Countries]\n0=Americans\n{types}[BuildingTypes]\n0=YARD\n\
+         [E1]\nStrength=125\nTechLevel=1\nOwner=Americans\n{unit}\
+         [E2]\nStrength=125\nSpeed=4\nTechLevel=1\nOwner=Americans\n\
+         [YARD]\nStrength=1000\nArmor=wood\nOwner=Americans\nTechLevel=1\n\
+         [Basic]\nStartingDropships=1\nAllowableUnits=E1,E2\n[Waypoints]\n0=50060\n\
+         [Road]\nFoot=100%\nTrack=100%\nWheel=100%\nFloat=0%\nBuildable=yes\n\
+         [General]\nDropshipCountdown=1\nDropshipStartCountdown=0\n{keys}"
+    ));
+    let ini = crate::map::default_dropship::added_to(&map, []).expect("the dropship");
+    let art = IniFile::from_str("[YARD]\nFoundation=4x4\n");
+    let rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+    let input = serde_json::json!({"entries": [["E1", 1]], "origin": [60, 50]});
+    let mut sim = reinforcement_world(&rules, &TerrainRules::from_ini(&ini), &input);
+    let mut terrain = sim.resolved_terrain().unwrap().clone();
+    let closed: Vec<_> = (0..128_u16)
+        .flat_map(|y| (0..128_u16).map(move |x| (x, y)))
+        .filter(|&(x, y)| !ground(x, y))
+        .collect();
+    for (x, y) in closed {
+        let cell = terrain.cell_mut_for_test(x, y).unwrap();
+        cell.speed_costs = Default::default();
+        cell.base_speed_costs = Default::default();
+        cell.zone_type = crate::map::resolved_terrain::zone_class::IMPASSABLE;
+    }
+    let path = crate::sim::pathfinding::PathGrid::from_resolved_terrain(&terrain);
+    sim.install_resolved_terrain_for_new_map(terrain);
+    sim.rebuild_zone_grid(&path);
+    if !ground(60, 50) {
+        assert_eq!(
+            sim.zone_grid().unwrap().get_zone_id_native(
+                sim.resolved_terrain().unwrap(),
+                (60, 50),
+                crate::rules::locomotor_type::MovementZone::Normal,
+                false,
+            ),
+            Some(1)
+        );
+    }
+    let policy = RulePolicy::stock_multiplayer();
+    let teams = TeamAiIniRegistry::from_sources(&IniFile::empty(), &ini, policy);
+    sim.install_team_ai_registry(&teams, &rules);
+    let house = sim.interner().get("Americans").unwrap();
+    let session = sim.session_mut_for_test();
+    let waypoint = |index, rx, ry| (index, Waypoint { index, rx, ry });
+    let waypoints = [waypoint(0, 60, 50), waypoint(9, 40, 40)];
+    session.install_waypoints(&HashMap::from(waypoints));
+    session.start_slot_houses_mut_for_test().insert(0, house);
+    session.game_options_mut_for_test().short_game = false;
+    sim.read_map_dropship_loadouts(&crate::map::basic::parse_basic_section(&ini), &rules);
+    assert_eq!(sim.uses_default_dropship(&rules), call.is_none());
+    // An enemy with nothing has lost, and the match ends at once.
+    let enemy = sim.interner().get("ENEMY").unwrap();
+    sim.houses_mut_for_test()
+        .get_mut(&enemy)
+        .unwrap()
+        .tracking_mut_for_test()
+        .set_buildings_for_test(1);
+    let draft = Command::DropshipDraft {
+        picks: vec![0, 1, 0, 1, 0],
+        base: Vec::new(),
+    };
+    let draft = CommandEnvelope::new(house, 1, draft);
+    sim.advance_tick(&[draft], Some(&rules), None, None, 67);
+    while sim.dropship_phase_active() {
+        sim.advance_tick(&[], Some(&rules), None, None, 67);
+    }
+    if let Some(team) = call {
+        let team = sim.interner().get(team).unwrap();
+        let mut effects = FrameEffects::default();
+        assert!(sim.spawn_team_reinforcements(team, -1, &rules, None, &mut effects).0);
+    }
+    let mut unloaded = None;
+    for frame in 0..2000 {
+        for &(_, x, y) in buildings.iter().filter(|building| building.0 == frame) {
+            sim.spawn_object_at_height("YARD", "Americans", x, y, 0, 4, &rules)
+                .expect("the yard stands");
+        }
+        sim.advance_tick(&[], Some(&rules), None, None, 67);
+        let aircraft = sim
+            .entities()
+            .values()
+            .find(|entity| sim.interner().resolve(entity.type_ref()) == ship);
+        let Some(aircraft) = aircraft else {
+            let (cell, empty) = unloaded.expect("it comes, and unloads before it leaves");
+            return (cell, empty, frame);
+        };
+        if frame == 0 && ship == "CARRY" {
+            assert!(sim.team_script_vm().team_of(aircraft.stable_id()).is_some());
+        }
+        if unloaded.is_none() && aircraft.passenger_role().passenger_count() == 0 {
+            let out = sim
+                .entities()
+                .values_with_status()
+                .filter(|(entity, status)| {
+                    matches!(sim.interner().resolve(entity.type_ref()), "E1" | "E2")
+                        && !status.in_limbo()
+                })
+                .count();
+            assert_eq!(out, 5, "{unit}");
+            unloaded = Some(((aircraft.position.rx(), aircraft.position.ry()), frame));
+        }
+    }
+    panic!("the dropship is still here, unloaded {unloaded:?}: {buildings:?}
+{unit}");
+}
+
+/// The unit of a [`fly_loadout`]: a GI.
+const GI: (&str, &str) = ("InfantryTypes", "Speed=4\n");
+/// The frame a [`fly_loadout`] on open ground is empty by, and gone by, with
+/// time to go around once.
+const EMPTY_BY: u64 = 480;
+const GONE_BY: u64 = 800;
+
+/// The engine's own dropship once the player's MCV has deployed on the start,
+/// before it arrives and as it comes in: it lands beside the yard without
+/// circling, unloads and flies home. It never aims at the start itself.
+#[test]
+fn a_yard_on_the_start_neither_holds_up_nor_keeps_the_dropship() {
+    let open = |_, _| true;
+    let from_start = |(x, y): (u16, u16)| x.abs_diff(60).max(y.abs_diff(50));
+    let mut cases = vec![vec![]];
+    for frame in [1, 60, 100, 120] {
+        // The yard an MCV on the start makes, then another base building
+        // where the dropship is heading.
+        cases.push(vec![(frame, 58, 48)]);
+        cases.push(vec![(frame, 58, 48), (frame + 5, 58, 41)]);
+    }
+    for buildings in cases {
+        let (cell, empty, gone) = fly_loadout(GI, "", "VERADROP", None, open, &buildings);
+        assert!((4..14).contains(&from_start(cell)), "{buildings:?}: {cell:?}");
+        assert!(empty < EMPTY_BY && gone < GONE_BY, "{buildings:?}: {empty} {gone}");
+    }
+}
+
+/// On an island the yard nearly fills, no 3x3 cells are free: the dropship
+/// takes a single cell beside the yard and stays with it.
+#[test]
+fn a_dropship_without_room_takes_one_free_cell_and_keeps_it() {
+    let island = |x, y| (56..=63).contains(&x) && (46..=52).contains(&y);
+    let yards = [(1, 58, 48)];
+    let ((x, y), empty, gone) = fly_loadout(GI, "", "VERADROP", None, island, &yards);
+    assert!(island(x, y), "({x}, {y})");
+    assert!(empty < EMPTY_BY && gone < GONE_BY, "{empty} {gone}");
+}
+
+/// `DropshipCarriers` sends another aircraft than the team's own type, which
+/// flies the team's script like it.
+#[test]
+fn a_carrier_of_another_type_brings_the_loadout() {
+    let keys = "DropshipCarriers=CARRY\n[AircraftTypes]\n0=CARRY\n[CARRY]\nStrength=200\nSpeed=14\nPassengers=5\n\
+                SizeLimit=20\nLandable=yes\nMovementZone=Fly\n\
+                Locomotor={4A582746-9839-11D1-B709-00A024DDAFD1}\n";
+    let ((x, y), empty, gone) = fly_loadout(GI, keys, "CARRY", None, |_, _| true, &[(1, 58, 48)]);
+    assert!((4..14).contains(&x.abs_diff(60).max(y.abs_diff(50))), "({x}, {y})");
+    assert!(empty < EMPTY_BY && gone < GONE_BY, "{empty} {gone}");
+}
+
+/// Passengers that do not walk out, a Rocketeer that lifts off, a Jumpjet that
+/// lands, a Chrono Legionnaire that warps and a Robot Tank that hovers, neither
+/// hold up the GIs behind them nor keep the dropship.
+#[test]
+fn passengers_that_fly_or_warp_out_do_not_keep_the_dropship() {
+    let rocketeer = "Speed=9\nJumpJet=yes\nBalloonHover=yes\nHoverAttack=yes\nMovementZone=Fly\n\
+                     SpeedType=Hover\nJumpjetSpeed=30\nJumpjetHeight=500\nJumpjetClimb=20\n\
+                     Locomotor={92612C46-F71F-11d1-AC9F-006008055BB5}\n";
+    let landing = rocketeer.replace("BalloonHover=yes\n", "");
+    let legionnaire =
+        "Speed=4\nTeleporter=yes\nLocomotor={4A582747-9839-11d1-B709-00A024DDAFD1}\n";
+    let robot_tank = "Speed=8\nSpeedType=Hover\nMovementZone=AmphibiousDestroyer\n\
+                      Locomotor={4A582742-9839-11d1-B709-00A024DDAFD1}\n";
+    for unit in [
+        ("InfantryTypes", rocketeer),
+        ("InfantryTypes", landing.as_str()),
+        ("InfantryTypes", legionnaire),
+        ("VehicleTypes", robot_tank),
+    ] {
+        let (_, empty, gone) = fly_loadout(unit, "", "VERADROP", None, |_, _| true, &[(1, 58, 48)]);
+        assert!(empty < EMPTY_BY && gone < GONE_BY, "{unit:?}: {empty} {gone}");
+    }
+}
+
+/// A map's own dropship lands on its waypoint while it can, beside a building
+/// too, and near it once the cell is taken or no land unit could stand there.
+#[test]
+fn a_maps_own_dropship_keeps_its_waypoint_while_it_is_free() {
+    let keys = "[AircraftTypes]\n0=TDROP\n[TDROP]\nStrength=200\nSpeed=14\nPassengers=5\n\
+                IsDropship=yes\nSizeLimit=20\nLandable=yes\nMovementZone=Fly\n\
+                Locomotor={4A582746-9839-11D1-B709-00A024DDAFD1}\n\
+                [TaskForces]\n0=TF\n[TF]\n0=1,TDROP\n[ScriptTypes]\n0=TS\n[TS]\n0=3,0\n1=8,0\n\
+                [TeamTypes]\n0=TT\n[TT]\nHouse=Americans\nTaskForce=TF\nScript=TS\nWaypoint=J\n\
+                Max=5\nPriority=5\nTransportsReturnOnUnload=yes\n";
+    let fly = |ground: &dyn Fn(u16, u16) -> bool, buildings: &[(u64, u16, u16)]| {
+        let (cell, empty, gone) = fly_loadout(GI, keys, "TDROP", Some("TT"), ground, buildings);
+        assert!(empty < EMPTY_BY && gone < GONE_BY, "{buildings:?}: {empty} {gone}");
+        cell
+    };
+    let open = |_, _| true;
+    assert_eq!(fly(&open, &[]), (60, 50));
+    assert_eq!(fly(&open, &[(1, 61, 48)]), (60, 50), "beside a building");
+    assert_ne!(fly(&open, &[(1, 58, 48)]), (60, 50), "under a building");
+    let rock = |x, y| (x, y) != (60, 50);
+    assert_ne!(fly(&rock, &[]), (60, 50), "on a rock");
 }

@@ -414,7 +414,7 @@ pub struct StartUser {
 // Deliberately no Debug: relay admission is a credential.
 #[derive(Deserialize)]
 pub struct RelayGrant {
-    pub address: std::net::SocketAddrV4,
+    pub address: std::net::SocketAddr,
     pub ticket: String,
     pub packet_key: String,
     pub payload_key: String,
@@ -467,7 +467,7 @@ pub struct WatchedUser {
 // Deliberately no Debug: a watch grant is a credential.
 #[derive(Deserialize)]
 pub struct WatchGrant {
-    pub address: std::net::SocketAddrV4,
+    pub address: std::net::SocketAddr,
     pub ticket: String,
     pub packet_key: String,
     pub payload_key: String,
@@ -839,6 +839,7 @@ mod tests {
         own.set_automation_allowed(true);
         let mut host_rules = HostRules::from_own(&own);
         host_rules.retail_pathfinding = true;
+        host_rules.dropship_loadout = true;
         let options = SkirmishLaunchOptions {
             bans: crate::sim::game_options::RoomBans {
                 yuri: true,
@@ -849,9 +850,22 @@ mod tests {
             no_harvester_auto_attack: true,
             upgrade_crate_limit: 1024,
             extra_upgrade_crates: true,
+            computer_takeover: true,
             teams: Some(*ROOM_TEAMS.end()),
             queue: vec!["Player28".into(), "Player29".into()],
             host_rules,
+            seat_credits: vec![
+                crate::skirmish_launch::SeatCredits {
+                    row: 0,
+                    player: Some("Player0".into()),
+                    credits: 0,
+                },
+                crate::skirmish_launch::SeatCredits {
+                    row: 27,
+                    player: None,
+                    credits: crate::skirmish_launch::MAX_SEAT_CREDITS,
+                },
+            ],
             ..SkirmishLaunchOptions::default()
         };
         // A map without a [Digest] sends the reader's default.

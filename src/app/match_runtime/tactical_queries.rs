@@ -8,7 +8,6 @@
 
 use crate::app::config::Config;
 use crate::app::match_runtime::sim_host::SimHost;
-use crate::map::entities::EntityCategory;
 use crate::map::houses::HouseAllianceMap;
 use crate::map::resolved_terrain::{NativeCellQuery, ResolvedTerrainGrid};
 use crate::rules::ruleset::RuleSet;
@@ -113,7 +112,7 @@ pub fn translucent_fog_viewer_for(
     local_owner: Option<&str>,
     sim: &Simulation,
 ) -> Option<InternedId> {
-    if !config.translucent_fog_enabled(sim.session()) || sandbox_full_visibility {
+    if !config.fog_conceals_objects(sim.session()) || sandbox_full_visibility {
         return None;
     }
     sim.interner().get(local_owner?)
@@ -149,7 +148,7 @@ pub fn translucent_fog_conceals(
     let building = fog_of_war
         .then(|| sim.entities().get(id))
         .flatten()
-        .filter(|entity| entity.category() == EntityCategory::Structure);
+        .filter(|entity| entity.category().is_structure());
     translucent_fog_conceals_with_building(sim, viewer, owner, position, building, fog_of_war)
 }
 
@@ -197,7 +196,7 @@ pub fn translucent_fog_conceals_entity(
         viewer,
         owner,
         &entity.position,
-        (entity.category() == EntityCategory::Structure).then_some(entity),
+        (entity.category().is_structure()).then_some(entity),
         fog_of_war,
     )
 }
@@ -216,7 +215,7 @@ pub fn translucent_fog_conceals_hostile_entity(
         viewer,
         entity.owner(),
         &entity.position,
-        (entity.category() == EntityCategory::Structure).then_some(entity),
+        (entity.category().is_structure()).then_some(entity),
         fog_of_war,
     )
 }
@@ -336,7 +335,10 @@ pub fn observer_houses(sim: &Simulation, local: InternedId) -> Option<Vec<Observ
     }
     let only_ai = !sim.houses().order().iter().any(|&id| {
         !session.is_observer_house(id)
-            && sim.houses().get(&id).is_some_and(|house| house.is_human())
+            && sim
+                .houses()
+                .get(&id)
+                .is_some_and(|house| house.is_player_seat())
     });
     let roster = replay || only_ai;
     if !roster
@@ -356,7 +358,7 @@ pub fn observer_houses(sim: &Simulation, local: InternedId) -> Option<Vec<Observ
         participants(sim)
             .filter_map(|id| {
                 let house = sim.houses().get(&id)?;
-                (roster || house.is_human())
+                (roster || house.is_player_seat())
                     .then(|| ObserverHouse {
                         house: id,
                         kills: house.stats().kills() as i32,

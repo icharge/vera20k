@@ -13,9 +13,10 @@ mod.ini strings.ini tc-art.ini tc-rules.ini vault-art.ini vault-rules.ini
 rules.wasm ui.wasm
 flight.ini fuel.ini fuel-art.ini VFUEL.png vfuel.vxl vfuel.hva
 VFOIL.png VFOIL.mask.png VFOILMK.png VFOILMK.mask.png OILICON.png
+VFBUNK.png VFBUNK.mask.png VFBUNKMK.png VFBUNKMK.mask.png BUNKICON.png
 VTRDC.png VTRDC.mask.png VTRDCMK.png VTRDCMK.mask.png VTLIFT.png VTLIFT.mask.png
 TCICON.png
-vehicle.ini graphics.ini DXSGNL.png dxsgnl.vxl dxsgnl.hva dxsgnltur.vxl dxsgnltur.hva
+vehicle.ini graphics.ini DXSGNL.png Skywarden.glb Skywarden.mask.png
 """.split()) | frozenset(
     f"Q{index}.png" for index in range(122)
 ) | frozenset(
@@ -32,8 +33,9 @@ def contents(source=SOURCE):
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Missing or linked VERA20k Extended file: {name}")
         files[name] = path.read_bytes()
-    # Match the game's Make File List action for this flat, fixed set of
-    # files. It skips the display metadata, strings and the list itself.
+    # The mod's file list (docs/en/modding.md, "A mod's file list") for this
+    # flat, fixed set of files. It skips the display metadata, strings and the
+    # list itself.
     lines = ["VERA20K mod files 1"]
     for name in sorted(files, key=str.upper):
         if name not in {"mod.ini", "strings.ini"}:

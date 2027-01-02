@@ -1,7 +1,10 @@
-"""The release contains one optional, portable mod, with no replacement game INIs."""
+"""The Extended download contains only the mod's additions to the game."""
 
+from bisect import bisect_right
 import configparser
 from hashlib import sha256
+import json
+import math
 from pathlib import Path
 import shutil
 import struct
@@ -12,14 +15,14 @@ import zipfile
 from tools.bullion_vault import package
 
 
-class ExtendedRelease(unittest.TestCase):
+class ExtendedPackage(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        self.zip = self.root / "BundledMods" / "VERA20kExtended.zip"
+        self.zip = self.root / "library" / "VERA20k Extended 3.2.zip"
 
-    def test_clean_package_and_installed_archive(self):
+    def test_clean_package_and_download_archive(self):
         source = self.root / "input"
         shutil.copytree(package.SOURCE, source)
         (source / "rulesmd.ini").write_bytes(b"local rules")
@@ -58,7 +61,7 @@ class ExtendedRelease(unittest.TestCase):
                 self.assertEqual(int(size), z.getinfo(name).file_size)
                 self.assertEqual(digest, sha256(z.read(name)).hexdigest())
 
-    def test_extended_combines_the_bank_and_the_complete_firefinder(self):
+    def test_extended_combines_the_bank_and_the_complete_skywarden(self):
         package.build(self.zip)
         with zipfile.ZipFile(self.zip) as z:
             def read_ini(name):
@@ -86,12 +89,14 @@ class ExtendedRelease(unittest.TestCase):
                 self.assertIn("DXSGNL", read_ini(radar))
                 self.assertIn("VFUEL", read_ini(fuel))
                 self.assertIn("VFOIL", read_ini(fuel))
+                self.assertIn("VFBUNK", read_ini(fuel))
             strings = read_ini("strings.ini")["Strings"]
             for unit, art, name in (
                 ("VTRDC", "vault-art.ini", "Treasury"),
-                ("DXSGNL", "graphics.ini", "Firefinder"),
+                ("DXSGNL", "graphics.ini", "Skywarden"),
                 ("VFUEL", "fuel-art.ini", "Fuel Truck"),
                 ("VFOIL", "fuel-art.ini", "Oil Refinery"),
+                ("VFBUNK", "fuel-art.ini", "Fuel Storage Bunker"),
             ):
                 self.assertEqual(strings["NAME:" + unit], name)
                 self.assertTrue(strings["STT:" + unit])
@@ -109,16 +114,45 @@ class ExtendedRelease(unittest.TestCase):
                 self.assertIn(faction, fuel["VFOIL"]["Owner"].split(","))
             self.assertTrue(fuel["VFOIL"].getboolean("Powered"))
             self.assertGreater(fuel["VFOIL"].getint("Fuel.Production"), 0)
+            self.assertEqual(fuel["BuildingTypes"]["FuelStorage"], "VFBUNK")
+            bunker = fuel["VFBUNK"]
+            self.assertEqual(bunker["Prerequisite"], "VFOIL")
+            self.assertEqual(bunker["Owner"], fuel["VFOIL"]["Owner"])
+            self.assertEqual(bunker.getint("Fuel.Cargo"), 6)
+            self.assertEqual(bunker.getint("Fuel.Production", 0), 0)
+            self.assertEqual(bunker.getint("Fuel.Radius", 0), 0)
+            self.assertFalse(bunker.getboolean("Fuel.Well", False))
             self.assertTrue(fuel["CAOILD"].getboolean("Fuel.Well"))
             for asset in ("vfuel.vxl", "vfuel.hva", "VFOIL.png", "VFOIL.mask.png",
                           "VFOILMK.png", "VFOILMK.mask.png"):
                 self.assertGreater(len(z.read(asset)), 0)
             original = package.SOURCE.parent / "Firefinder"
-            for name in (
-                "DXSGNL.png", "dxsgnl.vxl", "dxsgnl.hva", "dxsgnltur.vxl",
-                "dxsgnltur.hva", "vehicle.ini", "graphics.ini",
-            ):
+            vehicle = read_ini("vehicle.ini")
+            self.assertEqual(vehicle["DXSGNL"]["Name"], "Skywarden")
+            self.assertEqual(vehicle["VehicleTypes"]["Skywarden"], "DXSGNL")
+            standalone = configparser.ConfigParser(delimiters=("=",), interpolation=None)
+            standalone.read([original / "mod.ini", original / "strings.ini"], encoding="utf-8")
+            self.assertEqual(standalone["Mod"]["Name"], "Skywarden")
+            self.assertEqual(standalone["Strings"]["NAME:DXSGNL"], strings["NAME:DXSGNL"])
+            for name in ("DXSGNL.png", "vehicle.ini"):
                 self.assertEqual(z.read(name), (original / name).read_bytes(), name)
+            standalone.read(original / "graphics.ini", encoding="utf-8")
+            voxel = standalone["DXSGNL"]
+            self.assertTrue(voxel.getboolean("Voxel"))
+            self.assertNotIn("Model", voxel)
+            for name in ("dxsgnl.vxl", "dxsgnl.hva", "dxsgnltur.vxl", "dxsgnltur.hva"):
+                self.assertTrue((original / name).read_bytes(), name)
+                self.assertNotIn(name, z.namelist())
+
+            art = read_ini("graphics.ini")["DXSGNL"]
+            self.assertTrue(art.getboolean("Voxel"))
+            self.assertEqual(art["TurretOffset"], voxel["TurretOffset"])
+            self.assertEqual(art["Model"], "Skywarden.glb")
+            self.assertEqual(art.getint("ModelSize"), 265)
+            self.assertEqual(art["ModelVoxels"], "50,35")
+            mask = z.read(Path(art["Model"]).with_suffix(".mask.png").name)
+            self.assertEqual(mask[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertFalse(any(n.lower().endswith((".blend", ".py")) for n in z.namelist()))
 
     def test_flight_choices_keep_the_original_ground_missile(self):
         package.build(self.zip)
@@ -131,21 +165,94 @@ class ExtendedRelease(unittest.TestCase):
                 self.assertGreater(flight[jet].getint("Fuel.Range"), 0)
                 aa = flight[flight[jet]["Flight.AA"]]
                 self.assertEqual(aa["Projectile"], "AAHeatSeeker")
+                self.assertEqual(aa.getfloat("Range"), 13.5)
                 bomb = flight[flight[jet]["Flight.Bomb"]]
                 self.assertEqual(bomb.getint("Burst"), 1)
                 projectile = flight[bomb["Projectile"]]
                 self.assertTrue(projectile.getboolean("AG"))
                 self.assertFalse(projectile.getboolean("AA"))
                 self.assertTrue(projectile.getboolean("Dropping"))
+                self.assertTrue(projectile.getboolean("Floater"))
                 self.assertEqual(projectile.getint("ROT"), 0)
 
-    def test_missing_turret_blocks_packaging(self):
-        source = self.root / "partial"
-        shutil.copytree(package.SOURCE, source)
-        (source / "dxsgnltur.hva").unlink()
-        with self.assertRaisesRegex(ValueError, "dxsgnltur.hva"):
-            package.build(self.zip, source)
-        self.assertFalse(self.zip.exists())
+    def test_game_mesh_has_the_animated_array_and_no_external_dependencies(self):
+        package.build(self.zip)
+        with zipfile.ZipFile(self.zip) as z:
+            data = z.read("Skywarden.glb")
+        magic, version, size, length, chunk = struct.unpack_from("<4sIII4s", data)
+        self.assertEqual((magic, version, size, chunk), (b"glTF", 2, len(data), b"JSON"))
+        model = json.loads(data[20:20 + length])
+        for resource in model["buffers"] + model.get("images", []):
+            self.assertNotIn("uri", resource)
+        nodes = {node["name"]: i for i, node in enumerate(model["nodes"]) if "name" in node}
+        self.assertIn("body", nodes)
+        turret = model["nodes"][nodes["turret"]]
+        self.assertIn(nodes["ELEVATION"], turret["children"])
+        clip = next(a for a in model["animations"] if a["name"] == "turret")
+        rotation = next(
+            c for c in clip["channels"]
+            if c["target"]["node"] == nodes["ELEVATION"] and c["target"]["path"] == "rotation"
+        )
+        sampler = clip["samplers"][rotation["sampler"]]
+        self.assertGreater(model["accessors"][sampler["input"]]["count"], 1)
+
+    def test_the_antenna_reaches_every_tilt_and_keeps_it_while_the_tracks_roll(self):
+        data = (package.SOURCE / "Skywarden.glb").read_bytes()
+        length = struct.unpack_from("<I", data, 12)[0]
+        model = json.loads(data[20:20 + length])
+        clips = {clip["name"]: clip for clip in model["animations"]}
+
+        def read(index):
+            accessor = model["accessors"][index]
+            width = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[accessor["type"]]
+            view = model["bufferViews"][accessor["bufferView"]]
+            start = 28 + length + view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+            values = struct.unpack_from(f"<{width * accessor['count']}f", data, start)
+            return [values[i:i + width] for i in range(0, len(values), width)]
+
+        def keys(clip):
+            return max((read(s["input"]) for s in clips[clip]["samplers"]), key=len)
+
+        def pose(sampler, key):
+            return read(sampler["output"])[max(0, bisect_right(read(sampler["input"]), key) - 1)]
+
+        # Live radar control spreads 0 to 60 degrees evenly over the turret's keys.
+        # The panel leans back about -X.
+        tilts = keys("turret")
+        panel = next(
+            clips["turret"]["samplers"][c["sampler"]] for c in clips["turret"]["channels"]
+            if model["nodes"][c["target"]["node"]]["name"] == "ELEVATION"
+        )
+        for degree in range(61):
+            x, y, z, w = pose(panel, tilts[(degree * (len(tilts) - 1) + 30) // 60])
+            self.assertAlmostEqual(math.degrees(2 * math.atan(-x / w)), degree, 2)
+            self.assertAlmostEqual(math.hypot(y, z), 0, 4)
+
+        # Without it the turret draws the body's key number, so those keys must
+        # hold one pose. Channels with fewer keys only hold theirs with STEP.
+        rolling = keys("body")
+        self.assertGreater(len(rolling), 1)
+        for sampler in clips["turret"]["samplers"]:
+            self.assertEqual(sampler.get("interpolation"), "STEP")
+            self.assertEqual(len({pose(sampler, key) for key in tilts[:len(rolling)]}), 1)
+
+        # Each of the body's keys shows its own set of tracks and hides the others.
+        shown = [
+            [model["nodes"][c["target"]["node"]]["name"] for c in clips["body"]["channels"]
+             if any(pose(clips["body"]["samplers"][c["sampler"]], key))]
+            for key in rolling
+        ]
+        self.assertEqual(shown, [[f"Running gear {n + 1}"] for n in range(len(rolling))])
+
+    def test_missing_radar_art_blocks_packaging(self):
+        for name in ("Skywarden.glb", "Skywarden.mask.png", "graphics.ini"):
+            with self.subTest(missing=name):
+                source = self.root / name
+                shutil.copytree(package.SOURCE, source)
+                (source / name).unlink()
+                with self.assertRaisesRegex(ValueError, name):
+                    package.build(self.zip, source)
+                self.assertFalse(self.zip.exists())
 
     def test_allied_construction_yard_and_radar_tier(self):
         rules = configparser.ConfigParser()
@@ -163,11 +270,13 @@ class ExtendedRelease(unittest.TestCase):
         for name, count in (
             ("VTRDC", 2), ("VTRDCMK", 25), ("VTLIFT", 90),
             ("VFOIL", 2), ("VFOILMK", 18),
+            ("VFBUNK", 2), ("VFBUNKMK", 14),
         ):
             for suffix in (".png", ".mask.png"):
                 art = (package.SOURCE / (name + suffix)).read_bytes()
                 self.assertEqual(art[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(struct.unpack_from(">II", art, 16), (240, 200))
+                size = (160, 144) if name.startswith("VFBUNK") else (240, 200)
+                self.assertEqual(struct.unpack_from(">II", art, 16), size)
                 self.assertEqual(struct.unpack_from(">I", art, art.index(b"acTL") + 4)[0], 2 * count)
 
     def test_refinery_art_bindings(self):
@@ -181,6 +290,20 @@ class ExtendedRelease(unittest.TestCase):
         self.assertTrue(refinery.getboolean("Remapable"))
         icon = (package.SOURCE / refinery["CameoPicture"]).read_bytes()
         self.assertEqual(struct.unpack_from(">II", icon, 16), (60, 48))
+
+    def test_bunker_art_bindings(self):
+        package.build(self.zip)
+        with zipfile.ZipFile(self.zip) as z:
+            art = configparser.ConfigParser()
+            art.read_string(z.read("fuel-art.ini").decode())
+            bunker = art["VFBUNK"]
+            self.assertEqual(bunker["Foundation"], "2x2")
+            self.assertEqual(bunker["Picture"], "VFBUNK.png")
+            self.assertEqual(bunker["PictureSize"], "160,144")
+            self.assertEqual(bunker["Buildup"], "VFBUNKMK")
+            self.assertTrue(bunker.getboolean("Remapable"))
+            icon = z.read(bunker["CameoPicture"])
+            self.assertEqual(struct.unpack_from(">II", icon, 16), (60, 48))
 
     def test_missing_or_modified_files_fail(self):
         source = self.root / "input"

@@ -83,7 +83,7 @@ fn team_type_house(
 /// class is a dropship ([`is_dropship_type`]).
 ///
 /// [`is_dropship_type`]: crate::sim::dropship_loadout::is_dropship_type
-fn is_loadout_dropship(
+pub(super) fn is_loadout_dropship(
     entry: crate::sim::team_script_vm::TeamTaskForceEntry,
     interner: &StringInterner,
     rules: &RuleSet,
@@ -609,7 +609,7 @@ impl SimTeamReinforcements for Simulation {
             && members.iter().all(|&id| {
                 self.entities()
                     .get(id)
-                    .is_some_and(|member| member.category() == EntityCategory::Infantry)
+                    .is_some_and(|member| member.category().is_infantry())
             }) {
             self.resolved_terrain().and_then(|terrain| {
                 use crate::map::resolved_terrain::NativeCellQuery;
@@ -838,8 +838,8 @@ impl SimTeamReinforcements for Simulation {
             let category = actor.category();
             // Original WhatAmI slots: Unit746E20=1, Aircraft41C180=2,
             // Infantry523340=15. The two65ED39/65ED4C flags are Unit/Aircraft.
-            let unit = category == EntityCategory::Unit;
-            let aircraft = category == EntityCategory::Aircraft;
+            let unit = category.is_unit();
+            let aircraft = category.is_aircraft();
             let object = self
                 .object_type(actor.type_ref(), rules)
                 .expect("resolved member type");
@@ -1283,22 +1283,27 @@ impl SimTeamReinforcements for Simulation {
                     entry.member_type.category,
                     self.interner().resolve(entry.member_type.id),
                 )?;
-                let object = carrier
+                let substitute = carrier
                     .filter(|_| dropship)
                     .and_then(|id| rules.object(id))
-                    .unwrap_or(object);
-                Some((object, if dropship { 1 } else { entry.count }, owner))
+                    .filter(|replacement| replacement.id != object.id);
+                Some((
+                    substitute.unwrap_or(object),
+                    if dropship { 1 } else { entry.count },
+                    owner,
+                    substitute.is_some(),
+                ))
             })
             .chain(
                 dropship_cargo
                     .iter()
-                    .filter_map(|cargo| Some((cargo.object(rules)?, 1, cargo_owner))),
+                    .filter_map(|cargo| Some((cargo.object(rules)?, 1, cargo_owner, false))),
             )
             .collect();
         let load_cargo = metadata.full() || dropship;
         let mut members = Vec::new();
         let mut transports = Vec::new();
-        for (object, count, member_owner) in plan {
+        for (object, count, member_owner, substitute) in plan {
             let full_storage = if metadata.full() {
                 object.storage.max(0)
             } else {
@@ -1338,7 +1343,18 @@ impl SimTeamReinforcements for Simulation {
                 }
                 self.set_reinforcement_veteran_level(member, metadata.veteran_level());
                 let bracket = self.open_object_placement_scope();
-                self.team_add_member(team, member, false, rules);
+                // A replacement carrier must fly the team script even if
+                // its type is missing from the task force. Keep normal slot
+                // accounting for types accepted by TeamMember.ConsideredAs.
+                let unmatched = substitute
+                    && self.entities().get(member).is_some_and(|entity| {
+                        let vm = self.team_script_vm().vm();
+                        let entries = vm.task_force_entries_of(task_force_id);
+                        vm.definitions()
+                            .entry_slot(entries, super::member_type_identity(entity))
+                            .is_none()
+                    });
+                self.team_add_member(team, member, unmatched, rules);
                 self.apply_call_follow_ups(rules, effects);
 
                 self.close_object_placement_scope(bracket);
@@ -1510,7 +1526,7 @@ impl SimTeamReinforcements for Simulation {
             let aircraft = self
                 .entities()
                 .get(member)
-                .is_some_and(|member| member.category() == EntityCategory::Aircraft);
+                .is_some_and(|member| member.category().is_aircraft());
             let heading = if nearby {
                 0
             } else {

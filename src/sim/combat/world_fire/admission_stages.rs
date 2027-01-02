@@ -43,10 +43,10 @@ pub(super) fn resolve_target<'r>(
     // so a stale/missing target cannot retarget or clear the order while the
     // owner's exact Wave link remains live. GetFireError's T37/T46 (the live
     // Wave on either slot) keep the same protection for other layouts.
-    if snap.category == EntityCategory::Unit
+    if snap.category.is_unit()
         && has_active_wave
         && entities
-            .get(snap.stable_id)
+            .get_if_object_alive(snap.stable_id)
             .and_then(|entity| combat_weapon::own_primary(entity, obj, rules))
             .is_some_and(|weapon| weapon.is_sonic)
     {
@@ -86,6 +86,9 @@ pub(super) fn select_weapon<'r>(
     entities: &EntityStore,
     interner: &StringInterner,
     house_alliances: &HouseAlliances,
+    houses: &Houses,
+    bombs: &crate::sim::bomb::BombList,
+    occupancy: &OccupancyGrid,
     session: &ScenarioSession,
     overlay_grid: Option<&OverlayGrid>,
     terrain: Option<&ResolvedTerrainGrid>,
@@ -101,6 +104,11 @@ pub(super) fn select_weapon<'r>(
     sequences: Option<&'r SequenceSet>,
     out: &mut CombatEmit,
 ) -> WeaponPick<'r> {
+    let selection_world = super::super::phobos_multiweapon::WeaponSelectionWorld {
+        houses,
+        bombs,
+        occupancy: Some(occupancy),
+    };
     let Some((firer_slot, firer)) = entities.get_in_hot_slot(snap.stable_id) else {
         return WeaponPick::Stop;
     };
@@ -139,11 +147,16 @@ pub(super) fn select_weapon<'r>(
         #[cfg(debug_assertions)]
         {
             let choose = || {
-                combat_weapon::select_weapon_against(
+                super::super::phobos_multiweapon::select_weapon_against_with_world(
                     rules,
                     firer,
                     obj,
-                    &combat_weapon::attacker_facts(firer, firer_mission, obj),
+                    &combat_weapon::attacker_facts_with_gattling_stage(
+                        firer,
+                        firer_mission,
+                        obj,
+                        entities.gattling_at(firer_slot).stage(),
+                    ),
                     Some(&snap.target),
                     entities,
                     terrain_objects,
@@ -152,6 +165,7 @@ pub(super) fn select_weapon<'r>(
                     interner,
                     terrain,
                     fog_enabled.then_some(house_alliances),
+                    Some(&selection_world),
                 )
                 .map(|(index, _)| index)
             };
@@ -188,11 +202,16 @@ pub(super) fn select_weapon<'r>(
         )
     } else {
         let select = || {
-            combat_weapon::select_weapon_against(
+            super::super::phobos_multiweapon::select_weapon_against_with_world(
                 rules,
                 firer,
                 obj,
-                &combat_weapon::attacker_facts(firer, firer_mission, obj),
+                &combat_weapon::attacker_facts_with_gattling_stage(
+                    firer,
+                    firer_mission,
+                    obj,
+                    entities.gattling_at(firer_slot).stage(),
+                ),
                 Some(&snap.target),
                 entities,
                 terrain_objects,
@@ -201,6 +220,7 @@ pub(super) fn select_weapon<'r>(
                 interner,
                 terrain,
                 fog_enabled.then_some(house_alliances),
+                Some(&selection_world),
             )
         };
         // A latched infantryman goes on only on its weapon's fire frame
@@ -216,8 +236,8 @@ pub(super) fn select_weapon<'r>(
                     .as_ref()
                     .is_some_and(|infantry| infantry.is_prone());
                 let stage = entities.stage(snap.stable_id).map_or(0, |s| s.value());
-                stage != infantry_fire_frame(obj, sequences, 0, prone)
-                    && stage != infantry_fire_frame(obj, sequences, 1, prone)
+                stage != infantry_fire_frame(obj, sequences, false, prone)
+                    && stage != infantry_fire_frame(obj, sequences, true, prone)
             }
             && skips_latched_choice(selection_is_quiet(
                 entities,
@@ -262,13 +282,14 @@ pub(super) fn check_infantry_fire_frame(
     entities: &EntityStore,
     snap: &AttackerSnapshot,
     obj: &ObjectType,
+    rules: &RuleSet,
     sequences: Option<&SequenceSet>,
     weapon_index: i32,
     reach: &mut FireReach,
 ) -> Option<bool> {
-    let firing_at_entry = snap.category == EntityCategory::Infantry
+    let firing_at_entry = snap.category.is_infantry()
         && entities
-            .get(snap.stable_id)
+            .get_if_object_alive(snap.stable_id)
             .is_some_and(|entity| entity.mission_leaf.foot_firing_sequence_latch() != 0);
     if firing_at_entry {
         let (slot, entity) = entities.get_in_hot_slot(snap.stable_id)?;
@@ -279,7 +300,12 @@ pub(super) fn check_infantry_fire_frame(
         //5206DE skips the first GetFireError.5209AF asks the second only
         // at exact equality, including signed/out-of-range retained stages.
         if entities.stage_at(slot).value()
-            != infantry_fire_frame(obj, sequences, weapon_index, prone)
+            != infantry_fire_frame(
+                obj,
+                sequences,
+                obj.is_secondary_weapon(rules, weapon_index),
+                prone,
+            )
         {
             return None;
         }
@@ -386,7 +412,7 @@ impl<'a> FireErrorOwners<'a> {
         weapon_index: i32,
         target: Option<TargetKind>,
     ) -> Option<fire_error::FireError> {
-        let firer = self.entities.get(snap.stable_id)?;
+        let firer = self.entities.get_if_object_alive(snap.stable_id)?;
         Some(
             self.subject(rules, fog_enabled, obj, firer, target, weapon_index)
                 .fire_error(true),
@@ -414,7 +440,7 @@ impl<'a> FireErrorOwners<'a> {
         obj: &ObjectType,
         weapon_index: i32,
     ) -> bool {
-        let Some(firer) = self.entities.get(snap.stable_id) else {
+        let Some(firer) = self.entities.get_if_object_alive(snap.stable_id) else {
             return false;
         };
         self.subject(
@@ -449,7 +475,7 @@ impl<'a> FireErrorOwners<'a> {
         // arm, whose GetFireError (`0x0044B00F`) answered OK, or
         // ProcessDelayedFire's expiry, whose GetFireError (`0x00450476`) did;
         // neither is asked again.
-        if snap.category == EntityCategory::Structure {
+        if snap.category.is_structure() {
             snap.building_shot?;
             return Some(fire_error::FireError::Ok);
         }
@@ -506,7 +532,7 @@ pub(super) fn should_drop_webbed_target(
     binary_frame: u32,
     selected: Option<&SelectedWeapon<'_>>,
 ) -> bool {
-    if snap.category != EntityCategory::Unit {
+    if !snap.category.is_unit() {
         return false;
     }
     let Some(web) = selected.and_then(|selected| selected.warhead.webby()) else {
@@ -516,7 +542,7 @@ pub(super) fn should_drop_webbed_target(
         return false;
     };
     entities
-        .get(target_id)
+        .get_if_object_alive(target_id)
         .is_some_and(|target| target.web_outlasts_quarter(binary_frame as i32, web.duration))
 }
 
@@ -563,7 +589,7 @@ pub(super) fn fire_refusal(
         }
         // Only Ares infantry use the vehicle range check before uncloaking.
         (EntityCategory::Unit | EntityCategory::Infantry, FireError::Cloaked)
-            if (snap.category == EntityCategory::Infantry && !rules.ares())
+            if (snap.category.is_infantry() && !rules.ares())
                 || owners.fire_in_range(rules, fog_enabled, snap, obj, weapon_index) =>
         {
             Refusal::Uncloak
@@ -587,10 +613,11 @@ pub(super) fn infantry_action(
     entities: &mut EntityStore,
     snap: &AttackerSnapshot,
     obj: &ObjectType,
+    rules: &RuleSet,
     sequences: Option<&SequenceSet>,
     weapon_index: i32,
 ) -> Option<InfantryActionFacts> {
-    let actor = entities.get(snap.stable_id)?;
+    let actor = entities.get_if_object_alive(snap.stable_id)?;
     let was_prone = actor
         .infantry
         .as_ref()
@@ -602,7 +629,12 @@ pub(super) fn infantry_action(
     let requested = if fire_fly {
         crate::sim::movement::infantry_action::DO_FIRE_FLY
     } else {
-        infantry_fire_action(sequences, weapon_index, was_prone, was_deploy_doing)
+        infantry_fire_action(
+            sequences,
+            obj.is_secondary_weapon(rules, weapon_index),
+            was_prone,
+            was_deploy_doing,
+        )
     };
     let action = if !fire_fly
         && actor.airstrike_link().is_some()
@@ -682,7 +714,12 @@ pub(super) fn recheck_infantry_after_action<'r>(
         .as_ref()
         .is_some_and(|infantry| infantry.is_prone());
     if owners.entities.stage_at(slot).value()
-        != infantry_fire_frame(obj, sequences, weapon_index, prone)
+        != infantry_fire_frame(
+            obj,
+            sequences,
+            obj.is_secondary_weapon(rules, weapon_index),
+            prone,
+        )
     {
         return InfantryPostAction::Stop;
     }
@@ -696,17 +733,26 @@ pub(super) fn recheck_infantry_after_action<'r>(
         && prone == facts.was_prone
         && actor.infantry_deploy_doing() == facts.was_deploy_doing
         && !matches!(post_doing, 0xB..=0xF | 0x14 | 0x15 | 0x22..=0x24);
-    let mut weapon_index = weapon_index;
+    let selection_world = super::super::phobos_multiweapon::WeaponSelectionWorld {
+        houses: owners.houses,
+        bombs: owners.bombs,
+        occupancy: Some(owners.occupancy),
+    };
     let mut selected = selected;
     let code = if reuse_frame0_ok {
         #[cfg(debug_assertions)]
         {
             let check = || {
-                let (idx2, _) = combat_weapon::select_weapon_against(
+                let (idx2, _) = super::super::phobos_multiweapon::select_weapon_against_with_world(
                     rules,
                     actor,
                     obj,
-                    &combat_weapon::attacker_facts(actor, owners.entities.mission_at(slot), obj),
+                    &combat_weapon::attacker_facts_with_gattling_stage(
+                        actor,
+                        owners.entities.mission_at(slot),
+                        obj,
+                        owners.entities.gattling_at(slot).stage(),
+                    ),
                     target.as_ref(),
                     owners.entities,
                     owners.terrain_objects,
@@ -715,6 +761,7 @@ pub(super) fn recheck_infantry_after_action<'r>(
                     owners.interner,
                     owners.terrain,
                     fog_enabled.then_some(owners.house_alliances),
+                    Some(&selection_world),
                 )?;
                 let code2 =
                     owners.fire_error_for_firer(rules, fog_enabled, obj, actor, target, idx2);
@@ -733,25 +780,32 @@ pub(super) fn recheck_infantry_after_action<'r>(
         }
         fire_error::FireError::Ok
     } else {
-        let Some((next_index, next_selected)) = combat_weapon::select_weapon_against(
-            rules,
-            actor,
-            obj,
-            &combat_weapon::attacker_facts(actor, owners.entities.mission_at(slot), obj),
-            target.as_ref(),
-            owners.entities,
-            owners.terrain_objects,
-            owners.overlays,
-            owners.session.binary_frame(),
-            owners.interner,
-            owners.terrain,
-            fog_enabled.then_some(owners.house_alliances),
-        ) else {
+        let Some((next_index, next_selected)) =
+            super::super::phobos_multiweapon::select_weapon_against_with_world(
+                rules,
+                actor,
+                obj,
+                &combat_weapon::attacker_facts_with_gattling_stage(
+                    actor,
+                    owners.entities.mission_at(slot),
+                    obj,
+                    owners.entities.gattling_at(slot).stage(),
+                ),
+                target.as_ref(),
+                owners.entities,
+                owners.terrain_objects,
+                owners.overlays,
+                owners.session.binary_frame(),
+                owners.interner,
+                owners.terrain,
+                fog_enabled.then_some(owners.house_alliances),
+                Some(&selection_world),
+            )
+        else {
             return InfantryPostAction::Stop;
         };
-        weapon_index = next_index;
         selected = next_selected;
-        owners.fire_error_for_firer(rules, fog_enabled, obj, actor, target, weapon_index)
+        owners.fire_error_for_firer(rules, fog_enabled, obj, actor, target, next_index)
     };
     reach.code = Some(code);
     if code != fire_error::FireError::Ok {
@@ -808,6 +862,7 @@ pub(super) fn finish_admitted_fire<'r>(
     Some(AdmittedFire {
         prepared,
         snap: *snap,
+        attacker_override: None,
         obj,
         selected,
         target_coords,

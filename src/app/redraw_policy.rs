@@ -134,6 +134,7 @@ pub(crate) fn still_frame<R>(
                     .is_some_and(|radar| radar.housing_moving())
                 || crate::app::radar_movie::has_pending(&match_state.match_presentation)
                 || presentation.effects().chrono_screen().active()
+                || presentation.radar_coverage().in_motion()
                 || presentation.atlases().shroud_buffer().is_some_and(|shroud| shroud.is_fading())
                 || presentation.sidebar().power_bar_anim().in_motion()
                 || message_needs_draw(platform, match_state, diag)
@@ -164,6 +165,11 @@ pub(crate) fn still_frame<R>(
                 tooltip,
                 sidebar_view: presentation.sidebar().projection().view_revision(),
                 messages: match_state.messages.messages().len(),
+                teammate_cursors: if settings.teammate_cursors() {
+                    presentation.teammate_cursors().picture_key(clock.wall_ms())
+                } else {
+                    0
+                },
                 detail_fps: detail.frame_rate(),
                 talk_bubble: presentation.effects().talk_bubble().shown(clock.wall_ms()),
                 atlas_growths: presentation.atlases().atlas_growth_published(),
@@ -368,6 +374,8 @@ fn is_menu(page: ScreenPage) -> bool {
         | ScreenPage::MovieList
         | ScreenPage::Replays
         | ScreenPage::Mods
+        | ScreenPage::MixMods
+        | ScreenPage::GetMods
         | ScreenPage::PlayProfiles
         | ScreenPage::Campaign
         | ScreenPage::LoadSavedGame
@@ -486,6 +494,7 @@ mod tests {
                 tooltip: None,
                 sidebar_view: 0,
                 messages: 1,
+                teammate_cursors: 0,
                 detail_fps: 15,
                 talk_bubble: false,
                 atlas_growths: 0,

@@ -9,7 +9,6 @@
 //! Every item here is re-exported at its original `crate::sim::...` path so
 //! higher simulation modules keep their existing module boundaries.
 
-
 use crate::map::bridge_facts::MODELED_CELLCLASS_BRIDGE_FLAG_MASK;
 use crate::map::cell_index::{CellGrid, NativeCellIdentity, packed_cell_coord};
 use crate::map::map_file::MapHeader;
@@ -139,7 +138,8 @@ pub enum WallFamily {
 /// (0x0048055F and 0x004805BF), allowing `overlay_grid` to stay independent of
 /// `OccupancyGrid` and `EntityStore`.
 pub trait WallBuildingConnect {
-    fn connects(&self, cell: (u16, u16), family: WallFamily, east_west: bool) -> bool;
+    /// `family` is `None` for a wall gamemd joins to no building.
+    fn connects(&self, cell: (u16, u16), family: Option<WallFamily>, east_west: bool) -> bool;
 }
 
 /// `CellClass::IsWallConnectableInDirection @ 0x00480510..0x00480622` overlay prefix.
@@ -615,6 +615,15 @@ pub fn query_surface_z(
     on_bridge: bool,
 ) -> Result<i32, String> {
     let cell = cells.lookup_world(point.x, point.y);
+    if on_bridge && let Some(spans) = cells.terrain().bridge_spans() {
+        let p = cells.coord(cell);
+        if spans
+            .level_at_z((p.0 as u16, p.1 as u16), point.z)
+            .is_some()
+        {
+            return Ok(point.z);
+        }
+    }
     if on_bridge && let Some(deck) = corrected_deck_z(cells.terrain(), cell) {
         return Ok(deck);
     }
@@ -643,6 +652,12 @@ pub fn query_object_cell_height(
     on_bridge: bool,
 ) -> i32 {
     let cell = query_object_cell(cells, physical);
+    if on_bridge && let Some(spans) = cells.terrain().bridge_spans() {
+        let p = cells.coord(cell);
+        if let Some(level) = spans.level_at_z((p.0 as u16, p.1 as u16), physical.z) {
+            return i32::from(level);
+        }
+    }
     if on_bridge && let Some(deck) = cells.terrain().corrected_high_bridge_deck_at(cell) {
         return i32::from(deck);
     }
@@ -714,7 +729,7 @@ pub fn building_movement_blocking_cells(
 }
 
 /// Native MapClass+0x124..+0x130 inclusive cell-array rectangle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeStartBounds {
     pub min_rx: u16,
     pub min_ry: u16,
@@ -723,6 +738,30 @@ pub struct NativeStartBounds {
 }
 
 impl NativeStartBounds {
+    /// Construct the post-Resize cell-array rectangle (`MapClass::Resize @
+    /// 0x00565C10`) from diamond `[Map] Size` dimensions `(width, height)`.
+    ///
+    /// Both [`Self::from_map_header`] and `sim_map_services::map_rect` derive
+    /// `MapRect` (`MapClass+0x124..+0x130`) through this single formula:
+    /// `(1, 1, width + height - 1, width + height - 1)`.
+    #[inline]
+    pub fn from_diamond_size(width: i32, height: i32) -> Option<Self> {
+        if width < 0 || height < 0 {
+            return None;
+        }
+        let extent = width.checked_add(height)?;
+        if extent <= 1 {
+            return None;
+        }
+        let side = u16::try_from(extent - 1).ok()?;
+        Some(Self {
+            min_rx: 1,
+            min_ry: 1,
+            width: side,
+            height: side,
+        })
+    }
+
     /// Construct the post-Resize cell-array rectangle directly from parsed
     /// `[Map] Size`, before Fill has produced a resolved terrain grid.
     #[inline]
@@ -730,14 +769,10 @@ impl NativeStartBounds {
         if !header.fits_cell_grid() {
             return None;
         }
-        let extent = header.width.checked_add(header.height)?;
-        let extent = u16::try_from(extent).ok()?;
-        (extent > 1).then_some(Self {
-            min_rx: 1,
-            min_ry: 1,
-            width: extent - 1,
-            height: extent - 1,
-        })
+        Self::from_diamond_size(
+            i32::try_from(header.width).ok()?,
+            i32::try_from(header.height).ok()?,
+        )
     }
 
     /// Construct from explicit `(extent_x, extent_y)` cell-array extents.
@@ -749,6 +784,17 @@ impl NativeStartBounds {
             width: extent_x.saturating_sub(1),
             height: extent_y.saturating_sub(1),
         }
+    }
+
+    /// Return this rectangle as `[left, top, width, height]` (`MapClass+0x124..+0x130`).
+    #[inline]
+    pub const fn as_map_rect(self) -> [i32; 4] {
+        [
+            self.min_rx as i32,
+            self.min_ry as i32,
+            self.width as i32,
+            self.height as i32,
+        ]
     }
 
     /// The inclusive test native walks make against `+0x124..+0x130`.

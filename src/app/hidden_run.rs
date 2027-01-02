@@ -527,6 +527,12 @@ impl TacticalCaptureHost for EntryTacticalCaptureHost<'_> {
                 let request =
                     crate::app::loading::pump::LoadingRequest::accepted_skirmish(*startup)
                         .with_accepted_random_map(accepted_random_map.map(|map| *map));
+                crate::app::App::prepare_skirmish_loading_handoff(
+                    &mut state.frontend.chrome,
+                    &mut state.shell_art,
+                    &mut state.match_state.input,
+                    crate::app::shell_route::ShellRoute::MainMenu,
+                );
                 crate::app::loading::pump::begin_loading(state, request);
                 Ok(TacticalCaptureReply::Done)
             }
@@ -744,7 +750,7 @@ fn read_dropship_screen(
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: renderer.gpu.config().format,
+            format: renderer.gpu.surface_format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });

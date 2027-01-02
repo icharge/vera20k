@@ -156,6 +156,8 @@ pub enum LeftUp {
     /// ([`crate::app::input::radar`]).
     Radar {
         target: crate::render::radar::NativeRadarInputTarget,
+        /// The target cell is a radar estimate.
+        contact: bool,
         super_weapon: Option<crate::app::input::commands::PlaceAction<'static>>,
         /// VERA minimap beacons: the radar answered the beacon action
         /// ([`crate::app::input::radar::with_minimap_beacon`]).
@@ -323,6 +325,9 @@ mod selection_trigger_tests;
 
 #[cfg(all(test, tests_app_input_d_z))]
 mod deploy_key_tests;
+
+#[cfg(all(test, tests_app_input_d_z))]
+mod stand_order_tests;
 
 #[cfg(all(test, tests_app_input_d_z))]
 mod stop_command_tests {
@@ -521,6 +526,7 @@ mod context_click_route_tests {
                 },
             ],
             ares_show_cameo: true,
+            phobos_tab_index: 1,
         };
 
         // Clicking ready silo #1 (101) keeps `can_fire == true`.

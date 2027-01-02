@@ -53,7 +53,7 @@ pub use prepare::prepare_sprite_atlas;
 #[path = "sprite_atlas_budget.rs"]
 mod budget;
 
-/// Edge of a growth page: 16 MiB of newly needed physical frame indices.
+/// Shelf size for new physical frames. Only occupied rows get GPU storage.
 /// New palette/context aliases reuse their existing rectangles.
 const GROWTH_PAGE_SIZE: u32 = 4096;
 const INFANTRY_FACING_STEP: u8 = crate::util::direction::FACING_UNITS_PER_DIRECTION;
@@ -644,6 +644,17 @@ pub struct ShpSpriteKey {
     pub house_color: HouseColorIndex,
 }
 
+impl ShpSpriteKey {
+    /// Whether this is a frame of an animation or a particle, which draws its
+    /// frames one after the other.
+    pub(super) fn is_animation(&self) -> bool {
+        matches!(
+            self.palette_context.image_kind(),
+            ShpImageKind::Animation | ShpImageKind::Particle
+        )
+    }
+}
+
 /// UV and offset data for one sprite within the SHP atlas.
 #[derive(Debug, Clone, Copy)]
 pub struct ShpSpriteEntry {
@@ -1206,7 +1217,7 @@ impl SpriteAtlas {
         let (count, mut on_pages) = (frames.len(), 0);
         // A phone's staging copies of the page uploads, retired a page's
         // worth at a time (`retire_page_upload`).
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "horizon"))]
         let mut staged = 0u64;
         for (id, mut frame) in frames {
             // As the budget draws a frame again (`redraw_page_sprites`): a
@@ -1222,7 +1233,7 @@ impl SpriteAtlas {
                     .add_frame(&gpu, &mut atlas, &id, frame.canvas, &frame.sprite);
             drop(frame);
             if let Some((place, uploaded)) = placed {
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "android", target_os = "horizon"))]
                 if uploaded > 0 {
                     staged += uploaded;
                     if staged >= 32 << 20 {
@@ -1230,7 +1241,7 @@ impl SpriteAtlas {
                         staged = 0;
                     }
                 }
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "horizon")))]
                 let _ = uploaded;
                 if Some(place.page) != self.picture_budget.blank() {
                     on_pages += 1;
@@ -1238,7 +1249,7 @@ impl SpriteAtlas {
                 atlas.frames.insert(id, Some(place));
             }
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "horizon"))]
         if staged > 0 {
             crate::render::picture_zoom::retire_page_upload(device, queue);
         }
@@ -1340,6 +1351,7 @@ impl SpriteAtlas {
         };
         hd.set_active(true);
         let (entries, sources) = (&self.entries, &self.frame_sources);
+        let palettes = &self.palettes.colors;
         hd.load(
             device,
             queue,
@@ -1348,9 +1360,14 @@ impl SpriteAtlas {
             &palette_rows,
             |key| {
                 let entry = *entries.get(key)?;
-                let (shp, frame) = sources.get(key)?;
-                let indices = ShpFile::decode_frame(shp, *frame).ok()?;
-                Some((entry, indices))
+                let indexed = || {
+                    let (shp, frame) = sources.get(key)?;
+                    let palette = palettes.get(entry.source_palette.checked_sub(1)? as usize)?;
+                    let indices = ShpFile::decode_frame(shp, *frame).ok()?;
+                    Some((indices, palette.as_slice()))
+                };
+                let (indices, palette) = indexed().unwrap_or_default();
+                Some((entry, indices, palette))
             },
         );
     }
@@ -1387,6 +1404,11 @@ impl SpriteAtlas {
         if added && let Some(ramps) = ramps() {
             batch.write_picture_ramps(queue, &ramps);
         }
+    }
+
+    /// Whether page `page` is an SHP HD page (`render::hd_art::ShpHd`).
+    pub fn is_hd_page(&self, page: usize) -> bool {
+        matches!(&self.hd, Some(Some(hd)) if hd.is_page(page))
     }
 
     /// HD art's pictures of voxel units, when the pack has any.
@@ -1634,7 +1656,11 @@ impl SpriteAtlas {
                 hd.rebind(device, batch, &mut self.pages, &palette_rows);
             }
         }
-        let (pages, growth_indices) = (&mut self.pages, &mut self.growth_indices);
+        // Plan the same shelves as a full page before allocating backing.
+        // A short texture must never force a second page or use up extra
+        // page IDs. A large first batch needs only one allocation per page.
+        let first_new = self.pages.len();
+        let mut sizes = Vec::new();
         let (placed, unplaced) = atlas_growth::place_on_growth_pages(
             &mut self.growth,
             sprites,
@@ -1642,26 +1668,60 @@ impl SpriteAtlas {
             max_dim,
             |[width, height]| {
                 let size = [width, height].map(|side| GROWTH_PAGE_SIZE.max(side).min(max_dim));
-                let (texture, source_indices) =
-                    batch.create_indexed_page(device, size[0], size[1], &palette_rows);
-                pages.push(texture);
-                let page = pages.len() - 1;
-                growth_indices.insert(page, source_indices);
-                log::info!("Sprite atlas growth page {page} ({}x{})", size[0], size[1]);
+let page = first_new + sizes.len();
+                sizes.push(size);
                 (page, size)
             },
         );
         for group in placed {
-            let texture = &self.pages[group.page];
+            let page = group.page;
+            let used = group
+                .sprites
+                .iter()
+                .map(|([_, y], sprite)| y + sprite.height)
+                .max()
+                .unwrap_or(0);
+            if page >= first_new {
+                let [width, limit] = sizes[page - first_new];
+                let height = growth_page_rows(used, limit);
+                let (texture, indices) =
+                    batch.create_indexed_page(device, width, height, &palette_rows);
+                debug_assert_eq!(page, self.pages.len());
+                self.pages.push(texture);
+                self.growth_indices.insert(page, indices);
+            } else if used > self.pages[page].height {
+                // Only power-of-two pages start short, so scaling the
+                // normalized V coordinates is exact. Texel origins never move.
+                let old = &self.pages[page];
+                let height = growth_page_rows(used, GROWTH_PAGE_SIZE.min(max_dim));
+                let (texture, indices) =
+                    batch.create_indexed_page(device, old.width, height, &palette_rows);
+                atlas_growth::copy_rows(device, queue, &self.growth_indices[&page], &indices);
+                let ratio = old.height as f32 / height as f32;
+                for entry in self
+                    .entries
+                    .values_mut()
+                    .filter(|e| e.page as usize == page)
+                {
+                    entry.uv_origin[1] *= ratio;
+                    entry.uv_size[1] *= ratio;
+                }
+                // A later palette or house alias resolves the same physical rectangle.
+                for rect in self.physical_frames.values_mut().filter(|r| r.page == page) {
+                    rect.page_size[1] = height;
+                }
+                self.pages[page] = texture;
+                self.growth_indices.insert(page, indices);
+            }
             write_sprite_band(
                 queue,
-                &self.growth_indices[&group.page],
+                &self.growth_indices[&page],
                 group
                     .sprites
                     .iter()
                     .map(|(origin, sprite)| (*origin, sprite)),
             );
-            let page_size = [texture.width, texture.height];
+            let page_size = [self.pages[page].width, self.pages[page].height];
             for (origin, sprite) in group.sprites {
                 self.admit_placed_sprite(
                     &sprite,
@@ -1684,6 +1744,15 @@ impl SpriteAtlas {
             self.unrenderable.insert(sprite.key);
         }
         self.admit_aliases(aliases);
+    }
+}
+
+/// Oversized frames and odd device limits retain their original dimensions.
+fn growth_page_rows(used: u32, limit: u32) -> u32 {
+    if limit > GROWTH_PAGE_SIZE || !limit.is_power_of_two() {
+        limit
+    } else {
+        used.max(256).next_power_of_two().min(limit)
     }
 }
 
@@ -1862,7 +1931,7 @@ fn drop_pod_object_pairs(
     entities
         .values()
         .filter(|entity| {
-            entity.category() == EntityCategory::Infantry && entity.ares_drop_pod().is_some()
+            entity.category().is_infantry() && entity.ares_drop_pod().is_some()
         })
         .filter_map(|entity| {
             let image = drop_pod_image(rules, interner.resolve(entity.type_ref()))?;
@@ -1907,14 +1976,14 @@ fn entity_pairs<'a>(
             // @ 0x00705D70 (branch 0x00705DAB) select its type and house. Keep both
             // images resident across the viewer-dependent cycle, even when
             // no real infantryman supplies that type/colour to the atlas.
-            let alternate = if entity.category() == EntityCategory::Infantry {
+            let alternate = if entity.category().is_infantry() {
                 entity.active_disguise().and_then(|disguise| {
                     Some((
                         disguise.type_id()?,
                         disguise.house().unwrap_or(entity.owner()),
                     ))
                 })
-            } else if entity.category() == EntityCategory::Structure
+            } else if entity.category().is_structure()
                 && entity.initial_owner() != entity.owner()
                 && !entity.passenger_role().occupants().is_empty()
             {
@@ -2824,61 +2893,22 @@ fn insert_object_keys(
             let seq_set = rules.and_then(|registry| registry.animation_sequence(type_str));
 
             if let Some(set) = seq_set {
-                // Data-driven: iterate Stand + Walk sequences (and others)
-                // to collect exactly the right frames.
-                use crate::rules::animation_sequence::SequenceKind;
-                let relevant_kinds: &[SequenceKind] = &[
-                    SequenceKind::Stand,
-                    SequenceKind::Walk,
-                    SequenceKind::Attack,
-                    SequenceKind::Idle1,
-                    SequenceKind::Idle2,
-                    SequenceKind::Die1,
-                    SequenceKind::Die2,
-                    SequenceKind::Die3,
-                    SequenceKind::Die4,
-                    SequenceKind::Die5,
-                    SequenceKind::Prone,
-                    SequenceKind::Crawl,
-                    SequenceKind::FireProne,
-                    SequenceKind::Down,
-                    SequenceKind::Up,
-                    SequenceKind::Cheer,
-                    SequenceKind::Paradrop,
-                    SequenceKind::Panic,
-                    SequenceKind::Deploy,
-                    SequenceKind::Undeploy,
-                    SequenceKind::Deployed,
-                    SequenceKind::DeployedFire,
-                    SequenceKind::DeployedIdle,
-                    SequenceKind::SecondaryFire,
-                    SequenceKind::SecondaryProne,
-                    SequenceKind::Swim,
-                    SequenceKind::Fly,
-                    SequenceKind::FireFly,
-                    SequenceKind::Hover,
-                    SequenceKind::Tread,
-                    SequenceKind::WetAttack,
-                    SequenceKind::WetIdle1,
-                    SequenceKind::WetIdle2,
-                    SequenceKind::Shovel,
-                    SequenceKind::AirDeathStart,
-                    SequenceKind::AirDeathFalling,
-                    SequenceKind::AirDeathFinish,
-                ];
-                for kind in relevant_kinds {
-                    if let Some(seq_def) = set.get(kind) {
-                        for f_idx in 0..seq_def.facings {
-                            for frame_offset in 0..seq_def.frame_count {
-                                // Use facing=0 for all infantry keys — the absolute
-                                // frame index already encodes the facing direction.
-                                // House variants share these absolute frame keys.
-                                insert(
-                                    seq_def.start_frame
-                                        + f_idx as u16 * seq_def.facing_multiplier
-                                        + frame_offset,
-                                );
-                            }
+                for def in set.definitions() {
+                    for slot in 0..def.facings {
+                        let start = crate::sim::animation_state::resolve_shp_frame_parts(
+                            i32::from(def.start_frame),
+                            i32::from(def.frame_count),
+                            i32::from(def.facing_multiplier),
+                            i32::from(slot),
+                            0,
+                        );
+                        // Blocks advance monotonically. Keep every representable key,
+                        // including those a short image resolves via shp_frame_index.
+                        let Ok(first) = u16::try_from(start) else {
+                            break;
+                        };
+                        for frame in (first..=u16::MAX).take(usize::from(def.frame_count)) {
+                            insert(frame);
                         }
                     }
                 }
@@ -3038,7 +3068,7 @@ fn insert_new_object_keys(
                     _ => EntityCategory::Structure,
                 }
             });
-        let infantry_frames = if category == EntityCategory::Infantry {
+        let infantry_frames = if category.is_infantry() {
             let frames = frame_sets.entry(type_str.as_str()).or_insert_with(|| {
                 let actions = rules
                     .and_then(|rules| {
@@ -3132,7 +3162,7 @@ fn insert_new_object_keys(
                 // no sequence holds. Past the SHP, GetFrameData (0x0069E740)
                 // answers NULL and nothing draws.
                 if let Some(death) = rules
-                    .filter(|_| category == EntityCategory::Unit)
+                    .filter(|_| category.is_unit())
                     .and_then(|rules| rules.animation_sequence(type_str))
                     .and_then(|set| set.shp_vehicle_death())
                 {
@@ -3154,7 +3184,7 @@ fn insert_new_object_keys(
                 // (UpdateFirewall 10013280), not frame 0/1. Past the SHP,
                 // nothing draws.
                 if let Some((rules, object)) = rules
-                    .filter(|_| category == EntityCategory::Structure)
+                    .filter(|_| category.is_structure())
                     .and_then(|rules| Some((rules, rules.object(type_str)?)))
                 {
                     for frame in
@@ -3177,7 +3207,7 @@ fn insert_new_object_keys(
                 // and turret block (`UnitClass_DrawSHP_ChangeType1`,
                 // `FacingsA`/`FacingsB`), which its own blocks need not
                 // match: keep its whole body half resident.
-                if category == EntityCategory::Unit
+                if category.is_unit()
                     && water_images
                         .iter()
                         .any(|water| water.eq_ignore_ascii_case(type_str))

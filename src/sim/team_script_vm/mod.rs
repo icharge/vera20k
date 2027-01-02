@@ -44,6 +44,7 @@ use crate::sim::timer::CdTimer;
 use crate::util::native_x87::{MaskedX87Chop53, MaskedX87Ordering, NativeF64Bits};
 
 pub mod actions;
+mod dropship_landing;
 mod follow_friendlies;
 #[cfg(all(test, tests_sim_teams))]
 mod follow_friendlies_tests;
@@ -1176,6 +1177,13 @@ impl TeamScriptVm {
             .and_then(|team| team.team_type_id)
             .and_then(|id| self.definitions.team_type_ini(id))
             .map(|metadata| metadata.loadable())
+    }
+
+    /// Whether the member's team has `target` as its focus.
+    pub(crate) fn member_team_focuses(&self, entity_id: u64, target: TeamTarget) -> bool {
+        self.teams
+            .of_member(entity_id)
+            .is_some_and(|team| team.focus == Some(target))
     }
 
     /// The TeamType's `TransportsReturnOnUnload=` (`+0xF4`), false for a

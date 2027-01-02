@@ -649,52 +649,58 @@ mod tests {
 
     #[test]
     fn a_viewer_hashes_only_the_frames_with_a_recorded_hash() {
-        let (mut playback, mut runtime, hashes) = viewer();
-        while playback.can_advance() {
-            let output = playback
-                .advance(&mut runtime, &mut FrameEffects::empty())
-                .unwrap()
-                .unwrap();
-            let tick = output.tick.tick;
-            let expected = tick.is_multiple_of(15).then(|| hashes[tick as usize]);
-            assert_eq!(output.tick.state_hash, expected, "tick {tick}");
-        }
-        assert_eq!(runtime.simulation.state_hash(), hashes[TICKS]);
+        crate::test_fixture::on_game_stack(|| {
+            let (mut playback, mut runtime, hashes) = viewer();
+            while playback.can_advance() {
+                let output = playback
+                    .advance(&mut runtime, &mut FrameEffects::empty())
+                    .unwrap()
+                    .unwrap();
+                let tick = output.tick.tick;
+                let expected = tick.is_multiple_of(15).then(|| hashes[tick as usize]);
+                assert_eq!(output.tick.state_hash, expected, "tick {tick}");
+            }
+            assert_eq!(runtime.simulation.state_hash(), hashes[TICKS]);
+        });
     }
 
     #[test]
     fn a_short_jump_simulates_little_and_reaches_the_same_world() {
-        let (mut playback, mut runtime, hashes) = viewer();
-        for (target, steps) in [
-            (115, 115), // From the start, past one minute.
-            (125, 10),  // Forward on the displayed world.
-            (126, 1),
-            (140, 14), // Too far for one go: the displayed world is stored.
-            (127, 1),  // And serves the next jump back.
-            (116, 6),  // Back to a close point.
-            (106, 6),
-            (65, 5),
-            (61, 1),
-            (3, 3),
-            (0, 0),
-        ] {
-            assert_eq!(jump(&mut playback, &mut runtime, target), steps, "{target}");
-            assert_eq!(runtime.simulation.state_hash(), hashes[target], "{target}");
-        }
+        crate::test_fixture::on_game_stack(|| {
+            let (mut playback, mut runtime, hashes) = viewer();
+            for (target, steps) in [
+                (115, 115), // From the start, past one minute.
+                (125, 10),  // Forward on the displayed world.
+                (126, 1),
+                (140, 14), // Too far for one go: the displayed world is stored.
+                (127, 1),  // And serves the next jump back.
+                (116, 6),  // Back to a close point.
+                (106, 6),
+                (65, 5),
+                (61, 1),
+                (3, 3),
+                (0, 0),
+            ] {
+                assert_eq!(jump(&mut playback, &mut runtime, target), steps, "{target}");
+                assert_eq!(runtime.simulation.state_hash(), hashes[target], "{target}");
+            }
+        });
     }
 
     #[test]
     fn a_displayed_world_that_cannot_be_restored_is_tried_once() {
-        let (mut playback, mut runtime, hashes) = viewer();
-        jump(&mut playback, &mut runtime, 115);
-        playback.request_seek(119).unwrap();
-        assert!(playback.seek_starts_here() && playback.seek_steps_here());
-        playback.remember_here(&mut runtime);
-        let cache = playback.seek.as_mut().unwrap();
-        cache.discard(115);
-        assert!(!playback.seek_starts_here() && !playback.seek_steps_here());
-        let runtime = playback.pump_seek(&runtime, TICKS).unwrap().unwrap();
-        assert_eq!(runtime.simulation.state_hash(), hashes[119]);
+        crate::test_fixture::on_game_stack(|| {
+            let (mut playback, mut runtime, hashes) = viewer();
+            jump(&mut playback, &mut runtime, 115);
+            playback.request_seek(119).unwrap();
+            assert!(playback.seek_starts_here() && playback.seek_steps_here());
+            playback.remember_here(&mut runtime);
+            let cache = playback.seek.as_mut().unwrap();
+            cache.discard(115);
+            assert!(!playback.seek_starts_here() && !playback.seek_steps_here());
+            let runtime = playback.pump_seek(&runtime, TICKS).unwrap().unwrap();
+            assert_eq!(runtime.simulation.state_hash(), hashes[119]);
+        });
     }
 
     /// Ask for `target` and wait for the world, as a viewer's frames would.
@@ -716,79 +722,88 @@ mod tests {
 
     #[test]
     fn a_restored_world_leaves_the_displayed_fallback_cell_alone() {
-        let (_, mut shown, _) = viewer();
-        let point = shown.simulation.replay_point().unwrap();
-        let live = shown.simulation.effective_shared_cell_dummy();
-        live.stamp_coord(3, 4);
-        let mut restored = shown.restore_replay_point(&point).unwrap();
-        let own = restored.simulation.effective_shared_cell_dummy();
-        assert!(!own.same_identity(&live));
-        own.stamp_coord(7, 8);
-        assert_eq!(live.snapshot().coord, (3, 4));
-        restored.replace_displayed(&shown);
-        let taken = restored.simulation.effective_shared_cell_dummy();
-        assert!(taken.same_identity(&live));
-        assert_eq!(live.snapshot().coord, (7, 8));
+        crate::test_fixture::on_game_stack(|| {
+            let (_, mut shown, _) = viewer();
+            let point = shown.simulation.replay_point().unwrap();
+            let live = shown.simulation.effective_shared_cell_dummy();
+            live.stamp_coord(3, 4);
+            let mut restored = shown.restore_replay_point(&point).unwrap();
+            let own = restored.simulation.effective_shared_cell_dummy();
+            assert!(!own.same_identity(&live));
+            own.stamp_coord(7, 8);
+            assert_eq!(live.snapshot().coord, (3, 4));
+            restored.replace_displayed(&shown);
+            let taken = restored.simulation.effective_shared_cell_dummy();
+            assert!(taken.same_identity(&live));
+            assert_eq!(live.snapshot().coord, (7, 8));
+        });
     }
 
     #[test]
     fn worlds_played_ahead_are_the_recorded_ones() {
-        let (mut playback, mut runtime, hashes) = viewer();
-        playback.seek_ahead(&mut runtime).unwrap();
-        for target in [TICKS, 3, 199, 0, 61, 60, 126, 127, 140, 5, 100, TICKS] {
-            far_jump(&mut playback, &mut runtime, target);
-            assert_eq!(runtime.simulation.state_hash(), hashes[target], "{target}");
-            // The world that arrived plays on.
-            if target < TICKS {
-                let next = playback.advance(&mut runtime, &mut FrameEffects::empty());
-                assert_eq!(next.unwrap().unwrap().tick.tick as usize, target + 1);
-                assert_eq!(runtime.simulation.state_hash(), hashes[target + 1]);
+        crate::test_fixture::on_game_stack(|| {
+            let (mut playback, mut runtime, hashes) = viewer();
+            playback.seek_ahead(&mut runtime).unwrap();
+            for target in [TICKS, 3, 199, 0, 61, 60, 126, 127, 140, 5, 100, TICKS] {
+                far_jump(&mut playback, &mut runtime, target);
+                assert_eq!(runtime.simulation.state_hash(), hashes[target], "{target}");
+                // The world that arrived plays on.
+                if target < TICKS {
+                    let next = playback.advance(&mut runtime, &mut FrameEffects::empty());
+                    assert_eq!(next.unwrap().unwrap().tick.tick as usize, target + 1);
+                    assert_eq!(runtime.simulation.state_hash(), hashes[target + 1]);
+                }
             }
-        }
-        // It never fell back to the jumps on this thread.
-        let stats = playback.cache_stats().unwrap();
-        assert!(playback.seeks_ahead());
-        assert_eq!((stats.restores, stats.rejected, stats.points), (0, 0, 1));
-        while playback.ahead_size().unwrap().0 < TICKS {
-            std::thread::yield_now();
-        }
-        assert!(playback.ahead_size().unwrap().1 >= TICKS / 30);
+            // It never fell back to the jumps on this thread.
+            let stats = playback.cache_stats().unwrap();
+            assert!(playback.seeks_ahead());
+            assert_eq!((stats.restores, stats.rejected, stats.points), (0, 0, 1));
+            while playback.ahead_size().unwrap().0 < TICKS {
+                std::thread::yield_now();
+            }
+            assert!(playback.ahead_size().unwrap().1 >= TICKS / 30);
+        });
     }
 
     #[test]
     fn the_players_figures_are_known_for_any_time_played_ahead() {
-        let (mut playback, mut runtime, _) = viewer();
-        assert_eq!(playback.totals(TICKS), None);
-        playback.seek_ahead(&mut runtime).unwrap();
-        while playback.ahead_size().unwrap().0 < TICKS {
-            std::thread::yield_now();
-        }
-        for index in [0, 1, 77, TICKS] {
-            let totals = playback.totals(index).unwrap();
-            assert_eq!(totals.at, index);
-            assert_eq!(totals.houses[0].1.cash, 1000);
-        }
-        let course = playback.course(30, 100);
-        assert_eq!(course.iter().map(|totals| totals.at).collect::<Vec<_>>(), [0, 30, 60, 90]);
+        crate::test_fixture::on_game_stack(|| {
+            let (mut playback, mut runtime, _) = viewer();
+            assert_eq!(playback.totals(TICKS), None);
+            playback.seek_ahead(&mut runtime).unwrap();
+            while playback.ahead_size().unwrap().0 < TICKS {
+                std::thread::yield_now();
+            }
+            for index in [0, 1, 77, TICKS] {
+                let totals = playback.totals(index).unwrap();
+                assert_eq!(totals.at, index);
+                assert_eq!(totals.houses[0].1.cash, 1000);
+            }
+            let course = playback.course(30, 100);
+            let times: Vec<_> = course.iter().map(|totals| totals.at).collect();
+            assert_eq!(times, [0, 30, 60, 90]);
+        });
     }
 
     #[test]
     fn the_newest_of_many_asks_arrives_and_a_cancelled_one_does_not() {
-        let (mut playback, mut runtime, hashes) = viewer();
-        playback.seek_ahead(&mut runtime).unwrap();
-        for target in (20..TICKS).rev() {
-            playback.request_seek(target).unwrap();
-            if let Some(next) = playback.pump_seek(&runtime, 1).unwrap() {
-                runtime = next;
-                assert_eq!(runtime.simulation.state_hash(), hashes[playback.position()]);
+        crate::test_fixture::on_game_stack(|| {
+            let (mut playback, mut runtime, hashes) = viewer();
+            playback.seek_ahead(&mut runtime).unwrap();
+            for target in (20..TICKS).rev() {
+                playback.request_seek(target).unwrap();
+                if let Some(next) = playback.pump_seek(&runtime, 1).unwrap() {
+                    runtime = next;
+                    assert_eq!(runtime.simulation.state_hash(), hashes[playback.position()]);
+                }
             }
-        }
-        far_jump(&mut playback, &mut runtime, 20);
-        assert_eq!(runtime.simulation.state_hash(), hashes[20]);
-        playback.request_seek(150).unwrap();
-        playback.cancel_seek();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(playback.pump_seek(&runtime, 1).unwrap().is_none());
-        assert_eq!(playback.position(), 20);
+            far_jump(&mut playback, &mut runtime, 20);
+            assert_eq!(runtime.simulation.state_hash(), hashes[20]);
+            playback.request_seek(150).unwrap();
+            playback.cancel_seek();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(playback.pump_seek(&runtime, 1).unwrap().is_none());
+            assert_eq!(playback.position(), 20);
+        });
     }
 }

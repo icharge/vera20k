@@ -14,6 +14,37 @@ impl App {
         _id: WindowId,
         event: WindowEvent,
     ) {
+        // The startup recovery dialog is modal over the hidden game window:
+        // its own events go to its handler, and the hidden window's events are
+        // ignored meanwhile.
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if let Some(state) = self.state.as_mut()
+            && state.startup_popup.active()
+        {
+            if state.startup_popup.owns(_id) {
+                crate::app::startup_popup::handle_window_event(state, event_loop, event);
+            }
+            return;
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if let Some(state) = self.state.as_mut()
+            && _id != state.platform.window.id()
+        {
+            state.platform.handle_dashboard_event(
+                _id,
+                event,
+                state.match_state.cheat_panel_mut(),
+                &mut state.audio,
+            );
+            state.match_state.cheat_panel_mut().persist_gift_mode(
+                &mut state.settings,
+                state
+                    .config
+                    .game_config()
+                    .map(|cfg| cfg.paths.settings_dir()),
+            );
+            return;
+        }
         // Android may deliver a queued redraw after suspension. Keep focus and
         // input-release events flowing, but never render on a destroyed surface.
         #[cfg(target_os = "android")]
@@ -760,18 +791,23 @@ impl App {
     /// Offer a key to the match statistics of a player who sits in the match
     /// as an observer; `true` when they took it. A replay's and a watcher's
     /// keys come by [`Self::window_event_replay_key`].
-    fn observer_stats_key(state: &mut AppState, event: &winit::event::KeyEvent) -> bool {
+    fn observer_stats_key(
+        platform: &crate::app::PlatformState,
+        frontend: &FrontendState,
+        match_state: &mut MatchState,
+        event: &winit::event::KeyEvent,
+    ) -> bool {
         let PhysicalKey::Code(code) = event.physical_key else {
             return false;
         };
         let taken = event.state.is_pressed()
             && !event.repeat
-            && state.platform.modifiers.live().is_empty()
-            && *state.frontend.chrome.screen() == GameScreen::InGame
-            && !Self::modal_or_menu_open(&state.match_state, &state.frontend)
-            && state.match_state.observer_stats.key(code);
+            && platform.modifiers.live().is_empty()
+            && *frontend.chrome.screen() == GameScreen::InGame
+            && !Self::modal_or_menu_open(match_state, frontend)
+            && match_state.observer_stats.key(code);
         if taken {
-            state.platform.window.request_redraw();
+            platform.window.request_redraw();
         }
         taken
     }
@@ -1464,9 +1500,10 @@ impl App {
             return true;
         }
 
-        // A hidden run is driven entirely from `about_to_wait`. Input would
-        // contaminate a capture's no-input production oracle or move a map
-        // picture's camera, so none is ever dispatched.
+        // A hidden run or shell capture is driven entirely from `about_to_wait`.
+        // Input would contaminate a capture's no-input production oracle or move
+        // a map picture's camera, so none is ever dispatched.
+        let mut accepted_resize = None;
         if hidden_run_active {
             let session = self.hidden_run.as_mut().expect("hidden run exists");
             match event {
@@ -1476,21 +1513,7 @@ impl App {
                 }
                 WindowEvent::Resized(size) => {
                     if session.accepts_size(*size) {
-                        let rules_source = state.frontend.chrome.rules_source();
-                        Self::resize_surface_for_window_size(
-                            &state.platform,
-                            &mut state.renderer,
-                            &state.diag,
-                            &mut state.frontend,
-                            &mut state.match_state,
-                            rules_source,
-                            &state.shell_rules,
-                            &state.process_assets,
-                            &state.strings,
-                            &mut state.audio,
-                            &state.settings,
-                            *size,
-                        );
+                        accepted_resize = Some(*size);
                     } else {
                         event_loop.exit();
                     }
@@ -1500,36 +1523,14 @@ impl App {
                         event_loop.exit();
                     }
                 }
-                WindowEvent::KeyboardInput { .. }
-                | WindowEvent::ModifiersChanged(_)
-                | WindowEvent::Ime(_)
-                | WindowEvent::CursorMoved { .. }
-                | WindowEvent::CursorEntered { .. }
-                | WindowEvent::CursorLeft { .. }
-                | WindowEvent::MouseWheel { .. }
-                | WindowEvent::MouseInput { .. }
-                | WindowEvent::PinchGesture { .. }
-                | WindowEvent::PanGesture { .. }
-                | WindowEvent::DoubleTapGesture { .. }
-                | WindowEvent::RotationGesture { .. }
-                | WindowEvent::TouchpadPressure { .. }
-                | WindowEvent::AxisMotion { .. }
-                | WindowEvent::Touch(_)
-                | WindowEvent::DroppedFile(_)
-                | WindowEvent::HoveredFile(_)
-                | WindowEvent::HoveredFileCancelled => {
+                event if is_sealed_capture_input(event) => {
                     if session.reject_input("window") {
                         event_loop.exit();
                     }
                 }
                 _ => {}
             }
-            return true;
-        }
-
-        // A hidden Windows HWND is not guaranteed to receive WM_PAINT, so
-        // capture frames are pumped from `about_to_wait`, never window input.
-        if shell_capture_active {
+        } else if shell_capture_active {
             let session = self.shell_capture.as_mut().expect("capture session exists");
             match event {
                 WindowEvent::CloseRequested => {
@@ -1547,53 +1548,40 @@ impl App {
                         ));
                         event_loop.exit();
                     } else {
-                        let rules_source = state.frontend.chrome.rules_source();
-                        Self::resize_surface_for_window_size(
-                            &state.platform,
-                            &mut state.renderer,
-                            &state.diag,
-                            &mut state.frontend,
-                            &mut state.match_state,
-                            rules_source,
-                            &state.shell_rules,
-                            &state.process_assets,
-                            &state.strings,
-                            &mut state.audio,
-                            &state.settings,
-                            *size,
-                        );
+                        accepted_resize = Some(*size);
                     }
                 }
                 WindowEvent::Focused(true) => {
                     session.fail("shell-capture window unexpectedly received focus");
                     event_loop.exit();
                 }
-                WindowEvent::KeyboardInput { .. }
-                | WindowEvent::ModifiersChanged(_)
-                | WindowEvent::Ime(_)
-                | WindowEvent::CursorMoved { .. }
-                | WindowEvent::CursorEntered { .. }
-                | WindowEvent::CursorLeft { .. }
-                | WindowEvent::MouseWheel { .. }
-                | WindowEvent::MouseInput { .. }
-                | WindowEvent::PinchGesture { .. }
-                | WindowEvent::PanGesture { .. }
-                | WindowEvent::DoubleTapGesture { .. }
-                | WindowEvent::RotationGesture { .. }
-                | WindowEvent::TouchpadPressure { .. }
-                | WindowEvent::AxisMotion { .. }
-                | WindowEvent::Touch(_)
-                | WindowEvent::DroppedFile(_)
-                | WindowEvent::HoveredFile(_)
-                | WindowEvent::HoveredFileCancelled => {
+                event if is_sealed_capture_input(event) => {
                     session.fail("shell-capture received unexpected window input");
                     event_loop.exit();
                 }
                 _ => {}
             }
-            return true;
+        } else {
+            return false;
         }
-        false
+        if let Some(size) = accepted_resize {
+            let rules_source = state.frontend.chrome.rules_source();
+            Self::resize_surface_for_window_size(
+                &state.platform,
+                &mut state.renderer,
+                &state.diag,
+                &mut state.frontend,
+                &mut state.match_state,
+                rules_source,
+                &state.shell_rules,
+                &state.process_assets,
+                &state.strings,
+                &mut state.audio,
+                &state.settings,
+                size,
+            );
+        }
+        true
     }
 
     fn window_event_pre_dispatch(
@@ -1625,24 +1613,7 @@ impl App {
         // logo plays before the splash and takes Play_Movie's own input.
         if !state.movie_player.is_playing()
             && state.startup.active_splash(Instant::now()).is_some()
-            && matches!(
-                event,
-                WindowEvent::KeyboardInput { .. }
-                    | WindowEvent::ModifiersChanged(_)
-                    | WindowEvent::Ime(_)
-                    | WindowEvent::CursorMoved { .. }
-                    | WindowEvent::CursorEntered { .. }
-                    | WindowEvent::CursorLeft { .. }
-                    | WindowEvent::MouseWheel { .. }
-                    | WindowEvent::MouseInput { .. }
-                    | WindowEvent::PinchGesture { .. }
-                    | WindowEvent::PanGesture { .. }
-                    | WindowEvent::DoubleTapGesture { .. }
-                    | WindowEvent::RotationGesture { .. }
-                    | WindowEvent::TouchpadPressure { .. }
-                    | WindowEvent::AxisMotion { .. }
-                    | WindowEvent::Touch(_)
-            )
+            && is_splash_suppressed_input(event)
         {
             return true;
         }
@@ -1688,6 +1659,29 @@ impl App {
                 | WindowEvent::CursorLeft { .. } => {}
                 _ => return true,
             }
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = event
+            && event.state.is_pressed()
+            && state.platform.modifiers.live().control_key()
+            && state.platform.modifiers.live().alt_key()
+            && crate::app::cheat_panel_runtime::viewer_gifts_available(
+                state.frontend.chrome.screen(),
+                state.match_state.cheat_admission_facts(),
+                &state.match_state.sim_runtime,
+            )
+            && state.match_state.cheat_panel_mut().dashboard_shortcut(
+                state.platform.modifiers.live(),
+                event.physical_key,
+                event.repeat,
+            )
+        {
+            state.platform.window.request_redraw();
+            return true;
         }
         if Self::handle_status_screen_event(state, event, event_loop) {
             return true;
@@ -1861,6 +1855,16 @@ impl App {
                 &mut state.frontend.mods,
                 &mut state.dialogs,
             );
+            crate::app::shell_mix_mods::refresh_mix_mods_page(
+                state.config.game_config(),
+                route_page == ScreenPage::MixMods,
+                &mut state.frontend.mods,
+                &mut state.dialogs,
+            );
+            crate::app::shell_get_mods::refresh_get_mods_page(
+                state.config.game_config(),
+                &mut state.frontend.mods,
+            );
             crate::app::shell_play_profiles::refresh_play_profiles_page(
                 &state.config,
                 route_page == ScreenPage::PlayProfiles,
@@ -2010,7 +2014,12 @@ impl App {
             WindowEvent::KeyboardInput { event, .. } => {
                 // An open composition owns the keys (`app::input::ime`).
                 if !(event.state.is_pressed() && state.platform.ime.composing())
-                    && !Self::observer_stats_key(state, &event)
+                    && !Self::observer_stats_key(
+                        &state.platform,
+                        &state.frontend,
+                        &mut state.match_state,
+                        &event,
+                    )
                 {
                     Self::route_input(state, Input::Key(&event));
                 }
@@ -2049,22 +2058,7 @@ impl App {
                 #[cfg(target_os = "horizon")]
                 if button == MouseButton::Left
                     && crate::app::input::ime::pointer_button_opens_keyboard(
-                        &mut state.platform,
-                        &state.renderer,
-                        &state.shell_art,
-                        &state.frontend,
-                        &state.dialogs,
-                        &state.shell_layout,
-                        &state.maps,
-                        &state.movie_player,
-                        &state.movies,
-                        &state.match_state,
-                        &state.shell_rules,
-                        &state.process_assets,
-                        &state.settings,
-                        &state.saved_games,
-                        &state.strings,
-                        &state.exit,
+                        state,
                         edge.is_pressed(),
                     )
                 {
@@ -2092,7 +2086,7 @@ impl App {
         }
     }
 
-    fn window_event_redraw(&mut self, event_loop: &ActiveEventLoop) {
+    pub(super) fn window_event_redraw(&mut self, event_loop: &ActiveEventLoop) {
         let state = {
             self.release_held_events(event_loop);
             let Some(state) = self.state.as_mut() else {
@@ -2129,4 +2123,41 @@ impl App {
             }
         }
     }
+}
+
+/// Player keyboard/pointer/gesture/IME/touch window events suppressed while
+/// the process-start splash owns the display (keeping close/resize/redraw
+/// operational).
+pub(super) fn is_splash_suppressed_input(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::KeyboardInput { .. }
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::Ime(_)
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorEntered { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::PinchGesture { .. }
+            | WindowEvent::PanGesture { .. }
+            | WindowEvent::DoubleTapGesture { .. }
+            | WindowEvent::RotationGesture { .. }
+            | WindowEvent::TouchpadPressure { .. }
+            | WindowEvent::AxisMotion { .. }
+            | WindowEvent::Touch(_)
+    )
+}
+
+/// Window events rejected by sealed hidden capture modes (both tactical
+/// hidden runs and shell captures): every player input event plus OS file
+/// drop/hover notifications.
+pub(super) fn is_sealed_capture_input(event: &WindowEvent) -> bool {
+    is_splash_suppressed_input(event)
+        || matches!(
+            event,
+            WindowEvent::DroppedFile(_)
+                | WindowEvent::HoveredFile(_)
+                | WindowEvent::HoveredFileCancelled
+        )
 }
